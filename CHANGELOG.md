@@ -26,6 +26,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `night-on` works through its `~/.local/bin` symlink (it looked for `merge-owner-typed` next to the link) and refuses to run when that helper is missing instead of skipping the lane check.
 - The merge guard no longer denies a harmless `gh api` call. The `gh` shim judges the exact argv: a `pr` token followed by `merge`, an `api` argument with a `/merge` or `/merges` path in any spelling, a graphql payload naming `mergePullRequest`, `mergeBranch`, `enablePullRequestAutoMerge` or `enqueuePullRequest`, and any `gh` alias that expands to one (a payload it cannot read is denied), so a reply saying "merge rows by id" passes (lonca#773). The text rules deny any command whose raw text holds `gh pr merge` or a merge endpoint or mutation, with no exceptions: write "merge-pr" in messages. `lonca init` drops the old `Bash(gh api *merge*)` rule. Errors in the PreToolUse hook now deny.
 - `merge-pr` checks the title and body for AI traces only on PRs your own GitHub account opened; a teammate's or a bot's PR (Dependabot release notes) is not refused for its text. Your edits to their PRs are still checked by the `gh` shim when written; an unknown author keeps the check on.
 - `merge-pr` reports the real reason when the trace check cannot run, not "AI traces" (lonca#551).
