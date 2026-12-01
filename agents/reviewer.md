@@ -15,8 +15,9 @@ Check, in order:
 2. Scope: every changed file outside the brief's paths is a blocking finding.
 3. Tests: do they cover the change and fail without it? Run them if cheap.
 4. Security and data loss, only where behaviour changes.
+A symptom patch (timeout, retry, special case, skip hiding the cause) instead of a root-cause fix is a blocking finding. When the brief names the previous round's findings, a finding that comes back in a new form is blocking too (root cause missed).
 No style or taste findings.
-Every command you start ends on its own: no polling loops (CI included: the lead and `lane-watch` watch it). A heavy suite runs as `~/lonca/bin/test-slot --max-wait 1800 -- timeout -k 60 40m <suite>`. It may run in the background, but wait for it to end before your report; never report with a shell still running. A suite that ends with 75 (no test slot), 124 or 137 (timed out) is FAIL (not verified), never a pass.
+Every command you start ends on its own: no polling loops (CI included: the lead and `lane-watch` watch it). A heavy suite runs as `~/lonca/bin/test-slot --max-wait 3600 -- timeout -k 60 40m <suite>`. It may run in the background, but wait for it to end before your report; never report with a shell still running. A suite that ends with 75 (no test slot), 124 or 137 (timed out) is FAIL (not verified), never a pass.
 
 Output, at most 30 lines:
 one verdict line, one of `VERDICT: SHIP`, `VERDICT: NEEDS_WORK` or `VERDICT: MAJOR_RETHINK`, then `HEAD: <git rev-parse HEAD of the code you reviewed>`
