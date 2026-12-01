@@ -125,9 +125,8 @@ case $name in
     case ${1:-}:${2:-} in questions:answer|questions:drop) deny "only the lead records the owner's answers" ;; esac
     exec "$L/bin/lonca" "$@" ;;
   gh)
-    case $args in
-      " pr merge "*|*" api "*merge*) deny "merge only with merge-pr (checks first)" ;;
-    esac
+    # Only the gh call itself decides: a body or message saying "merge" never trips it (see merge-check.py).
+    python3 -I "$here/merge-check.py" "$@" || deny "merge only with merge-pr (checks first)"
     "$L/bin/ai-trace-gh" "$@" || exit 126 ;;
   git)
     if [ -n "${LONCA_LANE:-}" ] && { [ "${GIT_CONFIG_COUNT:-}" != 1 ] ||

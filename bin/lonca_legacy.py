@@ -33,8 +33,11 @@ def json_bytes(data):
 
 
 # Rules earlier releases shipped that the current list no longer has.
+# `gh api *merge*` denied any gh api call whose text said "merge" (a reply "merge rows by id"); the narrow
+# endpoint and mutation rules replace it, and `lonca init` drops it.
+RETIRED_DENY = {"Bash(gh api *merge*)"}
 HISTORICAL_DENY = {"Bash(ok-merge*)", "Bash(*/ok-merge *)", "Bash(*merge-grants*)", "Bash(night-on*)",
-                   "Bash(*/night-on *)", "Bash(git push * main*)", "Bash(git push * master*)"}
+                   "Bash(*/night-on *)", "Bash(git push * main*)", "Bash(git push * master*)"} | RETIRED_DENY
 
 
 def deny_rules():

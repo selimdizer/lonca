@@ -15,9 +15,14 @@ versions follow [Semantic Versioning](https://semver.org/).
   `LONCA_LANE` is refused by its worktree or parent processes. `required_checks` accepts only successful check runs
   (lonca#556).
 - Merge and night mode now show `yes <code>` and `start <code>` in approval examples (lonca#552).
-
 - `test-slot` prints each waiter's queue position (any waiter takes any free slot); checker roles wait up to 3600 s.
 - Role prompts: root cause first, no symptom patches (a patch is a blocking finding for checkers; a finding that returns means the root cause was missed), focused tests locally (`required_checks` and CI cover the rest), commit and `rm` in separate commands, report at the brief's exact result path; `orchestrate` and `lead` now say merges go through `merge-pr` with the approval it requires, not "the owner merges" (lonca#774).
+
+### Fixed
+
+- The merge guard no longer denies a harmless `gh api` call. The `gh` shim judges the exact argv: a `pr` token followed by `merge`, an `api` argument with a `/merge` or `/merges` path in any spelling, a graphql payload naming `mergePullRequest`, `mergeBranch`, `enablePullRequestAutoMerge` or `enqueuePullRequest`, and any `gh` alias that expands to one (a payload it cannot read is denied), so a reply saying "merge rows by id" passes (lonca#773). The text rules deny any command whose raw text holds `gh pr merge` or a merge endpoint or mutation, with no exceptions: write "merge-pr" in messages. `lonca init` drops the old `Bash(gh api *merge*)` rule. Errors in the PreToolUse hook now deny.
+- `merge-pr` skips the PR-body trace check for a Dependabot or Renovate bot account (author `is_bot`) whose body only that bot wrote (upstream release notes may name AI tools); titles and edited bodies are still checked.
+- `merge-pr` reports the real reason when the trace check cannot run, not "AI traces" (lonca#551).
 
 ### Removed
 

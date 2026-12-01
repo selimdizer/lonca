@@ -16,6 +16,25 @@ done
 printf '#!/bin/sh\ncase " $* " in *" config --get alias."*|" --list-cmds="*) exec %s "$@" ;; esac\nexit 0\n' "$realgit" > "$stubs/git"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1   # never the owner's own aliases
 "$realgit" init -q "$repo"
+echo 'mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }' > "$repo/merge.graphql"
+echo '{"query":"mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }"}' > "$repo/merge.json"
+# the gh stub knows four aliases (a merge, a shell merge, an alias of an alias, a harmless one); the guard reads the
+# config file first, so a call without aliases starts no process
+mkdir "$repo/gh"; printf 'aliases:\n  mm: pr merge\n' > "$repo/gh/config.yml"; export GH_CONFIG_DIR="$repo/gh"
+echo '{"query":"mutation { \u006dergePullRequest(input: {}) { x } }"}' > "$repo/escaped.json"
+# gh prints these exactly so (quoted when YAML needs it); the stub replays them
+cat > "$repo/aliases.txt" <<'EOF'
+mm: pr merge
+sm: '!gh pr merge "$1"'
+vw: pr view
+aa: mm
+a2: api repos/{owner}/{repo}/pulls/$1/merge -X PUT
+q: pr list --search "a b"
+sg: '!gh api graphql -f query=''mutation{mergePullRequest(input:{}){x}}'''
+co2: pr checkout 'x y'
+EOF
+printf '#!/bin/sh\n[ "$1 $2" = "alias list" ] && cat "%s/aliases.txt"\nexit 0\n' "$repo" > "$stubs/gh"
+mkfifo "$repo/pipe.graphql"
 while read -r k v; do "$realgit" -C "$repo" config "alias.$k" "$v"; done <<'EOF'
 ci commit
 br branch
@@ -94,8 +113,75 @@ t blocked git -C "$repo" q5 -m x
 t blocked git -C "$repo" q6 -m x
 t ok      git -C "$repo" commit -m x
 t blocked git -C "$repo" whatchanged
+# gh shim: the argv decides. Every real merge spelling is denied; text that only says "merge" passes.
 t blocked gh pr merge 3 --squash
+t blocked gh pr -R a/b merge 3
+t blocked gh pr merge -R a/b 3
+t blocked gh --repo a/b pr merge 3
+t blocked gh --author-email a@b pr merge 1
+t blocked gh pr --author-email a --author-email b merge 1
+t blocked gh --unknown-flag x pr --other y merge 1
+t blocked gh api --unknown x repos/a/b/pulls/3/merge -X PUT
+t blocked gh api graphql -F query=@"$repo/pipe.graphql"
+t blocked gh -R a/b pr merge 3
 t blocked gh api repos/a/b/pulls/3/merge -X PUT
+t blocked gh api /repos/a/b/pulls/3/merge
+t blocked gh api repos/{owner}/{repo}/pulls/3/merge -X PUT
+t blocked gh -X PUT api repos/a/b/pulls/3/merge
+t blocked gh --method PUT api repos/a/b/pulls/3/merge
+t blocked gh api --method=PUT repos/a/b/pulls/3/merge
+t blocked gh api https://api.github.com/repos/a/b/pulls/3/merge -X PUT
+t blocked gh api 'repos/a/b/pulls/3/merge#x' -X PUT
+t blocked gh api 'repos/a/b/pulls/3/merge?x=1' -X PUT
+t blocked gh api repos/a/b/pulls/3/merge/ -X PUT
+t blocked gh api repos/a/b/pulls/3%2Fmerge -X PUT
+t blocked gh api repos/a/b/merges -f base=main -f head=x
+t blocked gh api graphql -f 'query=mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }'
+t blocked gh api graphql -f 'query=mutation{enablePullRequestAutoMerge(input:{pullRequestId:"x"}){clientMutationId}}'
+t blocked gh api graphql -f 'query=mutation{mergeBranch(input:{}){clientMutationId}}'
+t blocked gh api graphql -f 'query=mutation{enqueuePullRequest(input:{}){clientMutationId}}'
+t blocked gh api graphql -F 'query=mutation{mergePullRequest(input:{}){clientMutationId}}'
+t blocked gh api graphql --field 'query=mutation{mergePullRequest(input:{}){clientMutationId}}'
+t blocked gh api graphql --raw-field 'query=mutation{mergePullRequest(input:{}){clientMutationId}}'
+t blocked gh api graphql '--raw-field=query=mutation{mergePullRequest(input:{}){clientMutationId}}'
+t blocked gh api graphql '--field=query=mutation{mergePullRequest(input:{}){clientMutationId}}'
+t blocked gh api graphql -f 'query=mutation { #"""
+mergePullRequest(input:{}) { clientMutationId } #"""
+}'
+t blocked gh api graphql -f 'query=mutation{ MERGEPULLREQUEST(input:{}){x} }'
+t blocked gh api graphql -F query=@"$repo/merge.graphql"
+t blocked gh api graphql -F query=@-
+t blocked gh api graphql --input "$repo/merge.json"
+t blocked gh api graphql --input="$repo/merge.json"
+t blocked gh api graphql --input "$repo/escaped.json"
+t blocked gh api graphql --input -
+t blocked gh api graphql --input=/dev/stdin
+t blocked gh api graphql --input /proc/self/fd/0
+t blocked gh api graphql -F query=@/dev/stdin
+t blocked gh api graphql --input "$repo/missing.json"
+t blocked gh mm 3
+mkdir "$repo/gh2"; printf 'aliases: {mm: pr merge}\n' > "$repo/gh2/config.yml"
+t blocked env GH_CONFIG_DIR="$repo/gh2" gh mm 3
+t blocked gh sm 3
+t blocked gh aa 3
+t blocked gh a2 3
+t blocked gh sg
+t blocked gh pr view 3 mm
+t blocked gh --unknown x mm 3
+t ok      gh co2
+t ok      gh vw 3
+t ok      gh q
+t ok      gh api repos/a/b/pulls/3/comments/5/replies -f body="merge rows by id"
+t ok      gh api repos/a/b/pulls/3/comments -f body="then gh pr merge 3 and repos/a/b/pulls/3/merge"
+t ok      gh api repos/a/b/pulls/3/comments/5/replies --input -
+t ok      gh api graphql -f 'query=query { viewer { login } }'
+t ok      gh api repos/a/b/pulls/3/merge-notes
+t ok      gh pr comment 3 --body "run gh pr merge later"
+t ok      gh pr comment 3 --body "gh pr merge (later); ok"
+t ok      gh pr view 3 --json mergeable
+# accepted false positives of the token rule: the word `merge` after `pr` (a search, a branch named merge)
+t blocked gh pr list --search merge
+t blocked gh pr comment 3 -b merge
 t ok      gh --version
 t blocked git push --force origin x
 t blocked git push origin x --force
