@@ -4,7 +4,9 @@ merge-owner-typed --asker: print the asking process, "<pid>:<start time>", of th
 merge-owner-typed --lane [path ...]: exit 0 (and say why) when the caller is a lane.
 
 The proof we rely on: the code was asked by one claude process and is redeemed by that same process (pid and start time
-from /proc), and that process's session transcript, found from the process's own environment and not the caller's, holds
+from /proc; a process counts as claude only when its /proc/<pid>/exe is the real binary inside a known install dir: mise,
+~/.local/share/claude/versions, ~/.claude/local, under the account's passwd home), and that session's transcript in
+~/.claude/projects (HOME and CLAUDE_CONFIG_DIR are ignored; for another config folder Lonca would need its own setting) holds
 a turn a person typed (origin human, promptSource typed or queued - typed while the agent was busy -, not a subagent's)
 after the code was issued, whose WHOLE text is `yes <code>`, `override <code>` or `start <code>` (any case, trailing . or !).
 An hc note or message (always inside <hc ...> markup), a tool result and the agent's own words are never that whole
@@ -54,24 +56,35 @@ def lane(paths):
     return f"parent process {pid} runs in a lane" if pid else None
 
 
-def proc_stat(pid):
-    """(comm, ppid, start time) of a process, from /proc."""
-    raw = open(f"/proc/{pid}/stat").read()
-    return raw[raw.index("(") + 1:raw.rindex(")")], int(raw.rsplit(")", 1)[1].split()[1]), raw.rsplit(")", 1)[1].split()[19]
+def real_home():
+    return pwd.getpwuid(os.getuid()).pw_dir   # the account's home, never $HOME
 
 
-def asker(proc="/proc", pid=None):
-    """The nearest parent that is the claude process: (pid, start time), else None."""
+def claude_installs():
+    """Where the real Claude Code binary lives (under the account's home): mise, the native installer, `claude migrate-installer`."""
+    h = real_home()
+    return [os.path.join(h, d) for d in (".local/share/mise/installs/claude", ".local/share/claude/versions", ".claude/local")]
+
+
+def asker(proc="/proc", pid=None, installs=None):
+    """The nearest parent that IS the Claude Code binary (its /proc/<pid>/exe is inside an install dir; the name `claude` proves
+    nothing, any process can set it): (pid, start time), else None. proc and installs are arguments for the unit tests."""
+    installs = installs or claude_installs()
     pid = pid or os.getppid()
     while pid > 1:
         try:
             raw = open(f"{proc}/{pid}/stat").read()
-        except OSError:
+            rest = raw.rsplit(")", 1)[1].split()
+            ppid, start = int(rest[1]), rest[19]
+        except (OSError, ValueError, IndexError):
             return None
-        comm, rest = raw[raw.index("(") + 1:raw.rindex(")")], raw.rsplit(")", 1)[1].split()
-        if comm == "claude":
-            return pid, rest[19]
-        pid = int(rest[1])
+        try:
+            exe = os.path.realpath(os.readlink(f"{proc}/{pid}/exe"))
+            if any(exe.startswith(d + os.sep) for d in installs):
+                return pid, start
+        except OSError:
+            pass   # not readable (another user's, or gone): not proven, keep looking up
+        pid = ppid
     return None
 
 
@@ -83,10 +96,8 @@ def owner_typed(verb, code, since, sid, who):
         sys.exit("no claude process above this one: a code is redeemed by the lead's own claude process (Linux only)")
     if f"{me[0]}:{me[1]}" != who:
         sys.exit("this code was asked by another claude process (another session or a restart): ask again from this one")
-    # the transcript folder comes from that process's own environment, never from the caller's
-    env = dict(e.split(b"=", 1) for e in open(f"/proc/{me[0]}/environ", "rb").read().split(b"\0") if b"=" in e)
-    home = env.get(b"HOME", b"").decode() or os.path.expanduser("~")
-    root = os.path.join(env.get(b"CLAUDE_CONFIG_DIR", b"").decode() or os.path.join(home, ".claude"), "projects")
+    # the transcript folder is fixed: the account's ~/.claude, whatever HOME or CLAUDE_CONFIG_DIR any environment says
+    root = os.path.join(real_home(), ".claude", "projects")
     files = glob.glob(os.path.join(glob.escape(root), "*", sid + ".jsonl"))
     if not files:
         sys.exit(f"no transcript for session {sid} under {root}")

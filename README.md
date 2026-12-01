@@ -153,14 +153,18 @@ GitHub enforces branch protection and refuses override merges that violate its r
 
 A code counts only when you typed it: your whole message must be `yes <code>`, `override <code>` or `start <code>` (English
 only), typed into the Claude session that asked for it, and the code must be redeemed by the same claude process that
-asked (pid and start time from `/proc`; Linux only). `merge-pr` and `night-on` read that session's transcript, found from
-the process's own environment, not the caller's. A lane's message (always wrapped in `<hc ...>`), `hc`'s exit notes, a
-new or resumed session's prompt and the lead's own words can't be that message; words around the code ("yes abc,
-but...") are refused too. After a `/clear` or a restart the code is void: ask again. Without a claude process there is
-no code flow; merge on GitHub yourself.
-*Threat model:* lanes run as you, with no sandbox. This guards against agents approving by mistake or by casual tricks,
-not against a determined one: editing the transcript, typing into the lead with `hc keys`, leaving the lane check with
-`setsid`, a double fork or `hc run`, or calling the real `gh pr merge` stay possible.
+asked (pid and start time from `/proc`; Linux only). The asking process must really be Claude Code: its `/proc/<pid>/exe`
+has to sit in the mise install (`~/.local/share/mise/installs/claude/`), `~/.local/share/claude/versions/` or
+`~/.claude/local/` under the account's passwd home (a process merely named `claude` is not enough; an npm install, whose
+binary is `node`, has no code flow). The transcript is read only from `~/.claude/projects` of that home: `HOME` and
+`CLAUDE_CONFIG_DIR` are ignored. A lane's message (always wrapped in `<hc ...>`), `hc`'s exit notes, a new or resumed
+session's prompt and the lead's own words can't be that message; words around the code ("yes abc, but...") are refused
+too. After a `/clear` or a restart the code is void: ask again. Without such a process there is no code flow; merge on
+GitHub yourself.
+*Threat model:* lanes run as you, with no sandbox. This check stops mistakes and casual tricks only. An agent that
+leaves the lane check (`setsid`, a double fork, `hc run`) and fakes a process (copying a binary into an install
+directory, editing the transcript, typing into the lead with `hc keys`) can still approve, and so can a plain
+`gh pr merge` with the real `gh`.
 
 **Merge without waiting for the whole CI.** Set `wait_for_ci = false` and leads merge as soon as the evidence is ready:
 checks still running don't block, a failed one still refuses. Name the fast checks that must be green anyway in

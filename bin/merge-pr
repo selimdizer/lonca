@@ -138,6 +138,7 @@ elif [ -n "$code" ]; then
   approval=$(cat "$A/$key") || no "cannot read approval for $nwo#$pr"
   set -- $(printf '%s\n' "$approval" | head -1)   # <code> <head> <epoch> <base> <session> <claude pid:start> [override]
   [ "$1" = "$code" ] || no "code '$code' does not match the one asked for $nwo#$pr"
+  case "${6:-}" in *:*) ;; *) no "this request was made by an older merge-pr: ask again" ;; esac
   case "$override:${7:-}" in
     0:|1:override) ;;
     0:override) no "an override code requires --override" ;;
