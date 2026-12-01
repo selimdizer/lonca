@@ -6,6 +6,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 - `lane --close <name> [reason]` ends a lane on purpose: lane-watch records it as closed by the lead and never reports it STALLED (a killed review lane used to), then it stops the lane's terminal, systemd scope, containers and hc children and removes its worktree (a read lane's copy too) unless that has uncommitted changes or unpushed commits (kept, and it says so). When a stop fails or work still runs it takes the mark back, keeps the worktree and exits 1. Only a lead closes (not inside a lane), only its project's lanes, and only a terminal that carries the lane's own label. `lane-watch` re-reads the state under a lock before it reports or saves, so a close that lands meanwhile is never overwritten. The lead skills use it instead of `hc kill` (lonca#786).
+- `leads --ask "<question>" [<project> ...]` (and `--ask-file <path>`) sends one question to every live lead, or those of the listed projects, as one hc message each that names the asker and the `ANSWER from <project>` reply; it prints a line per lead sent to and per project without a live lead, skips your own terminal, and exits non-zero only if nothing was sent. The question is quoted and hc framing tags are defanged; lanes are refused (lonca#795).
 - `lane-watch` never closes a lane that still has running work, and no longer reports it as stalled: processes of the lane (marked with its name or in its systemd scope, also detached ones), containers labelled for it and hc terminals it started. Its STALLED line names the programs (never their arguments) and, for a dead terminal, hc's exit reason, signal and code.
 - Finished non-PR lanes also lose their terminal when `lane-watch` closes them; `merge-pr` and `ai-cleanup` say "closed <lane> after PR #N merged" and log who closed the terminal.
 - `lane` starts on a branch that exists only on origin, waits until the agent has reported ready before returning (the first `hc send` was lost), and `lane --read` reads a fresh detached worktree at origin's head of the given branch or SHA instead of your checkout.
@@ -31,6 +32,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
+- 12 vendored skills nobody used in 14 days (owner decision D-1, 1 Dec): `tdd`, `diagnosing-bugs`, `to-spec`, `to-tickets`, `handoff`, `research`, `code-review`, `receiving-code-review`, `verification-before-completion`, `writing-for-agents`, `wizard`, `setup-matt-pocock-skills`. They leave installed projects with the next release, after `claude plugin update lonca@lonca --scope local` in each folder and a restart (an update at an unchanged version does not recopy the plugin). Symlinks made by an old `install.sh` into `~/.claude/skills` and similar folders now dangle: `lonca uninstall`/migration still unlinks them, or delete them by hand. The useful ideas (test first and see it fail; judge each review comment on its merits) moved into the implementer and `orchestrate` prompts.
 - `ROADMAP.md`: the maintainer's plan is kept outside the repo.
 
 ## [0.6.0] - 2026-11-28
