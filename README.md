@@ -151,6 +151,33 @@ every failed check and ask for `override <code>`. That code is valid for one hou
 base when only the failures you saw remain. The override is recorded in the merge log, the run folder and a PR comment.
 GitHub enforces branch protection and refuses override merges that violate its rules.
 
+A code counts only when you typed it: your whole message must be `yes <code>`, `override <code>` or `start <code>` (English
+only), typed into the Claude session that asked for it, and the code must be redeemed by the same claude process that
+asked (pid and start time from `/proc`; Linux only). The asking process must really be Claude Code: its `/proc/<pid>/exe`
+has to sit in the mise install (`~/.local/share/mise/installs/claude/`), `~/.local/share/claude/versions/` or
+`~/.claude/local/` under the account's passwd home (a process merely named `claude` is not enough; an npm install, whose
+binary is `node`, has no code flow). The transcript is read only from `~/.claude/projects` of that home: `HOME` and
+`CLAUDE_CONFIG_DIR` are ignored. A lane's message (always wrapped in `<hc ...>`), `hc`'s exit notes, a new or resumed
+session's prompt and the lead's own words can't be that message; words around the code ("yes abc, but...") are refused
+too. After a `/clear` or a restart the code is void: ask again. Without such a process there is no code flow; merge on
+GitHub yourself.
+*Threat model:* lanes run as you, with no sandbox. This check stops mistakes and casual tricks only. An agent that
+leaves the lane check (`setsid`, a double fork, `hc run`) and fakes a process (copying a binary into an install
+directory, editing the transcript, typing into the lead with `hc keys`) can still approve, and so can a plain
+`gh pr merge` with the real `gh`.
+
+**Merge without waiting for the whole CI.** Set `wait_for_ci = false` and leads merge as soon as the evidence is ready:
+checks still running don't block, a failed one still refuses. Name the fast checks that must be green anyway in
+`required_checks = ["build", "ci / migrations"]` (the job name, or `workflow / job` as GitHub lists it; only a successful
+check run counts, not a commit status or a skipped job; running or missing refuses, and your override covers it like any
+failed CI). Slow suites then run on the base branch after the merge; a red base gets a fix PR first.
+`pre_merge_check = "<command>"` runs right before the merge, in a checkout of the base branch (so a PR can't change the
+script that gates it), with `LONCA_MERGED_TREE` pointing at a checkout of the PR merged onto that base, to read as data
+(also `LONCA_PR`, `LONCA_PR_HEAD`, `LONCA_BASE`, `LONCA_REPO`; the environment holds nothing else but `PATH` and `HOME`, and
+git hooks are off). A conflict or a non-zero exit refuses; the full output is in `<run-dir>/<lane>.pre_merge.log`, the
+merge log gets one status line. The command must not run files from `LONCA_MERGED_TREE`.
+Use it for what only the current base can tell, such as migration order.
+
 ## Configuration
 
 ### Per-project setup
@@ -239,6 +266,8 @@ can set its merge policy. For a marker inside a repository, merge checks use the
 name = "shop"              # memory group ~/ai-memory/shop/ and Kanzo project slug; default: the folder's name
 auto_merge = "low"         # optional: merge PRs up to this tier without asking: off | low | medium | all
 wait_for_ci = false        # optional: CI checks still running don't block a merge (a failed one always does)
+required_checks = ["build"] # optional: checks that must be green even with wait_for_ci = false
+pre_merge_check = "make migrations-check"  # optional: runs on the PR merged onto the base, right before merging
 min_tier = "medium"        # optional: nothing in this project counts as low
 high_paths = ["src/pay/*"] # optional: more paths that make a PR high tier
 ```

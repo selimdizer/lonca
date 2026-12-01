@@ -6,6 +6,14 @@ versions follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 - `merge-pr --override` records owner-approved exceptions for failed CI and eligible evidence checks (lonca#552).
+- `required_checks` in `.lonca.toml`: fast checks that must be green even with `wait_for_ci = false` (lonca#759); the
+  README now documents merging without waiting for the full CI.
+- `pre_merge_check` in `.lonca.toml`: a command `merge-pr` runs on the PR merged onto the current base right before the
+  merge; non-zero refuses with its output (lonca#741).
+- An approval code (`merge-pr --code`, `night-on --code`) counts only as the owner's whole message (`yes <code>`,
+  `override <code>`, `start <code>`) typed in the session that asked for it, read from its transcript; a lane that unsets
+  `LONCA_LANE` is refused by its worktree or parent processes. `required_checks` accepts only successful check runs
+  (lonca#556).
 - Merge and night mode now show `yes <code>` and `start <code>` in approval examples (lonca#552).
 
 - `test-slot` prints each waiter's queue position (any waiter takes any free slot); checker roles wait up to 3600 s.

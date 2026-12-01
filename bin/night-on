@@ -8,25 +8,28 @@
 #   night-on --off <project>                  ends it early
 # <project> is the name `lonca-project` prints for the project's repos. The lead runs it; a lane is refused.
 set -eu
-[ -z "${LONCA_LANE:-}" ] || { echo "night-on: refused in lane $LONCA_LANE: the lead runs night mode" >&2; exit 1; }
+T=$(dirname "$0")/merge-owner-typed   # `env -u LONCA_LANE` and `cd` do not hide a lane from it
+if lane=$("$T" --lane); then echo "night-on: refused in a lane ($lane): the lead runs night mode" >&2; exit 1; fi
 N=$HOME/.cache/ai-runs/night A=$HOME/.local/state/lonca/approvals
 usage() { echo "usage: night-on --request <project> <HH:MM> [<max>]  |  night-on --code <code> <project>  |  night-on --off <project>" >&2; exit 2; }
 case ${1:-} in
   --request)
     [ $# -eq 3 ] || [ $# -eq 4 ] || usage
     mkdir -p "$A"
+    [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || { echo "night-on: no Claude session: the code is asked and redeemed in the lead's session, where the owner types it" >&2; exit 1; }
+    who=$("$T" --asker 2>&1) || { echo "night-on: $who" >&2; exit 1; }   # the claude process that prepares the night is the one that may start it
     c=$(python3 -I -c 'import secrets; print("".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(3)))')
-    python3 -I - "$A/night_$2.json" "$c" "$2" "$3" "${4:-unlimited}" <<'PY'
+    python3 -I - "$A/night_$2.json" "$c" "$2" "$3" "${4:-unlimited}" "$CLAUDE_CODE_SESSION_ID" "$who" <<'PY'
 import datetime, json, sys, time
-out, code, proj, until, mx = sys.argv[1:]
+out, code, proj, until, mx, sid, who = sys.argv[1:]
 assert mx == "unlimited" or mx.isdigit(), "max merges: a number, or leave it out for no cap"
 now = datetime.datetime.now().astimezone(); h, m = map(int, until.split(":"))
 end = now.replace(hour=h, minute=m, second=0, microsecond=0)
 if end <= now: end += datetime.timedelta(days=1)
 night = {"until": end.isoformat(), "max_merges": mx if mx == "unlimited" else int(mx)}
-json.dump({"code": code, "asked": time.time(), "night": night}, open(out, "w"))
+json.dump({"code": code, "asked": time.time(), "sid": sid, "proc": who, "night": night}, open(out, "w"))
 print(f"night mode for {proj} prepared: until {end:%d.%m %H:%M}" + ("" if mx == "unlimited" else f", at most {mx} merges"))
-print(f"The owner starts it by writing the code, e.g.:  start {code}  (any language)     then run:  night-on --code {code} {proj}   (1 h)")
+print(f"The owner starts it by writing the code, e.g.:  start {code}  (as the whole message)     then run:  night-on --code {code} {proj}   (1 h)")
 PY
     ;;
   --code)
@@ -34,13 +37,24 @@ PY
     f=$A/night_$3.json
     [ -f "$f" ] || { echo "night-on: nothing prepared for $3 (night-on --request first)" >&2; exit 1; }
     mkdir -p "$N"
-    python3 -I - "$f" "$2" "$N/$3.json" <<'PY'
-import json, os, sys, time
-f, code, out = sys.argv[1:]
-r = json.load(open(f))
-if r["code"] != code: sys.exit(f"night-on: code '{code}' does not match the one asked")
+    # the code and its age first, then the proof: only the owner's typed "start <code>", in the session that prepared the night
+    prep=$(python3 -I - "$f" "$2" <<'PY'
+import json, sys, time
+r = json.load(open(sys.argv[1]))
+if r["code"] != sys.argv[2]: sys.exit(f"night-on: code '{sys.argv[2]}' does not match the one asked")
 if time.time() - r["asked"] > 3600: sys.exit("night-on: the code is older than 1 h; prepare again")
-json.dump(r["night"], open(out, "w")); os.remove(f)
+print(r["asked"], r.get("sid") or "-", r.get("proc") or "-")
+PY
+) || exit 1
+    set -- "$@" $prep   # $4 = when it was prepared, $5 = its session, $6 = its claude process
+    [ "$5" != - ] && [ "$6" != - ] || { echo "night-on: this request records no session or process (made by an older version): prepare again" >&2; exit 1; }
+    [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || { echo "night-on: no Claude session: the code is redeemed in the lead's session, where the owner types it" >&2; exit 1; }
+    [ "$5" = "$CLAUDE_CODE_SESSION_ID" ] || { echo "night-on: prepared in another Claude session: prepare again from this one" >&2; exit 1; }
+    why=$("$T" start "$2" "$4" "$5" "$6" 2>&1) || { echo "night-on: $why" >&2; exit 1; }
+    python3 -I - "$f" "$N/$3.json" <<'PY'
+import json, os, sys
+r = json.load(open(sys.argv[1]))
+json.dump(r["night"], open(sys.argv[2], "w")); os.remove(sys.argv[1])
 n = r["night"]
 print(f"night mode on until {n['until'][11:16]}" + ("" if n["max_merges"] == "unlimited" else f", at most {n['max_merges']} merges"))
 PY
