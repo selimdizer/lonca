@@ -4,7 +4,11 @@
 Live hc terminals running an agent (claude-code, codex, omp, ...), lanes (~/.herdr/worktrees) left out. PROJECT is the
 folder's project (`lonca-project`), or "-" for a session outside every project (machine-wide work: setup, cleanup). ROLE is the `lonca.role` label, else "lead" when it was started with `--agent lead`; DOING is the `lonca.does` label
 (`hc label $HC_TERMINAL_ID lonca.does="<one line>"`), else what the agent last said it is doing. Ask one with
-`hc send <address> "QUESTION from the <project> lead: ..."`; see the orchestrate skill for the rules.
+`hc send <address> "QUESTION from the <project> lead: ..."`, or ask every lead at once:
+`leads --ask "<question>" [<project> ...]` (`--ask-file <path>` reads it from a file): one hc message per live lead
+(only those of the listed projects), naming the asker and the `hc send <asker> "ANSWER from <project>: ..."` reply; it
+skips your own terminal, prints a line per lead sent to and per listed project without a live lead, and exits non-zero
+only if nothing was sent. See the orchestrate skill for the rules.
 `leads --json` prints the same rows as a JSON list (lane-watch uses it to find a project's current lead).
 """
 import json, os, subprocess, sys
@@ -40,7 +44,42 @@ for t in terms:
     doing = (labels.get("lonca.does") or msg or "-")[:60]
     rows.append((proj, t["address"] + (" (you)" if t["address"] == me else ""),
                  agent, role, st or "-", doing, t.get("where") or "-", cwd))
-if "--json" in sys.argv[1:]:
+args = sys.argv[1:]
+if "--ask" in args or "--ask-file" in args:
+    flag = "--ask" if "--ask" in args else "--ask-file"
+    i = args.index(flag)
+    if i + 1 >= len(args):
+        sys.exit(f"leads: {flag} needs a value")
+    q = args[i + 1]
+    if flag == "--ask-file":
+        try:
+            q = open(q).read()
+        except OSError as e:
+            sys.exit(f"leads: cannot read {q}: {e.strerror}")
+    q, wanted = q.strip(), args[:i] + args[i + 2:]
+    if not q:
+        sys.exit("leads: the question is empty")
+    if not me:
+        sys.exit("leads: HC_TERMINAL_ID is not set; the leads could not answer")
+    mine = next((r[0] for r in rows if r[1] == me + " (you)"), "-")
+    who = f"the {mine} lead" if mine != "-" else "the owner's setup session"
+    sent = set()
+    for proj, addr, _, role, *_ in sorted(rows):
+        if role != "lead" or addr.endswith(" (you)") or (wanted and proj not in wanted):
+            continue
+        reply = f'hc send {me} "ANSWER from {proj}: ..."'
+        r = subprocess.run(["hc", "send", addr, f"QUESTION from {who}: {q}\nAnswer once with: {reply}"],
+                           capture_output=True, text=True, env=env)
+        if r.returncode == 0:
+            sent.add(proj)
+            print(f"sent to {proj} lead {addr}")
+        else:
+            print(f"failed to send to {proj} lead {addr}: {r.stderr.strip()}")
+    for proj in wanted:
+        if proj not in sent:
+            print(f"no live lead for {proj}")
+    sys.exit(0 if sent else 1)
+if "--json" in args:
     keys = ("project", "address", "agent", "role", "status", "doing", "where", "folder")
     print(json.dumps([dict(zip(keys, (r[0], r[1].removesuffix(" (you)")) + r[2:])) for r in sorted(rows)]))
     sys.exit(0)

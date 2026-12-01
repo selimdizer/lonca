@@ -5,6 +5,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- `leads --ask "<question>" [<project> ...]` (and `--ask-file <path>`) sends one question to every live lead, or those of the listed projects, as one hc message each that names the asker and the `ANSWER from <project>` reply; it prints a line per lead sent to and per project without a live lead, skips your own terminal, and exits non-zero only if nothing was sent (lonca#795).
 - `lane-watch` never closes a lane that still has running work, and no longer reports it as stalled: processes of the lane (marked with its name or in its systemd scope, also detached ones), containers labelled for it and hc terminals it started. Its STALLED line names the programs (never their arguments) and, for a dead terminal, hc's exit reason, signal and code.
 - Finished non-PR lanes also lose their terminal when `lane-watch` closes them; `merge-pr` and `ai-cleanup` say "closed <lane> after PR #N merged" and log who closed the terminal.
 - `lane` starts on a branch that exists only on origin, waits until the agent has reported ready before returning (the first `hc send` was lost), and `lane --read` reads a fresh detached worktree at origin's head of the given branch or SHA instead of your checkout.
