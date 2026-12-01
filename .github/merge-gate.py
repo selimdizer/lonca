@@ -111,7 +111,7 @@ def main(home):
 
     def merge(n, *opts, lane_env=None, at=None, owner=True):
         if owner and "--code" in opts:
-            typed(f"{'override' if '--override' in opts else 'evet'} {opts[opts.index('--code') + 1]}")   # the owner answers
+            typed(f"{'override' if '--override' in opts else 'yes'} {opts[opts.index('--code') + 1]}")   # the owner answers
         return subprocess.run([SRC / "bin/merge-pr", *opts, at or repo, str(n), run, f"x{n}"], env=lane_env or env,
                               cwd=home, capture_output=True, text=True, timeout=60)
 
@@ -412,6 +412,9 @@ f = open({str(N / '.merge.flock')!r}, "a"); fcntl.flock(f, fcntl.LOCK_EX); print
         assert r.returncode == 1 and "another Claude session" in r.stderr and "11" not in merged(), r.stdout + r.stderr
     r = merge(11, lane_env=nosid)   # asking needs a session too (the code is bound to it)
     assert r.returncode == 1 and "no Claude session" in r.stderr, r.stdout + r.stderr
+    typed(f"evet {code}")   # English verbs only
+    r = merge(11, "--code", code, owner=False)
+    assert r.returncode == 1 and "has not typed" in r.stderr and "11" not in merged(), r.stdout + r.stderr
     typed(f"YES {code}.", source="queued")   # any case, a full stop, typed while the lead was busy
     r = merge(11, "--code", code, owner=False)
     assert r.returncode == 0 and merged()[-1] == "11", r.stdout + r.stderr

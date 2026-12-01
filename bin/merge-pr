@@ -14,7 +14,7 @@
 #     --ask runs every check for each listed PR and, when all pass, prints one new code sealed to exactly those PRs
 #     (each at its head and base); a refused PR seals nothing. A code is never one already on file, and approves only
 #     the PRs it was printed for. The lead shows the owner the PRs, tiers and its opinion; the owner answers with the
-#     code once ("yes <code>", or evet|ok|tamam <code>, as the whole message); the lead reruns each with --code.
+#     code once ("yes <code>", as the whole message); the lead reruns each with --code.
 #     The code ends when its last PR merges, or after 1 h.
 #   - the owner's override: --override lists failed CI and eligible evidence checks, then prints its own code.
 #     The owner answers "override <code>" and the lead reruns with --override --code. The same head and base
@@ -82,7 +82,7 @@ PY
   if [ -n "$failed" ]; then
     echo "The owner approves by writing:  override $c  (as the whole message)     then run:  $me --override --code $c $repo $pr $run $lane   (this head and base only, 1 h)"
   else
-    echo "They approve by writing the code, e.g.:  yes $c  (yes|evet|ok|tamam, as the whole message)     then run for each:  $me --code $c $repo <pr> $run <lane>   (these heads and bases only, 1 h)"
+    echo "They approve by writing the code, e.g.:  yes $c  (as the whole message)     then run for each:  $me --code $c $repo <pr> $run <lane>   (these heads and bases only, 1 h)"
   fi
 }
 if [ "$ask" = 1 ]; then   # each PR runs the whole gate in a child that only records it; any refusal seals nothing

@@ -4,7 +4,7 @@ merge-owner-typed --lane [path ...]: exit 0 (and say why) when the caller is a l
 
 The proof we rely on: the harness-written transcript of the very session that issued the code holds a turn that a
 person typed (origin human, promptSource typed or queued - typed while the agent was busy -, not a subagent's), after the code was issued, and whose WHOLE text is
-the approval words and nothing else: yes|evet|ok|tamam <code>, override <code> or start|basla <code> (any case,
+the approval words and nothing else: yes <code>, override <code> or start <code> (any case,
 trailing . or !). A new session (its first prompt is "typed" too), an hc note or message (always inside <hc ...>
 markup), a tool result or the agent's own words can never be that whole turn in that session.
 Limit: this stops agents that follow their tools. A same-user process can still edit the transcript or type into the
@@ -16,7 +16,7 @@ LONCA_LANE (so `cd /tmp && env -u LONCA_LANE ...` still counts). LONCA_TEST_PROC
 """
 import datetime, glob, json, os, pwd, re, sys
 
-VERBS = {"yes": "yes|evet|ok|tamam", "override": "override", "start": "start|basla|başla"}
+VERBS = {"yes": "yes", "override": "override", "start": "start"}
 
 
 def worktree_roots():

@@ -151,8 +151,8 @@ every failed check and ask for `override <code>`. That code is valid for one hou
 base when only the failures you saw remain. The override is recorded in the merge log, the run folder and a PR comment.
 GitHub enforces branch protection and refuses override merges that violate its rules.
 
-A code counts only when you typed it: your whole message must be `yes <code>` (or `evet`, `ok`, `tamam`), `override <code>`
-or `start <code>` (`basla`), typed into the same Claude session that asked for it. `merge-pr` and `night-on` read that
+A code counts only when you typed it: your whole message must be `yes <code>`, `override <code>`
+or `start <code>` (English only), typed into the same Claude session that asked for it. `merge-pr` and `night-on` read that
 session's transcript. A lane's message (always wrapped in `<hc ...>`), `hc`'s exit notes, a new session's first prompt
 and the lead's own words can't be that message; words around the code ("yes abc, but...") are refused too. A code is
 bound to the session that asked, so it can't be redeemed after a `/clear` or resume: ask again. A lane that unsets

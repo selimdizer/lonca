@@ -28,7 +28,7 @@ if end <= now: end += datetime.timedelta(days=1)
 night = {"until": end.isoformat(), "max_merges": mx if mx == "unlimited" else int(mx)}
 json.dump({"code": code, "asked": time.time(), "sid": sid, "night": night}, open(out, "w"))
 print(f"night mode for {proj} prepared: until {end:%d.%m %H:%M}" + ("" if mx == "unlimited" else f", at most {mx} merges"))
-print(f"The owner starts it by writing the code, e.g.:  start {code}  (start|basla, as the whole message)     then run:  night-on --code {code} {proj}   (1 h)")
+print(f"The owner starts it by writing the code, e.g.:  start {code}  (as the whole message)     then run:  night-on --code {code} {proj}   (1 h)")
 PY
     ;;
   --code)
