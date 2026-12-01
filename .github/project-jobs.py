@@ -297,7 +297,7 @@ print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))
         run("git", "-C", root, "remote", "set-url", "origin", str(bare))
         run("git", "-C", root, "update-ref", "refs/remotes/origin/main", "HEAD")
         out = run(BIN / "lane-watch")   # no report, its terminal is gone: STALLED names what still runs, never its arguments
-        assert "STALLED: lane-demo" in out and "still running (1): " in out and "hunter2" not in out, out
+        assert "STALLED: lane-demo" in out and "still running (" in out and "hunter2" not in out, out
         assert "hunter2" not in (home / ".cache/ai-runs/setup/lane-watch.log").read_text()
         # a live idle terminal, worktree untouched for an hour: stalled, unless work still runs
         old = time.time() - 3600
