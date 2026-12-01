@@ -101,7 +101,7 @@ fi
 
 # GitHub answers mergeable UNKNOWN for a while after a push: read again (6 x 5 s) before judging it
 i=0; while :; do
-  info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,title,body,author,statusCheckRollup,headRefOid,baseRefName,headRefName 2>/dev/null) || no "cannot read the PR"
+  info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,title,body,author,url,statusCheckRollup,headRefOid,baseRefName,headRefName 2>/dev/null) || no "cannot read the PR"
   i=$((i + 1)); [ $i -lt 6 ] && printf '%s' "$info" | python3 -I -c 'import json,sys; sys.exit(json.load(sys.stdin)["mergeable"] != "UNKNOWN")' || break
   sleep 5
 done
@@ -206,11 +206,15 @@ if evd=$("$L/merge-evidence" $all "$run" "$lane" "$head" "$tier" 2>&1); then evd
 else [ "$?" = 2 ] && [ "$override" = 1 ] || no "$(printf '%s' "$evd" | tail -1)"; fi
 # The trace rule covers our own text: a PR someone else opened (a teammate, Dependabot) is not ours to police, so its
 # title and body are skipped. Our edits to their PRs pass the gh shim, which checks the text when it is written. An
-# unknown author or a failed lookup of our account keeps the check on.
-author=$(printf '%s' "$info" | python3 -I -c 'import json,sys;print((json.load(sys.stdin).get("author") or {}).get("login") or "")')
-viewer=$(cd "$repo" && "$GH" api user --jq .login 2>/dev/null) || viewer=
+# unknown author or a failed lookup of our account keeps the check on. Our login is asked on the PR's own host: a
+# GitHub Enterprise account has another login than github.com.
+read -r author host <<EOF
+$(printf '%s' "$info" | python3 -I -c 'import json,sys,urllib.parse as u;p=json.load(sys.stdin);print((p.get("author") or {}).get("login") or "-", u.urlsplit(p.get("url") or "").hostname or "-")')
+EOF
+viewer=; [ "$host" = - ] || viewer=$("$GH" api --hostname "$host" user --jq .login 2>/dev/null) || viewer=
+[ "$author" != - ] || author=
 if [ -z "$author" ] || [ -z "$viewer" ] || [ "$author" = "$viewer" ]; then
-  text=$(printf '%s' "$info" | python3 -I -c 'import json,sys;p=json.load(sys.stdin);print(p["title"]);print(p["body"])') || no "cannot read the PR title and body"
+  text=$(printf '%s' "$info" | python3 -I -c 'import json,sys;p=json.load(sys.stdin);print(p["title"] or "");print(p["body"] or "")') || no "cannot read the PR title and body"
   # ai-trace-check exits 1 for a trace; any other status is the check failing to run, so say that, not "AI traces"
   trace=$(printf '%s\n' "$text" | "$L/ai-trace-check" 2>&1) && rc=0 || rc=$?
   case $rc in 0) ;; 1) no "PR title/body has AI traces" ;; *) no "the AI-trace check could not run (exit $rc): $(printf '%s' "$trace" | tail -1)" ;; esac

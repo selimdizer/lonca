@@ -24,7 +24,7 @@ import json, sys
 from pathlib import Path
 home, pr, base = sys.argv[1:]
 home = Path(home)
-info = dict(state="OPEN", isDraft=False, mergeable="MERGEABLE", title="t", body="b",
+info = dict(state="OPEN", isDraft=False, mergeable="MERGEABLE", title="t", body="b", url=f"https://github.com/owner/repo/pull/{pr}",
             statusCheckRollup=[dict(name="ci", conclusion="SUCCESS")],
             headRefOid=(home / f"head_{pr}").read_text(), baseRefName=base, headRefName=f"lane-{pr}")
 overrides = home / f"pr_{pr}.json"
@@ -33,9 +33,9 @@ if overrides.exists():
 print(json.dumps(info))
 PY
     ;;
-  "api user --jq .login")   # our account; $HOME/viewer_fails makes the lookup fail
+  "api --hostname "*" user --jq .login")   # our account on that host; $HOME/viewer_fails makes the lookup fail
     [ ! -e "$HOME/viewer_fails" ] || exit 1
-    echo me ;;
+    case $3 in github.com) echo me ;; *) echo me-at-work ;; esac ;;
   api*"repos/{owner}/{repo}/pulls/$pr/files"*)   # GitHub sends 100 files per page; later pages only with --paginate
     case " $* " in *" --paginate "*) cat "$HOME/files_$pr" ;; *) head -100 "$HOME/files_$pr" ;; esac ;;
   "pr merge $pr --merge --match-head-commit "*)
@@ -389,9 +389,20 @@ f = open({str(N / '.merge.flock')!r}, "a"); fcntl.flock(f, fcntl.LOCK_EX); print
     for author in (dict(login="teammate", is_bot=False), dict(login="dependabot", is_bot=True)):
         r = dry(11, author=author, **trace)
         assert r.returncode == 0, (author, r.stdout, r.stderr)
+    for text in (dict(title=trace["title"], body="b"), dict(title="t", body=trace["body"])):   # title and body each
+        r = dry(11, author=dict(login="me"), **text)
+        assert r.returncode == 1 and "AI traces" in r.stderr, (text, r.stderr)
+    assert dry(11, author=dict(login="me"), title="t", body=None).returncode == 0   # a PR without a body
     for author in (dict(login="me"), dict(login=""), None):   # ours, or an author we cannot tell: checked
         r = dry(11, author=author, **trace)
         assert r.returncode == 1 and "AI traces" in r.stderr, (author, r.stderr)
+    work = "https://git.example.com/owner/repo/pull/11"   # GitHub Enterprise: our login there differs from github.com's
+    r = dry(11, author=dict(login="me"), url=work, **trace)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    r = dry(11, author=dict(login="me-at-work"), url=work, **trace)
+    assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
+    r = dry(11, author=dict(login="teammate"), url="", **trace)   # no host: checked
+    assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
     (home / "viewer_fails").write_text("")   # our account unknown: checked
     r = dry(11, author=dict(login="teammate"), **trace)
     assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
