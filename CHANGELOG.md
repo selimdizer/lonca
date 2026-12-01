@@ -10,9 +10,10 @@ versions follow [Semantic Versioning](https://semver.org/).
   README now documents merging without waiting for the full CI.
 - `pre_merge_check` in `.lonca.toml`: a command `merge-pr` runs on the PR merged onto the current base right before the
   merge; non-zero refuses with its output (lonca#741).
-- An approval code (`merge-pr --code`, `night-on --code`) counts only when the owner typed it in the lead's session
-  (read from the session transcript, not a lane's `<hc>` message); a lane that unsets `LONCA_LANE` is refused by its
-  worktree (lonca#556).
+- An approval code (`merge-pr --code`, `night-on --code`) counts only as the owner's whole message (`yes <code>`,
+  `override <code>`, `start <code>`) typed in the session that asked for it, read from its transcript; a lane that unsets
+  `LONCA_LANE` is refused by its worktree or parent processes. `required_checks` accepts only successful check runs
+  (lonca#556).
 - Merge and night mode now show `yes <code>` and `start <code>` in approval examples (lonca#552).
 
 ### Removed
