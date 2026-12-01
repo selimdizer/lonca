@@ -142,6 +142,9 @@ t blocked gh api graphql --input "$repo/merge.json"
 t blocked gh api graphql --input="$repo/merge.json"
 t blocked gh api graphql --input "$repo/escaped.json"
 t blocked gh api graphql --input -
+t blocked gh api graphql --input=/dev/stdin
+t blocked gh api graphql --input /proc/self/fd/0
+t blocked gh api graphql -F query=@/dev/stdin
 t blocked gh api graphql --input "$repo/missing.json"
 t blocked gh mm 3
 t blocked gh sm 3
@@ -230,6 +233,12 @@ m blocked '/home/u/.local/share/mise/shims/gh pr merge 3'
 m blocked 'echo go; env -i gh pr merge 3'
 m blocked 'timeout 60 /usr/bin/gh pr merge 3'
 m blocked 'nice -n 5 /usr/bin/gh pr merge 3'
+m blocked 'env -u FOO /usr/bin/gh pr merge 3'
+m blocked 'xargs -n 1 /usr/bin/gh pr merge'
+m blocked 'sudo -u root gh pr merge 3'
+m blocked 'cat m.json | gh api graphql --input -'
+m blocked 'gh api graphql --input - < m.json'
+m blocked 'gh api graphql --field=query="mutation{mergePullRequest(input:{}){x}}"'
 m blocked 'sudo -u dizer /usr/bin/gh pr merge 3'
 m blocked 'exec -a x /usr/bin/gh pr merge 3'
 m blocked 'time -p /usr/bin/gh pr merge 3'

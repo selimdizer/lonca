@@ -67,7 +67,7 @@ def payload(args):
         elif a.startswith("--input="):
             src = a[8:]
         if src is not None:
-            if src == "-":
+            if src == "-" or src.startswith(("/dev/", "/proc/")):
                 raise ValueError("graphql payload on stdin cannot be read")
             parts.append(open(os.path.expanduser(src), errors="replace").read())
         i += 1
@@ -152,6 +152,8 @@ def candidate(text, has_gh):
         return False
     text = unquote(text)
     if MUTATION.search(text) or re.search(r"/merges?(?![\w-])", text):
+        return True
+    if "graphql" in text and re.search(r"--input|=@", text):   # a payload from a file or stdin: judge the call
         return True
     state = 0   # gh, then pr, then merge, in this order anywhere in the line
     for t in re.findall(r"[\w./{}@=-]+", text):
