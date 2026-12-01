@@ -126,12 +126,25 @@ case $name in
     exec "$L/bin/lonca" "$@" ;;
   gh)
     # Only the gh call itself decides: a body or message saying "merge" never trips it (see merge-check.py).
-    python3 -I "$here/merge-check.py" "$@" || deny "merge only with merge-pr (checks first)"
-    # A body from stdin (`--body-file -`) is read once by ai-trace-gh, kept in a private file and handed to gh as its stdin.
-    keep=$(mktemp) || deny "no temp file for the AI-trace check"
-    GH_TRACE_STDIN=$keep "$L/bin/ai-trace-gh" "$@" || { rm -f "$keep"; exit 126; }
-    [ ! -s "$keep" ] || exec <"$keep"
-    rm -f "$keep" ;;
+    # A body from stdin (`--body-file -`, `-F -`, `--input -`, `key=@-`) is read once, capped, into a private file: the
+    # merge guard and the trace check judge that copy, and gh gets it back as its stdin. GH_STDIN_FILE is always set
+    # here (empty = none taken), so a caller's own value never counts.
+    keep=$(mktemp) || deny "no temp file for the gh stdin check"
+    trap 'rm -f "$keep"' EXIT
+    cached=
+    for a do case $a in -|-F-|*=-|*@-) cached=$keep; break ;; esac; done
+    if [ -n "$cached" ]; then
+      # in the background so a signal ends the read at once (the trap runs between commands only): kill it, clean up
+      head -c 16777217 <&0 > "$keep" & hp=$!
+      trap 'kill $hp 2>/dev/null; exit 143' HUP INT TERM
+      wait $hp
+      trap - HUP INT TERM
+      [ "$(wc -c < "$keep")" -le 16777216 ] || deny "a stdin body over 16 MB; send it as a file"
+    fi
+    GH_STDIN_FILE=$cached python3 -I "$here/merge-check.py" "$@" || deny "merge only with merge-pr (checks first)"
+    GH_STDIN_FILE=$cached "$L/bin/ai-trace-gh" "$@" || exit 126
+    [ -z "$cached" ] || exec <"$keep"
+    rm -f "$keep"; trap - EXIT ;;
   git)
     if [ -n "${LONCA_LANE:-}" ] && { [ "${GIT_CONFIG_COUNT:-}" != 1 ] ||
         [ "${GIT_CONFIG_KEY_0:-}" != core.hooksPath ] || [ "${GIT_CONFIG_VALUE_0:-}" != "$HOME/lonca/git-hooks" ]; }; then
