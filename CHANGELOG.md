@@ -31,6 +31,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
+- 12 vendored skills nobody used in 14 days (owner decision D-1, 1 Dec): `tdd`, `diagnosing-bugs`, `to-spec`, `to-tickets`, `handoff`, `research`, `code-review`, `receiving-code-review`, `verification-before-completion`, `writing-for-agents`, `wizard`, `setup-matt-pocock-skills`. They leave installed projects with the next release, after `claude plugin update lonca@lonca --scope local` in each folder and a restart (an update at an unchanged version does not recopy the plugin). Symlinks made by an old `install.sh` into `~/.claude/skills` and similar folders now dangle: `lonca uninstall`/migration still unlinks them, or delete them by hand. The useful ideas (test first and see it fail; judge each review comment on its merits) moved into the implementer and `orchestrate` prompts.
 - `ROADMAP.md`: the maintainer's plan is kept outside the repo.
 
 ## [0.6.0] - 2026-11-28

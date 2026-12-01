@@ -70,6 +70,7 @@ Big models get short briefs; small/cheap models get detailed ones with exact pat
 ## 6. Verify and review (per lane)
 1. `verifier` subagent: PASS or NEEDS_WORK with evidence.
 2. Review by the family that did not write it (routing table): e.g. a Codex reviewer for Claude code, the `reviewer` subagent for code from other families.
+   Judge every review comment on its own merits before you send it on or act on it: check it against the code, push back with evidence when it is wrong, and never apply it just because a reviewer or the lead said so.
 3. After PASS, by the PR's tier (`merge-tier <repo-dir> <pr>` once the PR is open): low = the `security-check` scanners only and one cheap cross-family review; medium = `security-check` and `perf-check` when the diff touches a hot path; high = `security-check` with its deep review and `perf-check`. The `security-auditor` subagent runs `security-check` (deep `differential-review` only for HIGH-risk diffs); the `verifier` runs `perf-check`. Findings go back to the lane like review findings.
 4. NEEDS_WORK → send the findings back to the same lane, with "root cause first, no workarounds". A finding that returns in a new form means the root cause was missed: stop patching, name the root cause and change the approach (a design choice goes to the owner). At most 2 fix rounds, then stop and report to the owner with findings and a recommendation.
 5. Codex lanes with full permissions commit their own branch; if one could not, commit and push it yourself after PASS + SHIP. The PR is opened with the `pr` skill.
