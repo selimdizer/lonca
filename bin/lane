@@ -21,7 +21,7 @@ set -eu
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*)$'); do unset "$v"; done
 # Agents run with full permissions; ~/lonca/shims (gh, git, docker, pkill, killall guards) go first in PATH.
 export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"   # Lonca's guards, then your own shims
-ro=0 browser=0; case ${1:-} in --read) ro=1; shift ;; --browser) browser=1; shift ;; esac
+ro=0 browser=0 from=; case ${1:-} in --read) ro=1; shift ;; --browser) browser=1; shift ;; esac
 case ${1:-} in -h|--help|"") sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; esac
 [ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--browser] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }
 repo=$1 branch=$2 agent=$3 brief=$(realpath "$4") result=$5 base=${6:-}
@@ -101,10 +101,11 @@ if [ $ro = 1 ]; then
   if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then   # a fresh detached copy of origin's state: never the owner's (maybe stale) checkout
     git -C "$repo" fetch -q origin || echo "lane --read: WARNING: could not fetch origin; reading what this clone already has" >&2
     [ -n "$ref" ] || ref=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD || true)
-    [ -n "$ref" ] || ref=HEAD
+    [ -n "$ref" ] || { ref=HEAD; echo "lane --read: WARNING: $repo has no origin/HEAD; reading its local HEAD ($(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo none))" >&2; }
     sha=$(git -C "$repo" rev-parse -q --verify "origin/${ref#origin/}^{commit}" || git -C "$repo" rev-parse -q --verify "$ref^{commit}") ||
       { echo "lane --read: no branch or commit '$ref' in $repo" >&2; exit 1; }
-    wt="$HOME/.herdr/worktrees/$rkey/read-$(printf '%s' "$branch" | tr '/' '-')-$(printf '%s' "$sha" | cut -c1-7)"
+    # its own copy per run: a finished lane's cleanup must never remove the copy of a later lane
+    wt="$HOME/.herdr/worktrees/$rkey/read-$(printf '%s' "$branch" | tr '/' '-')-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     rcopy=$sha   # created below, once nothing can stop the lane any more
   fi
   prompt="Read the brief at $brief and answer it from the code in this folder. Your final answer is saved as the report: at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section (facts a future session in this project would need, or none)."
@@ -125,7 +126,7 @@ if [ -d "$wt" ] && git -C "$wt" rev-parse -q --verify HEAD >/dev/null 2>&1; then
 elif git -C "$repo" show-ref -q --verify "refs/heads/$branch"; then
   git -C "$repo" worktree add -q "$wt" "$branch"            # rerun of an existing lane branch
 elif git -C "$repo" show-ref -q --verify "refs/remotes/origin/$branch"; then
-  echo "lane: WARNING: $branch already exists on origin (last commit: $(git -C "$repo" log -1 --format='%h by %an, %ar: %s' "origin/$branch")); the lane starts on it and may push to it" >&2
+  echo "lane: WARNING: $branch already exists on origin (last commit by $(git -C "$repo" log -1 --format='%an, %ar' "origin/$branch" | LC_ALL=C tr -d '[:cntrl:]' | cut -c1-60)); the lane starts on it and may push to it" >&2
   from=origin/$branch
   git -C "$repo" worktree add -q "$wt" -b "$branch" "origin/$branch"   # a branch only on origin (a PR head): start on it, not on base
 else

@@ -262,20 +262,28 @@ elif sys.argv[1] == "get":
     assert "removed the finished terminal of read lane copy-ours" in out and "READY" not in out
     assert "rm copy-ours" in calls.read_text().splitlines() and "copy-stranger" not in calls.read_text()
     assert "pr list --head" not in logs.read_text()[len(gh_before):]   # a read lane has no PR to check
-    # lane_work: the agent's MCP servers (and what they start) are not work; any other child of the agent is, from its first second
+    # lane_work, by how a process was started: the agent starts its helpers (LSP, MCP servers) itself, work comes from the
+    # shell it runs tool commands in. Helpers are the agent's direct non-shell children; the idle tool shell is not work.
     probe = """import json, os, subprocess, sys, time
 sys.path.insert(0, sys.argv[1])
 import lonca_registry
 lonca_registry.CGROUP = lonca_registry.Path("/nonexistent")   # the probe may itself run in a lane scope
 from lonca_registry import lane_work
-agent = subprocess.Popen(["sh", "-c", sys.argv[2]], env={"LONCA_LANE": "probe", "PATH": "/usr/bin:/bin"},
+lane = "probe%d" % os.getpid()   # a detached job of an earlier probe must not count here
+agent = subprocess.Popen(["sh", "-c", sys.argv[2]], env={"LONCA_LANE": lane, "PATH": "/usr/bin:/bin"},
                          stdout=subprocess.DEVNULL, start_new_session=True)
 time.sleep(1)
-print(json.dumps(lane_work("probe", agent.pid))); os.killpg(agent.pid, 9)
+print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))); os.killpg(agent.pid, 9)
 """
-    mcp = "sh -c 'sleep 500; true' mcp & wait"
-    assert json.loads(run("python3", "-c", probe, str(BIN), mcp)) == [], "mcp child counted"
-    assert json.loads(run("python3", "-c", probe, str(BIN), "sh -c 'sleep 501; true' job & " + mcp)) == ["sh", "sleep"]
+    helper = "tail -f /dev/null & sleep 500 mcp-server & "   # direct non-shell children, one with mcp in its words, one without
+    tool = "sh -c 'tail -f /dev/null; true' mcp-server & "     # a tool shell's command, mentioning mcp-server
+    detached = "sh -c 'setsid timeout 20 sleep 19 </dev/null >/dev/null 2>&1 & true' & "   # setsid job from a tool shell
+    probed = lambda script, mode="shell": json.loads(run("python3", "-c", probe, str(BIN), script + "wait", mode))
+    assert probed(helper) == [], "a helper counted as work"
+    assert probed(helper + tool) == ["tail"], "tool command missed or helper counted"
+    # an agent that runs its tool commands as direct children (no shell) is judged by start-up time instead
+    assert probed("sleep 500 & ", "direct") == [], "start-up child counted"
+    assert "sleep" in probed(helper + detached), "a detached job missed"
     # A lane with running work is neither closed nor called stalled: a detached process carrying LONCA_LANE, a process
     # without it that sits in the lane's scope is not simulated here, a container of the lane, an hc terminal it started.
     def lane_json(**fields):

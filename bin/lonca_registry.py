@@ -191,18 +191,23 @@ def remove_lane_containers(closed, dry=False):
     return out
 
 
-def lane_work(name, fg_pid):
+def lane_work(name, fg_pid, shell_tools=True):
     """What a lane still runs besides its idle agent: short labels (program names and container names, never command
     lines: they may hold tokens), or None where /proc is missing (macOS).
 
-    Root cause of the earlier misses: "is the lane working?" was asked of one trace (an environment variable), and a lane's
-    work leaves several. The lane's work is therefore everything the lane's own records tie to it:
-    - host processes: those carrying LONCA_LANE=<name> (also detached ones) and those in the lane's own systemd scope (`lane`
-      starts each lane in one), so `env -i`, a tmux server or setsid started from the lane are found too;
-    - containers labelled lonca.lane=<name> or in the compose project lonca-lane-<name> (the docker shim sets both);
-    The agent itself and its MCP servers (the agent's children whose command line has an `mcp` word) are not work.
+    Root cause of the earlier misses: "is the lane working?" was asked of one trace (an environment variable), and then
+    helpers were told from work by name. The lane's work is everything its own records and process structure tie to it:
+    - host processes carrying LONCA_LANE=<name> (also detached ones) or in the lane's own systemd scope (`lane` starts each
+      lane in one), so `env -i`, tmux or setsid started from the lane are found too;
+    - running containers labelled lonca.lane=<name> or in the compose project lonca-lane-<name> (the docker shim sets both).
+    Not work: the agent, and its helpers. The agent starts its helpers (MCP and language servers) itself, as direct children
+    that are not shells; work comes from the shell it runs tool commands in (shell_tools, e.g. Claude's bash), so
+    a shell child of the agent is not work by itself, whatever its descendants run. An agent that runs tool commands as direct
+    children (omp) cannot be told apart that way: there, direct children that started with the agent are helpers.
     Hc terminals the lane started are the caller's to add (they need hc).
-    shortcut: a unit started with `systemd-run --user` (no --scope) or an MCP server not named *mcp* is not seen, when one shows up."""
+    shortcut: `systemd-run --user` units (with or without --scope) live outside the lane's scope and carry no marker, so they
+    are not seen, and neither is a job a tool shell exec'd into directly (`bash -c 'one command'`); when a lane relies on
+    one, have it start the job with `docker` or from its own shell."""
     proc = Path("/proc")
     if not proc.is_dir():
         return None
@@ -221,27 +226,34 @@ def lane_work(name, fg_pid):
                 pids.add(int(p.name))
         except OSError:
             pass   # gone meanwhile, or not ours to read
-    info = {}
+    info = {}   # pid -> (ppid, start tick, program name)
     for pid in pids - {fg_pid}:
         try:
             rest = (proc / str(pid) / "stat").read_text(errors="replace").rpartition(")")[2].split()
-            argv = (proc / str(pid) / "cmdline").read_bytes().decode(errors="replace").split("\0")
-        except (OSError, IndexError):
+            argv0 = (proc / str(pid) / "cmdline").read_bytes().split(b"\0")[0].decode(errors="replace")
+            if rest[0] not in "ZX" and argv0:
+                info[pid] = (int(rest[1]), int(rest[19]), os.path.basename(argv0).lstrip("-"))
+        except (OSError, IndexError, ValueError):
             continue
-        if rest and rest[0] not in "ZX" and argv[0]:
-            info[pid] = (int(rest[1]), [a for a in argv if a])
-
-    def mcp(argv):
-        return any(a == "mcp" or a.endswith("-mcp") or "mcp-server" in a for a in argv)
-
-    agent_side, grew = {fg_pid}, True
-    while grew:   # the agent's MCP servers, and what they start
+    try:
+        fg_start = int((proc / str(fg_pid) / "stat").read_text().rpartition(")")[2].split()[19])
+    except (OSError, IndexError, ValueError):
+        fg_start = None
+    grace = 120 * os.sysconf("SC_CLK_TCK")
+    shells = {"sh", "bash", "zsh", "fish", "dash", "ash", "ksh"}
+    helpers, grew = set(), True
+    while grew:   # the agent's helpers, and what they start
         grew = False
-        for pid, (ppid, argv) in info.items():
-            if pid not in agent_side and ppid in agent_side and (mcp(argv) or ppid != fg_pid):
-                agent_side.add(pid)
+        for pid, (ppid, start, prog) in info.items():
+            if pid in helpers:
+                continue
+            direct = ppid == fg_pid and (prog not in shells if shell_tools else fg_start is not None and start - fg_start < grace)
+            if direct or ppid in helpers:
+                helpers.add(pid)
                 grew = True
-    found = sorted({os.path.basename(argv[0]) for pid, (ppid, argv) in info.items() if pid not in agent_side})
+    # an idle tool shell is not work by itself: only what runs below it or beside it
+    found = sorted({prog for pid, (ppid, start, prog) in info.items()
+                    if pid not in helpers and not (shell_tools and ppid == fg_pid and prog in shells)})
     return found + lane_containers(name)
 
 

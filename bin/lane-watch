@@ -29,9 +29,10 @@ def hc(*a):
         sys.exit("lane-watch: herdr-core (hc) is not installed")
     return r.returncode, r.stdout
 
-def work_of(term, name):
+def work_of(term, rec):
     """What the lane still runs (lane_work) plus the hc terminals it started; None when that cannot be told (no /proc)."""
-    work = lane_work(name, (term.get("foreground") or {}).get("pid"))
+    name = rec["name"]
+    work = lane_work(name, (term.get("foreground") or {}).get("pid"), shell_tools=str(rec.get("agent", "")).startswith("claude:"))
     if work is None:
         return None
     code, out = hc("ls", "--json")
@@ -171,7 +172,7 @@ def close_if_empty(rec):
     code, out = hc("get", name, "--json")
     term = json.loads(out) if code == 0 and out.strip() else {}
     st = term.get("status"); st = st.get("state") if isinstance(st, dict) else st
-    if work_of(term, name) != []:
+    if work_of(term, rec) != []:
         return False                     # work still runs (a background job, a container, a watch): never close it; None: cannot tell
     if not lane_worktree(rec) or (term and (term.get("cwd") != wt or term.get("labels", {}).get("lonca.run") != rec["temp"])) or st == "working":
         return False
@@ -229,7 +230,7 @@ for _, rec in records(projects):
         state = term.get("state")
         status = (term.get("status") or {}).get("state") if isinstance(term.get("status"), dict) else term.get("status")
         why = None
-        running = work_of(term, rec["name"])
+        running = work_of(term, rec)
         if not term or state == "finished":
             how = ", ".join(f"{k} {term[k]}" for k in ("reason", "signal", "exit_code") if term.get(k) is not None)
             why = f"its terminal {'is gone' if not term else 'finished' + (f' ({how})' if how else '')} and there is no report"
