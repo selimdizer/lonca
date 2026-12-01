@@ -33,9 +33,9 @@ if overrides.exists():
 print(json.dumps(info))
 PY
     ;;
-  "api graphql "*)   # when and by whom the PR body was last edited: the line in $HOME/editor, "never - -" when never
-    [ ! -e "$HOME/graphql_fails" ] || exit 1
-    cat "$HOME/editor" 2>/dev/null || echo "never - -" ;;
+  "api user --jq .login")   # our account; $HOME/viewer_fails makes the lookup fail
+    [ ! -e "$HOME/viewer_fails" ] || exit 1
+    echo me ;;
   api*"repos/{owner}/{repo}/pulls/$pr/files"*)   # GitHub sends 100 files per page; later pages only with --paginate
     case " $* " in *" --paginate "*) cat "$HOME/files_$pr" ;; *) head -100 "$HOME/files_$pr" ;; esac ;;
   "pr merge $pr --merge --match-head-commit "*)
@@ -379,41 +379,23 @@ f = open({str(N / '.merge.flock')!r}, "a"); fcntl.flock(f, fcntl.LOCK_EX); print
     r = ask("10:x10", opts=("--override",))
     assert r.returncode == 2 and "usage:" in r.stderr, r.stdout + r.stderr
 
-    # A bot's PR body (upstream release notes) skips the trace check only while the bot alone wrote it; titles never skip.
+    # Only PRs our account opened are checked for traces; a teammate's or a bot's PR is not ours to police.
     pr(11, worktree=False)
-    notes = "Release notes: Generated with Claude Code"
-    ed = home / "editor"
+    trace = dict(title="Fix x (Generated with Claude Code)", body="Generated with Claude Code")
 
     def dry(n, **info):
         update(n, **info)
         return merge(n, "--dry-run")
-    bot = lambda login: dict(login=login, is_bot=True)
-    for author in ("dependabot", "app/dependabot", "renovate[bot]"):
-        r = dry(11, author=bot(author), body=notes)
+    for author in (dict(login="teammate", is_bot=False), dict(login="dependabot", is_bot=True)):
+        r = dry(11, author=author, **trace)
         assert r.returncode == 0, (author, r.stdout, r.stderr)
-    ed.write_text("2026-12-01T00:00:00Z dependabot Bot\n")   # last edited by the bot itself
-    assert dry(11, author=bot("dependabot"), body=notes).returncode == 0
-    for edited in ("2026-12-01T00:00:00Z selimdizer User\n", "2026-12-01T00:00:00Z - -\n",   # a human; an account since deleted
-                   "2026-12-01T00:00:00Z dependabot User\n"):   # a person who registered the bot's login
-        ed.write_text(edited)
-        r = dry(11, author=bot("dependabot"), body=notes)
-        assert r.returncode == 1 and "AI traces" in r.stderr, (edited, r.stderr)
-    ed.write_text("never - -\n")
-    r = dry(11, author=dict(login="dependabot", is_bot=False), body=notes)   # the bare login is not enough
+    for author in (dict(login="me"), dict(login=""), None):   # ours, or an author we cannot tell: checked
+        r = dry(11, author=author, **trace)
+        assert r.returncode == 1 and "AI traces" in r.stderr, (author, r.stderr)
+    (home / "viewer_fails").write_text("")   # our account unknown: checked
+    r = dry(11, author=dict(login="teammate"), **trace)
     assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
-    r = dry(11, author=dict(login="dependabot"), body=notes)
-    assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
-    ed.unlink()
-    (home / "graphql_fails").write_text("")   # no answer about edits: checked
-    r = dry(11, author=bot("dependabot"), body=notes)
-    assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
-    (home / "graphql_fails").unlink()
-    r = dry(11, author=bot("dependabot"), title="Bump x (Generated with Claude Code)", body="notes")
-    assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
-    r = dry(11, author=dict(login="some-human", is_bot=False), body=notes)
-    assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
-    r = dry(11, author=bot("dependabot-fan"), body=notes)
-    assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
+    (home / "viewer_fails").unlink()
     # lonca#551: a trace check that cannot run is reported as that, not as AI traces
     fake = home / "fake-lonca"
     (fake / "bin").mkdir(parents=True)
