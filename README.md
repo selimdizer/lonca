@@ -151,14 +151,16 @@ every failed check and ask for `override <code>`. That code is valid for one hou
 base when only the failures you saw remain. The override is recorded in the merge log, the run folder and a PR comment.
 GitHub enforces branch protection and refuses override merges that violate its rules.
 
-A code counts only when you typed it: your whole message must be `yes <code>`, `override <code>`
-or `start <code>` (English only), typed into the same Claude session that asked for it. `merge-pr` and `night-on` read that
-session's transcript. A lane's message (always wrapped in `<hc ...>`), `hc`'s exit notes, a new session's first prompt
-and the lead's own words can't be that message; words around the code ("yes abc, but...") are refused too. A code is
-bound to the session that asked, so it can't be redeemed after a `/clear` or resume: ask again. A lane that unsets
-`LONCA_LANE` is still refused: its worktree, its repo path or a parent process that holds the variable gives it away.
-Without a Claude session there is no code flow; merge on GitHub yourself. This guards against a lead or lane that follows
-its tools, not against a process that edits the transcript or types into the lead with `hc keys`: lanes run as you.
+A code counts only when you typed it: your whole message must be `yes <code>`, `override <code>` or `start <code>` (English
+only), typed into the Claude session that asked for it, and the code must be redeemed by the same claude process that
+asked (pid and start time from `/proc`; Linux only). `merge-pr` and `night-on` read that session's transcript, found from
+the process's own environment, not the caller's. A lane's message (always wrapped in `<hc ...>`), `hc`'s exit notes, a
+new or resumed session's prompt and the lead's own words can't be that message; words around the code ("yes abc,
+but...") are refused too. After a `/clear` or a restart the code is void: ask again. Without a claude process there is
+no code flow; merge on GitHub yourself.
+*Threat model:* lanes run as you, with no sandbox. This guards against agents approving by mistake or by casual tricks,
+not against a determined one: editing the transcript, typing into the lead with `hc keys`, leaving the lane check with
+`setsid`, a double fork or `hc run`, or calling the real `gh pr merge` stay possible.
 
 **Merge without waiting for the whole CI.** Set `wait_for_ci = false` and leads merge as soon as the evidence is ready:
 checks still running don't block, a failed one still refuses. Name the fast checks that must be green anyway in

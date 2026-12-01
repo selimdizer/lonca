@@ -21,8 +21,10 @@
 #     must have the same or fewer failures. The owner's code also works during night mode.
 #     Passing checks use the usual approval.
 #   An approval code counts only when the owner typed it as the whole message ("yes <code>", "override <code>") in the
-#   same Claude session that asked for it (bin/merge-owner-typed reads that session's transcript), never one an agent,
-#   a lane's message or a new session's prompt carried. No Claude session: no code (merge on GitHub yourself).
+#   same Claude session AND by the same claude process that asked for it (bin/merge-owner-typed reads that session's
+#   transcript), never one an agent, a lane's message or a new session's prompt carried. No claude process (or no /proc):
+#   no code (merge on GitHub yourself). Threat model: this stops agents approving by mistake or by casual tricks, not a
+#   determined same-user agent (transcript edits, `hc keys`, setsid/double fork past the lane check, real `gh pr merge`).
 # Also, per project in .lonca.toml (read from the base's copy): `required_checks = ["build", ...]` must be green even with
 #   wait_for_ci = false (only a successful check run of that exact name counts, not a commit status or a skipped job; the owner's override
 #   covers a refusal like other failed CI);
@@ -34,7 +36,7 @@
 # The merge method follows the repo (merge commit, else squash, else rebase; `git config lonca.mergeMethod` overrides)
 # and merges exactly the checked head (--match-head-commit). One merge at a time (a lock). Log: ~/.local/state/lonca/merge.log
 set -eu
-OWNER_SID=${CLAUDE_CODE_SESSION_ID:-} OWNER_CFG=${CLAUDE_CONFIG_DIR:-}   # merge-owner-typed reads them; the loop below drops them
+OWNER_SID=${CLAUDE_CODE_SESSION_ID:-}   # the loop below drops it; merge-owner-typed also needs the claude process that runs this
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*|LONCA_PROJECT)$'); do unset "$v"; done   # the project comes from the repo's marker
 dry=0 code= ask=0 override=0 failed=
 unset MERGE_PR_SEAL   # set only by --seal, which --ask passes to its children: a stray export never skips a merge
@@ -61,6 +63,7 @@ mkdir -p "$N" "${LOG%/*}"
 seal() {   # stdin: "<key> <head> <base> <repo#pr>" lines; failed is set only for a single-PR override
   mkdir -p "$A"; [ -w "$A" ] || no "cannot write $A"
   [ -n "$OWNER_SID" ] || no "no Claude session: a code is asked and redeemed in the lead's session, where the owner types it"
+  asker=$("$L/merge-owner-typed" --asker 2>&1) || no "$asker"   # the claude process that asks is the one that may redeem
   # a random code whose batch file did not exist yet (created exclusively): a later ask never shares an earlier batch
   c=$(python3 -I - "$A/batch_${proj}_" <<'PY'
 import itertools, os, secrets, sys
@@ -74,8 +77,8 @@ PY
 ) || no "no free approval code"
   now=$(date +%s) names=
   while read -r k h b n; do
-    if [ -n "$failed" ]; then printf '%s\n' "$c $h $now $b $OWNER_SID override" "$failed" > "$A/$k"
-    else echo "$c $h $now $b $OWNER_SID" > "$A/$k"; fi
+    if [ -n "$failed" ]; then printf '%s\n' "$c $h $now $b $OWNER_SID $asker override" "$failed" > "$A/$k"
+    else echo "$c $h $now $b $OWNER_SID $asker" > "$A/$k"; fi
     grep -qxF "$k" "$A/batch_${proj}_$c" || { echo "$k" >> "$A/batch_${proj}_$c"; names="$names $n"; }   # the PRs this code may approve
   done
   echo "This code covers exactly:$names   (show the owner every one)"
@@ -133,9 +136,9 @@ if [ -n "${MERGE_PR_SEAL:-}" ]; then :   # a --ask child: the owner's code, what
 elif [ -n "$code" ]; then
   [ -f "$A/$key" ] || no "no approval request for $nwo#$pr: run $me without --code first"
   approval=$(cat "$A/$key") || no "cannot read approval for $nwo#$pr"
-  set -- $(printf '%s\n' "$approval" | head -1)   # <code> <head> <epoch> <base> <session> [override]
+  set -- $(printf '%s\n' "$approval" | head -1)   # <code> <head> <epoch> <base> <session> <claude pid:start> [override]
   [ "$1" = "$code" ] || no "code '$code' does not match the one asked for $nwo#$pr"
-  case "$override:${6:-}" in
+  case "$override:${7:-}" in
     0:|1:override) ;;
     0:override) no "an override code requires --override" ;;
     *) no "--override requires an override code" ;;
@@ -145,9 +148,10 @@ elif [ -n "$code" ]; then
   grep -qxF "$key" "$A/batch_${proj}_$code" 2>/dev/null || no "$nwo#$pr is not in the batch the owner saw for code '$code': ask again"
   [ $(( $(date +%s) - $3 )) -lt 3600 ] || no "the code is older than 1 h: ask again"
   # only the owner's own typed words, in the session that asked, count: not a lane's message, not a new session's prompt
-  [ -n "$OWNER_SID" ] && [ "${5:-}" = "$OWNER_SID" ] || no "this code was asked in another Claude session: ask again from this one"
+  [ -n "$OWNER_SID" ] || no "no Claude session: a code is redeemed in the lead's session, where the owner types it"
+  [ "${5:-}" = "$OWNER_SID" ] || no "this code was asked in another Claude session: ask again from this one"
   verb=yes; [ "$override" = 0 ] || verb=override
-  why=$(CLAUDE_CONFIG_DIR=$OWNER_CFG "$L/merge-owner-typed" "$verb" "$code" "$3" "$5" 2>&1) || no "$why"
+  why=$("$L/merge-owner-typed" "$verb" "$code" "$3" "$5" "${6:-}" 2>&1) || no "$why"
   how=code
 elif LEVEL=$level TIER=$tier python3 -I -c 'import os,sys; r={"low":0,"medium":1,"high":2,"all":2}; sys.exit(0 if r.get(os.environ["LEVEL"],-1) >= r[os.environ["TIER"]] else 1)'; then
   how=auto
@@ -232,7 +236,7 @@ if [ -n "$pre_merge" ]; then   # right before the merge, under the merge lock; t
   [ "$pmc" = 1 ] || (cd "$pm/base" && env -i HOME="$HOME" PATH="$PATH" LONCA_PR="$pr" LONCA_PR_HEAD="$head" LONCA_BASE="$base" \
     LONCA_REPO="$repo" LONCA_MERGED_TREE="$pm/merged" sh -c "$pre_merge") >"$pmlog" 2>&1 || pmc=1
   g worktree remove --force "$pm/base" >/dev/null 2>&1 || true; g worktree remove --force "$pm/merged" >/dev/null 2>&1 || true
-  g worktree prune >/dev/null 2>&1 || true; rm -rf "$pm"   # cleanup never decides the outcome: a failed setup still refuses below, with its reason
+  rm -rf "$pm"; g worktree prune >/dev/null 2>&1 || true   # cleanup never decides the outcome: a failed setup still refuses below, with its reason
   if [ "$pmc" = 0 ]; then echo "$(date -Iseconds) pre_merge_check passed $repo #$pr" >> "$LOG"
   else echo "$(date -Iseconds) pre_merge_check failed $repo #$pr" >> "$LOG"; tail -n 20 "$pmlog" >&2
     no "pre_merge_check failed for #$pr on $base (output above, all of it in $pmlog)"; fi

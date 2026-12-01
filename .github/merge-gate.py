@@ -52,7 +52,6 @@ def main(home):
                GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1",
                GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
     env.pop("LONCA_LANE", None)
-    env["LONCA_TEST_PROC"] = str(home / "noproc")   # this run may itself sit in a lane: its parents are not the test's business
     sid = "0c1db544-6b4d-4142-98e5-d6754acf1028"   # the lead's session: its transcript holds what the owner typed
     env["CLAUDE_CODE_SESSION_ID"] = sid
     transcript = home / ".claude/projects/fixture" / f"{sid}.jsonl"
@@ -407,24 +406,40 @@ f = open({str(N / '.merge.flock')!r}, "a"); fcntl.flock(f, fcntl.LOCK_EX); print
     (transcript.parent / f"{sid2}.jsonl").write_text(json.dumps({"type": "user", "origin": {"kind": "human"}, "promptSource": "typed",
         "timestamp": now(), "message": {"content": f"yes {code}"}}).replace("+00:00", "Z") + "\n")
     nosid = {k: v for k, v in env.items() if k != "CLAUDE_CODE_SESSION_ID"}
-    for other in (dict(nosid, CLAUDE_CODE_SESSION_ID=sid2), nosid):
+    for other, why in ((dict(nosid, CLAUDE_CODE_SESSION_ID=sid2), "another Claude session"), (nosid, "no Claude session")):
         r = merge(11, "--code", code, owner=False, lane_env=other)
-        assert r.returncode == 1 and "another Claude session" in r.stderr and "11" not in merged(), r.stdout + r.stderr
+        assert r.returncode == 1 and why in r.stderr and "11" not in merged(), r.stdout + r.stderr
     r = merge(11, lane_env=nosid)   # asking needs a session too (the code is bound to it)
     assert r.returncode == 1 and "no Claude session" in r.stderr, r.stdout + r.stderr
     typed(f"evet {code}")   # English verbs only
     r = merge(11, "--code", code, owner=False)
     assert r.returncode == 1 and "has not typed" in r.stderr and "11" not in merged(), r.stdout + r.stderr
     typed(f"YES {code}.", source="queued")   # any case, a full stop, typed while the lead was busy
+    # `claude --session-id <sid> "yes <code>"`-style self-approval: the code was asked by this claude process, another
+    # claude process with the same session id and a typed turn is still refused
+    (home / "other").mkdir()
+    (home / "other/claude").symlink_to("/bin/sh")
+    r = subprocess.run([home / "other/claude", "-c", f"{SRC}/bin/merge-pr --code {code} {repo} 11 {run} x11; exit $?"],
+                       env=env, cwd=home, capture_output=True, text=True)
+    assert r.returncode == 1 and "asked by another claude process" in r.stderr and "11" not in merged(), r.stdout + r.stderr
     r = merge(11, "--code", code, owner=False)
     assert r.returncode == 0 and merged()[-1] == "11", r.stdout + r.stderr
     # a turn typed before the code was issued does not count
     pr(12, worktree=False)
     code = re.search(r"yes (\w+)", merge(12).stdout).group(1)
     typed(f"yes {code}")
-    sid = (A / "owner_repo_12").read_text().split()[4]
-    (A / "owner_repo_12").write_text(f"{code} {(home / 'head_12').read_text()} {int(time.time()) + 60} main {sid}\n")
+    f = (A / "owner_repo_12").read_text().split()
+    f[2] = str(int(time.time()) + 60)
+    (A / "owner_repo_12").write_text(" ".join(f) + "\n")
     r = merge(12, "--code", code, owner=False)
+    assert r.returncode == 1 and "has not typed" in r.stderr and "12" not in merged(), r.stdout + r.stderr
+    # the transcript folder is the claude process's, not the caller's CLAUDE_CONFIG_DIR: a forged turn there does not count
+    forged = home / "forged/projects/p"
+    forged.mkdir(parents=True)
+    later = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=120)).isoformat().replace("+00:00", "Z")
+    (forged / f"{sid}.jsonl").write_text(json.dumps({"type": "user", "origin": {"kind": "human"}, "promptSource": "typed",
+                                                      "timestamp": later, "message": {"content": f"yes {code}"}}) + "\n")
+    r = merge(12, "--code", code, owner=False, lane_env=dict(env, CLAUDE_CONFIG_DIR=str(home / "forged")))
     assert r.returncode == 1 and "has not typed" in r.stderr and "12" not in merged(), r.stdout + r.stderr
     # a lane stays a lane without LONCA_LANE: from its worktree, from anywhere through its parent processes, by repo path
     lane_wt = home / ".herdr/worktrees/lane-x"
@@ -447,14 +462,11 @@ f = open({str(N / '.merge.flock')!r}, "a"); fcntl.flock(f, fcntl.LOCK_EX); print
         (fake / str(pid) / "environ").write_bytes(environ)
         (fake / str(pid) / "stat").write_text(f"{pid} (a b) S {ppid} 1 1 0\n")
     assert mot.ancestor_lane(str(fake), 300) == 200 and mot.ancestor_lane(str(fake), 100) is None
-    # and for real, when this run is not itself inside a lane: `cd /tmp && env -u LONCA_LANE merge-pr` under a lane's shell
-    real = dict(env, LONCA_TEST_PROC="/proc")
-    if subprocess.run([SRC / "bin/merge-owner-typed", "--lane"], env=real, cwd="/", capture_output=True).returncode:
-        r = subprocess.run(["sh", "-c", f"cd /tmp && env -u LONCA_LANE {SRC}/bin/merge-pr --override {repo} 12 {run} x12"],
-                           env=dict(real, LONCA_LANE="fixture-x"), capture_output=True, text=True)
+    # and for real: `cd /tmp && env -u LONCA_LANE merge-pr` under a lane's shell; a LONCA_TEST_PROC variable changes nothing
+    for extra in ("", "LONCA_TEST_PROC=/nonexistent "):
+        r = subprocess.run(["sh", "-c", f"cd /tmp && env -u LONCA_LANE {extra}{SRC}/bin/merge-pr --override {repo} 12 {run} x12; exit $?"],
+                           env=dict(env, LONCA_LANE="fixture-x"), capture_output=True, text=True)
         assert r.returncode == 1 and "parent process" in r.stderr, r.stdout + r.stderr
-    else:
-        print("skipped: this run is inside a lane, the real parent-walk case needs a clean parent chain")
 
     # required_checks and pre_merge_check, from the base's .lonca.toml (the copy fetched from origin counts)
     def base_config(text, **files):
@@ -535,9 +547,28 @@ f = open({str(N / '.merge.flock')!r}, "a"); fcntl.flock(f, fcntl.LOCK_EX); print
     r = merge(18)
     assert r.returncode == 1 and "must be a list of check names" in r.stderr, r.stdout + r.stderr
 
-base = Path(tempfile.mkdtemp())
+if os.environ.get("MERGE_GATE_IN_CLAUDE") != "1":
+    # approval codes belong to the claude process that asked: run the whole gate under a process named claude, detached
+    # (setsid) from this shell's parents, which may be a real lane or lead
+    base = Path(tempfile.mkdtemp())
+    try:
+        (base / "claude").symlink_to(sys.executable)
+        env = {k: v for k, v in os.environ.items() if k != "LONCA_LANE"}
+        env.update(MERGE_GATE_IN_CLAUDE="1", MERGE_GATE_BASE=str(base), CLAUDE_CONFIG_DIR=str(base / ".claude"))
+        subprocess.run(["setsid", "-f", str(base / "claude"), str(Path(__file__).resolve())], env=env, check=True)
+        for _ in range(1800):
+            if (base / "rc").exists():
+                break
+            time.sleep(0.5)
+        rc = (base / "rc").read_text().strip() if (base / "rc").exists() else "1"
+        sys.exit(int(rc))
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+base = Path(os.environ["MERGE_GATE_BASE"])
+rc = 1
 try:
     main(base)
     print("ok merge gate")
+    rc = 0
 finally:
-    shutil.rmtree(base)
+    (base / "rc").write_text(f"{rc}\n")

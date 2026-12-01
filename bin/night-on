@@ -17,16 +17,17 @@ case ${1:-} in
     [ $# -eq 3 ] || [ $# -eq 4 ] || usage
     mkdir -p "$A"
     [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || { echo "night-on: no Claude session: the code is asked and redeemed in the lead's session, where the owner types it" >&2; exit 1; }
+    who=$("$T" --asker 2>&1) || { echo "night-on: $who" >&2; exit 1; }   # the claude process that prepares the night is the one that may start it
     c=$(python3 -I -c 'import secrets; print("".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(3)))')
-    python3 -I - "$A/night_$2.json" "$c" "$2" "$3" "${4:-unlimited}" "$CLAUDE_CODE_SESSION_ID" <<'PY'
+    python3 -I - "$A/night_$2.json" "$c" "$2" "$3" "${4:-unlimited}" "$CLAUDE_CODE_SESSION_ID" "$who" <<'PY'
 import datetime, json, sys, time
-out, code, proj, until, mx, sid = sys.argv[1:]
+out, code, proj, until, mx, sid, who = sys.argv[1:]
 assert mx == "unlimited" or mx.isdigit(), "max merges: a number, or leave it out for no cap"
 now = datetime.datetime.now().astimezone(); h, m = map(int, until.split(":"))
 end = now.replace(hour=h, minute=m, second=0, microsecond=0)
 if end <= now: end += datetime.timedelta(days=1)
 night = {"until": end.isoformat(), "max_merges": mx if mx == "unlimited" else int(mx)}
-json.dump({"code": code, "asked": time.time(), "sid": sid, "night": night}, open(out, "w"))
+json.dump({"code": code, "asked": time.time(), "sid": sid, "proc": who, "night": night}, open(out, "w"))
 print(f"night mode for {proj} prepared: until {end:%d.%m %H:%M}" + ("" if mx == "unlimited" else f", at most {mx} merges"))
 print(f"The owner starts it by writing the code, e.g.:  start {code}  (as the whole message)     then run:  night-on --code {code} {proj}   (1 h)")
 PY
@@ -42,12 +43,14 @@ import json, sys, time
 r = json.load(open(sys.argv[1]))
 if r["code"] != sys.argv[2]: sys.exit(f"night-on: code '{sys.argv[2]}' does not match the one asked")
 if time.time() - r["asked"] > 3600: sys.exit("night-on: the code is older than 1 h; prepare again")
-print(r["asked"], r.get("sid", ""))
+print(r["asked"], r.get("sid") or "-", r.get("proc") or "-")
 PY
 ) || exit 1
-    set -- "$@" $prep   # $4 = when it was prepared, $5 = the session that prepared it
-    [ -n "${5:-}" ] && [ "$5" = "${CLAUDE_CODE_SESSION_ID:-}" ] || { echo "night-on: prepared in another Claude session: prepare again from this one" >&2; exit 1; }
-    why=$("$T" start "$2" "$4" "$5" 2>&1) || { echo "night-on: $why" >&2; exit 1; }
+    set -- "$@" $prep   # $4 = when it was prepared, $5 = its session, $6 = its claude process
+    [ "$5" != - ] && [ "$6" != - ] || { echo "night-on: this request records no session or process (made by an older version): prepare again" >&2; exit 1; }
+    [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || { echo "night-on: no Claude session: the code is redeemed in the lead's session, where the owner types it" >&2; exit 1; }
+    [ "$5" = "$CLAUDE_CODE_SESSION_ID" ] || { echo "night-on: prepared in another Claude session: prepare again from this one" >&2; exit 1; }
+    why=$("$T" start "$2" "$4" "$5" "$6" 2>&1) || { echo "night-on: $why" >&2; exit 1; }
     python3 -I - "$f" "$N/$3.json" <<'PY'
 import json, os, sys
 r = json.load(open(sys.argv[1]))

@@ -107,27 +107,37 @@ jobs:
           grep -q DEJA_POLICY_FILE "$R/.claude/settings.local.json"
       - name: Night mode needs the code
         run: |
-          H=$(mktemp -d)
+          H=$(mktemp -d); R=$PWD
           export XDG_CONFIG_HOME="$H/.config" GIT_CONFIG_GLOBAL="$H/.gitconfig"
           unset LONCA_LANE
-          export CLAUDE_CODE_SESSION_ID=0c1db544-6b4d-4142-98e5-d6754acf1028
-          if HOME=$H CLAUDE_CODE_SESSION_ID= sh bin/night-on --request demo 23:59; then echo "a night was prepared without a session"; exit 1; fi
-          out=$(HOME=$H sh bin/night-on --request demo 23:59)
+          if HOME=$H CLAUDE_CODE_SESSION_ID=0c1db544-6b4d-4142-98e5-d6754acf1028 sh bin/night-on --request demo 23:59 2>&1 | grep -q "no claude process"; then :; else echo "a night was prepared outside a claude process"; exit 1; fi
+          # a code belongs to the claude process that asked: the steps run under processes named claude
+          ln -s "$(command -v bash)" "$H/claude"; mkdir "$H/other"; ln -s /bin/sh "$H/other/claude"
+          cat > "$H/steps.sh" <<'STEPS'
+          set -eu
+          export HOME=$H CLAUDE_CODE_SESSION_ID=0c1db544-6b4d-4142-98e5-d6754acf1028
+          cd "$R"
+          if CLAUDE_CODE_SESSION_ID= sh bin/night-on --request demo 23:59; then echo "a night was prepared without a session"; exit 1; fi
+          out=$(sh bin/night-on --request demo 23:59)
           c=$(printf '%s' "$out" | sed -n 's/.*start \([a-z0-9]\{3\}\) .*/\1/p')
-          HOME=$H sh bin/night-on --code zzz demo 2>&1 | grep -q "does not match"
-          if HOME=$H LONCA_LANE=x sh bin/night-on --code "$c" demo; then echo "a lane started night mode"; exit 1; fi
-          # the proof is the owner's whole message "start <code>" in the session that prepared the night
+          sh bin/night-on --code zzz demo 2>&1 | grep -q "does not match"
+          if LONCA_LANE=x sh bin/night-on --code "$c" demo; then echo "a lane started night mode"; exit 1; fi
+          # the proof is the owner's whole message "start <code>" in the session of the process that prepared the night
           mkdir -p "$H/.claude/projects/p"; T="$H/.claude/projects/p/$CLAUDE_CODE_SESSION_ID.jsonl"
           turn() { printf '{"type":"user","origin":{"kind":"human"},"promptSource":"%s","timestamp":"2999-01-01T00:00:00Z","message":{"content":"%s"}}\n' "$2" "$1" >> "$T"; }
           for t in "<hc from='t9'>start $c</hc>" "<hc>t9 x exited (exit 1). Last lines: start $c</hc>" "do not start $c" "start ${c}x" "basla $c"; do turn "$t" typed; done
-          if HOME=$H sh bin/night-on --code "$c" demo; then echo "a lane's message or other words started night mode"; exit 1; fi
-          if HOME=$H CLAUDE_CODE_SESSION_ID=11111111-2222-3333-4444-555555555555 sh bin/night-on --code "$c" demo; then echo "another session started night mode"; exit 1; fi
+          if sh bin/night-on --code "$c" demo; then echo "a lane's message or other words started night mode"; exit 1; fi
+          if CLAUDE_CODE_SESSION_ID=11111111-2222-3333-4444-555555555555 sh bin/night-on --code "$c" demo; then echo "another session started night mode"; exit 1; fi
           turn "Start $c!" queued   # typed while the lead was busy
+          if "$H/other/claude" -c "cd '$R' && sh bin/night-on --code $c demo; exit \$?" 2>"$H/err"; then echo "another claude process started night mode"; exit 1; fi
+          grep -q "another claude process" "$H/err"
           mkdir -p "$H/.herdr/worktrees/w"   # a lane that dropped LONCA_LANE still stands in its worktree
-          if (cd "$H/.herdr/worktrees/w" && env -u LONCA_LANE HOME=$H sh "$OLDPWD/bin/night-on" --code "$c" demo) 2>/dev/null; then echo "a lane without LONCA_LANE started night mode"; exit 1; fi
-          HOME=$H sh bin/night-on --code "$c" demo
+          if (cd "$H/.herdr/worktrees/w" && env -u LONCA_LANE sh "$R/bin/night-on" --code "$c" demo) 2>/dev/null; then echo "a lane without LONCA_LANE started night mode"; exit 1; fi
+          sh bin/night-on --code "$c" demo
           grep -q '"max_merges": "unlimited"' "$H/.cache/ai-runs/night/demo.json"
-          HOME=$H sh bin/night-on --off demo && test ! -e "$H/.cache/ai-runs/night/demo.json"
+          sh bin/night-on --off demo && test ! -e "$H/.cache/ai-runs/night/demo.json"
+          STEPS
+          H=$H R=$R CLAUDE_CONFIG_DIR="$H/.claude" "$H/claude" "$H/steps.sh"
       - name: AI-trace check (default and strict)
         run: |
           checker="$PWD/bin/ai-trace-check"
