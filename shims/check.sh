@@ -3,7 +3,7 @@
 S=$(dirname "$(readlink -f "$0")"); fail=0
 # A regression should fail the test without forwarding a mutating test case to a real CLI.
 stubs=$(mktemp -d) repo=$(mktemp -d)
-trap 'rm -f "$stubs/git" "$stubs/gh" "$stubs/pkill" "$stubs/docker" && rmdir "$stubs"; rm -rf "$repo"' EXIT
+trap 'rm -f "$stubs/git" "$stubs/gh" "$stubs/pkill" "$stubs/docker" "$stubs/hc" && rmdir "$stubs"; rm -rf "$repo"' EXIT
 for n in git gh pkill; do
   echo '#!/bin/sh' > "$stubs/$n"
   echo 'exit 0' >> "$stubs/$n"
@@ -27,6 +27,17 @@ cat > "$stubs/gh" <<'EOF'
 [ "$1 $2" = "alias list" ] && printf 'mm:\tpr merge\nsm:\t!gh pr merge "$1"\nvw:\tpr view\naa:\tmm\n'
 exit 0
 EOF
+# a fake hc: t7h runs a coding agent, t9 a plain shell, anything else is unknown (hc fails)
+cat > "$stubs/hc" <<'EOF'
+#!/bin/sh
+case "$1 $2" in
+  "get t7h") echo '{"agent":null,"status":{"app":"claude-code","state":"done"}}' ;;
+  "get t9") echo '{"agent":null,"status":null,"foreground":{"name":"bash"}}' ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$stubs/hc"
+mkfifo "$repo/pipe.graphql"
 while read -r k v; do "$realgit" -C "$repo" config "alias.$k" "$v"; done <<'EOF'
 ci commit
 br branch
@@ -110,6 +121,11 @@ t blocked gh pr merge 3 --squash
 t blocked gh pr -R a/b merge 3
 t blocked gh pr merge -R a/b 3
 t blocked gh --repo a/b pr merge 3
+t blocked gh --author-email a@b pr merge 1
+t blocked gh pr --author-email a --author-email b merge 1
+t blocked gh --unknown-flag x pr --other y merge 1
+t blocked gh api --unknown x repos/a/b/pulls/3/merge -X PUT
+t blocked gh api graphql -F query=@"$repo/pipe.graphql"
 t blocked gh -R a/b pr merge 3
 t blocked gh api repos/a/b/pulls/3/merge -X PUT
 t blocked gh api /repos/a/b/pulls/3/merge
@@ -147,6 +163,8 @@ t blocked gh api graphql --input /proc/self/fd/0
 t blocked gh api graphql -F query=@/dev/stdin
 t blocked gh api graphql --input "$repo/missing.json"
 t blocked gh mm 3
+mkdir "$repo/gh2"; printf 'aliases: {mm: pr merge}\n' > "$repo/gh2/config.yml"
+t blocked env GH_CONFIG_DIR="$repo/gh2" gh mm 3
 t blocked gh sm 3
 t blocked gh aa 3
 t ok      gh vw 3
@@ -156,9 +174,11 @@ t ok      gh api repos/a/b/pulls/3/comments/5/replies --input -
 t ok      gh api graphql -f 'query=query { viewer { login } }'
 t ok      gh api repos/a/b/pulls/3/merge-notes
 t ok      gh pr comment 3 --body "run gh pr merge later"
-t ok      gh pr comment 3 -b merge
+t ok      gh pr comment 3 --body "gh pr merge (later); ok"
 t ok      gh pr view 3 --json mergeable
-t ok      gh pr list --search merge
+# accepted false positives of the token rule: the word `merge` after `pr` (a search, a branch named merge)
+t blocked gh pr list --search merge
+t blocked gh pr comment 3 -b merge
 t ok      gh --version
 t blocked git push --force origin x
 t blocked git push origin x --force
@@ -236,6 +256,21 @@ m blocked 'nice -n 5 /usr/bin/gh pr merge 3'
 m blocked 'env -u FOO /usr/bin/gh pr merge 3'
 m blocked 'xargs -n 1 /usr/bin/gh pr merge'
 m blocked 'sudo -u root gh pr merge 3'
+m blocked 'gh --author-email a@b pr merge 1'
+m blocked '/usr/bin/gh pr --author-email a --author-email b merge 1'
+m blocked 'hc send t9 "gh pr merge 1"'
+m blocked 'hc send t9 "/usr/bin/gh -R o/r pr merge 1"'
+m blocked 'hc send nobody "gh pr merge 1"'
+m blocked 'hc send --force t9 "gh pr merge 1"'
+m blocked 'hc send t7h hi # <<EOF
+/usr/bin/gh -R o/r pr merge 1
+EOF'
+m blocked 'hc send t7h a\<<EOF
+/usr/bin/gh -R o/r pr merge 1
+EOF'
+m ok 'hc send t7h "do not run gh pr merge (it is blocked)"'
+m ok 'hc send t7h "gh pr merge; wait | then & go"'
+m ok 'gh pr comment 3 --body "gh pr merge (later); ok"'
 m blocked 'cat m.json | gh api graphql --input -'
 m blocked 'gh api graphql --input - < m.json'
 m blocked 'gh api graphql --field=query="mutation{mergePullRequest(input:{}){x}}"'
