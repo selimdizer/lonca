@@ -1,15 +1,19 @@
 #!/bin/sh
 # Start one lane as an interactive agent in its own git worktree, as a herdr-core (hc) terminal: visible in the Herdr app.
 #   lane <repo-dir> <branch> <agent> <brief-file> <result-file> [base-branch]
-#   lane --read <repo-dir> <name> omp:<provider/model> <brief-file> <result-file>
-#     read-only lane: no worktree, runs in <repo-dir> with read/grep/glob (omp still loads its MCP servers); its answer is the report
+#   lane --read <repo-dir> <name> omp:<provider/model> <brief-file> <result-file> [branch-or-sha]
+#     read-only lane: runs with read/grep/glob (omp still loads its MCP servers); its answer is the report.
+#     In a Git repo it reads a fresh detached worktree at origin's head of <branch-or-sha> (default: the remote's default
+#     branch), never your checkout; a folder outside Git is read in place
 #   lane --browser <repo-dir> <branch> claude:<role> <brief-file> <result-file> [base-branch]
 #     a Claude lane with a browser: chrome-devtools MCP from ~/lonca-local/mcp/chrome-devtools.json (Codex/omp: not needed now)
-#   agent: claude:<role> (implementer|reviewer|verifier|security-auditor) | codex:<model>[:<effort>] (default xhigh) | omp:<provider/model>
+#   agent: claude:<role>[:<model>] (role: implementer|reviewer|verifier|security-auditor; model: e.g. sonnet, opus;
+#          default: the role's own model; passed as `claude --model`, it does not change your settings) | codex:<model>[:<effort>] (default xhigh) | omp:<provider/model>
 #          | opencode:<provider/model> | copilot:<model> | agy:<model> (Antigravity) | pi:<provider/model> | grok:<model>
 #          (Crush and Amp take no starting prompt: not lane agents)
 # The agent writes its final report to <result-file>; the lead waits for that file, not for herdr state.
-# The branch starts from a fresh origin/<base> (default: the remote's default branch); an existing branch is reused.
+# The branch starts from a fresh origin/<base> (default: the remote's default branch); an existing branch, local or on
+# origin (a Dependabot or teammate PR head), is reused as it is.
 # Needs herdr-core (hc): no silent headless fallback.
 set -eu
 # Drop the calling agent's session variables: a lane is its own session (else Claude skips its transcript),
@@ -55,8 +59,10 @@ override() {
   python3 -I -c 'import json,shlex,sys; print(shlex.quote(sys.argv[1] + "=" + json.dumps(sys.argv[2], ensure_ascii=False)))' "$1" "$2"
 }
 case $agent in
-  claude:*) role=$("$HOME/lonca/bin/lonca-project" --claude-agent "${agent#claude:}" "$repo")
-            cmd="claude --agent $role --permission-mode bypassPermissions"
+  claude:*) r=${agent#claude:}; cm=; case $r in *:*) cm=${r#*:}; r=${r%%:*} ;; esac
+            case $cm in *[!]A-Za-z0-9._[-]*) echo "lane: bad Claude model '$cm'" >&2; exit 2 ;; esac
+            role=$("$HOME/lonca/bin/lonca-project" --claude-agent "$r" "$repo")
+            cmd="claude --agent $role${cm:+ --model '$cm'} --permission-mode bypassPermissions"
             [ $browser = 1 ] && cmd="$cmd"' --mcp-config "$HOME/lonca-local/mcp/chrome-devtools.json"' ;;
   # codex: full permissions; its own rules don't apply in that mode, the shims below do
   # interactive (not exec) so the Herdr app shows its status; --no-daemon is required under hc
@@ -91,7 +97,16 @@ quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
 rkey="$(basename "$(dirname "$repo")")-$(basename "$repo")"
 if [ $ro = 1 ]; then
   case $agent in omp:*) ;; *) echo "lane --read: omp agents only (Claude read-only roles are subagents)" >&2; exit 2 ;; esac
-  wt=$(realpath "$repo") base=-
+  wt=$(realpath "$repo") ref=$base base=-
+  if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then   # a fresh detached copy of origin's state: never the owner's (maybe stale) checkout
+    git -C "$repo" fetch -q origin
+    [ -n "$ref" ] || ref=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD)
+    sha=$(git -C "$repo" rev-parse -q --verify "origin/${ref#origin/}^{commit}" || git -C "$repo" rev-parse -q --verify "$ref^{commit}") ||
+      { echo "lane --read: no branch or commit '$ref' in $repo" >&2; exit 1; }
+    wt="$HOME/.herdr/worktrees/$rkey/read-$(printf '%s' "$branch" | tr '/' '-')-$(printf '%s' "$sha" | cut -c1-7)"
+    mkdir -p "$(dirname "$wt")"
+    [ -d "$wt" ] || git -C "$repo" worktree add -q --detach "$wt" "$sha"
+  fi
   prompt="Read the brief at $brief and answer it from the code in this folder. Your final answer is saved as the report: at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section (facts a future session in this project would need, or none)."
   quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
 else
@@ -109,6 +124,8 @@ if [ -d "$wt" ] && git -C "$wt" rev-parse -q --verify HEAD >/dev/null 2>&1; then
   :                                                         # worktree of an earlier run of this lane: reuse it
 elif git -C "$repo" show-ref -q --verify "refs/heads/$branch"; then
   git -C "$repo" worktree add -q "$wt" "$branch"            # rerun of an existing lane branch
+elif git -C "$repo" show-ref -q --verify "refs/remotes/origin/$branch"; then
+  git -C "$repo" worktree add -q "$wt" -b "$branch" "origin/$branch"   # a branch only on origin (a PR head): start on it, not on base
 else
   git -C "$repo" worktree add -q "$wt" -b "$branch" "origin/$base"
 fi
@@ -156,8 +173,8 @@ esac
   if [ $ro = 1 ]; then
     # print mode: the answer streams into the tab and the report file; DONE goes to the lead from here
     ok=: failed="exit 1"
-    [ -n "${HC_TERMINAL_ID:-}" ] && ok="hc send $HC_TERMINAL_ID \"DONE: \$(grep -m1 . '$result' | cut -c1-120) — $result\"" &&
-      failed="hc send $HC_TERMINAL_ID \"DONE: read lane failed (exit \$rc), no report; its output — $result.part\"; exit 1"
+    [ -n "${HC_TERMINAL_ID:-}" ] && ok="hc send $HC_TERMINAL_ID \"DONE: [read lane $name] \$(grep -m1 . '$result' | cut -c1-120) — $result\"" &&
+      failed="hc send $HC_TERMINAL_ID \"DONE: [read lane $name] read lane failed (exit \$rc), no report; its output — $result.part\"; exit 1"
     run="echo 'lane $name: omp ${agent#omp:}, read-only, no screen while it works: the report appears here when it finishes.'; { $cmd -p --no-session --tools read,grep,glob '$quoted'; echo \$? > '$result.rc'; } | tee '$result.part'; rc=\$(cat '$result.rc'); rm -f '$result.rc'; if [ \"\$rc\" = 0 ] && mv '$result.part' '$result'; then $ok; else $failed; fi"
   elif [ -n "${HC_TERMINAL_ID:-}" ]; then
     prompt="$prompt Talk to your lead (hc terminal $HC_TERMINAL_ID; hc adds your name itself) only in two cases: a question the brief does not answer -> hc send $HC_TERMINAL_ID 'QUESTION: <question>' and wait, the answer is typed into your input; after writing the report -> hc send $HC_TERMINAL_ID 'DONE: <one plain line for the owner: the outcome, e.g. PR #N opened, tests pass / 3 findings, 1 high / blocked on X> — $result'. No progress or status messages: those go in the report."
@@ -203,6 +220,13 @@ PY
       c="systemd-run --user --scope --quiet --expand-environment=no -p MemoryMax=16G -p MemorySwapMax=4G -p OOMPolicy=continue --"; $c true 2>/dev/null || c=
       exec $c sh -c "$1"' sh "$run" >/dev/null ||   # hc passes no env: set it here
     { echo "lane: hc could not start terminal $name; left for cleanup: $ltmp and $result.lane.json" >&2; exit 1; }
+  # An agent reads what hc types into it only once it runs: wait for its first status report (a lead's first send was lost)
+  if [ $ro = 0 ]; then
+    i=0; until hc get "$name" --json 2>/dev/null | python3 -I -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("status") else 1)' 2>/dev/null; do
+      i=$((i+1)); [ $i -le 90 ] || { echo "lane: $name has not reported ready after 90 s; a message sent now may be lost" >&2; break; }
+      sleep 1
+    done
+  fi
   [ -n "$card" ] && { "$HOME/lonca/bin/kanzo-sync" set "$card" doing >/dev/null 2>&1 || echo "lane: could not set $card to doing" >&2; }
   [ $ro = 1 ] && { echo "lane: read-only $name in $wt (hc terminal $name) -> $result"; exit 0; }
   echo "lane: $branch in $wt from origin/$base (hc terminal $name) -> $result"

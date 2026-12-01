@@ -145,7 +145,7 @@ for file, rec in lanes:
         result = run("hc", "get", rec["name"], "--json")
         term = json.loads(result.stdout) if result.returncode == 0 else {}
         if term.get("cwd") == str(wt) and term.get("labels", {}).get("lonca.run") == rec["temp"]:
-            say(f"close lane terminal {rec['name']} in {wt}")
+            say(f"ai-cleanup: closed lane {rec['name']} after its PR was merged or closed (terminal {term['address']} in {wt})")
             if not DRY:
                 run("hc", "kill", term["address"])
                 time.sleep(3)

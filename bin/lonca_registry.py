@@ -188,3 +188,39 @@ def remove_lane_containers(closed, dry=False):
             elif subprocess.run(["docker", "network", "rm", net], capture_output=True).returncode == 0:
                 out.append(f"removed network {net} of closed lane {lane}")
     return out
+
+
+def lane_running(name, fg_pid):
+    """Commands still running for a lane besides its idle agent, or None where /proc is missing (macOS).
+
+    Every process the lane started carries LONCA_LANE=<name> in its environment, also one that detached (setsid, nohup)
+    and so left the agent's process tree. Left out: the agent itself and its direct children that started with it (its
+    MCP servers); a command the agent runs later is a direct child too, but it starts well after the agent."""
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return None
+    mark = b"LONCA_LANE=" + str(name).encode() + b"\0"
+
+    def stat(pid):   # (ppid, start in clock ticks, state); comm may contain spaces and parentheses
+        rest = (proc / str(pid) / "stat").read_text(errors="replace").rpartition(")")[2].split()
+        return int(rest[1]), int(rest[19]), rest[0]
+
+    try:
+        fg_start = stat(fg_pid)[1] if fg_pid else None
+    except (OSError, ValueError, IndexError):
+        fg_start = None
+    grace = 120 * os.sysconf("SC_CLK_TCK")
+    found = []
+    for p in proc.iterdir():
+        if not p.name.isdigit() or int(p.name) == fg_pid:
+            continue
+        try:
+            if mark not in (p / "environ").read_bytes() + b"\0":
+                continue
+            ppid, start, state = stat(p.name)
+            if state in "ZX" or (ppid == fg_pid and fg_start is not None and start - fg_start < grace):
+                continue
+            found.append((p / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()[:80])
+        except (OSError, ValueError, IndexError):
+            pass   # gone meanwhile, or not ours to read
+    return found

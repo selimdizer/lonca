@@ -293,7 +293,7 @@ Kanzo has no such setting, so agents are told to use only their project's cards.
 to its lead: `leads` lists the agent sessions open in project folders. Like the other limits, this guards against
 accidents, not a hostile agent: lanes have full permissions and can read any file.
 
-**Lane agents:** `claude:<role>`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, `opencode:<provider/model>`,
+**Lane agents:** `claude:<role>[:<model>]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, `opencode:<provider/model>`,
 `copilot:<model>`, `agy:<model>` (Antigravity), `pi:<provider/model>`, `grok:<model>`.
 Crush and Amp take no starting prompt, so they get the rules and skills but don't run lanes.
 

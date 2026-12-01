@@ -262,6 +262,27 @@ elif sys.argv[1] == "get":
     assert "removed the finished terminal of read lane copy-ours" in out and "READY" not in out
     assert "rm copy-ours" in calls.read_text().splitlines() and "copy-stranger" not in calls.read_text()
     assert "pr list --head" not in logs.read_text()[len(gh_before):]   # a read lane has no PR to check
+    # A lane with running work (here a detached process carrying LONCA_LANE) is neither closed nor left unexplained.
+    running = subprocess.Popen(["sleep", "600"], env={**env, "LONCA_LANE": "lane-demo"}, start_new_session=True)
+    try:
+        bare = home / "origin.git"
+        run("git", "init", "-q", "--bare", bare)
+        run("git", "-C", root, "remote", "set-url", "origin", str(bare))
+        run("git", "-C", root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        out = run(BIN / "lane-watch")   # no report, its terminal is gone: STALLED says what still runs
+        assert "STALLED: lane-demo" in out and "still running: sleep" in out, out
+        demo = home / ".cache/ai-runs/test/demo/result"
+        demo.write_text("report")
+        os.utime(demo, (time.time() - 700, time.time() - 700))
+        terms.write_text(json.dumps({"lead-cwd": str(root), "lane-demo": {
+            "state": "live", "cwd": str(wt), "status": {"state": "idle"}, "labels": {"lonca.run": str(lane_temp)}}}))
+        out = run(BIN / "lane-watch")
+        assert "closed lane-demo" not in out and wt.is_dir() and "kill lane-demo" not in calls.read_text(), out
+        running.kill(); running.wait()
+        out = run(BIN / "lane-watch")
+        assert "closed lane-demo" in out and not wt.exists() and "rm lane-demo" in calls.read_text().splitlines(), out
+    finally:
+        running.kill()
     # Receipts of files that are not lane records are skipped, not fatal, for every record reader.
     bad = home / ".cache/ai-runs/test/bad"
     bad.mkdir(parents=True)
