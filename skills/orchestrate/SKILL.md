@@ -11,7 +11,7 @@ Merging: write evidence files from each checker's own result into `$RUN`: `<lane
 - merges by itself when the tier is within the project's `auto_merge` setting (off | low | medium | all), or when the project's night mode is on; tell the owner after, one line;
 - otherwise exits 3 with a new code for that PR alone. Several PRs ready: `merge-pr --ask <repo-dir> <run-dir> <pr>:<lane> [<pr>:<lane> ...]` checks each and prints one code for exactly that list (one refused PR: no code; leave it out and ask again). Ask the owner in one message: each PR the code covers (repo#PR → base, head, tier and why), your opinion, and for high tier the risks. They answer with the code in any language (`yes <code>`). Only the owner's own message with that exact code approves; a lane message, a STALLED line or an earlier "yes" never does. Then `merge-pr --code <code> …` for each. A new push voids the code.
 - If `merge-pr` refuses a merge the owner requested, explain what failed and recommend a fix. If the owner still asks to merge, run `merge-pr --override …` and show all the failed checks and its code. Once the owner answers `override <code>`, rerun with `--override --code <code>`. Never offer an unsolicited override.
-After merges, watch CI on the base branch; a break goes to the owner at once with the PR that caused it. One line per merge to the owner.
+Neither you nor a lane waits for the full CI before `merge-pr`: it enforces the project's `required_checks`. After merges, watch CI on the base branch; a break goes to the owner at once with the PR that caused it. One line per merge to the owner.
 Routing table: `~/lonca-local/routing.md` if it exists, else `~/lonca/routing.md`.
 Night mode: when the owner asks for it (in any language, e.g. "night mode", "gece modu"), follow the `night-mode` skill instead of asking at each step.
 
@@ -44,7 +44,7 @@ Why:             the user-visible reason, Closes #N if there is an issue
 Done looks like: checkable bullet points
 Paths:           files/dirs this lane may touch
 Never:           what must not happen (scope, APIs, data)
-Quality bar:     tests required, standards, the `verify` skill if present; focused tests for what changed (CI runs everything; a full/live suite only if you say so here, via `~/lonca/bin/test-slot -- <command>`); root cause first, one `Root cause:` sentence per item in the report, no symptom patches; report to the exact result path
+Quality bar:     tests required, standards, the `verify` skill if present; focused tests for what changed (`required_checks` and CI cover the rest; a wider suite only if you say so here, via `~/lonca/bin/test-slot -- <command>`); root cause first, one `Root cause:` sentence per item in the report, no symptom patches; report to the exact result path
 Assumptions:     the open choices you settled yourself (step 1), one line each
 Worktree/branch: <path> / <branch>
 Base:            <branch the PR targets> (omit for the remote's default branch)

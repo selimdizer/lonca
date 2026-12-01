@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Machine load: one test slot at a time, merge-pr waiting out UNKNOWN mergeability, closed lanes' containers."""
-import os, secrets, shutil, subprocess, sys, tempfile, time
+import os, secrets, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -29,21 +29,29 @@ def test_slot(home):
     assert log.read_text().split() == ["a-start", "a-end", "b-start"], log.read_text()
     assert waited.count("waiting for a test slot (queue position 1): lane-a: sh -c") == 1, waited
     assert not a.stderr.read()
-    # waiters take the slot in arrival order and print their place in line; a dead waiter's entry is skipped
+    # the queue position is only shown: any waiter takes a free slot, so a stopped waiter ahead blocks nobody;
+    # a stray directory or FIFO in the queue folder is not a waiter
     queue = home / ".local/state/lonca/test-slots/queue"
     (queue / f"{0:020d}-1").write_text("")   # unlocked: its waiter is gone
     log.write_text("")
-    a = subprocess.Popen(slot + ["sh", "-c", f"echo a >> {log}; sleep 2"], env=env, stderr=subprocess.PIPE, text=True)
-    time.sleep(0.5)
-    b = subprocess.Popen(slot + ["sh", "-c", f"echo b >> {log}; sleep 3"], env=env, stderr=subprocess.PIPE, text=True)
-    time.sleep(0.5)
+    a = subprocess.Popen(slot + ["sh", "-c", f"echo a >> {log}; sleep 2"], env=env)
+    held = home / ".local/state/lonca/test-slots/slot-0"
+    while "echo a" not in held.read_text() if held.exists() else True:
+        time.sleep(0.05)
+    b = subprocess.Popen(slot + ["sh", "-c", f"echo b >> {log}"], env=env, stderr=subprocess.PIPE, text=True)
+    assert "(queue position 1)" in b.stderr.readline()   # printed after b joined the line
+    (queue / "0-dir").mkdir()
+    os.mkfifo(queue / "0-fifo")
     c = subprocess.Popen(slot + ["sh", "-c", f"echo c >> {log}"], env=env, stderr=subprocess.PIPE, text=True)
-    assert a.wait(30) == b.wait(30) == c.wait(30) == 0
-    assert log.read_text().split() == ["a", "b", "c"], log.read_text()
-    assert "(queue position 1)" in b.stderr.read()
-    waited = c.stderr.read()
-    assert "(queue position 2)" in waited and "test-slot queue position: 1" in waited, waited
-    assert not list(queue.iterdir()), list(queue.iterdir())
+    assert "(queue position 2)" in c.stderr.readline()
+    b.send_signal(signal.SIGSTOP)
+    try:
+        assert a.wait(30) == c.wait(30) == 0, "c takes the free slot although b is ahead"
+        assert log.read_text().split() == ["a", "c"], log.read_text()
+    finally:
+        b.send_signal(signal.SIGCONT)
+    assert b.wait(30) == 0 and log.read_text().split() == ["a", "c", "b"], log.read_text()
+    assert sorted(e.name for e in queue.iterdir()) == ["0-dir", "0-fifo"], list(queue.iterdir())
     # -n 2: both run at once
     both = [subprocess.Popen([str(SRC / "bin/test-slot"), "-n", "2", "--", "sleep", "1"], env=env, stderr=subprocess.PIPE)
             for _ in range(2)]

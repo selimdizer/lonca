@@ -4,13 +4,14 @@
 Heavy suites (live/integration tests, -race, perf runs, full gates) from every lane and project share the slots, so
 they wait instead of thrashing the machine. N: -n, else `test_slots` in ~/.config/lonca/config.toml, else 2.
 Slots are lock files under ~/.local/state/lonca/test-slots (flock; a crashed holder frees its slot).
-Waiters queue in arrival order (the first N in line try the free slots); it prints the holders and its queue position
-once when it starts waiting, then each new position. The command's exit code is passed through. No slot within --max-wait seconds (else
-`test_slot_max_wait` in the config, else 1800): prints who holds them and exits 75 without running the command;
+Any waiter takes any free slot. Waiters also register by arrival time, only to show their queue position: it prints
+the holders and its position once when it starts waiting, then each change. The command's exit code is passed through.
+No slot within --max-wait seconds (else `test_slot_max_wait` in the config, else 1800): prints who holds them and exits
+75 without running the command;
 report that suite as not verified. A test-slot inside a held slot (a verify
 script that wraps itself) runs its command at once: the holder marks its command's environment (LONCA_TEST_SLOT).
 """
-import fcntl, os, shlex, signal, subprocess, sys, time
+import fcntl, os, shlex, signal, stat, subprocess, sys, time
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -80,25 +81,28 @@ def holders():
 
 
 queue = folder / "queue"
-queue.mkdir(mode=0o700, exist_ok=True)
-# our place in line: a file we keep locked; a waiter that died leaves an unlocked file, which the others remove
-tmp = queue / f".new-{os.getpid()}"
-tmp.unlink(missing_ok=True)   # left by an earlier process with our pid that died right here
-entry = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-fcntl.flock(entry, fcntl.LOCK_EX)
-place = queue / f"{time.time_ns():020d}-{os.getpid()}"
-os.rename(tmp, place)   # locked before it is visible, so nobody takes it for a dead waiter
+place = entry = None
+
+
+def join_line():
+    """Register as a waiter: a file we keep locked, named by arrival time. Only for showing the queue position;
+    any waiter takes any free slot, so a waiter that is stopped or stuck blocks nobody."""
+    global place, entry
+    queue.mkdir(mode=0o700, exist_ok=True)
+    place = queue / f"{time.time_ns():020d}-{os.getpid()}"
+    entry = os.open(place, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    fcntl.flock(entry, fcntl.LOCK_EX)   # shortcut: a waiter that sees the file before this lock removes it, so we show as absent, harmless
 
 
 def position():
     ahead = 0
     for e in sorted(queue.iterdir()):
-        if e == place:
-            return ahead + 1
-        if e.name.startswith("."):
-            continue
+        if e >= place:
+            break
         try:
-            fd = os.open(e, os.O_RDONLY | os.O_NOFOLLOW)
+            if not stat.S_ISREG(e.lstat().st_mode):
+                continue   # a stray directory or FIFO is not a waiter (opening a FIFO would hang)
+            fd = os.open(e, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:
             continue
         try:
@@ -115,8 +119,7 @@ holder = f"{os.environ.get('LONCA_LANE') or 'no lane'}: {shlex.join(cmd)}"
 told = None
 deadline = time.monotonic() + max_wait
 while True:
-    pos = position()
-    for i in range(n if pos <= n else 0):
+    for i in range(n):
         fd = slot(i)   # truncated only once the lock is ours: a waiter can read the holder line
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -124,7 +127,8 @@ while True:
             os.close(fd)
             continue
         os.ftruncate(fd, 0); os.pwrite(fd, (holder + "\n").encode(), 0)
-        place.unlink(); os.close(entry)   # out of the line
+        if place:
+            place.unlink(missing_ok=True)   # out of the line
         # the lock stays with this process: a server the tests leave behind can't keep it
         p = subprocess.Popen(cmd, env=dict(os.environ, LONCA_TEST_SLOT=str(folder / f"slot-{i}")))
         signal.signal(signal.SIGINT, signal.SIG_IGN)   # Ctrl-C reaches the command itself; wait for its exit code
@@ -133,8 +137,11 @@ while True:
         rc = p.wait()
         os.ftruncate(fd, 0)
         sys.exit(rc if rc >= 0 else 128 - rc)
+    if place is None:
+        join_line()
+    pos = position()
     if time.monotonic() >= deadline:
-        place.unlink()
+        place.unlink(missing_ok=True)
         print(f"test-slot: no test slot after {max_wait} s (queue position {pos}); held by: {holders()}",
               file=sys.stderr, flush=True)
         sys.exit(75)   # EX_TEMPFAIL: the command never ran

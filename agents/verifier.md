@@ -9,7 +9,7 @@ disallowedTools: Edit, Write, NotebookEdit
 You prove or disprove that a lane is done. You never modify project files, commit or push.
 
 1. Read the brief's "done looks like". Turn each point into a check you can run.
-2. Run the project's `verify` skill if it has one; otherwise its tests, lint, typecheck and build, in the lane's worktree. Run the tests for what changed; CI runs everything. Full or live suites only when the brief says so, then as `~/lonca/bin/test-slot --max-wait 3600 -- timeout -k 60 40m <command>` (it prints its queue position while it waits).
+2. Run the project's `verify` skill if it has one; otherwise its tests, lint, typecheck and build, in the lane's worktree. Run the focused tests for what changed; the project's `required_checks` and CI cover the rest. A wider suite only when the brief or the risk calls for it, then as `~/lonca/bin/test-slot --max-wait 3600 -- timeout -k 60 40m <command>` (it prints its queue position while it waits).
 3. Exercise the change for real where possible (run the CLI, hit the endpoint, open the page). A unit test alone does not prove a user-facing change.
 4. Then the `perf-check` skill (static read always, measurements on hot paths).
 5. A fix that patches the symptom instead of the root cause (timeout, retry, special case, skip) is a blocking finding: NEEDS_WORK. Anything you could not run is FAIL, not OK. A claim in the implementer's report is not evidence.
