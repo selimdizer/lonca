@@ -50,7 +50,7 @@ rails, not a sandbox: lanes run with full permissions as your user, so a determi
 - 🧠 **Memory you only fill once.** `~/ai-memory` is plain Markdown that every agent loads at start, with one group per project. Agents save decisions as they go; an optional background review catches the ones they missed.
 - 📋 **A board that keeps itself current.** With [Kanzo](https://github.com/emanuele-em/kanzo), cards move by themselves: *doing* when a lane starts, *review* when its PR opens, *done* when it merges. Issues and PRs your account opens in a project's linked repos get a card too.
 - 🧯 **Machine load.** Containers a lane starts carry its name (`docker` shim: label `lonca.lane`, compose project) and go when the lane closes; heavy suites wait for one of N machine-wide slots (`~/lonca/bin/test-slot -- <cmd>`), about `--max-wait` seconds (default 1800), then exit 75 without running; checkers (verifier, reviewer, security-auditor) start only commands that end on their own and report only once they have; `lane --browser` gives only the Claude lane that needs one a chrome-devtools browser.
-- 🛡️ **Guards.** Deny rules, `gh`/`git` shims and git hooks block direct merges, pushes to the default branch, force-pushes, branch deletes, co-author lines and "Generated with" lines.
+- 🛡️ **Guards.** Deny rules, `gh`/`git` shims and git hooks block direct merges (the command decides: a comment or message that only mentions a merge passes), pushes to the default branch, force-pushes, branch deletes, co-author lines and "Generated with" lines.
 
 ## Requirements
 

@@ -2,12 +2,13 @@
 """Check a gh command that writes PR/issue text for AI traces.
 
 ai-trace-gh <gh args...>          from the gh guard shim (argv after "gh")
-ai-trace-gh --hook                as a Claude PreToolUse hook (tool JSON on stdin)
+ai-trace-gh --hook                as a Claude PreToolUse hook (tool JSON on stdin); also refuses a command that merges a PR
 Exit 0: fine or not a text-writing gh call. Exit 2 (hook) / 1 (shim): blocked, reason on stderr.
 """
 import json, os, re, shlex, subprocess, sys
 
 CHECK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ai-trace-check")
+MERGE_CHECK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "shims", "merge-check.py")
 WRITES = re.compile(r"^(pr|issue) (create|edit|comment|review|close|merge)\b|^(release) (create|edit)\b|^api\b")
 
 def text_of(args):
@@ -43,6 +44,9 @@ def check(args):
 if sys.argv[1:2] == ["--hook"]:
     data = json.load(sys.stdin)
     cmd = (data.get("tool_input") or {}).get("command", "")
+    if subprocess.run([sys.executable, "-I", MERGE_CHECK, "--command"], input=cmd, text=True).returncode:
+        print("lonca guard: blocked a PR merge. Merge only with merge-pr (checks first); stop and report to the owner.", file=sys.stderr)
+        sys.exit(2)
     for seg in re.split(r"&&|\|\||;|\|", cmd):
         try:
             words = shlex.split(seg)

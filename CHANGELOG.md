@@ -8,6 +8,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 - `merge-pr --override` records owner-approved exceptions for failed CI and eligible evidence checks (lonca#552).
 - Merge and night mode now show `yes <code>` and `start <code>` in approval examples (lonca#552).
 
+### Fixed
+
+- The merge guard denies only real merges: `gh pr merge`, the merge REST endpoint (`repos/*/pulls/*/merge`) and the `mergePullRequest` / `enablePullRequestAutoMerge` mutations, also through a `gh` alias. A comment, body, `hc send` message or here-doc that only says "merge" no longer trips it (lonca#773). `lonca init` drops the three substring deny rules earlier releases wrote into a project's Claude settings.
+- `merge-pr` skips the PR-body trace check for a Dependabot or Renovate PR whose body only the bot wrote (upstream release notes may name AI tools); titles and edited bodies are still checked.
+- `merge-pr` reports the real reason when the trace check cannot run, not "AI traces" (lonca#551).
+
 ### Removed
 
 - `ROADMAP.md`: the maintainer's plan is kept outside the repo.

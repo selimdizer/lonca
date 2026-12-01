@@ -16,6 +16,14 @@ done
 printf '#!/bin/sh\ncase " $* " in *" config --get alias."*|" --list-cmds="*) exec %s "$@" ;; esac\nexit 0\n' "$realgit" > "$stubs/git"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1   # never the owner's own aliases
 "$realgit" init -q "$repo"
+echo 'mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }' > "$repo/merge.graphql"
+echo '{"query":"mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }"}' > "$repo/merge.json"
+# the gh stub knows three aliases: a merge, a shell merge, a harmless one
+cat > "$stubs/gh" <<'EOF'
+#!/bin/sh
+[ "$1 $2" = "alias list" ] && printf 'mm:\tpr merge\nsm:\t!gh pr merge "$1"\nvw:\tpr view\n'
+exit 0
+EOF
 while read -r k v; do "$realgit" -C "$repo" config "alias.$k" "$v"; done <<'EOF'
 ci commit
 br branch
@@ -96,6 +104,23 @@ t ok      git -C "$repo" commit -m x
 t blocked git -C "$repo" whatchanged
 t blocked gh pr merge 3 --squash
 t blocked gh api repos/a/b/pulls/3/merge -X PUT
+t blocked gh api /repos/a/b/pulls/3/merge
+t blocked gh api repos/{owner}/{repo}/pulls/3/merge -X PUT
+t blocked gh pr -R a/b merge 3
+t blocked gh api graphql -f 'query=mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }'
+t blocked gh api graphql -f 'query=mutation{enablePullRequestAutoMerge(input:{pullRequestId:"x"}){clientMutationId}}'
+t blocked gh api graphql -F query=@"$repo/merge.graphql"
+t blocked gh api graphql --input "$repo/merge.json"
+t blocked gh mm 3
+t blocked gh sm 3
+t ok      gh vw 3
+t ok      gh api repos/a/b/pulls/3/comments/5/replies -f body="merge rows by id"
+t ok      gh api repos/a/b/pulls/3/comments -f body="then gh pr merge 3 and repos/a/b/pulls/3/merge"
+t ok      gh api graphql -f 'query=mutation { addPullRequestReviewThreadReply(input: {body: "mergePullRequest(x)"}) { comment { id } } }'
+t ok      gh api repos/a/b/pulls/3/merge-notes
+t ok      gh pr comment 3 --body "run gh pr merge later"
+t ok      gh pr view 3 --json mergeable
+t ok      gh pr list --search merge
 t ok      gh --version
 t blocked git push --force origin x
 t blocked git push origin x --force
@@ -160,6 +185,35 @@ t blocked lonca remove fixture
 t blocked lonca questions answer Q-1 fixture
 t blocked lonca questions drop Q-1 fixture
 t blocked pkill -f nothing-xyz
+# the PreToolUse hook judges a whole shell command: only the command words decide, never quoted text or here-doc bodies
+m() { want=$1; printf '%s' "$2" | PATH="$S:$stubs:$PATH" python3 -I "$S/merge-check.py" --command; rc=$?; got=ok; [ $rc -eq 1 ] && got=blocked; [ "$got" = "$want" ] || { echo "FAIL: $2 -> $got (want $want)"; fail=1; }; }
+m blocked 'gh pr merge 3 --squash'
+m blocked 'cd x && gh pr merge 3'
+m blocked 'FOO=1 /usr/bin/gh pr merge 3'
+m blocked 'echo go; env -i gh pr merge 3'
+m blocked 'bash -c "gh pr merge 3"'
+m blocked 'eval "gh pr merge 3"'
+m blocked 'x=$(gh pr merge 3)'
+m blocked 'echo "$(gh pr merge 3)"'
+m blocked 'gh api repos/a/b/pulls/3/merge -X PUT'
+m blocked 'gh mm 3'
+m blocked 'gh api graphql -f query="mutation{mergePullRequest(input:{pullRequestId:1}){clientMutationId}}"'
+m blocked "gh api graphql --input - <<'EOF'
+{\"query\":\"mutation{mergePullRequest(input:{pullRequestId:1}){clientMutationId}}\"}
+EOF"
+m ok 'hc send t7h "do not run gh pr merge 3 or gh api repos/a/b/pulls/3/merge"'
+m ok 'echo "gh pr merge 3"'
+m ok 'gh pr view 3 # gh pr merge 3'
+m ok 'gh api repos/a/b/pulls/3/comments/5/replies -f body="merge rows by id"'
+m ok "gh pr comment 3 --body-file - <<'EOF'
+gh pr merge 3
+mergePullRequest
+EOF"
+m ok "gh api repos/a/b/pulls/3/comments/5/replies --input - <<'EOF'
+{\"body\":\"merge rows by id\"}
+EOF
+git status"
+m ok 'git commit -m "gh pr merge"; gh pr view 3'
 # docker in a lane: run/create get the lane's label, compose gets the lane as its project; outside lanes nothing changes
 d() { want=$1; shift; got=$(PATH="$S:$stubs:$PATH" "$@" 2>&1); [ "$got" = "$want" ] || { echo "FAIL: $* -> '$got' (want '$want')"; fail=1; }; }
 d "- run --label lonca.lane=ml-x --rm -e A=1 busybox true" env LONCA_LANE=ml-x docker run --rm -e A=1 busybox true

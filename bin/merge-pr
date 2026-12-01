@@ -4,7 +4,7 @@
 #
 # Checks, always: the PR is open, not a draft, mergeable; CI is green (with `wait_for_ci = false` in the project's
 #   .lonca.toml, checks still running don't block; a failed one always does); the lane's evidence files fit the PR's
-#   risk tier (bin/merge-tier) for its current head commit (bin/merge-evidence); no AI attribution in the PR text.
+#   risk tier (bin/merge-tier) for its current head commit (bin/merge-evidence); no AI attribution in the PR title and body (a bot's own unedited body, e.g. Dependabot's, is skipped).
 # Approval, one of:
 #   - auto: the tier is at or under the project's `auto_merge` (.lonca.toml: off | low | medium | all; default from
 #     ~/.config/lonca/config.toml, else off);
@@ -83,7 +83,7 @@ fi
 
 # GitHub answers mergeable UNKNOWN for a while after a push: read again (6 x 5 s) before judging it
 i=0; while :; do
-  info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,title,body,statusCheckRollup,headRefOid,baseRefName,headRefName 2>/dev/null) || no "cannot read the PR"
+  info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,title,body,author,statusCheckRollup,headRefOid,baseRefName,headRefName 2>/dev/null) || no "cannot read the PR"
   i=$((i + 1)); [ $i -lt 6 ] && printf '%s' "$info" | python3 -I -c 'import json,sys; sys.exit(json.load(sys.stdin)["mergeable"] != "UNKNOWN")' || break
   sleep 5
 done
@@ -169,7 +169,22 @@ else [ "$?" = 2 ] && [ "$override" = 1 ] || no "$(printf '%s' "$ci" | tail -1)";
 all=; [ "$override" = 0 ] || all=--all
 if evd=$("$L/merge-evidence" $all "$run" "$lane" "$head" "$tier" 2>&1); then evd=
 else [ "$?" = 2 ] && [ "$override" = 1 ] || no "$(printf '%s' "$evd" | tail -1)"; fi
-printf '%s' "$info" | python3 -I -c 'import json,sys;p=json.load(sys.stdin);print(p["title"]);print(p["body"])' | "$L/ai-trace-check" 2>/dev/null || no "PR title/body has AI traces"
+# The body of a bot's PR (Dependabot copies upstream release notes) is not ours to police: skip it only while the bot
+# wrote every version of it (never edited, or last edited by the bot). Titles, commits, comments and edited bodies are
+# always checked; a failed lookup keeps the check on.
+bot=$(printf '%s' "$info" | python3 -I -c 'import json,sys;print((json.load(sys.stdin).get("author") or {}).get("login",""))')
+bot=${bot#app/}; bot=${bot%\[bot\]}; body=1
+case $bot in dependabot|renovate)
+  if editor=$(cd "$repo" && "$GH" api graphql -f query='query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){editor{login}}}}' \
+      -f o="${nwo%/*}" -f n="${nwo#*/}" -F p="$pr" --jq '.data.repository.pullRequest.editor.login // ""' 2>/dev/null); then
+    editor=${editor#app/}; editor=${editor%\[bot\]}
+    [ -z "$editor" ] || [ "$editor" = "$bot" ] && body=0
+  fi ;;
+esac
+text=$(printf '%s' "$info" | python3 -I -c 'import json,sys;p=json.load(sys.stdin);print(p["title"]);print(p["body"] if sys.argv[1] == "1" else "")' "$body") || no "cannot read the PR title and body"
+# ai-trace-check exits 1 for a trace; any other status is the check failing to run, so say that, not "AI traces"
+trace=$(printf '%s\n' "$text" | "$L/ai-trace-check" 2>&1) && rc=0 || rc=$?
+case $rc in 0) ;; 1) no "PR title/body has AI traces" ;; *) no "the AI-trace check could not run (exit $rc): $(printf '%s' "$trace" | tail -1)" ;; esac
 
 if [ -n "$ci$evd" ]; then
   failed=$(printf '%s\n' "$ci" "$evd" | sed '/^$/d')

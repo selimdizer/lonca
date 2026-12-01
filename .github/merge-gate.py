@@ -31,6 +31,9 @@ if overrides.exists():
 print(json.dumps(info))
 PY
     ;;
+  "api graphql "*)   # who last edited the PR body: the login in $HOME/editor, nothing when never edited
+    [ ! -e "$HOME/graphql_fails" ] || exit 1
+    cat "$HOME/editor" 2>/dev/null; true ;;
   api*"repos/{owner}/{repo}/pulls/$pr/files"*)   # GitHub sends 100 files per page; later pages only with --paginate
     case " $* " in *" --paginate "*) cat "$HOME/files_$pr" ;; *) head -100 "$HOME/files_$pr" ;; esac ;;
   "pr merge $pr --merge --match-head-commit "*)
@@ -357,6 +360,51 @@ f = open({str(N / '.merge.flock')!r}, "a"); fcntl.flock(f, fcntl.LOCK_EX); print
     assert r.returncode == 1 and "no Lonca project marker" in r.stderr, r.stdout + r.stderr
     r = ask("10:x10", opts=("--override",))
     assert r.returncode == 2 and "usage:" in r.stderr, r.stdout + r.stderr
+
+    # A bot's PR body (upstream release notes) skips the trace check only while the bot alone wrote it; titles never skip.
+    pr(11, worktree=False)
+    notes = "Release notes: Generated with Claude Code"
+    ed = home / "editor"
+
+    def dry(n, **info):
+        update(n, **info)
+        return merge(n, "--dry-run")
+    for author in ("dependabot", "app/dependabot", "renovate[bot]"):
+        r = dry(11, author=dict(login=author, is_bot=True), body=notes)
+        assert r.returncode == 0, (author, r.stdout, r.stderr)
+    ed.write_text("dependabot[bot]\n")   # last edited by the bot itself
+    assert dry(11, author=dict(login="dependabot"), body=notes).returncode == 0
+    ed.write_text("selimdizer\n")   # a human edited it: checked again
+    r = dry(11, author=dict(login="dependabot"), body=notes)
+    assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
+    ed.unlink()
+    (home / "graphql_fails").write_text("")   # no answer about edits: checked
+    r = dry(11, author=dict(login="dependabot"), body=notes)
+    assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
+    (home / "graphql_fails").unlink()
+    r = dry(11, author=dict(login="dependabot"), title="Bump x (Generated with Claude Code)", body="notes")
+    assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
+    r = dry(11, author=dict(login="some-human"), body=notes)
+    assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
+    r = dry(11, author=dict(login="dependabot-fan"), body=notes)
+    assert r.returncode == 1 and "AI traces" in r.stderr, r.stderr
+    # lonca#551: a trace check that cannot run is reported as that, not as AI traces
+    fake = home / "fake-lonca"
+    (fake / "bin").mkdir(parents=True)
+    for f in (SRC / "bin").iterdir():
+        (fake / "bin" / f.name).symlink_to(f)
+    (fake / "bin/ai-trace-check").unlink()
+    (fake / "bin/ai-trace-check").write_text("#!/bin/sh\necho 'boom: not a repository' >&2\nexit 128\n")
+    (fake / "bin/ai-trace-check").chmod(0o755)
+    (home / "lonca").unlink()
+    (home / "lonca").symlink_to(fake, target_is_directory=True)
+    try:
+        r = dry(11, body="clean")
+    finally:
+        (home / "lonca").unlink()
+        (home / "lonca").symlink_to(SRC, target_is_directory=True)
+    assert r.returncode == 1 and "could not run (exit 128): boom: not a repository" in r.stderr and "AI traces" not in r.stderr, r.stderr
+    update(11)
 
     # If all refused checks are fixed by the rerun, the owner's code still approves the PR, with no override audit.
     update(10, statusCheckRollup=[red])
