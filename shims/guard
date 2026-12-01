@@ -127,7 +127,11 @@ case $name in
   gh)
     # Only the gh call itself decides: a body or message saying "merge" never trips it (see merge-check.py).
     python3 -I "$here/merge-check.py" "$@" || deny "merge only with merge-pr (checks first)"
-    "$L/bin/ai-trace-gh" "$@" || exit 126 ;;
+    # A body from stdin (`--body-file -`) is read once by ai-trace-gh, kept in a private file and handed to gh as its stdin.
+    keep=$(mktemp) || deny "no temp file for the AI-trace check"
+    GH_TRACE_STDIN=$keep "$L/bin/ai-trace-gh" "$@" || { rm -f "$keep"; exit 126; }
+    [ ! -s "$keep" ] || exec <"$keep"
+    rm -f "$keep" ;;
   git)
     if [ -n "${LONCA_LANE:-}" ] && { [ "${GIT_CONFIG_COUNT:-}" != 1 ] ||
         [ "${GIT_CONFIG_KEY_0:-}" != core.hooksPath ] || [ "${GIT_CONFIG_VALUE_0:-}" != "$HOME/lonca/git-hooks" ]; }; then

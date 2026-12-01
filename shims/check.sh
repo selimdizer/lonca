@@ -34,7 +34,8 @@ sg: '!gh api graphql -f query=''mutation{mergePullRequest(input:{}){x}}'''
 co2: pr checkout 'x y'
 cm: pr comment 1
 EOF
-printf '#!/bin/sh\n[ "$1 $2" = "alias list" ] && cat "%s/aliases.txt"\nexit 0\n' "$repo" > "$stubs/gh"
+# STUB_ALIAS_FAIL: `alias list` fails; STUB_ALIAS_LOG: lists its calls; STUB_STDIN_OUT: keeps the stdin gh received
+printf '#!/bin/sh\nif [ "$1 $2" = "alias list" ]; then [ -z "$STUB_ALIAS_LOG" ] || echo x >> "$STUB_ALIAS_LOG"; [ -z "$STUB_ALIAS_FAIL" ] || exit 1; cat "%s/aliases.txt"; exit 0; fi\n[ -z "$STUB_STDIN_OUT" ] || cat > "$STUB_STDIN_OUT"\nexit 0\n' "$repo" > "$stubs/gh"
 mkfifo "$repo/pipe.graphql"
 while read -r k v; do "$realgit" -C "$repo" config "alias.$k" "$v"; done <<'EOF'
 ci commit
@@ -174,7 +175,7 @@ t ok      gh vw 3
 t ok      gh q
 t ok      gh api repos/a/b/pulls/3/comments/5/replies -f body="merge rows by id"
 t ok      gh api repos/a/b/pulls/3/comments -f body="then gh pr merge 3 and repos/a/b/pulls/3/merge"
-t blocked gh api repos/a/b/pulls/3/comments/5/replies --input -   # stdin text cannot be checked for AI traces
+t ok      gh api repos/a/b/pulls/3/comments/5/replies --input - </dev/null
 t ok      gh api graphql -f 'query=query { viewer { login } }'
 t ok      gh api repos/a/b/pulls/3/merge-notes
 t ok      gh pr comment 3 --body "run gh pr merge later"
@@ -276,6 +277,11 @@ a blocked cm --body "$tr"
 a blocked cm --body-file "$repo/trace.md"
 a blocked pr comment 1 --editor
 a blocked pr comment 1 -e
+a blocked pr comment 1 -eb x
+a blocked gist create "$repo/trace.md"
+a ok gist create "$repo/clean.md"
+a blocked workflow run ci.yml -f "note=$tr"
+a ok workflow run ci.yml -f note=fine
 a blocked issue create --editor=true
 a blocked pr comment 1 --body "## $tr"
 a blocked pr comment 1 --body-file "$repo/heading.md"
@@ -289,16 +295,62 @@ a ok api repos/o/r/issues/3/comments -f "body=merge"
 a ok api repos/o/r/issues/3/comments --field "body=@$repo/clean.md"
 a ok api user
 a ok cm --body "fine"
+# stdin body through the shim: read once, checked, and the same bytes reach gh
+printf 'line one\n\nit'"'"'s two\n' > "$repo/body.txt"; printf 'line one\n\n%s\n' "$tr" > "$repo/body-trace.txt"
+s() { want=$1 f=$2; shift 2; rm -f "$repo/gh-in"; PATH="$S:$stubs:$PATH" STUB_STDIN_OUT="$repo/gh-in" gh "$@" <"$f" >/dev/null 2>&1; rc=$?; got=ok; [ $rc -ne 0 ] && got=blocked
+  [ "$got" = "$want" ] || { echo "FAIL: gh $* < $f -> $got (want $want)"; fail=1; }
+  [ "$want" = blocked ] || cmp -s "$f" "$repo/gh-in" || { echo "FAIL: gh $* < $f: gh got other bytes"; fail=1; }; }
+s ok "$repo/body.txt" pr create --body-file -
+s ok "$repo/body.txt" pr edit 3 -F -
+s ok "$repo/body.txt" api repos/o/r/issues/3/comments --input -
+s ok "$repo/body.txt" api repos/o/r/issues/3/comments -F body=@-
+s blocked "$repo/body-trace.txt" pr create --body-file -
+s blocked "$repo/body-trace.txt" pr edit 3 -F -
+s blocked "$repo/body-trace.txt" api repos/o/r/issues/3/comments --input -
+s blocked "$repo/body-trace.txt" api repos/o/r/issues/3/comments -F body=@-
+s blocked "$repo/body.txt" pr comment 1 --editor
+# alias lookups (ai-trace-gh itself; the merge guard has its own): none for a call that starts with a gh command; a failing lookup refuses with a message, not a traceback
+rm -f "$repo/alias.log"; PATH="$stubs:$PATH" STUB_ALIAS_LOG="$repo/alias.log" "$T" pr create --body fine </dev/null >/dev/null 2>&1
+[ ! -e "$repo/alias.log" ] || { echo "FAIL: gh pr create ran gh alias list"; fail=1; }
+err=$(PATH="$stubs:$PATH" STUB_ALIAS_FAIL=1 "$T" cm --body fine </dev/null 2>&1); rc=$?
+{ [ $rc -ne 0 ] && echo "$err" | grep -q "gh alias list" && ! echo "$err" | grep -q Traceback; } || { echo "FAIL: failing alias list -> rc=$rc: $err"; fail=1; }
 # the hook: the same calls inside one shell line, a quoted ; or newline, and a trace in a heading
-h() { want=$1; got=ok; printf '%s' "$2" | python3 -c 'import json,sys;print(json.dumps({"tool_input":{"command":sys.stdin.read()}}))' | "$T" --hook >/dev/null 2>&1 || got=blocked
+h() { want=$1; got=ok; printf '%s' "$2" | PATH="$S:$stubs:$PATH" python3 -c 'import json,sys;print(json.dumps({"tool_input":{"command":sys.stdin.read()}}))' | PATH="$S:$stubs:$PATH" "$T" --hook >/dev/null 2>&1 || got=blocked
   [ "$got" = "$want" ] || { echo "FAIL: hook '$2' -> $got (want $want)"; fail=1; }; }
 h blocked "gh -R o/r pr comment 1 --body 'a; $tr'"
 h blocked "echo hi
 gh pr comment 1 --body '$tr'"
 h blocked "ls && gh pr comment 1 --body '## $tr'"
-h blocked "gh pr comment 1 -F - <<EOF
-x
+# a body written earlier in the same line does not exist for the hook: the shim sees it at run time
+h ok "cat > $repo/new.md <<'EOF'
+fine
+EOF
+gh pr create --body-file $repo/new.md"
+h ok 'f=$(mktemp); echo fine > "$f"; gh pr create --body-file "$f"'
+h blocked "cat > $repo/new.md <<'EOF'
+$tr
+EOF
+gh pr create --body-file $repo/new.md"
+# heredoc bodies are text: any quote in them, and a line that looks like a gh call, is not a command
+h ok "gh pr comment 1 --body-file - <<'EOF'
+It's fine
 EOF"
+h blocked "gh pr comment 1 --body-file - <<'EOF'
+It's $tr
+EOF"
+h ok "cat > $repo/n.md <<'EOF'
+gh pr comment 1 --editor
+EOF"
+h ok "echo it's; gh pr view 1"
+h ok "echo it's fine"
+h ok "ls # it's"
+h ok "cat > $repo/u.md <<'EOF'
+user's notes
+EOF"
+h blocked "gh pr create --body \"\$(cat <<'EOF'
+$tr
+EOF
+)\""
 h ok "gh pr view 1 && echo '$tr'"
 h ok "gh pr comment 1 --body 'merge; done'"
 # commit-msg hook: git's template comments are skipped, "#" lines of a -m or -F message are not
@@ -314,11 +366,21 @@ cm_hook ok '## Summary'
 cm_hook ok 'fix merge gate
 
 # Please enter the commit message for your changes.
-#	modified:   bin/generated with claude code'
+#	modified:   bin/claude-helper'
 cm_hook blocked 'x
 
 # Please enter the commit message for your changes.
 Co-Authored-By: Claude <noreply@anthropic.com>'
+cm_hook blocked 'x
+
+# Please enter the commit message for your changes.
+# Co-Authored-By: Claude <noreply@anthropic.com>'
+# a NUL byte must not turn the input into "binary" for grep, nor split a phrase
+nul() { want=$1; shift; got=ok; "$@" | "$S/../bin/ai-trace-check" >/dev/null 2>&1 || got=blocked
+  [ "$got" = "$want" ] || { echo "FAIL: NUL case $* -> $got (want $want)"; fail=1; }; }
+nul blocked printf 'x\0\nGenerated with Claude Code\n'
+nul blocked printf 'Generated\0 with Claude Code\n'
+nul ok printf 'fine\0 text\n'
 # docker in a lane: run/create get the lane's label, compose gets the lane as its project; outside lanes nothing changes
 d() { want=$1; shift; got=$(PATH="$S:$stubs:$PATH" "$@" 2>&1); [ "$got" = "$want" ] || { echo "FAIL: $* -> '$got' (want '$want')"; fail=1; }; }
 d "- run --label lonca.lane=ml-x --rm -e A=1 busybox true" env LONCA_LANE=ml-x docker run --rm -e A=1 busybox true

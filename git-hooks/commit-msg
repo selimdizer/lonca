@@ -1,10 +1,17 @@
 #!/bin/sh
 # No AI attribution in commit messages of repos that are pushed anywhere (see bin/ai-trace-check);
 # local-only repos (no remote, e.g. ~/ai-memory) are skipped. Then the repo's own commit-msg hook, if any.
-# The editor template's "# ..." lines (branch, file names) are comments git strips; without the template marker (-m, -F)
-# git keeps "#" lines, so they are checked like any text (a Markdown heading is message text).
+# With git's editor template, git strips the "# ..." lines (branch, file names) before it commits: check the text
+# without them (all names, strict mode too) and the whole text (the attribution patterns only), since a -m/-F message
+# that merely contains the template's marker keeps its "#" lines.
 if [ -n "$(git remote)" ]; then
-  { if grep -q '^# Please enter' "$1"; then git stripspace --strip-comments < "$1"; else cat "$1"; fi; } | "$HOME/lonca/bin/ai-trace-check" || exit 1
+  chk="$HOME/lonca/bin/ai-trace-check"
+  if grep -q '^# Please enter' "$1"; then
+    git stripspace --strip-comments < "$1" | "$chk" || exit 1
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=lonca.strictTraces GIT_CONFIG_VALUE_0=false "$chk" < "$1" || exit 1
+  else
+    "$chk" < "$1" || exit 1
+  fi
 fi
 own="$(git rev-parse --git-common-dir)/hooks/commit-msg"
 [ -x "$own" ] && [ "$(readlink -f "$own")" != "$(readlink -f "$0")" ] && exec "$own" "$@"
