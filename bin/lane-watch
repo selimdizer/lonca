@@ -251,7 +251,7 @@ for _, rec in records(projects):
                 with open(LOG, "a") as f:
                     f.write(time.strftime("%Y-%m-%d %H:%M ") + msg + "\n")
                 rec["notified"] = why
-    state = {k: rec[k] for k in ("done", "closed", "notified", "ready_head", "lead") if k in rec}
+    state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified", "ready_head", "lead") if k in rec}
     if not DRY and state != previous:
         save(state_path, state)
 

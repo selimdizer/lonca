@@ -5,6 +5,9 @@
 #     read-only lane: runs with read/grep/glob (omp still loads its MCP servers); its answer is the report.
 #     In a Git repo it reads a fresh detached worktree at origin's head of <branch-or-sha> (default: the remote's default
 #     branch), never your checkout; a folder outside Git is read in place
+#   lane --close <name> [reason]
+#     the lead ends a lane on purpose: lane-watch will not report it STALLED; stops its terminal and work, removes its
+#     worktree (a read copy too) unless that has uncommitted changes or unpushed commits (then it is kept and says so)
 #   lane --browser <repo-dir> <branch> claude:<role> <brief-file> <result-file> [base-branch]
 #     a Claude lane with a browser: chrome-devtools MCP from ~/lonca-local/mcp/chrome-devtools.json (Codex/omp: not needed now)
 #   agent: claude:<role>[:<model>] (role: implementer|reviewer|verifier|security-auditor; model: e.g. sonnet, opus;
@@ -21,6 +24,7 @@ set -eu
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*)$'); do unset "$v"; done
 # Agents run with full permissions; ~/lonca/shims (gh, git, docker, pkill, killall guards) go first in PATH.
 export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"   # Lonca's guards, then your own shims
+[ "${1:-}" = --close ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-close" "$@"; }
 ro=0 browser=0 from=; case ${1:-} in --read) ro=1; shift ;; --browser) browser=1; shift ;; esac
 case ${1:-} in -h|--help|"") sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; esac
 [ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--browser] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }

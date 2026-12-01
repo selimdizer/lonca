@@ -336,6 +336,25 @@ print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))
     finally:
         try: os.killpg(running.pid, 9)
         except ProcessLookupError: pass
+    # `lane --close`: the lead ends a lane on purpose. lane-watch never calls it STALLED; a worktree with changes is kept.
+    for tag, dirty in (("dirty", True), ("clean", False)):
+        cwt = wt_base / f"close-{tag}"
+        run("git", "-C", root, "worktree", "add", "-qb", f"close/{tag}", cwt)
+        cres = home / f".cache/ai-runs/test/close-{tag}/result"
+        cres.parent.mkdir(parents=True)
+        ctemp = temp / f"lane-close-{tag}"
+        ctemp.mkdir()
+        run(BIN / "lane-record", f"close-{tag}", cwt, "", "fixture", "main", cres, "", f"close/{tag}", root, root, ctemp)
+        if dirty:
+            (cwt / "unsaved").write_text("x")
+        terms.write_text(json.dumps({"lead-cwd": str(root), f"close-{tag}": {"state": "finished", "cwd": str(cwt),
+                                     "labels": {"lonca.run": str(ctemp)}, "exit_code": 129, "reason": "killed"}}))
+        out = run(BIN / "lane", "--close", f"close-{tag}", "review round over")
+        assert f"closed close-{tag}: review round over" in out, out
+        assert (f"rm close-{tag}" in calls.read_text().splitlines()) and cwt.is_dir() == dirty, out
+        assert ("kept worktree" in out) == dirty, out
+        out = run(BIN / "lane-watch")   # its terminal finished (killed) and there is no report: still never STALLED
+        assert f"STALLED: close-{tag}" not in out, out
     # Receipts of files that are not lane records are skipped, not fatal, for every record reader.
     bad = home / ".cache/ai-runs/test/bad"
     bad.mkdir(parents=True)

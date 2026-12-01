@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""lane --close <name> [reason]: the lead ends a lane on purpose.
+
+Marks the lane closed by its lead in lane-watch's state for it (so it is never reported STALLED), stops its work
+(systemd scope, containers, the hc terminals it started, its own terminal) and removes its worktree, but only when
+that loses nothing: a lane worktree with uncommitted changes or commits no remote has is kept, and this says so.
+"""
+import json, os, subprocess, sys, time
+from pathlib import Path
+from lonca_registry import STATE, key, save, registered, records, lane_worktree, remove_lane_containers, lane_work, identity
+
+if len(sys.argv) < 2 or sys.argv[1].startswith("-"):
+    sys.exit("usage: lane --close <name> [reason]")
+name, reason = sys.argv[1], " ".join(sys.argv[2:]) or "closed by the lead"
+for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.startswith(("CLAUDE_", "CODEX_COMPANION_"))]:
+    del os.environ[k]   # hc must not start a core with an agent's variables
+
+
+def hc(*a):
+    r = subprocess.run(["hc", *a], capture_output=True, text=True)
+    return r.returncode, r.stdout
+
+
+def git(wt, *a):
+    return subprocess.run(["git", "-C", str(wt), *a], capture_output=True, text=True)
+
+
+found = [rec for _, rec in records(registered()) if rec["name"] == name]
+if len(found) != 1:
+    sys.exit(f"lane --close: {'no' if not found else 'several'} registered lane named {name}")
+rec = found[0]
+state_path = STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
+state = json.loads(state_path.read_bytes()) if state_path.exists() else {}
+# first: from now on lane-watch skips this lane, whatever happens to its terminal next
+save(state_path, {**state, "closed": True, "closed_by": "lead", "close_reason": reason, "closed_at": time.time()})
+
+code, out = hc("get", name, "--json")
+term = json.loads(out) if code == 0 and out.strip() else {}
+if term:
+    pid = (term.get("foreground") or {}).get("pid")
+    try:   # the lane's own systemd scope (`lane` starts each lane in one) holds everything it started, detached jobs too
+        path = Path(f"/proc/{pid}/cgroup").read_text().strip().splitlines()[0].partition("::")[2]
+        if os.path.basename(path).startswith("run-") and path.endswith(".scope"):
+            subprocess.run(["systemctl", "--user", "stop", os.path.basename(path)], capture_output=True)
+    except (OSError, IndexError):
+        pass
+    _, ls = hc("ls", "--json")
+    for t in json.loads(ls).get("terminals", []) if ls.strip() else []:
+        if term.get("address") and t.get("parent") == term["address"] and t.get("state") == "live":
+            hc("kill", t["address"])
+    if term.get("state") != "finished":
+        hc("kill", name)
+    hc("rm", name)
+for line in remove_lane_containers({name}):
+    print(line)
+left = lane_work(name, None, shell_tools=str(rec.get("agent", "")).startswith("claude:"))
+if left:
+    print(f"still running for {name} (not stopped): {', '.join(left[:5])}")
+
+wt = Path(rec["worktree"])
+if rec.get("base") == "-":   # a read lane's detached copy of origin's head: only the folder `lane` made
+    repo = Path(rec["repo"])
+    home = wt.parent == Path.home() / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}"
+    if wt.is_dir() and wt.resolve() == wt and home and wt.name.startswith("read-") and identity(wt) == rec.get("worktree_id"):
+        r = git(repo, "worktree", "remove", str(wt))
+        print(f"removed the read copy {wt}" if r.returncode == 0 else f"kept {wt}: {r.stderr.strip()}")
+elif lane_worktree(rec):
+    dirty = git(wt, "status", "--porcelain")
+    unpushed = git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes")   # commits no remote branch has
+    if dirty.returncode or unpushed.returncode or dirty.stdout or unpushed.stdout.strip() != "0":
+        print(f"kept worktree {wt}: it has uncommitted changes or commits that are not pushed")
+    else:
+        main = os.path.dirname(git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
+        r = git(main, "worktree", "remove", str(wt))
+        print(f"removed worktree {wt}" if r.returncode == 0 else f"kept worktree {wt}: {r.stderr.strip()}")
+print(f"closed {name}: {reason}")
