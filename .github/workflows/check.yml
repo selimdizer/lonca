@@ -128,6 +128,7 @@ jobs:
           out=$(sh bin/night-on --request demo 23:59)
           c=$(printf '%s' "$out" | sed -n 's/.*start \([a-z0-9]\{3\}\) .*/\1/p')
           sh bin/night-on --code zzz demo 2>&1 | grep -q "does not match"
+          ln -s "$R/bin/night-on" "$H/night-on"; sh "$H/night-on" --code zzz demo 2>&1 | grep -q "does not match"   # run through the installed symlink
           if LONCA_LANE=x sh bin/night-on --code "$c" demo; then echo "a lane started night mode"; exit 1; fi
           # the proof is the owner's whole message "start <code>" in the session of the process that prepared the night
           F="$T/$SID.jsonl"
