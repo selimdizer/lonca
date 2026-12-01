@@ -5,6 +5,9 @@
 #     read-only lane: runs with read/grep/glob (omp still loads its MCP servers); its answer is the report.
 #     In a Git repo it reads a fresh detached worktree at origin's head of <branch-or-sha> (default: the remote's default
 #     branch), never your checkout; a folder outside Git is read in place
+#   lane --close <name> [reason]
+#     the lead ends a lane on purpose: lane-watch will not report it STALLED; stops its terminal and work, removes its
+#     worktree (a read copy too) unless that has uncommitted changes or unpushed commits (then it is kept and says so)
 #   lane --browser <repo-dir> <branch> claude:<role> <brief-file> <result-file> [base-branch]
 #     a Claude lane with a browser: chrome-devtools MCP from ~/lonca-local/mcp/chrome-devtools.json (Codex/omp: not needed now)
 #   agent: claude:<role>[:<model>] (role: implementer|reviewer|verifier|security-auditor; model: e.g. sonnet, opus;
@@ -16,6 +19,7 @@
 # origin (a Dependabot or teammate PR head), is reused as it is.
 # Needs herdr-core (hc): no silent headless fallback.
 set -eu
+[ "${1:-}" = --close ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-close" "$@"; }
 # Drop the calling agent's session variables: a lane is its own session (else Claude skips its transcript),
 # and an hc core started from here must not carry them (they include the caller's messaging token).
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*)$'); do unset "$v"; done

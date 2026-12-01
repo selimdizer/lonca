@@ -29,7 +29,7 @@ Lane agents:
 - `pi:<provider/model>` — pi.
 - `grok:<model>` — Grok CLI.
 
-Read-only questions, code reading, research: `lane --read <repo-dir> <short-name> omp:<provider/model> <brief> <result>` — no worktree, read/grep/glob plus omp's MCP servers (deja, Kanzo), its answer is the report and DONE comes by itself. A review, audit or test check that needs commands: a normal lane on a fresh copy of the PR branch (`lane <repo-dir> review/<lane> <agent> <brief> <result> <pr-branch>`); the brief says "do not edit, commit or push". Several parts of one sweep = several lanes. Close finished lanes with `env -u CLAUDECODE hc kill <name>` after reading the report. omp work never runs as a hidden background command: the owner watches it in Herdr.
+Read-only questions, code reading, research: `lane --read <repo-dir> <short-name> omp:<provider/model> <brief> <result>` — no worktree, read/grep/glob plus omp's MCP servers (deja, Kanzo), its answer is the report and DONE comes by itself. A review, audit or test check that needs commands: a normal lane on a fresh copy of the PR branch (`lane <repo-dir> review/<lane> <agent> <brief> <result> <pr-branch>`); the brief says "do not edit, commit or push". Several parts of one sweep = several lanes. Close finished lanes with `lane --close <name> [reason]` after reading the report (never `hc kill`: lane-watch would report the dead terminal as STALLED). omp work never runs as a hidden background command: the owner watches it in Herdr.
 
 Never start or restart the hc core from an agent shell (it would inherit your session variables, incl. your messaging token, into every terminal); `lane` strips them first.
 

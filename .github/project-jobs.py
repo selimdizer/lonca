@@ -16,6 +16,8 @@ def check(home):
     env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
     env.pop("LONCA_PROJECT", None)
+    env.pop("LONCA_LANE", None)   # the harness plays a lead's shell: `lane --close` refuses inside a lane (tested below)
+    env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if os.path.basename(p) != "shims")
     logs = home / "calls"
     stubs = home / "bin"
     stubs.mkdir()
@@ -225,6 +227,11 @@ home = Path(os.environ["HOME"])
 terms = json.loads((home / "terms.json").read_text())
 with open(home / "hc.calls", "a") as log:
     log.write(" ".join(sys.argv[1:]) + "\\n")
+if sys.argv[1] == "kill" and (home / "statefile").exists():
+    state = Path((home / "statefile").read_text())
+    (home / "kill.state").write_text(state.read_text() if state.exists() else "")
+if sys.argv[1:3] == ["get", "race-lane"] and (home / "hook.py").exists():
+    code = (home / "hook.py").read_text(); (home / "hook.py").unlink(); exec(code)
 if sys.argv[1:3] == ["ls", "--json"]:
     print(json.dumps({"terminals": [{"address": "lead-1", "agent": "claude", "state": "live", "cwd": terms["lead-cwd"]}] + terms.get("extra", [])}))
 elif sys.argv[1] == "get" and sys.argv[2] == "lead-1":
@@ -336,6 +343,99 @@ print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))
     finally:
         try: os.killpg(running.pid, 9)
         except ProcessLookupError: pass
+    # `lane --close`: the lead ends a lane on purpose. lane-watch never calls it STALLED; nothing is lost.
+    def state_of(temp_dir):
+        return Path(run("python3", "-c", "import sys; sys.path.insert(0, sys.argv[3]); from lonca_registry import STATE, key; "
+                        "print(STATE / 'activity' / key(sys.argv[1]) / 'watch' / (key(sys.argv[2]) + '.json'))",
+                        str(root), str(temp_dir), str(BIN)).strip())
+    def new_lane(tag, branch=True):
+        cwt = wt_base / f"close-{tag}"
+        run("git", "-C", root, "worktree", "add", "-qb", f"close/{tag}", cwt)
+        cres = home / f".cache/ai-runs/test/close-{tag}/result"
+        cres.parent.mkdir(parents=True)
+        ctemp = temp / f"lane-close-{tag}"
+        ctemp.mkdir()
+        run(BIN / "lane-record", f"close-{tag}", cwt, "", "fixture", "main", cres, "", f"close/{tag}", root, root, ctemp)
+        return cwt, ctemp
+    def closing(tag, *, ctemp, extra=(), cwd=home, **env_more):
+        term = {"state": "finished", "address": f"t-{tag}", "cwd": "x", "labels": {"lonca.run": str(ctemp)}, "exit_code": 129, "reason": "killed"}
+        terms.write_text(json.dumps({"lead-cwd": str(root), f"close-{tag}": term, "extra": list(extra)}))
+        return subprocess.run([BIN / "lane", "--close", f"close-{tag}", "review round over"], cwd=cwd,
+                              env={**env, **env_more}, text=True, capture_output=True)
+    stat = lambda p: json.loads(p.read_text()) if p.exists() else {}
+    for tag, dirty in (("dirty", True), ("clean", False)):
+        cwt, ctemp = new_lane(tag)
+        if dirty:
+            (cwt / "unsaved").write_text("x")
+        r = closing(tag, ctemp=ctemp)
+        assert r.returncode == 0 and f"closed close-{tag}: review round over" in r.stdout, r.stdout + r.stderr
+        assert (f"rm close-{tag}" in calls.read_text().splitlines()) and cwt.is_dir() == dirty, r.stdout
+        assert ("kept worktree" in r.stdout) == dirty, r.stdout
+        assert stat(state_of(ctemp))["closed_by"] == "lead"
+        out = run(BIN / "lane-watch")   # its terminal finished (killed), no report: still never STALLED
+        assert f"STALLED: close-{tag}" not in out, out
+    # a commit no remote has keeps the worktree
+    cwt, ctemp = new_lane("unpushed")
+    run("git", "-C", cwt, "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "--allow-empty", "-qm", "Mine")
+    r = closing("unpushed", ctemp=ctemp)
+    assert r.returncode == 0 and "kept worktree" in r.stdout and cwt.is_dir(), r.stdout + r.stderr
+    # the mark is on disk before the first stop; only the lane's own terminal and children are stopped
+    cwt, ctemp = new_lane("order")
+    (home / "statefile").write_text(str(state_of(ctemp)))
+    (home / "kill.state").unlink(missing_ok=True)
+    calls.write_text("")
+    r = closing("order", ctemp=ctemp, extra=[{"address": "t-kid", "name": "kid", "parent": "t-order", "state": "live"},
+                                            {"address": "t-lead", "name": "lead", "parent": "other", "state": "live"}])
+    stopped = [l for l in calls.read_text().splitlines() if l.startswith("kill ")]
+    assert stopped == ["kill t-kid"] and not cwt.exists(), (stopped, r.stdout, r.stderr)   # lane's child; finished terminal not killed
+    assert json.loads((home / "kill.state").read_text())["closed"] is True
+    (home / "statefile").unlink()
+    # a terminal that carries another lane's temp label is not stopped, and work that still runs keeps everything
+    cwt, ctemp = new_lane("foreign")
+    terms.write_text(json.dumps({"lead-cwd": str(root), "close-foreign": {"state": "live", "address": "t-f", "labels": {"lonca.run": "/elsewhere"}}}))
+    calls.write_text("")
+    r = subprocess.run([BIN / "lane", "--close", "close-foreign"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and "is not this lane's" in r.stdout and not any(l.startswith(("kill", "rm")) for l in calls.read_text().splitlines())
+    cwt, ctemp = new_lane("busy")
+    job = subprocess.Popen(["sh", "-c", "sleep 600; true"], env={**env, "LONCA_LANE": "close-busy"}, start_new_session=True)
+    try:
+        time.sleep(1)
+        r = closing("busy", ctemp=ctemp)
+        assert r.returncode == 1 and "still running" in r.stderr and cwt.is_dir(), r.stdout + r.stderr
+        assert "closed" not in stat(state_of(ctemp)), "the mark stayed on a lane that still runs"
+    finally:
+        os.killpg(job.pid, 9)
+    # only a lead closes, and only its project's lanes
+    cwt, ctemp = new_lane("guard")
+    r = closing("guard", ctemp=ctemp, LONCA_LANE="some-lane")
+    assert r.returncode != 0 and "not a lane" in r.stderr and "closed" not in stat(state_of(ctemp)) and cwt.is_dir(), r.stderr
+    stranger = home / "stranger-project"
+    stranger.mkdir()
+    (stranger / ".lonca.toml").write_text('name = "stranger"')
+    r = closing("guard", ctemp=ctemp, cwd=stranger)
+    assert r.returncode != 0 and "another project" in r.stderr and cwt.is_dir(), r.stdout + r.stderr
+    # a read lane's detached copy goes too
+    rcopy = wt_base / "read-close-1234"
+    run("git", "-C", root, "worktree", "add", "-q", "--detach", rcopy)
+    rres = home / ".cache/ai-runs/test/read-close/result"
+    rres.parent.mkdir(parents=True)
+    rtemp = temp / "lane-close-read"
+    rtemp.mkdir()
+    run(BIN / "lane-record", "close-read", rcopy, "", "omp:fixture", "-", rres, "", "", root, root, rtemp)
+    r = closing("read", ctemp=rtemp)
+    assert r.returncode == 0 and not rcopy.exists(), r.stdout + r.stderr
+    # the race: the lead closes between lane-watch's read of the state and its send
+    cwt, ctemp = new_lane("race")
+    run("git", "-C", root, "worktree", "add", "-q", "--detach", wt_base / "unused")
+    (home / "hook.py").write_text("p = Path(%r); p.parent.mkdir(parents=True, exist_ok=True); "
+                                  "p.write_text(json.dumps({'closed': True, 'closed_by': 'lead', 'close_reason': 'r'}))" % str(state_of(ctemp)))
+    # the lane is named race-lane for the stub's hook
+    f = Path(str(home / ".cache/ai-runs/test/close-race/result") + ".lane.json"); d = json.loads(f.read_text()); d["name"] = "race-lane"; f.write_text(json.dumps(d))
+    calls.write_text("")
+    terms.write_text(json.dumps({"lead-cwd": str(root)}))
+    out = run(BIN / "lane-watch")
+    assert "STALLED: race-lane" not in out and "STALLED: race-lane" not in calls.read_text(), out
+    assert not (home / "hook.py").exists() and stat(state_of(ctemp)).get("closed_by") == "lead", "the mark was lost or the hook never ran"
     # Receipts of files that are not lane records are skipped, not fatal, for every record reader.
     bad = home / ".cache/ai-runs/test/bad"
     bad.mkdir(parents=True)
