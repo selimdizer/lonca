@@ -11,6 +11,7 @@ HOME = Path.home().resolve()
 STATE = HOME / ".local/state/lonca"
 REGISTRY = STATE / "projects"
 BIN = Path(__file__).resolve().parent
+CGROUP = Path("/sys/fs/cgroup")
 
 
 def in_lane():
@@ -190,37 +191,66 @@ def remove_lane_containers(closed, dry=False):
     return out
 
 
-def lane_running(name, fg_pid):
-    """Commands still running for a lane besides its idle agent, or None where /proc is missing (macOS).
+def lane_work(name, fg_pid):
+    """What a lane still runs besides its idle agent: short labels (program names and container names, never command
+    lines: they may hold tokens), or None where /proc is missing (macOS).
 
-    Every process the lane started carries LONCA_LANE=<name> in its environment, also one that detached (setsid, nohup)
-    and so left the agent's process tree. Left out: the agent itself and its direct children that started with it (its
-    MCP servers); a command the agent runs later is a direct child too, but it starts well after the agent."""
+    Root cause of the earlier misses: "is the lane working?" was asked of one trace (an environment variable), and a lane's
+    work leaves several. The lane's work is therefore everything the lane's own records tie to it:
+    - host processes: those carrying LONCA_LANE=<name> (also detached ones) and those in the lane's own systemd scope (`lane`
+      starts each lane in one), so `env -i`, a tmux server or setsid started from the lane are found too;
+    - containers labelled lonca.lane=<name> or in the compose project lonca-lane-<name> (the docker shim sets both);
+    The agent itself and its MCP servers (the agent's children whose command line has an `mcp` word) are not work.
+    Hc terminals the lane started are the caller's to add (they need hc).
+    shortcut: a unit started with `systemd-run --user` (no --scope) or an MCP server not named *mcp* is not seen, when one shows up."""
     proc = Path("/proc")
     if not proc.is_dir():
         return None
     mark = b"LONCA_LANE=" + str(name).encode() + b"\0"
-
-    def stat(pid):   # (ppid, start in clock ticks, state); comm may contain spaces and parentheses
-        rest = (proc / str(pid) / "stat").read_text(errors="replace").rpartition(")")[2].split()
-        return int(rest[1]), int(rest[19]), rest[0]
-
-    try:
-        fg_start = stat(fg_pid)[1] if fg_pid else None
+    pids = set()
+    try:   # the lane's scope: run-<id>.scope (a shared unit such as Herdr's own is not the lane's)
+        line = (proc / str(fg_pid) / "cgroup").read_text().strip().splitlines()[0]
+        path = line.partition("::")[2]
+        if fg_pid and os.path.basename(path).startswith("run-") and path.endswith(".scope"):
+            pids |= {int(x) for x in (CGROUP / path.lstrip("/") / "cgroup.procs").read_text().split()}
     except (OSError, ValueError, IndexError):
-        fg_start = None
-    grace = 120 * os.sysconf("SC_CLK_TCK")
-    found = []
+        pass
     for p in proc.iterdir():
-        if not p.name.isdigit() or int(p.name) == fg_pid:
-            continue
         try:
-            if mark not in (p / "environ").read_bytes() + b"\0":
-                continue
-            ppid, start, state = stat(p.name)
-            if state in "ZX" or (ppid == fg_pid and fg_start is not None and start - fg_start < grace):
-                continue
-            found.append((p / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()[:80])
-        except (OSError, ValueError, IndexError):
+            if p.name.isdigit() and mark in (p / "environ").read_bytes() + b"\0":
+                pids.add(int(p.name))
+        except OSError:
             pass   # gone meanwhile, or not ours to read
-    return found
+    info = {}
+    for pid in pids - {fg_pid}:
+        try:
+            rest = (proc / str(pid) / "stat").read_text(errors="replace").rpartition(")")[2].split()
+            argv = (proc / str(pid) / "cmdline").read_bytes().decode(errors="replace").split("\0")
+        except (OSError, IndexError):
+            continue
+        if rest and rest[0] not in "ZX" and argv[0]:
+            info[pid] = (int(rest[1]), [a for a in argv if a])
+
+    def mcp(argv):
+        return any(a == "mcp" or a.endswith("-mcp") or "mcp-server" in a for a in argv)
+
+    agent_side, grew = {fg_pid}, True
+    while grew:   # the agent's MCP servers, and what they start
+        grew = False
+        for pid, (ppid, argv) in info.items():
+            if pid not in agent_side and ppid in agent_side and (mcp(argv) or ppid != fg_pid):
+                agent_side.add(pid)
+                grew = True
+    found = sorted({os.path.basename(argv[0]) for pid, (ppid, argv) in info.items() if pid not in agent_side})
+    return found + lane_containers(name)
+
+
+def lane_containers(name):
+    """Names of the running containers of a lane (label lonca.lane or compose project lonca-lane-<name>)."""
+    fmt = '{{.Names}}\t{{.Label "lonca.lane"}}\t{{.Label "com.docker.compose.project"}}'
+    try:
+        ps = subprocess.run(["docker", "ps", "--format", fmt], capture_output=True, text=True)
+    except FileNotFoundError:
+        return []
+    rows = [(row.split("\t") + ["", ""])[:3] for row in ps.stdout.splitlines()] if ps.returncode == 0 else []
+    return [f"container {n}" for n, label, project in rows if name in (label, project[len("lonca-lane-"):] if project.startswith("lonca-lane-") else None)]

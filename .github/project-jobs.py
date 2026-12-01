@@ -226,7 +226,7 @@ terms = json.loads((home / "terms.json").read_text())
 with open(home / "hc.calls", "a") as log:
     log.write(" ".join(sys.argv[1:]) + "\\n")
 if sys.argv[1:3] == ["ls", "--json"]:
-    print(json.dumps({"terminals": [{"address": "lead-1", "agent": "claude", "state": "live", "cwd": terms["lead-cwd"]}]}))
+    print(json.dumps({"terminals": [{"address": "lead-1", "agent": "claude", "state": "live", "cwd": terms["lead-cwd"]}] + terms.get("extra", [])}))
 elif sys.argv[1] == "get" and sys.argv[2] == "lead-1":
     print(json.dumps({"labels": {"lonca.role": "lead"}, "foreground": {"cwd": terms["lead-cwd"]}}))
 elif sys.argv[1] == "get":
@@ -262,23 +262,67 @@ elif sys.argv[1] == "get":
     assert "removed the finished terminal of read lane copy-ours" in out and "READY" not in out
     assert "rm copy-ours" in calls.read_text().splitlines() and "copy-stranger" not in calls.read_text()
     assert "pr list --head" not in logs.read_text()[len(gh_before):]   # a read lane has no PR to check
-    # A lane with running work (here a detached process carrying LONCA_LANE) is neither closed nor left unexplained.
-    running = subprocess.Popen(["sleep", "600"], env={**env, "LONCA_LANE": "lane-demo"}, start_new_session=True)
+    # lane_work: the agent's MCP servers (and what they start) are not work; any other child of the agent is, from its first second
+    probe = """import json, os, subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+import lonca_registry
+lonca_registry.CGROUP = lonca_registry.Path("/nonexistent")   # the probe may itself run in a lane scope
+from lonca_registry import lane_work
+agent = subprocess.Popen(["sh", "-c", sys.argv[2]], env={"LONCA_LANE": "probe", "PATH": "/usr/bin:/bin"},
+                         stdout=subprocess.DEVNULL, start_new_session=True)
+time.sleep(1)
+print(json.dumps(lane_work("probe", agent.pid))); os.killpg(agent.pid, 9)
+"""
+    mcp = "sh -c 'sleep 500; true' mcp & wait"
+    assert json.loads(run("python3", "-c", probe, str(BIN), mcp)) == [], "mcp child counted"
+    assert json.loads(run("python3", "-c", probe, str(BIN), "sh -c 'sleep 501; true' job & " + mcp)) == ["sh", "sleep"]
+    # A lane with running work is neither closed nor called stalled: a detached process carrying LONCA_LANE, a process
+    # without it that sits in the lane's scope is not simulated here, a container of the lane, an hc terminal it started.
+    def lane_json(**fields):
+        f = Path(str(demo) + ".lane.json"); d = json.loads(f.read_text()); d.update(fields); f.write_text(json.dumps(d))
+    demo = home / ".cache/ai-runs/test/demo/result"
+    secret = "--token=hunter2"
+    running = subprocess.Popen(["sh", "-c", "sleep 600 # " + secret], env={**env, "LONCA_LANE": "lane-demo"}, start_new_session=True)
     try:
         bare = home / "origin.git"
         run("git", "init", "-q", "--bare", bare)
         run("git", "-C", root, "remote", "set-url", "origin", str(bare))
         run("git", "-C", root, "update-ref", "refs/remotes/origin/main", "HEAD")
-        out = run(BIN / "lane-watch")   # no report, its terminal is gone: STALLED says what still runs
-        assert "STALLED: lane-demo" in out and "still running: sleep" in out, out
-        demo = home / ".cache/ai-runs/test/demo/result"
+        out = run(BIN / "lane-watch")   # no report, its terminal is gone: STALLED names what still runs, never its arguments
+        assert "STALLED: lane-demo" in out and "still running (1): " in out and "hunter2" not in out, out
+        assert "hunter2" not in (home / ".cache/ai-runs/setup/lane-watch.log").read_text()
+        # a live idle terminal, worktree untouched for an hour: stalled, unless work still runs
+        old = time.time() - 3600
+        for dirpath, _, names in os.walk(wt):
+            for n in names:
+                os.utime(os.path.join(dirpath, n), (old, old), follow_symlinks=False)
+        dated = {**env, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@e.invalid", "GIT_COMMITTER_NAME": "T",
+                 "GIT_COMMITTER_EMAIL": "t@e.invalid", "GIT_COMMITTER_DATE": f"{int(old)} +0000"}
+        subprocess.run(["git", "-C", wt, "commit", "--allow-empty", "-qm", "Old"], env=dated, check=True, capture_output=True)
+        run("git", "-C", root, "update-ref", "refs/remotes/origin/main", run("git", "-C", wt, "rev-parse", "HEAD").strip())
+        lane_json(started=old)
+        live = {"state": "live", "cwd": str(wt), "address": "t-demo", "status": {"state": "idle"}, "labels": {"lonca.run": str(lane_temp)}}
+        terms.write_text(json.dumps({"lead-cwd": str(root), "lane-demo": live}))
+        out = run(BIN / "lane-watch")
+        assert "STALLED: lane-demo" not in out, out   # work runs: waiting on it is not stalled
+        running.kill(); running.wait()
+        out = run(BIN / "lane-watch")
+        assert "STALLED: lane-demo — idle, nothing changed" in out, out
+        # reports now; an old one; containers and hc terminals of the lane keep it open
         demo.write_text("report")
         os.utime(demo, (time.time() - 700, time.time() - 700))
-        terms.write_text(json.dumps({"lead-cwd": str(root), "lane-demo": {
-            "state": "live", "cwd": str(wt), "status": {"state": "idle"}, "labels": {"lonca.run": str(lane_temp)}}}))
+        (stubs / "docker").write_text("#!/bin/sh\n" + 'test -e "$HOME/containers" && case "$1" in ps) printf "c-lane\\tlane-demo\\t\\n'
+                                      'c-other\\tlane-other\\t\\nc-compose\\t\\tlonca-lane-lane-demo\\n" ;; esac\nexit 0\n')
+        (stubs / "docker").chmod(0o755)
+        (home / "containers").write_text("")
         out = run(BIN / "lane-watch")
-        assert "closed lane-demo" not in out and wt.is_dir() and "kill lane-demo" not in calls.read_text(), out
-        running.kill(); running.wait()
+        assert "closed lane-demo" not in out and wt.is_dir(), out
+        (home / "containers").unlink()
+        terms.write_text(json.dumps({"lead-cwd": str(root), "lane-demo": live, "extra": [
+            {"address": "t-kid", "name": "kid", "parent": "t-demo", "state": "live"}]}))
+        out = run(BIN / "lane-watch")
+        assert "closed lane-demo" not in out and wt.is_dir(), out
+        terms.write_text(json.dumps({"lead-cwd": str(root), "lane-demo": live}))
         out = run(BIN / "lane-watch")
         assert "closed lane-demo" in out and not wt.exists() and "rm lane-demo" in calls.read_text().splitlines(), out
     finally:
