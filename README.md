@@ -319,7 +319,7 @@ gets it through its MCP server config, since Codex starts MCP servers with a min
 starts the lead with it, and a Claude hook gives it to every session started in a project: at once for Bash, and for
 the deja MCP tool from the next session in that folder (through `.claude/settings.local.json`, kept out of git).
 Kanzo has no such setting, so agents are told to use only their project's cards. A question for another project goes
-to its lead: `leads` lists the agent sessions open in project folders. Like the other limits, this guards against
+to its lead: `leads` lists the agent sessions open in project folders, and `leads --ask "<question>" [<project> ...]` (or `--ask-file <path>`) sends one question to every live lead, or only those of the listed projects (quoted in the message, so it reads as data; lanes cannot use it). A question that names the literal merge command is blocked by the command-text guards: put it in a file and use `--ask-file`. Like the other limits, this guards against
 accidents, not a hostile agent: lanes have full permissions and can read any file.
 
 **Lane agents:** `claude:<role>[:<model>]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, `opencode:<provider/model>`,

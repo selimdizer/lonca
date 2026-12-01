@@ -5,7 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-- The gh AI-trace check (`ai-trace-gh`) reads the gh call like the merge guard (root flags such as `-R`, gh aliases), checks the text inside `--body-file`/`-F`/`--notes-file`/`--input` files and `key=@file` fields, refuses stdin payloads and `--editor`/`-e` (the text does not exist yet), and splits a hook command line outside quotes only. `ai-trace-check` no longer skips `#` lines, so `## Generated with Claude Code` is caught; the commit-msg hook strips git's editor-template comments itself (lonca#792).
+- The gh AI-trace check (`ai-trace-gh`) reads the gh call like the merge guard (root flags such as `-R`, gh aliases), checks the text inside `--body-file`/`-F`/`--notes-file`/`--input` files, `key=@file` fields and stdin bodies (read once, checked, handed to gh unchanged; over 16 MB refused), and refuses `--editor`/`-e` (the text does not exist yet). The hook scans the whole raw command, heredoc bodies included, instead of trusting its own shell parsing. `ai-trace-check` no longer skips `#` lines or hides text behind NUL bytes; the commit-msg hook checks a message with and without git's editor-template comments (lonca#792).
+- `leads --ask "<question>" [<project> ...]` (and `--ask-file <path>`) sends one question to every live lead, or those of the listed projects, as one hc message each that names the asker and the `ANSWER from <project>` reply; it prints a line per lead sent to and per project without a live lead, skips your own terminal, and exits non-zero only if nothing was sent. The question is quoted and hc framing tags are defanged; lanes are refused (lonca#795).
 - `lane-watch` never closes a lane that still has running work, and no longer reports it as stalled: processes of the lane (marked with its name or in its systemd scope, also detached ones), containers labelled for it and hc terminals it started. Its STALLED line names the programs (never their arguments) and, for a dead terminal, hc's exit reason, signal and code.
 - Finished non-PR lanes also lose their terminal when `lane-watch` closes them; `merge-pr` and `ai-cleanup` say "closed <lane> after PR #N merged" and log who closed the terminal.
 - `lane` starts on a branch that exists only on origin, waits until the agent has reported ready before returning (the first `hc send` was lost), and `lane --read` reads a fresh detached worktree at origin's head of the given branch or SHA instead of your checkout.
@@ -31,6 +32,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
+- 12 vendored skills nobody used in 14 days (owner decision D-1, 1 Dec): `tdd`, `diagnosing-bugs`, `to-spec`, `to-tickets`, `handoff`, `research`, `code-review`, `receiving-code-review`, `verification-before-completion`, `writing-for-agents`, `wizard`, `setup-matt-pocock-skills`. They leave installed projects with the next release, after `claude plugin update lonca@lonca --scope local` in each folder and a restart (an update at an unchanged version does not recopy the plugin). Symlinks made by an old `install.sh` into `~/.claude/skills` and similar folders now dangle: `lonca uninstall`/migration still unlinks them, or delete them by hand. The useful ideas (test first and see it fail; judge each review comment on its merits) moved into the implementer and `orchestrate` prompts.
 - `ROADMAP.md`: the maintainer's plan is kept outside the repo.
 
 ## [0.6.0] - 2026-11-28
