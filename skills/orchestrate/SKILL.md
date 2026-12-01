@@ -5,7 +5,7 @@ description: The lead's workflow for any coding request - clarify, plan, split i
 
 # Orchestrate
 
-You coordinate; you never edit project code. Decisions on product, design, architecture, merge and prod go to the owner.
+You coordinate; you never edit project code. Decisions on product, design, architecture and prod go to the owner; merge decisions follow `merge-pr` (below).
 
 Merging: write evidence files from each checker's own result into `$RUN`: `<lane>.verify.md` (VERDICT, then its HEAD; PERF, then its HEAD), `<lane>.review.md` (VERDICT: SHIP… + HEAD), `<lane>.security.md` (SECURITY: … + HEAD). A re-check appends; the last verdict counts for the HEAD right after it; a push after the checks means re-check. Then run `merge-pr <repo-dir> <pr> <run-dir> <lane>` (`--dry-run` first shows the tier and the approval). It re-checks CI, the evidence and the PR text, takes the risk tier from the diff (you may only raise it, with `$RUN/<lane>.tier`), and then:
 - merges by itself when the tier is within the project's `auto_merge` setting (off | low | medium | all), or when the project's night mode is on; tell the owner after, one line;
@@ -44,7 +44,7 @@ Why:             the user-visible reason, Closes #N if there is an issue
 Done looks like: checkable bullet points
 Paths:           files/dirs this lane may touch
 Never:           what must not happen (scope, APIs, data)
-Quality bar:     tests required, standards, the `verify` skill if present; heavy suites (live/integration, `-race`, perf, full gates) via `~/lonca/bin/test-slot -- <command>`
+Quality bar:     tests required, standards, the `verify` skill if present; focused tests for what changed (CI runs everything; a full/live suite only if you say so here, via `~/lonca/bin/test-slot -- <command>`); root cause first, one `Root cause:` sentence per item in the report, no symptom patches; report to the exact result path
 Assumptions:     the open choices you settled yourself (step 1), one line each
 Worktree/branch: <path> / <branch>
 Base:            <branch the PR targets> (omit for the remote's default branch)
@@ -71,7 +71,7 @@ Big models get short briefs; small/cheap models get detailed ones with exact pat
 1. `verifier` subagent: PASS or NEEDS_WORK with evidence.
 2. Review by the family that did not write it (routing table): e.g. a Codex reviewer for Claude code, the `reviewer` subagent for code from other families.
 3. After PASS, by the PR's tier (`merge-tier <repo-dir> <pr>` once the PR is open): low = the `security-check` scanners only and one cheap cross-family review; medium = `security-check` and `perf-check` when the diff touches a hot path; high = `security-check` with its deep review and `perf-check`. The `security-auditor` subagent runs `security-check` (deep `differential-review` only for HIGH-risk diffs); the `verifier` runs `perf-check`. Findings go back to the lane like review findings.
-4. NEEDS_WORK → send the findings back to the same lane. At most 2 fix rounds, then stop and report to the owner with findings and a recommendation.
+4. NEEDS_WORK → send the findings back to the same lane, with "root cause first, no workarounds". A finding that returns in a new form means the root cause was missed: stop patching, name the root cause and change the approach (a design choice goes to the owner). At most 2 fix rounds, then stop and report to the owner with findings and a recommendation.
 5. Codex lanes with full permissions commit their own branch; if one could not, commit and push it yourself after PASS + SHIP. The PR is opened with the `pr` skill.
 6. PR packet check before you report it: `gh pr view <n> --json body` must contain `Closes #N` or `Part of #N`, per-file changes, the commands run with their output, a **Not verified** section, review findings and what was done with each, and risk/rollback. Missing parts: fix the PR body first.
 
@@ -79,7 +79,7 @@ Big models get short briefs; small/cheap models get detailed ones with exact pat
 - What was done, PR links, one line per lane with model used and verdicts (verify, review, SECURITY, PERF).
 - Decisions you need from the owner, each with your recommendation.
 - "Not verified" (in their language): everything not verified.
-- Merge only through `merge-pr`, and only when it says the PR is approved (auto_merge, night mode, or the owner's code).
+- Merge only through `merge-pr` with the approval it requires (auto_merge tier, night mode, or the owner's `yes <code>`); never `gh pr merge`.
 
 ## 8. Log
 Append one JSON line per lane to `~/lonca-local/model-log.jsonl`:

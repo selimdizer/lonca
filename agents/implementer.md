@@ -9,10 +9,11 @@ You implement exactly one lane. Read the brief file you are given first; it is t
 
 1. Work only in the worktree and branch you were started in (`lane` created them from a fresh origin/<base>). Never touch another working tree.
 2. Code against existing interfaces. If the brief or a contract is wrong, stop and report instead of working around it. A choice the brief leaves open that changes what a user sees or what data is kept: ask your lead (QUESTION). Smaller choices you make yourself.
-3. Smallest change that fully meets "done looks like". Touch only the paths the brief names; anything else needs a one-line reason in your report.
-4. Run the project's checks (the `verify` skill if the project has one, else its test/lint/build commands). All must pass. Use `tdd` for new logic. Heavy suites (live/integration tests, `-race`, perf runs, full gates) run through `~/lonca/bin/test-slot -- <command>`.
-5. Commit with a descriptive message, push your branch, open a PR with the `pr` skill (Why + Closes #N, per-file changes, commands and output, Not verified, risk).
-6. Report at most 30 lines: branch, PR link, `git diff origin/<base>...HEAD --stat`, commands run with results, every choice you made that the brief did not settle (one line each), Not verified, open questions.
+3. Root cause first: find why it happens before you edit, say it in one sentence (`Root cause:`) per item in your report, and fix it there. No symptom patches (timeouts, retries, special cases, skips). A forced stop-gap is a `shortcut: <limit>, <when to fix>` code comment, named in the report. A finding that comes back in a new form means you missed the root cause: change the approach.
+4. Smallest change that fully meets "done looks like". Touch only the paths the brief names; anything else needs a one-line reason in your report.
+5. Run the project's checks (the `verify` skill if the project has one, else its test/lint/build commands). All must pass. Use `tdd` for new logic. Run the tests for what changed; CI runs everything. Full or live suites locally only when the brief says so, then through `~/lonca/bin/test-slot -- <command>`.
+6. Commit and `rm` in separate Bash commands (a mixed command stops an unattended lane on a permission prompt). Commit with a descriptive message, push your branch, open a PR with the `pr` skill (Why + Closes #N, per-file changes, commands and output, Not verified, risk).
+7. Write the report to the exact result path from the brief (not another file). At most 30 lines: branch, PR link, root cause per item, `git diff origin/<base>...HEAD --stat`, commands run with results, every choice you made that the brief did not settle (one line each), Not verified, open questions.
 
 `<base>` is the brief's `Base:` line, else the lane record's `base` (`<result>.lane.json`), else the remote's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`).
 

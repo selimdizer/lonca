@@ -27,8 +27,23 @@ def test_slot(home):
     assert a.wait(30) == 0 and b.wait(30) == 7, "exit codes are passed through"
     waited = b.stderr.read()
     assert log.read_text().split() == ["a-start", "a-end", "b-start"], log.read_text()
-    assert waited.count("waiting for a test slot") == 1 and "lane-a: sh -c" in waited, waited
+    assert waited.count("waiting for a test slot (queue position 1): lane-a: sh -c") == 1, waited
     assert not a.stderr.read()
+    # waiters take the slot in arrival order and print their place in line; a dead waiter's entry is skipped
+    queue = home / ".local/state/lonca/test-slots/queue"
+    (queue / f"{0:020d}-1").write_text("")   # unlocked: its waiter is gone
+    log.write_text("")
+    a = subprocess.Popen(slot + ["sh", "-c", f"echo a >> {log}; sleep 2"], env=env, stderr=subprocess.PIPE, text=True)
+    time.sleep(0.5)
+    b = subprocess.Popen(slot + ["sh", "-c", f"echo b >> {log}; sleep 3"], env=env, stderr=subprocess.PIPE, text=True)
+    time.sleep(0.5)
+    c = subprocess.Popen(slot + ["sh", "-c", f"echo c >> {log}"], env=env, stderr=subprocess.PIPE, text=True)
+    assert a.wait(30) == b.wait(30) == c.wait(30) == 0
+    assert log.read_text().split() == ["a", "b", "c"], log.read_text()
+    assert "(queue position 1)" in b.stderr.read()
+    waited = c.stderr.read()
+    assert "(queue position 2)" in waited and "test-slot queue position: 1" in waited, waited
+    assert not list(queue.iterdir()), list(queue.iterdir())
     # -n 2: both run at once
     both = [subprocess.Popen([str(SRC / "bin/test-slot"), "-n", "2", "--", "sleep", "1"], env=env, stderr=subprocess.PIPE)
             for _ in range(2)]
@@ -49,7 +64,7 @@ def test_slot(home):
             r = subprocess.run([SRC / "bin/test-slot", *extra, "--", "touch", ran], env=env, capture_output=True, text=True,
                                timeout=20)
             assert r.returncode == 75 and time.monotonic() - t0 < wait + 5 and not ran.exists(), (r.returncode, r.stderr)
-            assert f"no test slot after {wait} s; held by: lane-h?[2J: sleep 30" in r.stderr and "\x1b" not in r.stderr, r.stderr
+            assert f"no test slot after {wait} s (queue position 1); held by: lane-h?[2J: sleep 30" in r.stderr and "\x1b" not in r.stderr, r.stderr
     finally:
         hold.terminate(); hold.wait(10)   # test-slot passes SIGTERM on to its sleep
     (home / ".config/lonca/config.toml").write_text("test_slots = 1\ntest_slot_max_wait = \"soon\"\n")
