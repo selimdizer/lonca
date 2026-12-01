@@ -151,6 +151,20 @@ every failed check and ask for `override <code>`. That code is valid for one hou
 base when only the failures you saw remain. The override is recorded in the merge log, the run folder and a PR comment.
 GitHub enforces branch protection and refuses override merges that violate its rules.
 
+A code counts only when you typed it: `merge-pr` and `night-on` read the lead's own session transcript for a turn typed
+by a person that holds the code, with no `<hc from=...>` tag, so a lane's message or the lead's own words can't approve.
+A lane that unsets `LONCA_LANE` is still refused while its working folder is a lane worktree. From a terminal of
+your own (no Claude session) a person at the keyboard counts. This guards against a lead or lane that follows its
+tools, not against a process that edits the transcript file: lanes run as you and can write any of your files.
+
+**Merge without waiting for the whole CI.** Set `wait_for_ci = false` and leads merge as soon as the evidence is ready:
+checks still running don't block, a failed one still refuses. Name the fast checks that must be green anyway in
+`required_checks = ["build", "migrations"]` (matched by check name; a running or missing one refuses, and your override
+covers it like any failed CI). Slow suites then run on the base branch after the merge; a red base gets a fix PR first.
+`pre_merge_check = "<command>"` runs in a checkout of the PR merged onto the base as it is right before the merge
+(with `LONCA_PR`, `LONCA_PR_HEAD`, `LONCA_BASE`, `LONCA_REPO` set); a conflict or a non-zero exit refuses and prints its
+output. Use it for what only the current base can tell, such as migration order.
+
 ## Configuration
 
 ### Per-project setup
@@ -239,6 +253,8 @@ can set its merge policy. For a marker inside a repository, merge checks use the
 name = "shop"              # memory group ~/ai-memory/shop/ and Kanzo project slug; default: the folder's name
 auto_merge = "low"         # optional: merge PRs up to this tier without asking: off | low | medium | all
 wait_for_ci = false        # optional: CI checks still running don't block a merge (a failed one always does)
+required_checks = ["build"] # optional: checks that must be green even with wait_for_ci = false
+pre_merge_check = "make migrations-check"  # optional: runs on the PR merged onto the base, right before merging
 min_tier = "medium"        # optional: nothing in this project counts as low
 high_paths = ["src/pay/*"] # optional: more paths that make a PR high tier
 ```

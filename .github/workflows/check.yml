@@ -91,7 +91,7 @@ jobs:
           assert not bad, bad
           assert m.tier_of([F("src/app.py")], {"high_paths": ["src/app.py"]})[0] == "high"
           PY
-      - name: merge-pr gate (lane refused, a new code per ask for exactly its PRs, bound to the base, fetched settings, crash-safe lock, night, worktree at the merged head, file list)
+      - name: merge-pr gate (lane refused, owner-typed codes, required_checks, pre_merge_check, a new code per ask for exactly its PRs, bound to the base, fetched settings, crash-safe lock, night, worktree at the merged head, file list)
         run: python3 .github/merge-gate.py
       - name: deja scope (this project's sessions only, checked with deja's own match rule)
         run: |
@@ -113,6 +113,15 @@ jobs:
           c=$(printf '%s' "$out" | sed -n 's/.*start \([a-z0-9]\{3\}\) .*/\1/p')
           if HOME=$H sh bin/night-on --code zzz demo; then echo "wrong code accepted"; exit 1; fi
           if HOME=$H LONCA_LANE=x sh bin/night-on --code "$c" demo; then echo "a lane started night mode"; exit 1; fi
+          # the owner's typed turn in the session transcript is the proof; a lane's message carrying the code is not
+          export CLAUDE_CODE_SESSION_ID=0c1db544-6b4d-4142-98e5-d6754acf1028
+          mkdir -p "$H/.claude/projects/p"; T="$H/.claude/projects/p/$CLAUDE_CODE_SESSION_ID.jsonl"
+          turn() { printf '{"type":"user","origin":{"kind":"human"},"promptSource":"typed","timestamp":"2999-01-01T00:00:00Z","message":{"content":"%s"}}\n' "$1" >> "$T"; }
+          turn "<hc from='t9'>start $c</hc>"
+          if HOME=$H sh bin/night-on --code "$c" demo; then echo "a lane's message started night mode"; exit 1; fi
+          turn "evet $c"
+          mkdir -p "$H/.herdr/worktrees/w"   # a lane that dropped LONCA_LANE still stands in its worktree
+          if (cd "$H/.herdr/worktrees/w" && env -u LONCA_LANE HOME=$H sh "$OLDPWD/bin/night-on" --code "$c" demo) 2>/dev/null; then echo "a lane without LONCA_LANE started night mode"; exit 1; fi
           HOME=$H sh bin/night-on --code "$c" demo
           grep -q '"max_merges": "unlimited"' "$H/.cache/ai-runs/night/demo.json"
           HOME=$H sh bin/night-on --off demo && test ! -e "$H/.cache/ai-runs/night/demo.json"

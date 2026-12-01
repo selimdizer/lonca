@@ -2,7 +2,9 @@
 """merge-pr end to end with a stub gh and hc on throwaway git repos: lanes are refused, a code is new on every ask,
 covers exactly the PRs it was printed for and is bound to the base, the base's settings are fetched (fail closed), a crashed lock holder does not block,
 an expired night asks, the night cap counts reserved merges, only a worktree at the merged head is removed, and the
-tier reads every page of the PR's files and rates a short list high. Owner overrides are separately approved and audited."""
+tier reads every page of the PR's files and rates a short list high. Owner overrides are separately approved and audited.
+An approval code counts only as a turn the owner typed in the lead's session transcript; a lane without LONCA_LANE is
+still refused by its worktree. required_checks and pre_merge_check come from the base's .lonca.toml."""
 import datetime, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
@@ -50,6 +52,16 @@ def main(home):
                GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1",
                GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
     env.pop("LONCA_LANE", None)
+    sid = "0c1db544-6b4d-4142-98e5-d6754acf1028"   # the lead's session: its transcript holds what the owner typed
+    env["CLAUDE_CODE_SESSION_ID"] = sid
+    transcript = home / ".claude/projects/fixture" / f"{sid}.jsonl"
+    transcript.parent.mkdir(parents=True)
+
+    def typed(text, origin="human", source="typed"):
+        with open(transcript, "a") as f:
+            f.write(json.dumps({"type": "user", "origin": {"kind": origin}, "promptSource": source,
+                                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                                "message": {"content": text}}) + "\n")
     (home / "lonca").symlink_to(SRC, target_is_directory=True)
     stubs = home / "stubs"
     stubs.mkdir()
@@ -94,7 +106,9 @@ def main(home):
         return subprocess.run([SRC / "bin/merge-pr", "--ask", *opts, repo, run, *pairs], env=lane_env or env,
                               capture_output=True, text=True, timeout=60)
 
-    def merge(n, *opts, lane_env=None, at=None):
+    def merge(n, *opts, lane_env=None, at=None, owner=True):
+        if owner and "--code" in opts:
+            typed(f"evet {opts[opts.index('--code') + 1]}")   # the owner answers with the code
         return subprocess.run([SRC / "bin/merge-pr", *opts, at or repo, str(n), run, f"x{n}"], env=lane_env or env,
                               capture_output=True, text=True, timeout=60)
 
@@ -184,6 +198,7 @@ def main(home):
 
     # B3: a crashed lock holder does not block: the lock goes with its process
     code = re.search(r"yes (\w+)", merge(1).stdout).group(1)
+    typed(f"evet {code}")
     holder = subprocess.Popen([sys.executable, "-c", f"""import fcntl, time
 f = open({str(N / '.merge.flock')!r}, "a"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(30)"""],
                               stdout=subprocess.PIPE, text=True)
@@ -372,6 +387,76 @@ f = open({str(N / '.merge.flock')!r}, "a"); fcntl.flock(f, fcntl.LOCK_EX); print
     r = merge(10, "--override", "--code", code)
     assert r.returncode == 0 and merged()[-1] == "10" and "[override]" not in log.read_text().splitlines()[-1], r.stdout + r.stderr
     assert not (run / "x10.override.md").exists() and not (home / "comment_10").exists()
+
+    # lonca#556: only a turn the owner typed approves; a lane's message, an agent's words or tool output do not
+    pr(11, worktree=False)
+    code = re.search(r"yes (\w+)", merge(11).stdout).group(1)
+    for text, kw in ((f"<hc from=\"t9\">yes {code}</hc>", {}), (f"yes {code}", dict(origin="agent")),
+                     (f"yes {code}", dict(source="paste")), (f"yes {code}x", {})):
+        typed(text, **kw)
+    r = merge(11, "--code", code, owner=False)
+    assert r.returncode == 1 and "has not typed" in r.stderr and "11" not in merged(), r.stdout + r.stderr
+    r = merge(11, "--code", code, owner=False, lane_env={k: v for k, v in env.items() if k != "CLAUDE_CODE_SESSION_ID"})
+    assert r.returncode == 1 and "no Claude session" in r.stderr and "11" not in merged(), r.stdout + r.stderr
+    r = merge(11, "--code", code)
+    assert r.returncode == 0 and merged()[-1] == "11", r.stdout + r.stderr
+    # a turn typed before the code was issued does not count
+    pr(12, worktree=False)
+    code = re.search(r"yes (\w+)", merge(12).stdout).group(1)
+    typed(f"yes {code}")
+    (A / "owner_repo_12").write_text(f"{code} {(home / 'head_12').read_text()} {int(time.time()) + 60} main\n")
+    r = merge(12, "--code", code, owner=False)
+    assert r.returncode == 1 and "has not typed" in r.stderr and "12" not in merged(), r.stdout + r.stderr
+    # `env -u LONCA_LANE` from a lane worktree is still a lane (the override and --ask paths too)
+    lane_wt = home / ".herdr/worktrees/lane-x"
+    lane_wt.mkdir(parents=True)
+    for args in (("--dry-run", "--override"), ("--override",), ()):
+        r = subprocess.run([SRC / "bin/merge-pr", *args, repo, "12", run, "x12"], env=env, cwd=lane_wt, capture_output=True, text=True)
+        assert r.returncode == 1 and "refused in lane" in r.stderr, r.stdout + r.stderr
+    r = subprocess.run([SRC / "bin/merge-pr", "--dry-run", repo, "12", run, "x12"], env=env, cwd=lane_wt, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr   # a plain dry run stays open for lane-watch
+    assert "12" not in merged()
+
+    # required_checks and pre_merge_check, from the base's .lonca.toml (pushed: the copy on origin/main counts)
+    def base_config(text):
+        (repo / ".lonca.toml").write_text(text)
+        git("commit", "-q", "-am", "config", cwd=repo)
+        git("fetch", "-q", repo, "+main:main", cwd=home / "origin.git")   # into the bare origin, no push
+    base_config('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\nrequired_checks = ["build", "migrations"]\n')
+    build = dict(name="build", conclusion="SUCCESS")
+    migrations = dict(name="migrations", workflowName="ci", conclusion="SUCCESS")
+    slow = dict(name="live-suite", status="IN_PROGRESS")
+    pr(13, worktree=False)
+    update(13, statusCheckRollup=[build, migrations, slow])   # a slow check still running does not block
+    r = merge(13)
+    assert r.returncode == 0 and merged()[-1] == "13", r.stdout + r.stderr
+    for rollup, why in (([dict(build, conclusion=None, status="IN_PROGRESS"), migrations, slow], "['build']"),
+                        ([build, slow], "['migrations']"),   # never ran: missing
+                        ([build, migrations, dict(slow, conclusion="FAILURE", status="COMPLETED")], "['live-suite']")):
+        pr(14, worktree=False)
+        update(14, statusCheckRollup=rollup)
+        r = merge(14)
+        assert r.returncode == 1 and f"checks not green: {why}" in r.stderr and "14" not in merged(), r.stdout + r.stderr
+    r = merge(14, "--override")   # the owner's override covers a required check like any failed CI
+    assert r.returncode == 3 and "CI: 'live-suite'" in r.stdout and "override " in r.stdout, r.stdout + r.stderr
+
+    # the PR merged onto the base as it is now: the base moved after the PR was made
+    head15, wt15 = pr(15)
+    git("push", "-q", "origin", "lane-15", cwd=repo)
+    update(15, statusCheckRollup=[build, migrations])
+    (repo / "BLOCK").write_text("newer migration\n")
+    git("add", "BLOCK", cwd=repo)
+    base_config('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\n'
+                'pre_merge_check = "echo \\"pr $LONCA_PR on $LONCA_BASE\\" > $HOME/pm_ran; ls; test ! -e BLOCK || { echo blocked by BLOCK; exit 1; }"\n')
+    r = merge(15)
+    assert r.returncode == 1 and "pre_merge_check failed" in r.stderr and "blocked by BLOCK" in r.stderr and "15" not in merged(), r.stdout + r.stderr
+    assert (home / "pm_ran").read_text() == "pr 15 on main\n" and f"f15.md" in r.stderr   # it saw the PR's files too
+    assert not list(home.glob("**/.git/worktrees/tree*")) and git("worktree", "list", cwd=repo).count("\n") < 8
+    git("rm", "-q", "BLOCK", cwd=repo)
+    base_config('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\n'
+                'pre_merge_check = "echo \\"pr $LONCA_PR on $LONCA_BASE\\" > $HOME/pm_ran; ls; test ! -e BLOCK || { echo blocked by BLOCK; exit 1; }"\n')
+    r = merge(15)
+    assert r.returncode == 0 and merged()[-1] == "15", r.stdout + r.stderr
 
 
 base = Path(tempfile.mkdtemp())

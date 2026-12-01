@@ -20,16 +20,25 @@
 #     The owner answers "override <code>" and the lead reruns with --override --code. The same head and base
 #     must have the same or fewer failures. The owner's code also works during night mode.
 #     Passing checks use the usual approval.
-# The lead runs it; a lane (LONCA_LANE set) is refused.
+#   An approval code counts only when the owner typed it in the lead's own session (bin/merge-owner-typed reads the
+#   session transcript: a turn typed by a person, no <hc from=...> tag), never one an agent or a lane's message carried.
+# Also, per project in .lonca.toml (read from the base's copy): `required_checks = ["build", ...]` must be green even with
+#   wait_for_ci = false (running or missing refuses; the owner's override covers them like other failed CI);
+#   `pre_merge_check = "<command>"` runs in a checkout of the PR merged onto the current base right before the merge
+#   (env LONCA_PR, LONCA_PR_HEAD, LONCA_BASE, LONCA_REPO); a merge conflict or non-zero exit refuses, with its output.
+# The lead runs it; a lane (LONCA_LANE set, or a Lonca lane worktree as the working folder) is refused.
 # The merge method follows the repo (merge commit, else squash, else rebase; `git config lonca.mergeMethod` overrides)
 # and merges exactly the checked head (--match-head-commit). One merge at a time (a lock). Log: ~/.local/state/lonca/merge.log
 set -eu
+OWNER_SID=${CLAUDE_CODE_SESSION_ID:-} OWNER_CFG=${CLAUDE_CONFIG_DIR:-}   # merge-owner-typed reads them; the loop below drops them
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*|LONCA_PROJECT)$'); do unset "$v"; done   # the project comes from the repo's marker
 dry=0 code= ask=0 override=0 failed=
 unset MERGE_PR_SEAL   # set only by --seal, which --ask passes to its children: a stray export never skips a merge
 while [ $# -gt 0 ]; do case $1 in --dry-run) dry=1; shift ;; --override) override=1; shift ;; --code) code=${2:-}; shift 2 ;; --ask) ask=1; shift ;; --seal) MERGE_PR_SEAL=${2:-}; shift 2 ;; -h|--help) sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; *) break ;; esac; done
 me=merge-pr
-[ "$dry$override" = 10 ] || [ -z "${LONCA_LANE:-}" ] || { echo "$me: refused in lane $LONCA_LANE: the lead merges" >&2; exit 1; }
+# a lane is its env marker or its worktree: `env -u LONCA_LANE` removes only the first
+lane_env=${LONCA_LANE:-}; case $(pwd -P) in "$HOME"/.herdr/worktrees/*) : "${lane_env:=$(pwd -P)}" ;; esac
+[ "$dry$override" = 10 ] || [ -z "$lane_env" ] || { echo "$me: refused in lane $lane_env: the lead merges" >&2; exit 1; }
 usage() { echo "usage: $me [--dry-run] [--override] [--code <c>] <repo-dir> <pr-number> <run-dir> <lane>
        $me --ask <repo-dir> <run-dir> <pr>:<lane> [<pr>:<lane> ...]   ($me --help)" >&2; exit 2; }
 if [ "$ask" = 1 ]; then [ $# -ge 3 ] && [ "$dry$override$code" = 00 ] || usage; repo=$(realpath "$1") run=$2 pr=; shift 2
@@ -99,6 +108,8 @@ cfg=$("$L/merge-tier" --config "$repo" "$base" 2>&1) || no "$cfg"
 setting() { printf '%s' "$cfg" | python3 -I -c 'import json,sys; v=json.load(sys.stdin).get(sys.argv[1]); print("" if v is None else str(v).lower())' "$1"; }
 level=$(setting auto_merge); [ -n "$level" ] || level=$("$L/lonca-config" auto_merge off)
 wait_ci=$(setting wait_for_ci)
+required=$(printf '%s' "$cfg" | python3 -I -c 'import json,sys; v=json.load(sys.stdin).get("required_checks") or []; print(json.dumps([v] if isinstance(v, str) else v))')
+pre_merge=$(printf '%s' "$cfg" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("pre_merge_check") or "")')
 
 # One merge at a time on this machine (the night cap is counted inside the lock); a dry run takes no lock. fd 9 holds
 # it; the kernel drops it when merge-pr dies, so a crash leaves no stale lock. Taken late and released right after the
@@ -127,6 +138,8 @@ elif [ -n "$code" ]; then
   [ "${4:-}" = "$base" ] || no "the PR's base is now $base, not the ${4:-unknown} the owner approved: ask again"
   grep -qxF "$key" "$A/batch_${proj}_$code" 2>/dev/null || no "$nwo#$pr is not in the batch the owner saw for code '$code': ask again"
   [ $(( $(date +%s) - $3 )) -lt 3600 ] || no "the code is older than 1 h: ask again"
+  # only the owner's own typed words count: a code an agent or a lane's message carried is not an approval
+  why=$(CLAUDE_CODE_SESSION_ID=$OWNER_SID CLAUDE_CONFIG_DIR=$OWNER_CFG "$L/merge-owner-typed" "$code" "$3" 2>&1) || no "$why"
   how=code
 elif LEVEL=$level TIER=$tier python3 -I -c 'import os,sys; r={"low":0,"medium":1,"high":2,"all":2}; sys.exit(0 if r.get(os.environ["LEVEL"],-1) >= r[os.environ["TIER"]] else 1)'; then
   how=auto
@@ -148,13 +161,15 @@ fi
 
 # Checks
 if ci=$(printf '%s' "$info" | python3 -I -c '
-import json,sys; p=json.load(sys.stdin); nowait=sys.argv[1]=="false"
+import json,sys; p=json.load(sys.stdin); nowait=sys.argv[1]=="false"; req=json.loads(sys.argv[3])
 assert p["state"]=="OPEN" and not p["isDraft"], "not open, or draft"
 assert p["mergeable"]=="MERGEABLE", "not mergeable: "+p["mergeable"]
 def running(c): return c.get("status") not in (None,"COMPLETED") or c.get("state") in ("PENDING","EXPECTED")
 def result(c): return c.get("conclusion") or c.get("state")
 def name(c): return c.get("name") or c.get("context")
-bad=[c for c in p["statusCheckRollup"] if result(c) not in ("SUCCESS","SKIPPED","NEUTRAL") and not (nowait and running(c))]
+# required_checks must be green even when running checks are allowed; one that never ran counts as missing
+bad=[c for c in p["statusCheckRollup"] if result(c) not in ("SUCCESS","SKIPPED","NEUTRAL") and not (nowait and running(c) and name(c) not in req)]
+bad+=[dict(name=r,status="MISSING") for r in req if r not in [name(c) for c in p["statusCheckRollup"]]]
 assert p["statusCheckRollup"] or nowait, "no CI checks on the PR (set wait_for_ci = false for a repo without CI)"
 if bad and sys.argv[2]=="1":
     for c in bad:
@@ -164,7 +179,7 @@ if bad and sys.argv[2]=="1":
         print(f"CI: {label!r} ({status!r})")
     sys.exit(2)
 assert not bad, "checks not green: "+str([name(c) for c in bad])
-' "$wait_ci" "$override" 2>&1); then ci=
+' "$wait_ci" "$override" "$required" 2>&1); then ci=
 else [ "$?" = 2 ] && [ "$override" = 1 ] || no "$(printf '%s' "$ci" | tail -1)"; fi
 all=; [ "$override" = 0 ] || all=--all
 if evd=$("$L/merge-evidence" $all "$run" "$lane" "$head" "$tier" 2>&1); then evd=
@@ -191,6 +206,16 @@ if [ "$how" = ask ]; then
   echo "$me: checks passed; ask the owner. Show: $nwo#$pr -> $base, head $short, tier $tier ($why), your opinion$( [ "$tier" = high ] && echo ' and the risks')."
   if [ -n "${MERGE_PR_SEAL:-}" ]; then echo "$key $head $base $nwo#$pr" >> "$MERGE_PR_SEAL"; exit 0; fi
   echo "$key $head $base $nwo#$pr" | seal; exit 3   # a PR asked alone gets its own code
+fi
+if [ -n "$pre_merge" ]; then   # the PR merged onto the base as it is now; the merge lock keeps the base from moving under it
+  pm=$(mktemp -d) pmc=0
+  { git -C "$repo" fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" "$head" &&
+    git -C "$repo" worktree add -q --detach "$pm/tree" "origin/$base" &&
+    git -C "$pm/tree" -c user.name=lonca -c user.email=lonca@localhost merge -q --no-edit --no-ff "$head"; } >"$pm/out" 2>&1 || pmc=1
+  [ "$pmc" = 1 ] || (cd "$pm/tree" && LONCA_PR="$pr" LONCA_PR_HEAD="$head" LONCA_BASE="$base" LONCA_REPO="$repo" \
+    sh -c "$pre_merge") >"$pm/out" 2>&1 || pmc=1
+  out=$(tail -n 20 "$pm/out"); git -C "$repo" worktree remove --force "$pm/tree" 2>/dev/null; rm -r "$pm"
+  [ "$pmc" = 0 ] || no "pre_merge_check failed on #$pr merged onto $base: $out"
 fi
 method=$(git -C "$repo" config lonca.mergeMethod || true)
 [ -n "$method" ] || method=$(cd "$repo" && "$GH" repo view --json mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed \

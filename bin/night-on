@@ -8,7 +8,8 @@
 #   night-on --off <project>                  ends it early
 # <project> is the name `lonca-project` prints for the project's repos. The lead runs it; a lane is refused.
 set -eu
-[ -z "${LONCA_LANE:-}" ] || { echo "night-on: refused in lane $LONCA_LANE: the lead runs night mode" >&2; exit 1; }
+lane=${LONCA_LANE:-}; case $(pwd -P) in "$HOME"/.herdr/worktrees/*) : "${lane:=$(pwd -P)}" ;; esac   # `env -u LONCA_LANE` keeps the folder
+[ -z "$lane" ] || { echo "night-on: refused in lane $lane: the lead runs night mode" >&2; exit 1; }
 N=$HOME/.cache/ai-runs/night A=$HOME/.local/state/lonca/approvals
 usage() { echo "usage: night-on --request <project> <HH:MM> [<max>]  |  night-on --code <code> <project>  |  night-on --off <project>" >&2; exit 2; }
 case ${1:-} in
@@ -34,6 +35,8 @@ PY
     f=$A/night_$3.json
     [ -f "$f" ] || { echo "night-on: nothing prepared for $3 (night-on --request first)" >&2; exit 1; }
     mkdir -p "$N"
+    asked=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["asked"])' "$f") &&   # only the owner's typed words start a night
+      why=$("$(dirname "$0")/merge-owner-typed" "$2" "$asked" 2>&1) || { echo "night-on: ${why:-cannot read $f}" >&2; exit 1; }
     python3 -I - "$f" "$2" "$N/$3.json" <<'PY'
 import json, os, sys, time
 f, code, out = sys.argv[1:]
