@@ -8,6 +8,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 - `merge-pr --override` records owner-approved exceptions for failed CI and eligible evidence checks (lonca#552).
 - Merge and night mode now show `yes <code>` and `start <code>` in approval examples (lonca#552).
 
+- `test-slot` prints each waiter's queue position (any waiter takes any free slot); checker roles wait up to 3600 s.
+- Role prompts: root cause first, no symptom patches (a patch is a blocking finding for checkers; a finding that returns means the root cause was missed), focused tests locally (`required_checks` and CI cover the rest), commit and `rm` in separate commands, report at the brief's exact result path; `orchestrate` and `lead` now say merges go through `merge-pr` with the approval it requires, not "the owner merges" (lonca#774).
+
 ### Fixed
 
 - The merge guard no longer denies harmless text. The `gh` shim judges the argv itself (`pr merge` in any option order, any `api` path ending in `/merge` or `/merges` in any spelling, a graphql payload naming `mergePullRequest`, `mergeBranch`, `enablePullRequestAutoMerge` or `enqueuePullRequest`, also through a `gh` alias; a payload it cannot read is denied). The PreToolUse hook denies any command that names `gh` and a merge, except an `hc send` message or one plain `gh` call whose argv is no merge, so a reply saying "merge rows by id" passes (lonca#773). `lonca init` drops the substring rules `Bash(gh api *merge*)` and `Bash(*gh pr merge*)` from a project's settings. Errors in the hook now deny.
