@@ -5,6 +5,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- The gh AI-trace check (`ai-trace-gh`) reads the gh call like the merge guard (root flags such as `-R`, gh aliases), checks the text inside `--body-file`/`-F`/`--notes-file`/`--input` files and `key=@file` fields, refuses stdin payloads and `--editor`/`-e` (the text does not exist yet), and splits a hook command line outside quotes only. `ai-trace-check` no longer skips `#` lines, so `## Generated with Claude Code` is caught; the commit-msg hook strips git's editor-template comments itself (lonca#792).
 - `lane-watch` never closes a lane that still has running work, and no longer reports it as stalled: processes of the lane (marked with its name or in its systemd scope, also detached ones), containers labelled for it and hc terminals it started. Its STALLED line names the programs (never their arguments) and, for a dead terminal, hc's exit reason, signal and code.
 - Finished non-PR lanes also lose their terminal when `lane-watch` closes them; `merge-pr` and `ai-cleanup` say "closed <lane> after PR #N merged" and log who closed the terminal.
 - `lane` starts on a branch that exists only on origin, waits until the agent has reported ready before returning (the first `hc send` was lost), and `lane --read` reads a fresh detached worktree at origin's head of the given branch or SHA instead of your checkout.

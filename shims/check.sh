@@ -32,6 +32,7 @@ a2: api repos/{owner}/{repo}/pulls/$1/merge -X PUT
 q: pr list --search "a b"
 sg: '!gh api graphql -f query=''mutation{mergePullRequest(input:{}){x}}'''
 co2: pr checkout 'x y'
+cm: pr comment 1
 EOF
 printf '#!/bin/sh\n[ "$1 $2" = "alias list" ] && cat "%s/aliases.txt"\nexit 0\n' "$repo" > "$stubs/gh"
 mkfifo "$repo/pipe.graphql"
@@ -173,7 +174,7 @@ t ok      gh vw 3
 t ok      gh q
 t ok      gh api repos/a/b/pulls/3/comments/5/replies -f body="merge rows by id"
 t ok      gh api repos/a/b/pulls/3/comments -f body="then gh pr merge 3 and repos/a/b/pulls/3/merge"
-t ok      gh api repos/a/b/pulls/3/comments/5/replies --input -
+t blocked gh api repos/a/b/pulls/3/comments/5/replies --input -   # stdin text cannot be checked for AI traces
 t ok      gh api graphql -f 'query=query { viewer { login } }'
 t ok      gh api repos/a/b/pulls/3/merge-notes
 t ok      gh pr comment 3 --body "run gh pr merge later"
@@ -246,6 +247,78 @@ t blocked lonca remove fixture
 t blocked lonca questions answer Q-1 fixture
 t blocked lonca questions drop Q-1 fixture
 t blocked pkill -f nothing-xyz
+# ai-trace-gh: the exact argv of each spelling, a trace in the text (blocked) and look-alikes (ok); a file's contents count
+printf 'Generated with Claude Code\n' > "$repo/trace.md"; printf 'please merge this\n' > "$repo/clean.md"; printf '## %s\n' "Generated with Claude Code" > "$repo/heading.md"
+printf '{"body":"Generated with Claude Code"}' > "$repo/trace.json"; printf 'query=Generated with Claude Code\n' > "$repo/q.txt"
+tr="Generated with Claude Code" T=$S/../bin/ai-trace-gh
+a() { want=$1; shift; PATH="$stubs:$PATH" "$T" "$@" >/dev/null 2>&1; rc=$?; got=ok; [ $rc -ne 0 ] && got=blocked; [ "$got" = "$want" ] || { echo "FAIL: gh $* -> $got (want $want)"; fail=1; }; }
+a blocked pr comment 1 --body "$tr"
+a blocked -R o/r pr edit 3 --body "$tr"
+a blocked --repo o/r issue create --title t --body "$tr"
+a blocked -R o/r pr edit 3 --body-file "$repo/trace.md"
+a blocked pr edit 3 --body-file="$repo/trace.md"
+a blocked pr edit 3 -F "$repo/trace.md"
+a blocked pr edit 3 "-F$repo/trace.md"
+a blocked pr edit 3 -F - 
+a blocked pr edit 3 --body-file -
+a blocked pr edit 3 --body-file=-
+a blocked release create v1 --notes-file "$repo/trace.md"
+a blocked pr edit 3 --body-file "$repo/missing.md"
+a blocked api repos/o/r/issues/3/comments --input "$repo/trace.json"
+a blocked api repos/o/r/issues/3/comments --input -
+a blocked api repos/o/r/issues/3/comments --field "body=@$repo/trace.md"
+a blocked api repos/o/r/issues/3/comments "-Fbody=@$repo/trace.md"
+a blocked api repos/o/r/issues/3/comments -F body=@-
+a blocked api repos/o/r/issues/3/comments -f "body=$tr"
+a blocked api repos/o/r/issues/3/comments --raw-field "body=$tr"
+a blocked api graphql -F "query=@$repo/q.txt"
+a blocked cm --body "$tr"
+a blocked cm --body-file "$repo/trace.md"
+a blocked pr comment 1 --editor
+a blocked pr comment 1 -e
+a blocked issue create --editor=true
+a blocked pr comment 1 --body "## $tr"
+a blocked pr comment 1 --body-file "$repo/heading.md"
+a ok pr view 3
+a ok -R o/r pr view 3 --json body
+a ok pr list --search "merge"
+a ok pr comment 1 --body "please merge this"
+a ok pr comment 1 --body-file "$repo/clean.md"
+a ok pr comment 1 -F "$repo/clean.md"
+a ok api repos/o/r/issues/3/comments -f "body=merge"
+a ok api repos/o/r/issues/3/comments --field "body=@$repo/clean.md"
+a ok api user
+a ok cm --body "fine"
+# the hook: the same calls inside one shell line, a quoted ; or newline, and a trace in a heading
+h() { want=$1; got=ok; printf '%s' "$2" | python3 -c 'import json,sys;print(json.dumps({"tool_input":{"command":sys.stdin.read()}}))' | "$T" --hook >/dev/null 2>&1 || got=blocked
+  [ "$got" = "$want" ] || { echo "FAIL: hook '$2' -> $got (want $want)"; fail=1; }; }
+h blocked "gh -R o/r pr comment 1 --body 'a; $tr'"
+h blocked "echo hi
+gh pr comment 1 --body '$tr'"
+h blocked "ls && gh pr comment 1 --body '## $tr'"
+h blocked "gh pr comment 1 -F - <<EOF
+x
+EOF"
+h ok "gh pr view 1 && echo '$tr'"
+h ok "gh pr comment 1 --body 'merge; done'"
+# commit-msg hook: git's template comments are skipped, "#" lines of a -m or -F message are not
+mkdir -p "$repo/home" && ln -sfn "$(cd "$S/.." && pwd)" "$repo/home/lonca"   # the hook runs $HOME/lonca/bin/ai-trace-check: this checkout's
+cm_hook() { want=$1; shift; got=ok; printf '%s\n' "$1" > "$repo/msg"; (cd "$repo" && git remote get-url origin >/dev/null 2>&1 || "$realgit" remote add origin x; env -u LONCA_LANE HOME="$repo/home" "$S/../git-hooks/commit-msg" "$repo/msg") >/dev/null 2>&1 || got=blocked
+  [ "$got" = "$want" ] || { echo "FAIL: commit-msg '$1' -> $got (want $want)"; fail=1; }; }
+cm_hook blocked '## Generated with Claude Code'
+cm_hook blocked '# Generated with Claude Code'
+cm_hook blocked 'x
+
+Co-Authored-By: Claude <noreply@anthropic.com>'
+cm_hook ok '## Summary'
+cm_hook ok 'fix merge gate
+
+# Please enter the commit message for your changes.
+#	modified:   bin/generated with claude code'
+cm_hook blocked 'x
+
+# Please enter the commit message for your changes.
+Co-Authored-By: Claude <noreply@anthropic.com>'
 # docker in a lane: run/create get the lane's label, compose gets the lane as its project; outside lanes nothing changes
 d() { want=$1; shift; got=$(PATH="$S:$stubs:$PATH" "$@" 2>&1); [ "$got" = "$want" ] || { echo "FAIL: $* -> '$got' (want '$want')"; fail=1; }; }
 d "- run --label lonca.lane=ml-x --rm -e A=1 busybox true" env LONCA_LANE=ml-x docker run --rm -e A=1 busybox true
