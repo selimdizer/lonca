@@ -8,7 +8,8 @@
 #   night-on --off <project>                  ends it early
 # <project> is the name `lonca-project` prints for the project's repos. The lead runs it; a lane is refused.
 set -eu
-T=$(dirname "$0")/merge-owner-typed   # `env -u LONCA_LANE` and `cd` do not hide a lane from it
+T=$(dirname "$(readlink -f "$0")")/merge-owner-typed   # `env -u LONCA_LANE` and `cd` do not hide a lane from it; real path: installed as a symlink
+[ -x "$T" ] || { echo "night-on: $T missing: cannot tell a lane from the lead" >&2; exit 1; }
 if lane=$("$T" --lane); then echo "night-on: refused in a lane ($lane): the lead runs night mode" >&2; exit 1; fi
 N=$HOME/.cache/ai-runs/night A=$HOME/.local/state/lonca/approvals
 usage() { echo "usage: night-on --request <project> <HH:MM> [<max>]  |  night-on --code <code> <project>  |  night-on --off <project>" >&2; exit 2; }
