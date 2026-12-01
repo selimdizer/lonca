@@ -307,8 +307,14 @@ while read -r wt; do
     env -u CLAUDECODE hc ls --json 2>/dev/null | python3 -I -c 'import json,sys
 for t in json.load(sys.stdin).get("terminals", []):
     c = t.get("cwd", "")
-    if c == sys.argv[1] or c.startswith(sys.argv[1] + "/"): print(t["address"])' "$wt" | while read -r t; do env -u CLAUDECODE hc kill "$t" >/dev/null 2>&1; done
-    echo "$me: closed the lane and removed $wt"
+    if c == sys.argv[1] or c.startswith(sys.argv[1] + "/"): print(t["address"], "".join(ch if ch.isalnum() or ch in "-_." else "?" for ch in t.get("name") or t["address"]))' "$wt" | while read -r t n; do
+      # hc types its own "exited (signal ...)" note into the lead for this kill: say here what it is
+      if env -u CLAUDECODE hc kill "$t" >/dev/null 2>&1; then
+        echo "$me: closed $n after PR #$pr merged (an 'exited' note from hc for it is expected, not a failure)"
+        echo "$(date -Iseconds) merge-pr closed terminal $t ($n) after merging $repo #$pr" >> "$LOG"
+      else echo "$me: could not close terminal $t ($n) after PR #$pr merged"; fi
+    done
+    echo "$me: removed $wt"
     echo "$(date -Iseconds) removed worktree $wt + branch $branch after merging $repo #$pr" >> "$LOG"
   else echo "$me: left $wt (uncommitted changes); ai-cleanup takes it once clean"; fi
 done

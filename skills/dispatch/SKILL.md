@@ -19,7 +19,8 @@ Only dispatch when you are the lead or your brief explicitly allows it. Workers 
 `lane <repo> <branch> <agent> <brief> <result> [base]` (`~/lonca/bin/lane`; base default = the remote's default branch, e.g. a repo whose PRs target `test`). It makes the worktree under `~/.herdr/worktrees`, runs the agent as a herdr-core (`hc`) terminal the owner sees in the Herdr app (started from a lead inside the app, it opens as a tab in the lead's space), starts the agent with full permissions and the guard shims, and the agent writes its report to `<result>`. Wait for that file. Closing a lane's tab in the Herdr app kills the lane.
 
 Lane agents:
-- `claude:<role>` — Claude Code with a role from `agents/` (implementer, reviewer, verifier, security-auditor).
+- `claude:<role>[:<model>]` — Claude Code with a role from `agents/` (implementer, reviewer, verifier, security-auditor). The role's own model runs unless you add one, e.g. `claude:implementer:sonnet` (`claude --model`: for this lane only, your settings stay as they are).
+- A branch that exists only on origin (a Dependabot or teammate PR head) is checked out as it is; `lane --read <repo> <name> omp:<model> <brief> <result> [branch-or-sha]` reads a fresh detached copy of origin's head (default branch unless named), never your checkout.
 - `codex:<model>[:<effort>]` — Codex, interactive so the app shows its status; effort default xhigh.
 - `omp:<provider/model>` — oh-my-pi, any provider it knows; `omp:github-copilot/<model>` keeps its helper models on Copilot too.
 - `opencode:<provider/model>` — opencode (`mini --standalone` with the `lonca-lane` agent).

@@ -9,7 +9,7 @@ The lead routes by this table and writes the choice + a one-line reason in each 
 | Lead, plan, hard calls | your strongest model of family A, medium effort | planning quality decides every lane; medium effort keeps it affordable |
 | Plan second opinion (big or architectural plans) | your strongest model of family B, high effort | another family catches blind spots the lead shares with its own family |
 | Implementation: frontend, UI, user-facing product work | the strongest model for visible work, high effort | what the owner looks at needs the best taste and polish |
-| Implementation: backend plumbing, scripts, infra, tests, migrations | a strong, cheaper coding model, high effort | correctness matters more than taste; cost per lane adds up |
+| Implementation: backend plumbing, scripts, infra, tests, migrations | a strong, cheaper coding model, high effort (a Claude lane can name one: `claude:implementer:sonnet`) | correctness matters more than taste; cost per lane adds up |
 | Mechanical (renames, boilerplate, test scaffolding) | a cheap model of either family, medium effort | the task is fully specified; a big model wastes quota |
 | Code reading, research, summaries, first read of PRs/logs (read-only) | a cheap or flat-rate model as a read lane (`lane --read`) | reading is high volume and low risk |
 | Review | a strong model of the family that did NOT write the code, read-only | a model rarely spots its own family's mistakes |

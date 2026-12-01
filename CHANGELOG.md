@@ -5,6 +5,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- `lane-watch` never closes a lane that still has running work, and no longer reports it as stalled: processes of the lane (marked with its name or in its systemd scope, also detached ones), containers labelled for it and hc terminals it started. Its STALLED line names the programs (never their arguments) and, for a dead terminal, hc's exit reason, signal and code.
+- Finished non-PR lanes also lose their terminal when `lane-watch` closes them; `merge-pr` and `ai-cleanup` say "closed <lane> after PR #N merged" and log who closed the terminal.
+- `lane` starts on a branch that exists only on origin, waits until the agent has reported ready before returning (the first `hc send` was lost), and `lane --read` reads a fresh detached worktree at origin's head of the given branch or SHA instead of your checkout.
+- `lane claude:<role>:<model>` runs a Claude lane on another model (`claude --model`), e.g. `claude:implementer:sonnet`.
 - `merge-pr --override` records owner-approved exceptions for failed CI and eligible evidence checks (lonca#552).
 - `required_checks` in `.lonca.toml`: fast checks that must be green even with `wait_for_ci = false` (lonca#759); the
   README now documents merging without waiting for the full CI.

@@ -625,10 +625,10 @@ if sys.argv[1] == "get":
                        env=dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}"))
         sent = (home / "hc-sent").read_text().splitlines()[-1]
         if code:
-            assert sent.startswith("lead-fixture DONE: read lane failed (exit 3)") and not result.exists(), sent
+            assert sent.startswith("lead-fixture DONE: [read lane fixture-read3] read lane failed (exit 3)") and not result.exists(), sent
             assert Path(str(result) + ".part").read_text() == "answer-3\n"
         else:
-            assert sent == f"lead-fixture DONE: answer-0 — {result}" and result.read_text() == "answer-0\n", sent
+            assert sent == f"lead-fixture DONE: [read lane fixture-read0] answer-0 — {result}" and result.read_text() == "answer-0\n", sent
     # A read lane on a temp copy outside Git: no Git guard check, its own marker is the project.
     copy = base / "read-copy"
     copy.mkdir()

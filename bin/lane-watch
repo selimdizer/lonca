@@ -13,7 +13,8 @@ evidence for the tier, attribution) gets one `READY: <repo>#<pr> head <sha> — 
 It also refreshes every project's deja scope (deja-scope --refresh).
 """
 import json, os, shlex, subprocess, sys, time
-from lonca_registry import STATE, key, save, registered, records, lane_worktree, remove_lane_containers
+from pathlib import Path
+from lonca_registry import STATE, key, save, registered, records, lane_worktree, remove_lane_containers, lane_work, identity
 
 DRY = "--dry-run" in sys.argv
 IDLE_MIN = 30
@@ -27,6 +28,29 @@ def hc(*a):
     except FileNotFoundError:
         sys.exit("lane-watch: herdr-core (hc) is not installed")
     return r.returncode, r.stdout
+
+def work_of(term, rec):
+    """What the lane still runs (lane_work) plus the hc terminals it started; None when that cannot be told (no /proc)."""
+    name = rec["name"]
+    work = lane_work(name, (term.get("foreground") or {}).get("pid"), shell_tools=str(rec.get("agent", "")).startswith("claude:"))
+    if work is None:
+        return None
+    code, out = hc("ls", "--json")
+    rows = json.loads(out).get("terminals", []) if code == 0 and out.strip() else []
+    return work + [f"terminal {t.get('name') or t['address']}" for t in rows
+                   if term.get("address") and t.get("parent") == term["address"] and t.get("state") == "live"]
+
+
+def remove_read_copy(rec):
+    """Remove a read lane's detached copy of origin's head: only the exact folder `lane` recorded, and only when clean
+    (no --force: git keeps a changed one)."""
+    repo, wt = rec.get("repo", ""), Path(rec.get("worktree", "/"))
+    if DRY or not repo or str(wt) == repo or not wt.is_dir():
+        return
+    home = wt.parent == Path.home() / ".herdr/worktrees" / f"{Path(repo).parent.name}-{Path(repo).name}"
+    if wt.resolve() == wt and home and wt.name.startswith("read-") and identity(wt) == rec.get("worktree_id"):
+        git(repo, "worktree", "remove", str(wt))
+
 
 def newest_change(path):
     t = 0
@@ -132,16 +156,24 @@ def close_if_empty(rec):
         code, out = hc("get", name, "--json")
         term = json.loads(out) if code == 0 and out.strip() else {}
         if not term:
+            remove_read_copy(rec)
             return True                  # already gone: closed
         if term.get("state") != "finished" or time.time() - os.path.getmtime(rec["result"]) < 600:
             return False                 # look again next run
         print(f"removed the finished terminal of read lane {name}")
-        return DRY or hc("rm", name)[0] == 0   # not removed: look again next run
+        if DRY:
+            return True
+        if hc("rm", name)[0] != 0:
+            return False                 # not removed: look again next run
+        remove_read_copy(rec)
+        return True
     if time.time() - os.path.getmtime(rec["result"]) < 600 or not os.path.isdir(wt):
         return not os.path.isdir(wt)
     code, out = hc("get", name, "--json")
     term = json.loads(out) if code == 0 and out.strip() else {}
     st = term.get("status"); st = st.get("state") if isinstance(st, dict) else st
+    if work_of(term, rec) != []:
+        return False                     # work still runs (a background job, a container, a watch): never close it; None: cannot tell
     if not lane_worktree(rec) or (term and (term.get("cwd") != wt or term.get("labels", {}).get("lonca.run") != rec["temp"])) or st == "working":
         return False
     base, branch = rec.get("base") or "main", rec.get("branch") or git(wt, "branch", "--show-current").stdout.strip()
@@ -155,6 +187,8 @@ def close_if_empty(rec):
     if not DRY:
         if term and term.get("state") != "finished":
             hc("kill", name)
+        if term:
+            hc("rm", name)              # a finished terminal would otherwise stay in `hc ls --all` for good
         main = os.path.dirname(git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
         if git(main, "worktree", "remove", wt).returncode:
             return False
@@ -196,9 +230,15 @@ for _, rec in records(projects):
         state = term.get("state")
         status = (term.get("status") or {}).get("state") if isinstance(term.get("status"), dict) else term.get("status")
         why = None
+        running = work_of(term, rec)
         if not term or state == "finished":
-            why = f"its terminal {'is gone' if not term else 'finished'} and there is no report"
-        elif status != "working" and lane_worktree(rec):
+            how = ", ".join(f"{k} {term[k]}" for k in ("reason", "signal", "exit_code") if term.get(k) is not None)
+            why = f"its terminal {'is gone' if not term else 'finished' + (f' ({how})' if how else '')} and there is no report"
+            if running:
+                why += f"; still running ({len(running)}): {', '.join(running[:5])}"
+            if rec.get("base") == "-":
+                remove_read_copy(rec)    # nothing will read the copy any more
+        elif status != "working" and lane_worktree(rec) and not running:   # waiting on its own background command is not stalled
             idle = (now - newest_change(rec["worktree"])) / 60
             if idle >= IDLE_MIN and (now - rec.get("started", now)) / 60 >= IDLE_MIN:
                 why = f"{status or 'no status'}, nothing changed in its worktree for {int(idle)} min, no report"
