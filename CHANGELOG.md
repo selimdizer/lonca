@@ -7,7 +7,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [0.6.1] - 2026-12-01
 
-Fixes from weeks of real use: lanes are no longer closed while they still run work, the merge guard stops blocking plain text, and `merge-pr` merges sooner with per-project checks.
+Fixes from weeks of real use: lanes are no longer closed while they still run work, the merge guard stops blocking plain text, `merge-pr` merges sooner with per-project checks and no longer refuses teammates' PRs for their text.
 
 ### Upgrading from 0.6.0
 
@@ -38,7 +38,7 @@ Fixes from weeks of real use: lanes are no longer closed while they still run wo
 ### Fixed
 
 - The merge guard no longer denies a harmless `gh api` call. The `gh` shim judges the exact argv: a `pr` token followed by `merge`, an `api` argument with a `/merge` or `/merges` path in any spelling, a graphql payload naming `mergePullRequest`, `mergeBranch`, `enablePullRequestAutoMerge` or `enqueuePullRequest`, and any `gh` alias that expands to one (a payload it cannot read is denied), so a reply saying "merge rows by id" passes (lonca#773). The text rules deny any command whose raw text holds `gh pr merge` or a merge endpoint or mutation, with no exceptions: write "merge-pr" in messages. `lonca init` drops the old `Bash(gh api *merge*)` rule. Errors in the PreToolUse hook now deny.
-- `merge-pr` checks the title and body for AI traces only on PRs your own GitHub account opened; a teammate's or a bot's PR (Dependabot release notes) is not refused for its text. Your edits to their PRs are still checked by the `gh` shim when written; an unknown author keeps the check on.
+- `merge-pr` checks the title and body for AI traces only on PRs your own account opened (asked on the PR's host, so a GitHub Enterprise login counts too); a teammate's or a bot's PR (Dependabot release notes) is not refused for its text. Your edits to their PRs are still checked by the `gh` shim when written; an unknown author keeps the check on.
 - `merge-pr` reports the real reason when the trace check cannot run, not "AI traces" (lonca#551).
 
 ### Removed
