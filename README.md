@@ -44,7 +44,7 @@ rails, not a sandbox: lanes run with full permissions as your user, so a determi
 
 ## What it does
 
-- 🧵 **Lanes you can see.** `lane` starts an agent in its own worktree as a [Herdr](https://herdr.dev) terminal. It reports back with `DONE: <outcome>` or asks `QUESTION: …`, and `lane-watch` tells the lead when one goes quiet (it never closes a lane that still runs a process, container or terminal of its own; jobs started with `systemd-run --user` are not seen). A read lane that fails says so in its DONE; the brief may set a report length other than 30 lines.
+- 🧵 **Lanes you can see.** `lane` starts an agent in its own worktree as a [Herdr](https://herdr.dev) terminal. It reports back with `DONE: <outcome>` or asks `QUESTION: …`, and `lane-watch` tells the lead when one goes quiet (it never closes a lane that still runs a process, container or terminal of its own; jobs started with `systemd-run --user` are not seen). The lead ends a lane on purpose with `lane --close <name> [reason]`: it is never reported as stalled, its terminal and work stop, and its worktree is removed unless it holds uncommitted changes or unpushed commits. A read lane that fails says so in its DONE; the brief may set a report length other than 30 lines.
 - 🔏 **One way to merge, sized to the risk.** `merge-pr` checks CI and the verify, review and security evidence for the PR's exact head commit. A script reads the diff and sets the risk tier (docs/tests = low, auth/payments/migrations/CI/dependencies = high, the rest medium). Low needs fewer checks, and you choose per project which tiers merge themselves (none, low, medium or all). Other PRs that pass wait for your `yes <code>` in chat.
 - 🌙 **Night mode.** The lead asks every question up front and proposes tonight's work for its project. You answer `start <code>` and go to bed: until the end time, every PR of that project that passes its checks merges without asking. In the morning you get what was done and the questions that came up.
 - 🧠 **Memory you only fill once.** `~/ai-memory` is plain Markdown that every agent loads at start, with one group per project. Agents save decisions as they go; an optional background review catches the ones they missed.
@@ -319,7 +319,7 @@ gets it through its MCP server config, since Codex starts MCP servers with a min
 starts the lead with it, and a Claude hook gives it to every session started in a project: at once for Bash, and for
 the deja MCP tool from the next session in that folder (through `.claude/settings.local.json`, kept out of git).
 Kanzo has no such setting, so agents are told to use only their project's cards. A question for another project goes
-to its lead: `leads` lists the agent sessions open in project folders. Like the other limits, this guards against
+to its lead: `leads` lists the agent sessions open in project folders, and `leads --ask "<question>" [<project> ...]` (or `--ask-file <path>`) sends one question to every live lead, or only those of the listed projects (quoted in the message, so it reads as data; lanes cannot use it). A question that names the literal merge command is blocked by the command-text guards: put it in a file and use `--ask-file`. Like the other limits, this guards against
 accidents, not a hostile agent: lanes have full permissions and can read any file.
 
 **Lane agents:** `claude:<role>[:<model>]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, `opencode:<provider/model>`,

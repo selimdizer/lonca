@@ -1,4 +1,6 @@
 """Private project registrations and the resources created for their sessions."""
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -62,6 +64,23 @@ def save(path, data):
             os.unlink(tmp)
 
 
+def read_state(path):
+    try:
+        return json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return {}
+
+
+@contextlib.contextmanager
+def state_lock(path):
+    """Held by every read-modify-write of a lane's watch state (lane-watch and `lane --close`), so neither loses the
+    other's fields or acts on a stale copy."""
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with open(path.with_suffix(".lock"), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
 def remember(root, kind, path):
     directory = STATE / "activity" / key(root) / kind
     receipt = {"path": str(path), "identity": identity(path)}
@@ -81,7 +100,7 @@ def forget_activity(root):
         subdir = directory / kind
         if not subdir.is_dir() or subdir.is_symlink():
             continue
-        for file in subdir.glob("*.json"):
+        for file in [*subdir.glob("*.json"), *subdir.glob("*.lock")]:
             if len(file.stem) == 64 and all(c in "0123456789abcdef" for c in file.stem) and not file.is_symlink():
                 file.unlink()
         if not any(subdir.iterdir()):
