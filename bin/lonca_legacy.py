@@ -33,9 +33,10 @@ def json_bytes(data):
 
 
 # Rules earlier releases shipped that the current list no longer has.
-# Substring matches on the command text: they denied a message or comment that only quoted a merge command. The
-# gh shim and the PreToolUse hook (shims/merge-check.py) judge the command itself; `lonca init` drops these.
-RETIRED_DENY = {"Bash(gh api *merge*)", "Bash(*/gh pr merge*)", "Bash(*gh pr merge*)"}
+# Substring matches that denied a message or comment only quoting a merge command (`hc send "... gh pr merge ..."`,
+# a reply saying "merge rows"). The PreToolUse hook (shims/merge-check.py --command) does that job and lets those
+# through; `lonca init` drops these. The prefix rule and `Bash(*/gh pr merge*)` stay.
+RETIRED_DENY = {"Bash(gh api *merge*)", "Bash(*gh pr merge*)"}
 HISTORICAL_DENY = {"Bash(ok-merge*)", "Bash(*/ok-merge *)", "Bash(*merge-grants*)", "Bash(night-on*)",
                    "Bash(*/night-on *)", "Bash(git push * main*)", "Bash(git push * master*)"} | RETIRED_DENY
 

@@ -41,11 +41,13 @@ def check(args):
     r = subprocess.run([CHECK], input=text_of(args), capture_output=True, text=True)
     return r.stderr.strip() if r.returncode else None
 
-if sys.argv[1:2] == ["--hook"]:
+def hook():
     data = json.load(sys.stdin)
     cmd = (data.get("tool_input") or {}).get("command", "")
-    if subprocess.run([sys.executable, "-I", MERGE_CHECK, "--command"], input=cmd, text=True).returncode:
-        print("lonca guard: blocked a PR merge. Merge only with merge-pr (checks first); stop and report to the owner.", file=sys.stderr)
+    merge = subprocess.run([sys.executable, "-I", MERGE_CHECK, "--command"], input=cmd.encode("utf-8", "replace"), timeout=20)
+    if merge.returncode:
+        print("lonca guard: blocked a PR merge (or a command that names one). Merge only with merge-pr (checks first); "
+              "text for another agent goes in `hc send` or a gh --body; stop and report to the owner.", file=sys.stderr)
         sys.exit(2)
     for seg in re.split(r"&&|\|\||;|\|", cmd):
         try:
@@ -60,6 +62,13 @@ if sys.argv[1:2] == ["--hook"]:
                 print(why, file=sys.stderr)
                 sys.exit(2)
     sys.exit(0)
+
+if sys.argv[1:2] == ["--hook"]:
+    try:
+        hook()
+    except Exception as e:   # Claude runs the command when a hook exits 1 or times out: any error here denies (2)
+        print(f"lonca guard: the hook failed ({type(e).__name__}); blocked. Stop and report to the owner.", file=sys.stderr)
+        sys.exit(2)
 
 why = check(sys.argv[1:])
 if why:

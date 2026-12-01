@@ -1,131 +1,188 @@
 #!/usr/bin/env python3
-"""Is this a real merge? Only the command decides, never text inside a body, comment, message or here-doc.
+"""Merge guard, two layers with different jobs. Any error, timeout or unreadable payload denies (exit 1).
 
-merge-check.py <gh args...>      exit 1 when the gh call merges a PR (gh pr merge, the merge REST endpoint, the merge
-                                 GraphQL mutations), also through a gh alias
-merge-check.py --command         the same for a whole shell command on stdin (the Claude PreToolUse hook)
-shortcut: a stdin payload of `gh api --input -` is read only by --command (the here-doc or echo in the same
-command); the shim cannot see it. Upgrade if a harness runs gh without that hook.
+merge-check.py <gh args...>   STRICT, for the gh shim. The shim sees the argv the shell already parsed, so this judges
+                              the call itself: `pr merge`, an `api` path ending in /merge or /merges (any spelling),
+                              a graphql payload naming a merge mutation, also through a gh alias. Exit 1 = deny.
+merge-check.py --command      CRUDE, for the PreToolUse hook, on a shell command from stdin. It catches what bypasses
+                              the shim (a path-qualified gh, sh -c, pipes, here-docs, wrappers) by text: any command
+                              that names gh and a merge is denied, unless it is a pure message (`hc send ...`) or one
+                              plain gh call whose parsed argv is no merge (a body/comment that only says "merge").
+
+Out of scope in both: curl with the token, a script written to a file, an obfuscated gh path or word.
 """
 import os, re, shlex, subprocess, sys
+from urllib.parse import unquote
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-ENDPOINT = re.compile(r"/?repos/[^/]+/[^/]+/pulls/[^/]+/merge/?(\?.*)?")
-MUTATION = re.compile(r"\b(mergePullRequest|enablePullRequestAutoMerge)\b")
-STRING = re.compile(r'"""(?:.|\n)*?"""|"(?:[^"\\\n]|\\.)*"')   # GraphQL string literals: a body may say anything
-WRAPPERS = {"env", "command", "exec", "sudo", "nohup", "time", "xargs", "nice", "builtin"}
-SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)", re.S)
+MAX_COMMAND = 100_000   # bytes of shell text the hook reads; more is denied, so cost stays linear and small
+MERGE_PATH = re.compile(r"/merges?(?:[/?#]|$)")
+MUTATION = re.compile(r"mergePullRequest|mergeBranch|enablePullRequestAutoMerge|enqueuePullRequest", re.I)
+# gh options that take a value in the next argument (an unknown option is read as a flag; the checks below
+# tolerate a shifted positional rather than miss one)
+VALUE_FLAGS = {"-R", "--repo", "-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input",
+               "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview", "-b", "--body",
+               "-B", "--base", "--body-file", "--title", "-a", "--assignee", "-l", "--label", "-r", "--reviewer",
+               "-m", "--match-head-commit", "--subject", "-S", "--search", "-s", "--state", "-A", "--author", "--head",
+               "--json", "-L", "--limit", "--app", "--sort", "--order"}
 
 
-def gh_aliases():
-    path = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.realpath(d) != HERE)
+def positionals(args):
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return out + args[i + 1:]
+        if a.startswith("-") and len(a) > 1:
+            i += 2 if a in VALUE_FLAGS else 1
+        else:
+            out.append(a)
+            i += 1
+    return out
+
+
+def aliases():
+    """gh's alias table. The config file is read first so a call without aliases starts no process."""
+    d = os.environ.get("GH_CONFIG_DIR") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gh")
     try:
-        out = subprocess.run(["gh", "alias", "list"], env=dict(os.environ, PATH=path), capture_output=True,
-                             text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
+        text = open(os.path.join(d, "config.yml")).read()
+    except FileNotFoundError:
         return {}
+    if not re.search(r"^aliases:[ \t]*\n[ \t]+\S", text, re.M):
+        return {}
+    path = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep) if os.path.realpath(p) != HERE)
+    out = subprocess.run(["gh", "alias", "list"], env=dict(os.environ, PATH=path), capture_output=True, text=True,
+                         timeout=10, check=True).stdout   # an error propagates: deny
     return {k: v.strip() for k, _, v in (l.partition(":") for l in out.splitlines()) if v}
 
 
-def graphql_merges(text):
-    return bool(MUTATION.search(STRING.sub('""', text)))
-
-
-def merges(args, depth=0):
-    """args: gh's argv. A pr/api call is judged by its subcommand and endpoint, not by its other words."""
-    if depth > 8 or not args:
-        return False
-    aliases = gh_aliases() if args[0] not in ("pr", "api") else {}
-    if args[0] in aliases:
-        exp = aliases[args[0]]
-        if exp.startswith("!"):
-            return command_merges(exp[1:], depth + 1)   # a shell alias: its text is a shell command
-        try:
-            return merges(shlex.split(exp) + args[1:], depth + 1)
-        except ValueError:
-            return True   # an unparsable expansion cannot be judged
-    if args[0] == "pr":
-        rest, i = args[1:], 0
-        while i < len(rest) and rest[i].startswith("-"):   # -R/--repo before the subcommand
-            i += 2 if rest[i] in ("-R", "--repo") else 1
-        return rest[i:i + 1] == ["merge"]
-    if args[0] != "api":
-        return False
-    i = 1
+def payload(args):
+    """Text a graphql call sends: every argument, plus the files `key=@file` and `--input file` name."""
+    parts, i = list(args), 0
     while i < len(args):
         a = args[i]
-        m = re.fullmatch(r"(?:-[fF])?query=(.*)", a, re.S)
-        if ENDPOINT.fullmatch(a):
-            return True
-        if m and graphql_merges(read_file(m.group(1)[1:]) if m.group(1).startswith("@") else m.group(1)):
-            return True
-        if a == "--input" or a.startswith("--input="):
-            f = args[i + 1] if a == "--input" and i + 1 < len(args) else a.partition("=")[2]
-            if f != "-" and MUTATION.search(read_file(f)):   # JSON holds the query in a string: scan it whole
-                return True
+        src = a.partition("=@")[2] if "=@" in a else None
+        if a == "--input" and i + 1 < len(args):
+            src = args[i + 1]
+        elif a.startswith("--input="):
+            src = a[8:]
+        if src is not None:
+            if src == "-":
+                raise ValueError("graphql payload on stdin cannot be read")
+            parts.append(open(os.path.expanduser(src), errors="replace").read())
         i += 1
-    return False
+    return re.sub(r"\\u00([0-9a-fA-F]{2})", lambda m: chr(int(m[1], 16)), "\n".join(parts))   # a JSON-escaped name
 
 
-def read_file(path):
-    try:
-        return open(os.path.expanduser(path)).read()
-    except OSError:
-        return ""
-
-
-def command_merges(cmd, depth=0):
-    """A shell command: does any command in it, however wrapped, merge? Quoted text, comments and here-docs are data."""
-    if depth > 8:
+def merges(args):
+    """True when this gh argv merges a PR (or cannot be shown not to)."""
+    pos = positionals(args)
+    if not pos:
         return False
-    raw = cmd
-    cmd = HEREDOC.sub("", cmd)
-    for sub in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", cmd):   # substitutions run even inside double quotes
-        if any(command_merges(s, depth + 1) for s in sub if s):
-            return True
-    lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()\n")
-    lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
-    try:
-        tokens = list(lex)
-    except ValueError:
-        tokens = cmd.split()
-    words = []
-    for t in tokens + [";"]:
-        if t and not t.strip(";&|()\n"):
-            if words and judge(words, raw, depth):
-                return True
-            words = []
-        else:
-            words.append(t)
-    return False
-
-
-def judge(words, raw, depth):
-    while words and (re.fullmatch(r"\w+=.*", words[0]) or os.path.basename(words[0]) in WRAPPERS):
-        w = os.path.basename(words[0])
-        words = words[1:]
-        while w in ("env", "sudo", "nice", "xargs") and words and (words[0].startswith("-") or "=" in words[0]):
-            words = words[1:]
-    if not words:
+    table = aliases() if pos[0] not in ("pr", "api") else {}
+    if pos[0] in table:
+        exp, rest = table[pos[0]], args[args.index(pos[0]) + 1:]
+        if exp.startswith("!"):   # a shell alias is a shell command
+            return command_merges(exp[1:] + " " + " ".join(shlex.quote(r) for r in rest))
+        first = shlex.split(exp)
+        return not first or first[0] in table or merges(first + rest)   # an alias of an alias is not followed: deny
+    if pos[0] == "pr":
+        return "merge" in pos[1:3]
+    if pos[0] != "api":
         return False
-    name = os.path.basename(words[0])
-    if name == "eval":
-        return command_merges(" ".join(words[1:]), depth + 1)
-    if name in SHELLS:   # sh -c "gh pr merge 3"
-        for i, w in enumerate(words[1:], 1):
-            if re.fullmatch(r"-[a-z]*c", w) and i + 1 < len(words):
-                return command_merges(words[i + 1], depth + 1)
-        return False
-    if name != "gh":
-        return False
-    if merges(words[1:], depth + 1):
+    paths = [unquote(p) for p in pos[1:]]
+    if any(MERGE_PATH.search("/" + p) for p in paths):
         return True
-    # the here-doc or echo that feeds `gh api --input -` is the request body: scan the whole command for a mutation
-    return "api" in words and "--input" in words and bool(MUTATION.search(raw))
+    if any(re.search(r"(?:^|/)graphql(?:[?#]|$)", p) for p in paths):
+        return bool(MUTATION.search(payload(args)))
+    return False
+
+
+# ---- the crude text layer -------------------------------------------------------------------------------------
+
+def heredoc_lines(cmd):
+    """(command line, its here-doc body lines) pairs. A `<<` inside quotes does not open a body."""
+    out, pending, body = [], [], []
+    quoted = re.compile(r"""(?<!<)<<-?[ \t]*(['"]?)(\w+)\1|'[^']*'|"(?:[^"\\]|\\.)*\"""")
+    for line in cmd.split("\n"):
+        if pending:
+            if line.strip() == pending[0]:
+                pending.pop(0)
+            else:
+                body.append(line)
+            continue
+        body = []
+        out.append((line, body))
+        pending = [m[2] for m in quoted.finditer(line) if m[2]]
+    return out
+
+
+def words(line):
+    """The line's shell words, or None when it is more than one plain command (operators) or unparsable."""
+    lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+    lex.whitespace_split, lex.commenters = True, ""
+    out = []
+    for t in lex:
+        if re.fullmatch(r"[<>&]+", t) and re.search(r"[<>]", t):
+            continue   # a redirection: its target is a harmless extra word
+        if re.search(r"[;|()&]", t):
+            return None
+        out.append(t)
+    return out
+
+
+def exempt(line):
+    """A candidate line that is data for another agent or GitHub, never run as a merge."""
+    if re.search(r"[$`]|<\(|>\(", line):
+        return False
+    try:
+        w = words(line)
+    except ValueError:
+        return False
+    if not w:
+        return False
+    if w[0] == "hc" and w[1:2] == ["send"]:
+        return True
+    return os.path.basename(w[0]) == "gh" and not merges(w[1:])
+
+
+def candidate(text, has_gh):
+    """Does this text name a merge? Needs a gh somewhere in the command: `git merge` and grep stay free."""
+    if not has_gh:
+        return False
+    text = unquote(text)
+    if MUTATION.search(text) or re.search(r"/merges?(?![\w-])", text):
+        return True
+    state = 0   # gh, then pr, then merge, in this order anywhere in the line
+    for t in re.findall(r"[\w./{}@=-]+", text):
+        t = os.path.basename(t)
+        if state == 0 and t == "gh":
+            state = 1
+        elif state == 1 and t == "pr":
+            state = 2
+        elif state == 2 and t == "merge":
+            return True
+    return False
+
+
+def command_merges(cmd):
+    if len(cmd) > MAX_COMMAND:
+        return True
+    cmd = cmd.replace("\\\n", " ")
+    has_gh = any(os.path.basename(t) == "gh" for t in re.findall(r"[\w./-]+", cmd))
+    for line, body in heredoc_lines(cmd):
+        if candidate(line, has_gh) or any(candidate(b, has_gh) for b in body):
+            if not exempt(line):
+                return True
+    return False
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--command"]:
-        sys.exit(1 if command_merges(sys.stdin.read()) else 0)
-    sys.exit(1 if merges(sys.argv[1:]) else 0)
+    try:
+        if sys.argv[1:2] == ["--command"]:
+            deny = command_merges(sys.stdin.buffer.read().decode("utf-8", "replace"))
+        else:
+            deny = merges(sys.argv[1:])
+    except BaseException:   # fail closed: a parser error, timeout or unreadable payload is a denial
+        deny = True
+    sys.exit(1 if deny else 0)

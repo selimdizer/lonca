@@ -150,7 +150,7 @@ p.write_text(json.dumps(data))
     (stale / AGENTS[1]).write_text(json.dumps({"permissions": {"deny": ["Bash(*gh pr merge*)", "Bash(gh api *merge*)", "Read(mine)"]}}))
     lonca("init", stale)
     kept = json.loads((stale / AGENTS[1]).read_bytes())["permissions"]["deny"]
-    assert "Read(mine)" in kept and not [r for r in kept if "merge*" in r and r != "Bash(gh pr merge*)"]
+    assert "Read(mine)" in kept and "Bash(*gh pr merge*)" not in kept and "Bash(gh api *merge*)" not in kept and "Bash(*/gh pr merge*)" in kept
     lonca("remove", stale)
     assert "@~/lonca/AGENTS.md" in (root / AGENTS[0]).read_text().splitlines()
     assert Path(root_settings["env"]["DEJA_POLICY_FILE"]).is_file()
@@ -752,6 +752,7 @@ def off_switch(base):
         input=json.dumps({"tool_input": {"command": f"gh pr comment 1 --body '{trace}'"}}), ok=False)
     for command, ok in (("gh pr merge 3 --squash", False), ("hc send t7h 'do not run gh pr merge 3'", True)):
         run(SRC / "bin/ai-trace-gh", "--hook", cwd=repo, env=env, input=json.dumps({"tool_input": {"command": command}}), ok=ok)
+    run(SRC / "bin/ai-trace-gh", "--hook", cwd=repo, env=env, input="not json", ok=False)   # a hook error denies
     message.write_text("Ordinary message")
     # Native hooks still receive Git's input when Lonca is off.
     for name in ("pre-push", "commit-msg"):

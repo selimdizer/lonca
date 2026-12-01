@@ -10,8 +10,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- The merge guard denies only real merges: `gh pr merge`, the merge REST endpoint (`repos/*/pulls/*/merge`) and the `mergePullRequest` / `enablePullRequestAutoMerge` mutations, also through a `gh` alias. A comment, body, `hc send` message or here-doc that only says "merge" no longer trips it (lonca#773). `lonca init` drops the three substring deny rules earlier releases wrote into a project's Claude settings.
-- `merge-pr` skips the PR-body trace check for a Dependabot or Renovate PR whose body only the bot wrote (upstream release notes may name AI tools); titles and edited bodies are still checked.
+- The merge guard no longer denies harmless text. The `gh` shim judges the argv itself (`pr merge` in any option order, any `api` path ending in `/merge` or `/merges` in any spelling, a graphql payload naming `mergePullRequest`, `mergeBranch`, `enablePullRequestAutoMerge` or `enqueuePullRequest`, also through a `gh` alias; a payload it cannot read is denied). The PreToolUse hook denies any command that names `gh` and a merge, except an `hc send` message or one plain `gh` call whose argv is no merge, so a reply saying "merge rows by id" passes (lonca#773). `lonca init` drops the substring rules `Bash(gh api *merge*)` and `Bash(*gh pr merge*)` from a project's settings. Errors in the hook now deny.
+- `merge-pr` skips the PR-body trace check for a Dependabot or Renovate bot account (author `is_bot`) whose body only that bot wrote (upstream release notes may name AI tools); titles and edited bodies are still checked.
 - `merge-pr` reports the real reason when the trace check cannot run, not "AI traces" (lonca#551).
 
 ### Removed

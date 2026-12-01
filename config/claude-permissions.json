@@ -12,6 +12,7 @@
     "Bash(pkill *)",
     "Bash(killall *)",
     "Bash(gh pr merge*)",
+    "Bash(*/gh pr merge*)",
     "Bash(git push * main)",
     "Bash(git push * master)",
     "Bash(git push *:main*)",
