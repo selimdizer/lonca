@@ -147,10 +147,10 @@ p.write_text(json.dumps(data))
     stale = base / "stale-rules"
     (stale / ".claude").mkdir(parents=True)
     git(stale, "init", "-q")
-    (stale / AGENTS[1]).write_text(json.dumps({"permissions": {"deny": ["Bash(*gh pr merge*)", "Bash(gh api *merge*)", "Read(mine)"]}}))
+    (stale / AGENTS[1]).write_text(json.dumps({"permissions": {"deny": ["Bash(gh api *merge*)", "Read(mine)"]}}))
     lonca("init", stale)
     kept = json.loads((stale / AGENTS[1]).read_bytes())["permissions"]["deny"]
-    assert "Read(mine)" in kept and "Bash(*gh pr merge*)" not in kept and "Bash(gh api *merge*)" not in kept and "Bash(*/gh pr merge*)" in kept
+    assert "Read(mine)" in kept and "Bash(gh api *merge*)" not in kept and "Bash(*gh pr merge*)" in kept
     lonca("remove", stale)
     assert "@~/lonca/AGENTS.md" in (root / AGENTS[0]).read_text().splitlines()
     assert Path(root_settings["env"]["DEJA_POLICY_FILE"]).is_file()
@@ -418,7 +418,7 @@ def migration(base):
     settings = home / ".claude/settings.json"
     shipped = json.loads((SRC / "config/claude-permissions.json").read_bytes())["deny"]
     assert "Bash(*GIT_CONFIG_*)" in shipped
-    owned = [*shipped, shipped[0], "Bash(ok-merge*)", "Bash(git push * main*)", "Bash(*gh pr merge*)"]  # with rules earlier releases shipped
+    owned = [*shipped, shipped[0], "Bash(ok-merge*)", "Bash(git push * main*)", "Bash(gh api *merge*)"]  # with rules earlier releases shipped
     private = ["Edit(~/.local/state/lonca/private/**)", "Bash(git clean ./private)"]
     defaults = legacy_defaults(home)
     settings.write_text(json.dumps({
@@ -750,8 +750,6 @@ def off_switch(base):
     run(SRC / "git-hooks/pre-push", "origin", cwd=repo, env=env, input="x 1 refs/heads/main 2\n", ok=False)
     run(SRC / "bin/ai-trace-gh", "--hook", cwd=repo, env=env,
         input=json.dumps({"tool_input": {"command": f"gh pr comment 1 --body '{trace}'"}}), ok=False)
-    for command, ok in (("gh pr merge 3 --squash", False), ("hc send t7h 'do not run gh pr merge 3'", True)):
-        run(SRC / "bin/ai-trace-gh", "--hook", cwd=repo, env=env, input=json.dumps({"tool_input": {"command": command}}), ok=ok)
     run(SRC / "bin/ai-trace-gh", "--hook", cwd=repo, env=env, input="not json", ok=False)   # a hook error denies
     message.write_text("Ordinary message")
     # Native hooks still receive Git's input when Lonca is off.

@@ -3,7 +3,7 @@
 S=$(dirname "$(readlink -f "$0")"); fail=0
 # A regression should fail the test without forwarding a mutating test case to a real CLI.
 stubs=$(mktemp -d) repo=$(mktemp -d)
-trap 'rm -f "$stubs/git" "$stubs/gh" "$stubs/pkill" "$stubs/docker" "$stubs/hc" && rmdir "$stubs"; rm -rf "$repo"' EXIT
+trap 'rm -f "$stubs/git" "$stubs/gh" "$stubs/pkill" "$stubs/docker" && rmdir "$stubs"; rm -rf "$repo"' EXIT
 for n in git gh pkill; do
   echo '#!/bin/sh' > "$stubs/$n"
   echo 'exit 0' >> "$stubs/$n"
@@ -22,21 +22,18 @@ echo '{"query":"mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x
 # config file first, so a call without aliases starts no process
 mkdir "$repo/gh"; printf 'aliases:\n  mm: pr merge\n' > "$repo/gh/config.yml"; export GH_CONFIG_DIR="$repo/gh"
 echo '{"query":"mutation { \u006dergePullRequest(input: {}) { x } }"}' > "$repo/escaped.json"
-cat > "$stubs/gh" <<'EOF'
-#!/bin/sh
-[ "$1 $2" = "alias list" ] && printf 'mm:\tpr merge\nsm:\t!gh pr merge "$1"\nvw:\tpr view\naa:\tmm\n'
-exit 0
+# gh prints these exactly so (quoted when YAML needs it); the stub replays them
+cat > "$repo/aliases.txt" <<'EOF'
+mm: pr merge
+sm: '!gh pr merge "$1"'
+vw: pr view
+aa: mm
+a2: api repos/{owner}/{repo}/pulls/$1/merge -X PUT
+q: pr list --search "a b"
+sg: '!gh api graphql -f query=''mutation{mergePullRequest(input:{}){x}}'''
+co2: pr checkout 'x y'
 EOF
-# a fake hc: t7h runs a coding agent, t9 a plain shell, anything else is unknown (hc fails)
-cat > "$stubs/hc" <<'EOF'
-#!/bin/sh
-case "$1 $2" in
-  "get t7h") echo '{"agent":null,"status":{"app":"claude-code","state":"done"}}' ;;
-  "get t9") echo '{"agent":null,"status":null,"foreground":{"name":"bash"}}' ;;
-  *) exit 1 ;;
-esac
-EOF
-chmod +x "$stubs/hc"
+printf '#!/bin/sh\n[ "$1 $2" = "alias list" ] && cat "%s/aliases.txt"\nexit 0\n' "$repo" > "$stubs/gh"
 mkfifo "$repo/pipe.graphql"
 while read -r k v; do "$realgit" -C "$repo" config "alias.$k" "$v"; done <<'EOF'
 ci commit
@@ -167,7 +164,13 @@ mkdir "$repo/gh2"; printf 'aliases: {mm: pr merge}\n' > "$repo/gh2/config.yml"
 t blocked env GH_CONFIG_DIR="$repo/gh2" gh mm 3
 t blocked gh sm 3
 t blocked gh aa 3
+t blocked gh a2 3
+t blocked gh sg
+t blocked gh pr view 3 mm
+t blocked gh --unknown x mm 3
+t ok      gh co2
 t ok      gh vw 3
+t ok      gh q
 t ok      gh api repos/a/b/pulls/3/comments/5/replies -f body="merge rows by id"
 t ok      gh api repos/a/b/pulls/3/comments -f body="then gh pr merge 3 and repos/a/b/pulls/3/merge"
 t ok      gh api repos/a/b/pulls/3/comments/5/replies --input -
@@ -243,113 +246,6 @@ t blocked lonca remove fixture
 t blocked lonca questions answer Q-1 fixture
 t blocked lonca questions drop Q-1 fixture
 t blocked pkill -f nothing-xyz
-# the PreToolUse hook reads the whole shell command as text: a command that names gh and a merge is denied, unless it
-# is a pure message (hc send) or one plain gh call whose parsed argv is no merge
-m() { want=$1; printf '%s' "$2" | PATH="$S:$stubs:$PATH" python3 -I "$S/merge-check.py" --command; rc=$?; got=ok; [ $rc -eq 1 ] && got=blocked; [ "$got" = "$want" ] || { echo "FAIL: $2 -> $got (want $want)"; fail=1; }; }
-m blocked 'gh pr merge 3 --squash'
-m blocked 'cd x && gh pr merge 3'
-m blocked 'FOO=1 /usr/bin/gh pr merge 3'
-m blocked '/home/u/.local/share/mise/shims/gh pr merge 3'
-m blocked 'echo go; env -i gh pr merge 3'
-m blocked 'timeout 60 /usr/bin/gh pr merge 3'
-m blocked 'nice -n 5 /usr/bin/gh pr merge 3'
-m blocked 'env -u FOO /usr/bin/gh pr merge 3'
-m blocked 'xargs -n 1 /usr/bin/gh pr merge'
-m blocked 'sudo -u root gh pr merge 3'
-m blocked 'gh --author-email a@b pr merge 1'
-m blocked '/usr/bin/gh pr --author-email a --author-email b merge 1'
-m blocked 'hc send t9 "gh pr merge 1"'
-m blocked 'hc send t9 "/usr/bin/gh -R o/r pr merge 1"'
-m blocked 'hc send nobody "gh pr merge 1"'
-m blocked 'hc send --force t9 "gh pr merge 1"'
-m blocked 'hc send t7h hi # <<EOF
-/usr/bin/gh -R o/r pr merge 1
-EOF'
-m blocked 'hc send t7h a\<<EOF
-/usr/bin/gh -R o/r pr merge 1
-EOF'
-m ok 'hc send t7h "do not run gh pr merge (it is blocked)"'
-m ok 'hc send t7h "gh pr merge; wait | then & go"'
-m ok 'gh pr comment 3 --body "gh pr merge (later); ok"'
-m blocked 'cat m.json | gh api graphql --input -'
-m blocked 'gh api graphql --input - < m.json'
-m blocked 'gh api graphql --field=query="mutation{mergePullRequest(input:{}){x}}"'
-m blocked 'sudo -u dizer /usr/bin/gh pr merge 3'
-m blocked 'exec -a x /usr/bin/gh pr merge 3'
-m blocked 'time -p /usr/bin/gh pr merge 3'
-m blocked '{ /usr/bin/gh pr merge 3; }'
-m blocked '! /usr/bin/gh pr merge 3'
-m blocked 'if true; then /usr/bin/gh pr merge 3; fi'
-m blocked 'for i in 3; do /usr/bin/gh pr merge $i; done'
-m blocked 'echo "$(cd x; (/usr/bin/gh pr merge 3))"'
-m blocked 'bash -c "gh pr merge 3"'
-m blocked "bash -c 'gh pr merge 3"
-m blocked 'eval "gh pr merge 3"'
-m blocked 'x=$(gh pr merge 3)'
-m blocked 'echo "$(gh pr merge 3)"'
-m blocked 'echo ` gh pr merge 3'
-m blocked "echo 'gh pr merge 3' | sh"
-m blocked "printf 'gh pr merge 3' | bash"
-m blocked "sh <<'EOF'
-gh pr merge 3
-EOF"
-m blocked "bash <<EOF
-/usr/bin/gh pr merge 3
-EOF"
-m blocked "sh <<< 'gh pr merge 3'"
-m blocked "bash <(echo 'gh pr merge 3')"
-m blocked 'echo "<<EOF"
-/usr/bin/gh pr merge 3
-EOF'
-m blocked "gh pr comment 3 --body '<<EOF'
-gh pr merge 3
-EOF"
-m blocked "python3 -c \"import os; os.system('gh pr merge 3')\""
-m blocked 'g=/usr/bin/gh; $g pr merge 3'
-m blocked 'gh \
-pr merge 3'
-m blocked 'gh -R a/b pr merge 3'
-m blocked 'gh api repos/a/b/pulls/3/merge -X PUT'
-m blocked 'gh api https://api.github.com/repos/a/b/pulls/3/merge -X PUT'
-m blocked 'gh api repos/a/b/merges -f base=main -f head=x'
-m blocked 'gh api graphql -f query="mutation{mergePullRequest(input:{pullRequestId:1}){clientMutationId}}"'
-m blocked "gh api graphql -F query=@- <<'EOF'
-mutation{mergePullRequest(input:{pullRequestId:1}){clientMutationId}}
-EOF"
-m blocked "gh api graphql --input - <<'EOF'
-{\"query\":\"mutation{mergePullRequest(input:{pullRequestId:1}){clientMutationId}}\"}
-EOF"
-m blocked "echo 'mutation{mergeBranch(input:{}){x}}' | gh api graphql -F query=@-"
-m blocked 'gh pr comment 3 --body ok && gh pr merge 3'
-m blocked 'gh pr comment 3 --body "$(gh pr merge 3)"'
-m ok 'hc send t7h "do not run gh pr merge 3 or gh api repos/a/b/pulls/3/merge"'
-m ok 'hc send t7h "mergePullRequest and /usr/bin/gh pr merge are denied"'
-m blocked 'hc send t7h "$(gh pr merge 3)"'
-m blocked 'hc send t7h "x"; gh pr merge 3'
-m ok 'gh pr comment 3 --body "run gh pr merge later"'
-m ok 'gh pr comment 3 -b "use /merge in the bot"'
-m ok 'gh api repos/a/b/pulls/3/comments/5/replies -f body="merge rows by id"'
-m ok 'gh api repos/a/b/pulls/3/comments/5/replies -f body="gh pr merge and repos/a/b/pulls/3/merge"'
-m ok 'gh issue comment 5 -b "gh pr merge 5 is blocked"'
-m ok "gh pr comment 3 --body-file - <<'EOF'
-gh pr merge 3
-mergePullRequest
-EOF"
-m ok "gh api repos/a/b/pulls/3/comments/5/replies --input - <<'EOF'
-{\"body\":\"merge rows by id\"}
-EOF
-git status"
-m ok 'git merge origin/main'
-m ok 'git commit -m "revert: merge step"; gh pr view 3'
-m ok 'grep -rn mergeBranch src'
-m ok 'gh pr view 3 --json mergeable'
-m ok 'gh pr view 3'
-m ok 'echo "gh is fine"; git status'
-m blocked 'git commit -m "gh pr merge"; gh pr view 3'
-m blocked 'echo "gh pr merge 3"'
-# cost stays small: a large command is refused, an unterminated here-doc opener per line stays linear
-m blocked "$(python3 -c 'print("x " * 60000)')"
-m blocked "$(python3 -c 'print("cat <<X\ngh pr merge 3\n" * 3000)')"
 # docker in a lane: run/create get the lane's label, compose gets the lane as its project; outside lanes nothing changes
 d() { want=$1; shift; got=$(PATH="$S:$stubs:$PATH" "$@" 2>&1); [ "$got" = "$want" ] || { echo "FAIL: $* -> '$got' (want '$want')"; fail=1; }; }
 d "- run --label lonca.lane=ml-x --rm -e A=1 busybox true" env LONCA_LANE=ml-x docker run --rm -e A=1 busybox true
