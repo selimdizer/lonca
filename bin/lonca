@@ -410,7 +410,9 @@ class Project:
         self.install_plugin(repo, rec, paths[SETTINGS])
         path = paths[SETTINGS]
         values = json.loads(read(path) or b"{}")
+        from lonca_legacy import RETIRED_DENY
         deny = values.setdefault("permissions", {}).setdefault("deny", [])
+        deny[:] = [rule for rule in deny if rule not in RETIRED_DENY]
         for rule in json.loads((SRC / "config/claude-permissions.json").read_bytes())["deny"]:
             if rule not in deny:
                 deny.append(rule)

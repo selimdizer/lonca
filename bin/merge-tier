@@ -16,7 +16,8 @@ The project (`lonca-project`) can raise the floor with `min_tier = "medium"` in 
 inside the repo, the copy on the freshly fetched origin/<base> is read (for a lane worktree too), never a working
 tree's. The lead can only raise the tier, by writing high or medium into <run-dir>/<lane>.tier.
 Other .lonca.toml keys merge-pr reads: auto_merge = "off|low|medium|all" (merge PRs up to that tier without asking),
-wait_for_ci = false (checks still running don't block; a failed one does).
+wait_for_ci = false (checks still running don't block; a failed one does), required_checks = ["build", ...] (these
+must be green even then), pre_merge_check = "<command>" (merge-pr runs it on the PR merged onto the base).
 merge-tier --config <repo-dir> <base> prints the project's settings as JSON.
 """
 import fnmatch, json, os, re, subprocess, sys
@@ -54,6 +55,12 @@ def toml_values(text):
         if not m:
             continue
         v = m.group(2)
+        if v.startswith('"'):   # a quoted string may hold quotes and '#' (pre_merge_check = "make -C \"a b\" check # x")
+            try:
+                out[m.group(1)] = json.JSONDecoder().raw_decode(line.split("=", 1)[1].strip())[0]
+                continue
+            except ValueError:
+                pass
         if v in ("true", "false"):
             out[m.group(1)] = v == "true"
         elif v.startswith("["):
