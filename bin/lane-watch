@@ -14,7 +14,7 @@ It also refreshes every project's deja scope (deja-scope --refresh).
 """
 import json, os, shlex, subprocess, sys, time
 from pathlib import Path
-from lonca_registry import STATE, key, save, registered, records, lane_worktree, remove_lane_containers, lane_work, identity
+from lonca_registry import STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, lane_work, identity
 
 DRY = "--dry-run" in sys.argv
 IDLE_MIN = 30
@@ -215,6 +215,7 @@ for _, rec in records(projects):
     rec.update(previous)
     if rec.get("closed"):
         continue
+    why = None
     if os.path.exists(rec["result"]) and os.path.getsize(rec["result"]) > 0:
         rec["done"] = True
         if close_if_empty(rec):
@@ -229,7 +230,6 @@ for _, rec in records(projects):
         term = json.loads(out) if code == 0 and out.strip() else {}
         state = term.get("state")
         status = (term.get("status") or {}).get("state") if isinstance(term.get("status"), dict) else term.get("status")
-        why = None
         running = work_of(term, rec)
         if not term or state == "finished":
             how = ", ".join(f"{k} {term[k]}" for k in ("reason", "signal", "exit_code") if term.get(k) is not None)
@@ -242,6 +242,13 @@ for _, rec in records(projects):
             idle = (now - newest_change(rec["worktree"])) / 60
             if idle >= IDLE_MIN and (now - rec.get("started", now)) / 60 >= IDLE_MIN:
                 why = f"{status or 'no status'}, nothing changed in its worktree for {int(idle)} min, no report"
+    # Under the state lock, on the file as it is now: a lead that closed the lane while we looked (`lane --close`) is
+    # never told it stalled, and its mark is never overwritten by our older copy.
+    with state_lock(state_path):
+        current = read_state(state_path)
+        if current.get("closed") and not rec.get("closed"):
+            rec.update(current)
+            why = None
         lead = lead_of(rec) if why and rec.get("notified") != why else None
         if lead:
             msg = f"STALLED: {rec['name']} — {why}. Check: hc read {rec['name']} --lines 40; worktree {rec['worktree']}"
@@ -251,9 +258,9 @@ for _, rec in records(projects):
                 with open(LOG, "a") as f:
                     f.write(time.strftime("%Y-%m-%d %H:%M ") + msg + "\n")
                 rec["notified"] = why
-    state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified", "ready_head", "lead") if k in rec}
-    if not DRY and state != previous:
-        save(state_path, state)
+        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified", "ready_head", "lead") if k in rec}
+        if not DRY and state != previous:
+            save(state_path, {**current, **state})
 
 # keep every project's deja scope current (a project that appeared since the last run is left out of the others)
 if not DRY:
