@@ -290,7 +290,7 @@ print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))
         f = Path(str(demo) + ".lane.json"); d = json.loads(f.read_text()); d.update(fields); f.write_text(json.dumps(d))
     demo = home / ".cache/ai-runs/test/demo/result"
     secret = "--token=hunter2"
-    running = subprocess.Popen(["sh", "-c", "sleep 600 # " + secret], env={**env, "LONCA_LANE": "lane-demo"}, start_new_session=True)
+    running = subprocess.Popen(["sh", "-c", "sleep 600; true # " + secret], env={**env, "LONCA_LANE": "lane-demo"}, start_new_session=True)
     try:
         bare = home / "origin.git"
         run("git", "init", "-q", "--bare", bare)
@@ -313,7 +313,7 @@ print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))
         terms.write_text(json.dumps({"lead-cwd": str(root), "lane-demo": live}))
         out = run(BIN / "lane-watch")
         assert "STALLED: lane-demo" not in out, out   # work runs: waiting on it is not stalled
-        running.kill(); running.wait()
+        os.killpg(running.pid, 9); running.wait()
         out = run(BIN / "lane-watch")
         assert "STALLED: lane-demo — idle, nothing changed" in out, out
         # reports now; an old one; containers and hc terminals of the lane keep it open
@@ -334,7 +334,8 @@ print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))
         out = run(BIN / "lane-watch")
         assert "closed lane-demo" in out and not wt.exists() and "rm lane-demo" in calls.read_text().splitlines(), out
     finally:
-        running.kill()
+        try: os.killpg(running.pid, 9)
+        except ProcessLookupError: pass
     # Receipts of files that are not lane records are skipped, not fatal, for every record reader.
     bad = home / ".cache/ai-runs/test/bad"
     bad.mkdir(parents=True)
