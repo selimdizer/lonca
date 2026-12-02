@@ -135,9 +135,12 @@ case $name in
     for a do case $a in -|-F-|*=-|*@-) cached=$keep; break ;; esac; done
     if [ -n "$cached" ]; then
       # in the background so a signal ends the read at once (the trap runs between commands only): kill it, clean up
-      head -c 16777217 <&0 > "$keep" & hp=$!
+      # fd 3 first: a background job gets /dev/null as fd 0 in dash (POSIX), before any redirection of its own
+      exec 3<&0
+      head -c 16777217 <&3 > "$keep" & hp=$!
       trap 'kill $hp 2>/dev/null; exit 143' HUP INT TERM
       wait $hp
+      exec 3<&-
       trap - HUP INT TERM
       [ "$(wc -c < "$keep")" -le 16777216 ] || deny "a stdin body over 16 MB; send it as a file"
     fi
