@@ -103,7 +103,9 @@ jobs:
                    ([F("config/memory-review.prompt.md")], "high"), ([F("config/history-candidates.prompt.md")], "high"),
                    ([F("config/monthly-card.md")], "high"), ([F("Agent.md")], "high"), ([F("app/AGENT.md")], "high"),
                    ([F(".opencode/agent/review.md")], "high"), ([F("web/.opencode/agent/lane.md")], "high"),
-                   ([F("config/notes.md")], "low")]
+                   ([F("config/notes.md")], "low"), ([F("changelog.d/843.changed.md", 0, "DELETED"), F("CHANGELOG.md")], "low"),
+                   ([F("docs/a.md", 0, "DELETED")], "high"),
+                   ([F("changelog.d/a.md", 0, "RENAMED")], "high")]
           bad = [(f, w, m.tier_of(f, {})) for f, w in cases if m.tier_of(f, {})[0] != w]
           assert not bad, bad
           assert m.tier_of([F("src/app.py")], {"high_paths": ["src/app.py"]})[0] == "high"

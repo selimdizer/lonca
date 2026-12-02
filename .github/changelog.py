@@ -15,6 +15,7 @@ def run(*a, cwd, ok=True, err=""):
     """err: text the refusal must print; a refusal test without it can pass for the wrong reason."""
     p = subprocess.run(a, cwd=cwd, capture_output=True, text=True)
     assert (p.returncode == 0) == ok, (a, p.stdout, p.stderr)
+    assert ok or err, a
     assert err in p.stderr, (a, err, p.stderr)
     return p
 
@@ -42,6 +43,7 @@ with tempfile.TemporaryDirectory() as d:
         ("7-2.added.md", "## Added\n- x\n", "only '- ' bullets"), ("8.added.md", "prose\n", "only '- ' bullets"),
         ("8.fixed.md", "- x\nprose\n", "only '- ' bullets"), ("8.changed.md", "\n", "only '- ' bullets"),
         ("8.added.md", "- x\n  ## h\n", "only '- ' bullets"), ("8.removed.md", "- x\n\t## h\n", "only '- ' bullets"),
+        ("8.fixed.md", "- x\n  #\n", "only '- ' bullets"), ("٣.added.md", "- x\n", "bad fragment name"),
     ):
         (d / "changelog.d" / name).write_text(body)
         run(BUILD, "--check", cwd=d, ok=False, err=err)
@@ -50,7 +52,7 @@ with tempfile.TemporaryDirectory() as d:
     (d / "changelog.d" / "9.added.md").symlink_to(d / "real")
     run(BUILD, "--check", cwd=d, ok=False, err="not a regular file")  # symlink
     (d / "changelog.d" / "9.added.md").unlink()
-    (d / "changelog.d" / "7-2.added.md").write_text("- ok\n  continued\n\tand tabbed\n")
+    (d / "changelog.d" / "7-2.added.md").write_text("- ok\n  continued\n\tand tabbed\n  #848 is the issue\n  #hashtag\n")
     run(BUILD, "--check", cwd=d)
     (d / "changelog.d" / "7-2.added.md").unlink()
     (d / "changelog.d" / "7.added.md").write_text("- x\n")
