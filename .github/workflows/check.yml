@@ -1,5 +1,9 @@
 name: check
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -7,9 +11,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: CHANGELOG.md is edited only on release/* branches (PRs add changelog.d/ fragments)
+        if: github.event_name == 'pull_request'
+        run: python3 .github/changelog-guard.py "$HEAD_REF" HEAD^1 HEAD
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+      - name: Changelog fragments of this repo are valid
+        run: python3 bin/changelog-build --check
+      - name: Changelog fragments build and guard
+        run: python3 .github/changelog.py
       - name: Shell syntax
         run: |
           for f in $(git ls-files); do
