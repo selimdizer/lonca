@@ -472,10 +472,10 @@ class Project:
             self.write(path, formatted(hooks))
             path = paths[".codex/rules/lonca.rules"]
             old = read(path) or b""
-            kept = retired_codex_rules(old)
             rules = (SRC / "config/codex-rules/default.rules").read_bytes()
-            if rules not in kept:
-                kept += (b"\n" if kept else b"") + rules
+            kept = retired_codex_rules(old.replace(rules, b"", 1))   # the current block goes back at the end, so init is idempotent
+            kept = kept.rstrip(b"\n")
+            kept = kept + b"\n\n" + rules if kept else rules
             self.write(path, kept)
         for name in (name for agent in agents for name in OTHER.get(agent, ())):
             if name.endswith(".toml"):
