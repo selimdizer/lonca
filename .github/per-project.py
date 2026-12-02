@@ -88,7 +88,6 @@ p.write_text(json.dumps(data))
         "commit", "--allow-empty", "-m", "Initial fixture")
     git(a, "worktree", "add", "-q", "--detach", lane)
     git(b, "config", "--local", "core.hooksPath", "team-hooks")   # the repo's own: init leaves it alone
-    git(a, "config", "--local", "core.hooksPath", str(home / "lonca/git-hooks"))   # what an older init set: init unsets it
     (a / ".claude").mkdir()
     (a / ".claude/settings.local.json").write_text('{"permissions":{"allow":["Read"]},"env":{"keep":"yes"}}')
     (a / ".codex").mkdir()
@@ -148,6 +147,7 @@ p.write_text(json.dumps(data))
     stale = base / "stale-rules"
     (stale / ".claude").mkdir(parents=True)
     git(stale, "init", "-q")
+    git(stale, "config", "--local", "core.hooksPath", str(home / "lonca/git-hooks"))   # what an older init set: init unsets it
     old_hook = {"type": "command", "command": '"$HOME/lonca/bin/ai-trace-gh" --hook'}
     (stale / AGENTS[1]).write_text(json.dumps({"permissions": {"deny": [
         "Bash(gh api *merge*)", "Bash(*gh pr merge*)", "Bash(*pulls/*/merge*)", "Bash(*mergePullRequest*)",
