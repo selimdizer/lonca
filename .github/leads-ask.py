@@ -4,8 +4,12 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lead_shell import lead_shell  # noqa: E402
 
 SRC = Path(__file__).resolve().parents[1] / "bin" / "leads"
 HC = """#!/usr/bin/env python3
@@ -84,4 +88,5 @@ def main():
     print("ok")
 
 
+lead_shell()   # a lead's process tree, also when a lane runs this
 main()

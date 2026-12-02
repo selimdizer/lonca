@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 import time
 
+from lead_shell import lead_shell  # noqa: E402
+
 BIN = Path(__file__).resolve().parents[1] / "bin"
 
 
@@ -16,7 +18,7 @@ def check(home):
     env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
     env.pop("LONCA_PROJECT", None)
-    env.pop("LONCA_LANE", None)   # the harness plays a lead's shell: `lane --close` refuses inside a lane (tested below)
+    env.pop("LONCA_LANE", None)   # the harness plays a lead's shell: no lane variable (`lane --close` refuses one, tested below); main() gives it no lane ancestor either
     env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if os.path.basename(p) != "shims")
     logs = home / "calls"
     stubs = home / "bin"
@@ -191,22 +193,38 @@ esac
 import json, os, sys
 from pathlib import Path
 home = Path(os.environ["HOME"])
+import time
 terms = json.loads((home / "terms.json").read_text())
 with open(home / "hc.calls", "a") as log:
     log.write(" ".join(sys.argv[1:]) + "\\n")
+# a kill lands `kill.delay` seconds later (the real one is async); until then the terminal stays live
+killed = json.loads((home / "killed.json").read_text()) if (home / "killed.json").exists() else {}
+delay = float((home / "kill.delay").read_text()) if (home / "kill.delay").exists() else 0
+def landed(t):
+    at = max((killed.get(t.get(k), 0) for k in ("address", "name")), default=0)
+    return dict(t, state="finished") if at and time.time() >= at + delay else t
+if (home / "hang").exists() and " ".join(sys.argv[1:3]) == (home / "hang").read_text():
+    time.sleep(30)   # an hc call that never answers (the caller's timeout ends it)
+if sys.argv[1] == "send" and (home / "send.sleep").exists():
+    time.sleep(float((home / "send.sleep").read_text()))
+if sys.argv[1] == "kill":
+    killed[sys.argv[2]] = time.time(); (home / "killed.json").write_text(json.dumps(killed))
+    if (home / "killhook.py").exists():
+        exec((home / "killhook.py").read_text())
 if sys.argv[1] == "kill" and (home / "statefile").exists():
     state = Path((home / "statefile").read_text())
     (home / "kill.state").write_text(state.read_text() if state.exists() else "")
-if sys.argv[1:3] == ["get", "race-lane"] and (home / "hook.py").exists():
+if sys.argv[1:3] == ["get", (home / "hook.name").read_text() if (home / "hook.name").exists() else "race-lane"] and (home / "hook.py").exists():
     code = (home / "hook.py").read_text(); (home / "hook.py").unlink(); exec(code)
 if sys.argv[1:3] == ["ls", "--json"]:
-    print(json.dumps({"terminals": [{"address": "lead-1", "agent": "claude", "state": "live", "cwd": terms["lead-cwd"]}] + terms.get("extra", [])}))
+    print(json.dumps({"terminals": [{"address": "lead-1", "agent": "claude", "state": "live", "cwd": terms["lead-cwd"]}] + [landed(t) for t in terms.get("extra", [])]}))
 elif sys.argv[1] == "get" and sys.argv[2] == "lead-1":
     print(json.dumps({"labels": {"lonca.role": "lead"}, "foreground": {"cwd": terms["lead-cwd"]}}))
 elif sys.argv[1] == "get":
-    if sys.argv[2] not in terms:
-        sys.exit(1)
-    print(json.dumps(terms[sys.argv[2]]))
+    if sys.argv[2] not in terms:   # what hc says about a terminal that does not exist
+        print(json.dumps({"error": {"kind": "not_found", "message": "no terminal"}}), file=sys.stderr)
+        sys.exit(3)
+    print(json.dumps(landed(dict(terms[sys.argv[2]], name=sys.argv[2]))))
 """)
     terms = home / "terms.json"
     terms.write_text(json.dumps({"lead-cwd": str(root)}))
@@ -372,6 +390,142 @@ print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))
         assert "closed" not in stat(state_of(ctemp)), "the mark stayed on a lane that still runs"
     finally:
         os.killpg(job.pid, 9)
+    # a stop that lands late (`hc kill` is async): close waits for the lane's process to exit instead of reporting "still running"
+    cwt, ctemp = new_lane("slow")
+    linger = subprocess.Popen(["sh", "-c", "exec sleep 600"], env={**env, "LONCA_LANE": "close-slow"}, start_new_session=True)
+    (home / "killhook.py").write_text("import subprocess; subprocess.Popen(['sh', '-c', 'sleep 6; kill %d'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)" % linger.pid)
+    live = {"state": "live", "address": "t-slow", "cwd": "x", "labels": {"lonca.run": str(ctemp)}}
+    (home / "kill.delay").write_text("1.5")
+    terms.write_text(json.dumps({"lead-cwd": str(root), "close-slow": live, "extra": [
+        {"address": "t-slowkid", "name": "slowkid", "parent": "t-slow", "state": "live"}]}))
+    calls.write_text("")
+    try:
+        time.sleep(1)
+        r = subprocess.run([BIN / "lane", "--close", "close-slow"], cwd=home, env={**env, "LONCA_CLOSE_WAIT": "15"}, text=True, capture_output=True)
+        assert r.returncode == 0 and not cwt.exists() and "rm close-slow" in calls.read_text().splitlines(), r.stdout + r.stderr
+    finally:
+        (home / "killhook.py").unlink(); (home / "kill.delay").unlink()
+        linger.kill(); linger.wait()
+    # a terminal that never stops keeps the lane and takes the mark back
+    cwt, ctemp = new_lane("stuck")
+    live = {"state": "live", "address": "t-stuck", "cwd": "x", "labels": {"lonca.run": str(ctemp)}}
+    (home / "kill.delay").write_text("600")
+    terms.write_text(json.dumps({"lead-cwd": str(root), "close-stuck": live}))
+    r = subprocess.run([BIN / "lane", "--close", "close-stuck"], cwd=home, env={**env, "LONCA_CLOSE_WAIT": "1"}, text=True, capture_output=True)
+    assert r.returncode == 1 and "still run" in r.stderr and cwt.is_dir() and "closed" not in stat(state_of(ctemp)), r.stdout + r.stderr
+    (home / "kill.delay").unlink()
+    # the undo takes back only this run's mark: a close lane-watch wrote meanwhile stays
+    cwt, ctemp = new_lane("mark")
+    job = subprocess.Popen(["sh", "-c", "sleep 600; true"], env={**env, "LONCA_LANE": "close-mark"}, start_new_session=True)
+    (home / "killhook.py").write_text("p = Path(%r); p.write_text(json.dumps({'closed': True, 'closed_by': 'lane-watch', 'closed_at': 1}))" % str(state_of(ctemp)))
+    (home / "statefile").write_text("")
+    try:
+        time.sleep(1)
+        r = closing("mark", ctemp=ctemp, extra=[{"address": "t-markkid", "name": "k", "parent": "t-mark", "state": "live"}], LONCA_CLOSE_WAIT="1")
+        assert r.returncode == 1 and stat(state_of(ctemp)).get("closed_by") == "lane-watch", r.stderr + str(stat(state_of(ctemp)))
+    finally:
+        os.killpg(job.pid, 9)
+        (home / "killhook.py").unlink(); (home / "statefile").unlink()
+    # a failed docker ps is a failed stop
+    cwt, ctemp = new_lane("docker")
+    (stubs / "docker").write_text("#!/bin/sh\nexit 1\n")
+    (stubs / "docker").chmod(0o755)
+    try:
+        r = closing("docker", ctemp=ctemp)
+        assert r.returncode == 1 and "could not list containers" in r.stdout + r.stderr and cwt.is_dir(), r.stdout + r.stderr
+    finally:
+        (stubs / "docker").unlink()
+    # an unlabelled terminal is called that; shims on the lead's PATH do not make it a lane, a lane that unset LONCA_LANE is one
+    cwt, ctemp = new_lane("nolabel")
+    terms.write_text(json.dumps({"lead-cwd": str(root), "close-nolabel": {"state": "live", "address": "t-n"}}))
+    r = subprocess.run([BIN / "lane", "--close", "close-nolabel"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and "unlabelled" in r.stdout, r.stdout + r.stderr
+    cwt, ctemp = new_lane("shims")
+    r = closing("shims", ctemp=ctemp, PATH=str(BIN.parent / "shims") + os.pathsep + env["PATH"])
+    assert r.returncode == 0 and not cwt.exists(), r.stdout + r.stderr
+    cwt, ctemp = new_lane("parent")
+    r = subprocess.run(["sh", "-c", 'env -u LONCA_LANE "$0" --close close-parent; exit $?', str(BIN / "lane")], cwd=home,
+                       env={**env, "LONCA_LANE": "some-lane"}, text=True, capture_output=True)
+    assert r.returncode != 0 and "not a lane" in r.stderr and cwt.is_dir(), r.stdout + r.stderr
+    # lane-watch bounds its hc calls, so a stuck send cannot hold the state lock
+    cwt, ctemp = new_lane("slowsend")
+    terms.write_text(json.dumps({"lead-cwd": str(root)}))
+    (home / "send.sleep").write_text("20")
+    t0 = time.time()
+    out = subprocess.run([BIN / "lane-watch"], cwd=home, env={**env, "LONCA_HC_TIMEOUT": "1"}, text=True, capture_output=True, check=True).stdout
+    assert "STALLED: close-slowsend" in out and time.time() - t0 < 15, (out, time.time() - t0)   # the send was tried and given up
+    (home / "send.sleep").unlink()
+    # lane_ancestor, on fake process trees: LONCA_LANE anywhere above us, an unreadable or cyclic chain, no /proc
+    walk = """import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from lonca_registry import lane_ancestor
+fake = Path(sys.argv[2])
+def tree(chain):   # chain: [(pid, parent, environ)] from the caller upward
+    for pid, parent, environ in chain:
+        d = fake / str(pid); d.mkdir(parents=True, exist_ok=True)
+        (d / "environ").write_bytes(environ); (d / "stat").write_text("%d (x y) S %d 0 0" % (pid, parent))
+tree([(50, 40, b"A=1\\0"), (40, 30, b"B=1\\0LONCA_LANE=lane-x\\0"), (30, 1, b"C=1\\0")])
+tree([(60, 61, b"A=1\\0"), (61, 60, b"A=1\\0")])
+tree([(70, 71, b"A=1\\0")])   # 71 has no entry: unreadable
+tree([(80, 81, b"A=1\\0"), (81, 1, b"XLONCA_LANE=nope\\0")])   # a name that only ends in the variable name
+tree([(90, 91, b"A=1\\0"), (91, 92, b"x"), (92, 1, b"x")])
+(fake / "91" / "environ").chmod(0)   # unreadable and ours, below the top: cannot tell, so a lane
+tree([(95, 96, b"A=1\\0"), (96, 1, b"x")])
+(fake / "96" / "environ").chmod(0)   # unreadable and ours, the top of the chain (parent 1): not a lane
+print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] + [lane_ancestor(Path(sys.argv[2]) / "no-proc", 5)]))
+"""
+    fake = home / "fakeproc"
+    fake.mkdir()
+    assert json.loads(run("python3", "-c", walk, str(BIN), str(fake))) == [True, False, False, False, False, True, False, False]
+    # an hc that does not answer is unknown, never "the terminal is gone"
+    cwt, ctemp = new_lane("hung")
+    hres = Path(str(home / ".cache/ai-runs/test/close-hung/result"))
+    hres.write_text("report"); os.utime(hres, (time.time() - 700, time.time() - 700))
+    terms.write_text(json.dumps({"lead-cwd": str(root)}))
+    (home / "hang").write_text("get close-hung")
+    quick = {**env, "LONCA_HC_TIMEOUT": "1"}
+    t0 = time.time()
+    out = subprocess.run([BIN / "lane-watch"], cwd=home, env=quick, text=True, capture_output=True, check=True).stdout
+    assert cwt.is_dir() and "closed close-hung" not in out and "STALLED: close-hung" not in out and time.time() - t0 < 25, out
+    (home / "hang").write_text("ls --json")   # the terminal list: cannot tell what the lane started
+    out = subprocess.run([BIN / "lane-watch"], cwd=home, env=quick, text=True, capture_output=True, check=True).stdout
+    assert cwt.is_dir() and "closed close-hung" not in out, out
+    (home / "hang").unlink()
+    # ... and `lane --close` ends cleanly: own mark taken back, worktree kept, what hung is named
+    cwt, ctemp = new_lane("hungclose")
+    live = {"state": "live", "address": "t-hc", "cwd": "x", "labels": {"lonca.run": str(ctemp)}}
+    for hung in ("get close-hungclose", "ls --json"):
+        (home / "hang").write_text(hung)
+        terms.write_text(json.dumps({"lead-cwd": str(root), "close-hungclose": live}))
+        t0 = time.time()
+        r = subprocess.run([BIN / "lane", "--close", "close-hungclose"], cwd=home, env={**quick, "LONCA_CLOSE_WAIT": "1"}, text=True, capture_output=True)
+        assert r.returncode == 1 and "hc did not answer" in r.stderr and cwt.is_dir() and "closed" not in stat(state_of(ctemp)) \
+            and time.time() - t0 < 25, (hung, r.stdout, r.stderr)
+    (home / "hang").unlink()
+    # a failed docker network listing is a failed stop, and a failed docker ps keeps the lane "running"
+    cwt, ctemp = new_lane("net")
+    (stubs / "docker").write_text('#!/bin/sh\ncase "$1" in network) exit 1 ;; *) exit 0 ;; esac\n')
+    (stubs / "docker").chmod(0o755)
+    try:
+        r = closing("net", ctemp=ctemp)
+        assert r.returncode == 1 and "could not list networks" in r.stdout + r.stderr and cwt.is_dir(), r.stdout + r.stderr
+        (stubs / "docker").write_text("#!/bin/sh\nexit 1\n")
+        assert json.loads(run("python3", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import lane_containers; "
+                              "print(json.dumps(lane_containers('x')))", str(BIN))) == ["docker ps failed: containers unknown"]
+    finally:
+        (stubs / "docker").unlink()
+    # lane-watch closing a lane never overwrites the closed_at a `lane --close` wrote while it looked
+    cwt, ctemp = new_lane("keep")
+    kres = Path(str(home / ".cache/ai-runs/test/close-keep/result"))
+    kres.write_text("report"); os.utime(kres, (time.time() - 700, time.time() - 700))
+    (home / "hook.name").write_text("close-keep")
+    (home / "hook.py").write_text("p = Path(%r); p.parent.mkdir(parents=True, exist_ok=True); "
+                                  "p.write_text(json.dumps({'closed': True, 'closed_by': 'lead', 'closed_at': 5}))" % str(state_of(ctemp)))
+    terms.write_text(json.dumps({"lead-cwd": str(root)}))
+    run(BIN / "lane-watch")
+    (home / "hook.name").unlink()
+    assert not cwt.exists() and stat(state_of(ctemp)).get("closed_by") == "lead" and stat(state_of(ctemp)).get("closed_at") == 5, stat(state_of(ctemp))
     # only a lead closes, and only its project's lanes
     cwt, ctemp = new_lane("guard")
     r = closing("guard", ctemp=ctemp, LONCA_LANE="some-lane")
@@ -417,6 +571,7 @@ print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))
 
 
 if __name__ == "__main__":
+    lead_shell()
     with tempfile.TemporaryDirectory() as folder:
         check(Path(folder).resolve())
     print("project job boundaries passed")
