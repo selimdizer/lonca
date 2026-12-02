@@ -9,5 +9,5 @@ import sys
 ref, base, head = sys.argv[1:4]
 if not ref.startswith("release/"):
     files = subprocess.run(["git", "diff", "--name-status", "--no-renames", base, head], capture_output=True, text=True, check=True).stdout.splitlines()
-    if any(l.split()[-1] == "CHANGELOG.md" for l in files):
+    if any(l.split("\t")[-1] == "CHANGELOG.md" for l in files):
         sys.exit("CHANGELOG.md is edited only on release/* branches: add a changelog.d/<card number>.<added|changed|fixed|removed|security>.md fragment")
