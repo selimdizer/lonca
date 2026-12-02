@@ -453,14 +453,10 @@ class Project:
         # The questions ledger is the owner's data: hidden from Git here, kept by remove.
         self.exclude(repo, common, names + [".lonca"] * (repo == self.root))
         plain(common / "config")
-        local = git(repo, "config", "--local", "--get", "core.hooksPath", optional=True)
-        effective = git(repo, "config", "--get", "core.hooksPath", optional=True)
-        if effective not in (None, HOOKS):
-            print(f"warning: {repo} keeps its hooksPath ({effective})")
-        elif local is None:
-            rec["hooks"] = HOOKS
-            self.save()
-            git(repo, "config", "--local", "core.hooksPath", HOOKS)
+        # Older versions pointed core.hooksPath at Lonca's git-hooks (now removed): give the repo its own hooks back.
+        # A hooksPath the repo set itself is never touched.
+        if git(repo, "config", "--local", "--get", "core.hooksPath", optional=True) == HOOKS:
+            git(repo, "config", "--local", "--unset", "core.hooksPath")
         if "claude" in agents:
             self.init_claude(repo, rec, paths, policy)
         if "codex" in agents:
@@ -476,9 +472,7 @@ class Project:
             self.write(path, formatted(hooks))
             path = paths[".codex/rules/lonca.rules"]
             old = read(path) or b""
-            # the merge rule older releases shipped (merging is a written rule now): drop its lines
-            kept = b"".join(line for line in old.splitlines(True)
-                            if b'pattern = ["gh", "pr", "merge"]' not in line and not line.startswith(b"# Agents push branches and open PRs"))
+            kept = retired_codex_rules(old)
             rules = (SRC / "config/codex-rules/default.rules").read_bytes()
             if rules not in kept:
                 kept += (b"\n" if kept else b"") + rules
@@ -665,6 +659,20 @@ def plugin_installed(repo):
                and Path(p.get("projectPath") or "/").resolve() == repo for p in json.loads(result))
 
 
+def retired_codex_rules(old):
+    """The rules file without the git and gh rules (and their comments) older releases shipped, and without the
+    current block, which init appends again: what is left is the owner's own rules."""
+    out, drop = [], False
+    for line in old.splitlines(True):
+        if line.startswith(b"prefix_rule("):
+            drop = any(k in line for k in (b'pattern = ["git"', b'pattern = ["gh"', b'pattern = [["pkill"'))
+        elif not line.strip() or not line[:1].isspace():
+            drop = False
+        if not drop and not line.startswith((b"# Shared hard limits", b"# Agents push branches")):
+            out.append(line)
+    return b"".join(out)
+
+
 def codex_hooks():
     start = []
     for cmd in ('if [ "${LONCA:-}" != 0 ] && [ -f "$HOME/ai-memory/MEMORY.md" ]; then cat "$HOME/ai-memory/MEMORY.md"; fi',
@@ -771,11 +779,6 @@ def status(root, target=None):
             print(f"  warning: Claude lead guards missing at {root}; run lonca init {shlex.quote(str(root))}")
     ready = False
     for repo, common in candidates:
-        local = git(repo, "config", "--local", "--get", "core.hooksPath", optional=True)
-        effective = git(repo, "config", "--get", "core.hooksPath", optional=True)
-        hooks = "on" if local == effective == HOOKS else "off"
-        if effective is not None and effective != HOOKS:
-            hooks += f" (own hooksPath: {effective})"
         enabled, configured = claude_status(repo, project)
         claude = "enabled" if enabled else "off"
         config = read(repo / ".codex/config.toml")
@@ -792,20 +795,15 @@ def status(root, target=None):
             except ValueError as error:
                 print(f"    warning: {repo}/.codex/config.toml: {error}")
         others = {a: other_on(repo, a, policy) for a in project.data["agents"] if a in OTHER}
-        print(f"  {repo}: git hooks {hooks}, Claude plugin {claude}, settings {'on' if configured else 'off'}, Codex {'on' if codex else 'off'}"
+        print(f"  {repo}: Claude plugin {claude}, settings {'on' if configured else 'off'}, Codex {'on' if codex else 'off'}"
               + "".join(f", {a} {'on' if on else 'off'}" for a, on in others.items()))
         entry = project.data["repos"].get(str(repo), {})
         if target and entry.get("ready") and marked(root) and common.is_dir():
             ready = (entry.get("identity") == [common.stat().st_dev, common.stat().st_ino]
-                     and hooks == "on" and all(os.access(Path(HOOKS) / h, os.X_OK) for h in ("commit-msg", "pre-push"))
                      and ("claude" not in project.data["agents"] or enabled and configured)
                      and ("codex" not in project.data["agents"] or codex) and all(others.values()))
-        if local == HOOKS:
-            for hook in ("commit-msg", "pre-push"):
-                if not os.access(Path(HOOKS) / hook, os.X_OK):
-                    print(f"    warning: Git guard missing or not executable: {hook}")
-        elif project.data["repos"].get(str(repo), {}).get("hooks"):
-            print("    warning: project Git guard setting missing or changed")
+        if git(repo, "config", "--local", "--get", "core.hooksPath", optional=True) == HOOKS:
+            print("    warning: Lonca's removed git hooks are still set; run lonca init to restore the repo's own hooks")
         if not marked(root):
             print(f"    {repo} lost Git-only project status; add a project marker to opt in")
         if not project.data["repos"].get(str(repo), {}).get("ready"):
@@ -945,10 +943,8 @@ def migrate(args):
                     and RULES.encode() not in (read(root / "AGENTS.md") or b"").splitlines()):
                 print(f"  add the Lonca rules line to {root / 'AGENTS.md'}")
             for repo, common in found[root]:
-                local = git(repo, "config", "--local", "--get", "core.hooksPath", optional=True)
-                effective = git(repo, "config", "--get", "core.hooksPath", optional=True)
-                if local is None and effective in (None, HOOKS):
-                    print(f"  set core.hooksPath to {HOOKS} in {common / 'config'}")
+                if git(repo, "config", "--local", "--get", "core.hooksPath", optional=True) == HOOKS:
+                    print(f"  unset core.hooksPath ({HOOKS}) in {common / 'config'}")
                 print(f"  reconcile exclusions in {common / 'info/exclude'}")
                 if "claude" in project.data["agents"]:
                     print(f"  install {PLUGIN} locally; merge {repo / SETTINGS} and {repo / 'CLAUDE.local.md'}")
@@ -1153,8 +1149,7 @@ def main():
                 if args.agent in ("claude", "codex", "opencode", "pi", "grok", "agy") and args.agent not in agents:
                     sys.exit(f"lane: ask your lead to run lonca init --agents {args.agent} {shlex.quote(str(project_root))}")
                 if not status(project_root, root):
-                    sys.exit(f"lane: project setup incomplete. Ask your lead to run lonca init {shlex.quote(str(project_root))} "
-                             "and resolve any reported hooksPath conflict.")
+                    sys.exit(f"lane: project setup incomplete. Ask your lead to run lonca init {shlex.quote(str(project_root))} .")
                 return
             status(project_root)
         else:

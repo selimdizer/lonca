@@ -23,7 +23,7 @@ set -eu
 # Drop the calling agent's session variables: a lane is its own session (else Claude skips its transcript),
 # and an hc core started from here must not carry them (they include the caller's messaging token).
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*)$'); do unset "$v"; done
-# Agents run with full permissions; ~/lonca/shims (gh, git, docker, pkill, killall guards) go first in PATH.
+# Agents run with full permissions; ~/lonca/shims (docker, pkill, killall, lonca guards) go first in PATH.
 export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"   # Lonca's guards, then your own shims
 ro=0 browser=0 from=; case ${1:-} in --read) ro=1; shift ;; --browser) browser=1; shift ;; esac
 case ${1:-} in -h|--help|"") sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; esac
@@ -170,9 +170,7 @@ case $agent in
   claude:*) settings=$(python3 -I -c 'import json,shlex,sys; print(shlex.quote(json.dumps({"env":{"TMPDIR":sys.argv[1]},"attribution":{"commit":"","pr":""},"includeCoAuthoredBy":False})))' "$ltmp")
             cmd="$cmd --settings $settings" ;;
   codex:*)  cmd="$cmd -c $(override shell_environment_policy.set.TMPDIR "$ltmp")"
-            cmd="$cmd -c $(override shell_environment_policy.set.GIT_CONFIG_COUNT 1)"
-            cmd="$cmd -c $(override shell_environment_policy.set.GIT_CONFIG_KEY_0 core.hooksPath)"
-            cmd="$cmd -c $(override shell_environment_policy.set.GIT_CONFIG_VALUE_0 "$HOME/lonca/git-hooks")" ;;
+ ;;
 esac
   # Started from a lead inside the Herdr app: open the lane as its own tab in the lead's space
   space=$( [ -n "${HC_TERMINAL_ID:-}" ] && hc get "$HC_TERMINAL_ID" --json 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("labels",{}).get("herdr.space",""))' 2>/dev/null || true)
@@ -227,7 +225,6 @@ PY
   # shellcheck disable=SC2016
   hc run --bg --outlive-parent --name "$name" --cwd "$wt" "$@" \
     -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" \
-       GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$HOME/lonca/git-hooks" \
        "TMPDIR=$ltmp" "DEJA_POLICY_FILE=$DEJA_POLICY_FILE" ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} sh -c 'export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"
       c="systemd-run --user --scope --quiet --expand-environment=no -p MemoryMax=16G -p MemorySwapMax=4G -p OOMPolicy=continue --"; $c true 2>/dev/null || c=
       exec $c sh -c "$1"' sh "$run" >/dev/null ||   # hc passes no env: set it here

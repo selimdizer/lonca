@@ -34,7 +34,7 @@ Read-only questions, code reading, research: `lane --read <repo-dir> <short-name
 Never start or restart the hc core from an agent shell (it would inherit your session variables, incl. your messaging token, into every terminal); `lane` strips them first.
 
 ## Raw commands: short Claude/Codex read-only work only
-Review or second opinion, outside hc. Always prefix them with `PATH=$HOME/lonca/shims:$PATH` (guards gh/git/pkill when permissions are bypassed).
+Review or second opinion, outside hc. Always prefix them with `PATH=$HOME/lonca/shims:$PATH` (guards pkill/killall when permissions are bypassed).
 
 ### Claude Code
 ```bash
@@ -53,7 +53,7 @@ codex exec -C $WT -s read-only --disable apps -m <model> -c model_reasoning_effo
 codex exec review -c "$DJ" --base <base>      # built-in diff review, run inside $WT
 ```
 `DJ="mcp_servers.deja.env.DEJA_POLICY_FILE=\"$DEJA_POLICY_FILE\""`: Codex starts MCP servers with a minimal environment, so it gets the project's deja scope this way (every other CLI inherits `DEJA_POLICY_FILE` from you).
-Codex writers run as `codex:` lanes; with full permissions they commit their own lane branch, and the shims and pre-push hook still block merge, push to the default branch, force-push and the other hard limits.
+Codex writers run as `codex:` lanes; with full permissions they commit their own lane branch, and the hard limits in AGENTS.md (merge, push to the default branch, force-push ...) are rules they follow, not enforced.
 Read-only Codex can't run tools that write caches (`uvx`, `npm`): it falls back to `python -m pytest` etc. Test results come from the `verifier`; the Codex reviewer reads and reasons.
 
 omp's hard limits are enforced by the `lonca-guard` extension (`~/lonca/config/omp-guard`) and `~/.omp/agent/RULES.md`.

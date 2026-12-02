@@ -26,8 +26,8 @@ In an Ottoman craft guild (*lonca*) there were three ranks and one rule:
 
 **The rule:** nothing leaves the shop without inspection. A PR merges only after verification, a review by a *different*
 model family, a security pass and green CI, and only with your approval (or the project's `auto_merge` tier): that is a written rule in
-`AGENTS.md`, which agents follow, not something enforced. Command shims and git hooks stop pushing to `main`,
-force-pushing and skipping hooks. These are guard rails, not a sandbox: lanes run with full permissions as your user.
+`AGENTS.md`, which agents follow, not something enforced; the same goes for pushing to `main`, force-pushing, deleting branches and skipping hooks.
+Lanes run with full permissions as your user.
 
 ```
              you (usta)
@@ -49,7 +49,7 @@ force-pushing and skipping hooks. These are guard rails, not a sandbox: lanes ru
 - 🧠 **Memory you only fill once.** `~/ai-memory` is plain Markdown that every agent loads at start, with one group per project. Agents save decisions as they go; an optional background review catches the ones they missed.
 - 📋 **A board that keeps itself current.** With [Kanzo](https://github.com/emanuele-em/kanzo), cards move by themselves: *doing* when a lane starts, *review* when its PR opens, *done* when it merges. Issues and PRs your account opens in a project's linked repos get a card too.
 - 🧯 **Machine load.** Containers a lane starts carry its name (`docker` shim: label `lonca.lane`, compose project) and go when the lane closes; heavy suites wait for one of N machine-wide slots (`~/lonca/bin/test-slot -- <cmd>`), about `--max-wait` seconds (default 1800), then exit 75 without running (waiters print their queue position); checkers (verifier, reviewer, security-auditor) start only commands that end on their own and report only once they have; `lane --browser` gives only the Claude lane that needs one a chrome-devtools browser.
-- 🛡️ **Guards.** Deny rules, the `git` shim and git hooks block pushes to the default branch, force-pushes, branch deletes and skipped hooks. Merging and AI traces (no AI tool or model names, co-author lines or "Generated with" lines in PRs, issues, comments or commits) are rules in `AGENTS.md` that agents follow, not enforced.
+- 🛡️ **Few guards, written rules.** Pushing to the default branch, force-pushes, branch deletes, skipped hooks, merging without your approval and AI traces (no AI tool or model names, co-author lines or "Generated with" lines in PRs, issues, comments or commits) are rules in `AGENTS.md` that agents follow, not enforced. Still enforced: no `pkill`/`killall`, no `lonca init/remove/migrate` inside a lane, lane labels on containers.
 
 ## Requirements
 
@@ -190,17 +190,10 @@ them. Copilot, pi and Grok read these files only in a folder you trust. Lane wor
 Kanzo and deja per run, and `lane` copies the OpenCode, pi, Grok and Antigravity files into the worktree, so those
 lanes need the agent opted in. pi lanes start with `--approve` only when the branch tracks nothing under `.pi/` or
 `.agents/skills/`; otherwise pi asks before it loads project files. A Codex lead started in a project folder that is not a repository reads only
-that folder's `AGENTS.md` (Codex finds no project root there), so init adds the pointer line to it. Each repository gets its own local Git hooks setting, which Git also
-uses in linked worktrees. Inside a lane, Git also inherits Lonca’s hooks path for commands in sibling
-and newly cloned repositories. Status lists linked worktrees inside the project next to their main checkout.
-A repository with a custom hooks path keeps it. `LONCA=0` silences memory, deja-scope and temporary-directory
-automation for that process and its children. The default-branch push guard and the
-repository's native Git hooks still run. The owner can remove the project integration with `lonca remove`.
-The git shim refuses `GIT_CONFIG_PARAMETERS` that sets a hooks path, an include or an alias, alias
-writes (`git config alias.*`, `git -c alias.*`), `--no-verify` on commit, merge, pull and push, and `-n` on commit. In a lane it also refuses any git command whose environment
-lost Lonca's `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0`: test suites that clean the
-git environment fail there. The deny rule `Bash(*GIT_CONFIG_*)` also stops Claude leads from running
-check steps that export `GIT_CONFIG_GLOBAL`. Run those in a plain shell or on CI.
+that folder's `AGENTS.md` (Codex finds no project root there), so init adds the pointer line to it.
+Status lists linked worktrees inside the project next to their main checkout.
+`LONCA=0` silences memory, deja-scope and temporary-directory automation for that process and its children. The owner can remove the project integration with `lonca remove`.
+Older versions pointed each repository's `core.hooksPath` at Lonca's git hooks (now removed): `lonca init` unsets it again, and never touches a hooks path the repository set itself.
 
 ### Questions for the owner
 
@@ -271,7 +264,6 @@ skills go in `<project root>/.claude/skills/`, next to the repos rather than ins
 | Variable | What it does |
 |---|---|
 | `LONCA_PROJECT` | overrides the project name |
-| `ALLOW_MAIN_PUSH=1` | lets *you* push to the default branch past the hook, on purpose |
 | `LONCA_LEAD_CMD` | the command the Herdr plugin's "start a lead" runs (uses `claude --agent lonca:lead` in plugin-enabled repos) |
 
 **Git config.**

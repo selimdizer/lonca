@@ -3,7 +3,7 @@
 
   high    any changed path is risky: CI and deploy files, infra, DB migrations or SQL, dependency manifests and lock
           files, env and secrets config, auth/login/session/permission/payment/billing/crypto paths, agent instructions
-          (AGENTS.md, CLAUDE.md, .claude/, .codex/, .mcp.json, skills/, agents/*.md, routing.md), git hooks and shims,
+          (AGENTS.md, CLAUDE.md, .claude/, .codex/, .mcp.json, skills/, agents/*.md, routing.md), shims,
           install.sh, Makefile, Lonca's own gate and agent config (bin/merge-*, lonca*, bin/lane,
           .claude-plugin/, config/codex-rules|omp-guard|omp-lane|opencode/), prompts for timer-started model runs
           (config/*.prompt.md, config/monthly-card.md), AGENTS.md/AGENT.md/CLAUDE.md in any folder or case,
@@ -29,7 +29,7 @@ HIGH = [".github/*", ".gitlab-ci*", ".circleci/*", "Jenkinsfile", "Dockerfile*",
         "Cargo.toml", "Cargo.lock", "Gemfile*", "Move.toml", "*.env", ".env*", "*secret*", "*credential*",
         "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".claude/*", "*/.claude/*", ".codex/*", "*/.codex/*", ".cursor/*",
         ".cursorrules", ".mcp.json", "skills/*", "*/skills/*", "agents/*.md", "routing.md", ".husky/*", ".githooks/*",
-        "git-hooks/*", "hooks/hooks.json", "shims/*", "install.sh", "Makefile", "lonca.toml", ".lonca.toml",
+        "hooks/hooks.json", "shims/*", "install.sh", "Makefile", "lonca.toml", ".lonca.toml",
         "bin/merge-*", "bin/lonca*", "bin/lane", ".claude-plugin/*",
         "config/codex-rules/*", "config/omp-guard/*", "config/omp-lane/*", "config/opencode/*",
         "config/*.prompt.md", "config/monthly-card.md", ".opencode/agent/*.md", "*/.opencode/agent/*.md"]

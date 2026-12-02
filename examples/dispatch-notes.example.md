@@ -19,6 +19,6 @@ codex exec -C $WT -s read-only --disable apps -m gpt-6.2-astra -c model_reasonin
 ```
 
 ## Tested
-- 2026-11-20: Claude headless with `bypassPermissions` still applies the deny rules and the pre-push hook.
+- 2026-11-20: Claude headless with `bypassPermissions` still applies the deny rules.
 - 2026-11-20: omp on github-copilot (claude-opus-5.5, claude-sonnet-5.5), opencode-go (deepseek-v4.1-flash), zai (glm-5.3); kanzo + chrome-devtools MCP work.
 - 2026-11-21: a read lane on deepseek-v4.1-flash answered with file:line in 14 s, wrote the report, DONE arrived.
