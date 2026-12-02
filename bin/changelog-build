@@ -12,6 +12,7 @@ from datetime import date
 from pathlib import Path
 
 TYPES = ["added", "changed", "fixed", "removed", "security"]
+HEADING = re.compile(r"\s*#{1,6}(\s.*)?$")  # ATX heading only: "  #848" is an issue reference
 POINTER = "Pending changes are in `changelog.d/` (one fragment per PR); the release step folds them in."
 
 
@@ -20,13 +21,13 @@ def fragments(root):
     paths = sorted(p for p in (root / "changelog.d").iterdir() if p.name != "README.md")
     by = {t: [] for t in TYPES}
     for p in paths:
-        m = re.fullmatch(r"\d+(?:-\d+)?\.(%s)\.md" % "|".join(TYPES), p.name)
+        m = re.fullmatch(r"[0-9]+(?:-[0-9]+)?\.(%s)\.md" % "|".join(TYPES), p.name)
         if not m:
             raise SystemExit(f"bad fragment name {p.name} (want <card number>[-<n>].<{'|'.join(TYPES)}>.md, e.g. 843.fixed.md)")
         if p.is_symlink() or not p.is_file():
             raise SystemExit(f"{p.name}: not a regular file")
         lines = [l for l in p.read_text().splitlines() if l.strip()]
-        if not lines or not lines[0].startswith("- ") or any(not (l.startswith("- ") or (l[0] in " \t" and not l.lstrip().startswith("#"))) for l in lines):
+        if not lines or not lines[0].startswith("- ") or any(not (l.startswith("- ") or (l[0] in " \t" and not HEADING.match(l))) for l in lines):
             raise SystemExit(f"{p.name}: only '- ' bullets and indented continuation lines (no headings or prose)")
         by[m.group(1)].append("\n".join(lines))
     return by, paths

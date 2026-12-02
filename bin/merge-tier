@@ -7,7 +7,7 @@
           install.sh, Makefile, Lonca's own gate and agent config (bin/merge-*, lonca*, bin/lane,
           .claude-plugin/, config/codex-rules|omp-guard|omp-lane|opencode/), prompts for timer-started model runs
           (config/*.prompt.md, config/monthly-card.md), AGENTS.md/AGENT.md/CLAUDE.md in any folder or case,
-          .opencode/agent/*.md, .lonca.toml, the project's own `high_paths`; a file that is renamed, copied or deleted; or a file list
+          .opencode/agent/*.md, .lonca.toml, the project's own `high_paths`; a file that is renamed, copied or deleted (deleting a changelog.d/ fragment, as every release PR does, is docs); or a file list
           shorter than the PR's file count (GitHub lists at most 3000)
   low     every path is plain docs (*.md, *.txt, docs/; not SECURITY or INSTALL docs) or a test file (not
           conftest.py, which runs for every test), at most 10 files and 100 changed lines
@@ -108,7 +108,7 @@ def tier_of(files, cfg):
             return "high", f"{p} is a high-risk path"
         if RISKY_WORDS.search(p) and not DOCS.search(p) and not TEST.search(p):
             return "high", f"{p} looks like auth/payment/secrets code"
-        if f.get("changeType") in ("RENAMED", "DELETED", "COPIED"):
+        if f.get("changeType") in ("RENAMED", "DELETED", "COPIED") and not (f["changeType"] == "DELETED" and p.startswith("changelog.d/")):
             return "high", f"{p} is {f['changeType'].lower()}"
     lines = sum(f.get("additions", 0) + f.get("deletions", 0) for f in files)
     docs_or_tests = all((DOCS.search(f["path"]) and not re.search(r"(^|/)(SECURITY|INSTALL)", f["path"], re.I))
