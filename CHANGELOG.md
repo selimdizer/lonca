@@ -7,7 +7,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [0.6.1] - 2026-12-02
 
-Fixes from weeks of real use: lanes are no longer closed while they still run work, the merge guard stops blocking plain text, `merge-pr` merges sooner with per-project checks and no longer refuses teammates' PRs for their text. New: `leads --ask` asks every lead at once, `lane --close` ends a lane without a false STALLED, and 12 unused vendored skills are gone. The gh AI-trace check now also reads body files and stdin bodies.
+Fixes from weeks of real use: lanes are no longer closed while they still run work, the merge guard no longer blocks harmless `gh api` calls, `merge-pr` merges sooner with per-project checks and no longer refuses teammates' PRs for their text. New: `leads --ask` asks every lead at once, `lane --close` ends a lane without a false STALLED, and 12 unused vendored skills are gone. The gh AI-trace check now also reads body files and stdin bodies.
 
 ### Upgrading from 0.6.0
 
@@ -16,22 +16,25 @@ Fixes from weeks of real use: lanes are no longer closed while they still run wo
 - Approval codes count only when you type the whole message `yes <code>`, `override <code>` or `start <code>` in the session that asked; codes last 1 h.
 - Leads and lanes write "merge-pr", never the literal merge command, in messages and comments.
 - Close finished lanes with `lane --close <name> [reason]` instead of `hc kill`.
-- gh calls with `--editor`/`-e` are refused (write the body to a file first); in strict mode the commit-msg hook also checks `#` lines, so set `lonca.toolNamesOk` if a branch or file name trips it.
+- gh calls with `--editor`/`-e` are refused (write the body to a file first); the commit-msg hook now also checks comment (`#`) lines; in strict mode a tool name there (a branch or file name in git's template) needs `lonca.toolNamesOk`.
 
-### Changed
+### Added
 
-- The gh AI-trace check (`ai-trace-gh`) reads the gh call like the merge guard (root flags such as `-R`, gh aliases), checks the text inside `--body-file`/`-F`/`--notes-file`/`--input` files, `key=@file` fields and stdin bodies (read once, checked, handed to gh unchanged; over 16 MB refused), and refuses `--editor`/`-e` (the text does not exist yet). The hook scans the whole raw command, heredoc bodies included, instead of trusting its own shell parsing. `ai-trace-check` no longer skips `#` lines or hides text behind NUL bytes; the commit-msg hook checks the whole message, comment lines included (lonca#792).
-- `lane --close <name> [reason]` ends a lane on purpose: lane-watch records it as closed by the lead and never reports it STALLED (a killed review lane used to), then it stops the lane's terminal, systemd scope, containers and hc children and removes its worktree (a read lane's copy too) unless that has uncommitted changes or unpushed commits (kept, and it says so). When a stop fails or work still runs it takes the mark back, keeps the worktree and exits 1. Only a lead closes (not inside a lane), only its project's lanes, and only a terminal that carries the lane's own label. `lane-watch` re-reads the state under a lock before it reports or saves, so a close that lands meanwhile is never overwritten. The lead skills use it instead of `hc kill` (lonca#786).
+- `lane --close <name> [reason]` ends a lane on purpose: lane-watch records it as closed by the lead and never reports it STALLED (a killed review lane used to), then it stops the lane's terminal, systemd scope, containers and hc children and removes its worktree (a read lane's copy too) unless that has uncommitted changes or unpushed commits (kept, and it says so). When a stop fails or work still runs it takes the mark back, keeps the worktree and exits 1. Only a lead (or the owner outside every project) closes, never from inside a lane, only its project's lanes, and only a terminal that carries the lane's own label. `lane-watch` re-reads the state under a lock before it reports or saves, so a close that lands meanwhile is never overwritten. The lead skills use it instead of `hc kill` (lonca#786).
 - `leads --ask "<question>" [<project> ...]` (and `--ask-file <path>`) sends one question to every live lead, or those of the listed projects, as one hc message each that names the asker and the `ANSWER from <project>` reply; it prints a line per lead sent to and per project without a live lead, skips your own terminal, and exits non-zero only if nothing was sent. The question is quoted and hc framing tags are defanged; lanes are refused (lonca#795).
-- `lane-watch` never closes a lane that still has running work, and no longer reports it as stalled: processes of the lane (marked with its name or in its systemd scope, also detached ones), containers labelled for it and hc terminals it started. Its STALLED line names the programs (never their arguments) and, for a dead terminal, hc's exit reason, signal and code.
-- Finished non-PR lanes also lose their terminal when `lane-watch` closes them; `merge-pr` and `ai-cleanup` say "closed <lane> after PR #N merged" and log who closed the terminal.
-- `lane` starts on a branch that exists only on origin, waits until the agent has reported ready before returning (the first `hc send` was lost), and `lane --read` reads a fresh detached worktree at origin's head of the given branch or SHA instead of your checkout.
 - `lane claude:<role>:<model>` runs a Claude lane on another model (`claude --model`), e.g. `claude:implementer:sonnet`.
 - `merge-pr --override` records owner-approved exceptions for failed CI and eligible evidence checks (lonca#552).
 - `required_checks` in `.lonca.toml`: fast checks that must be green even with `wait_for_ci = false` (lonca#759); the
   README now documents merging without waiting for the full CI.
 - `pre_merge_check` in `.lonca.toml`: a command `merge-pr` runs on the PR merged onto the current base right before the
   merge; non-zero refuses with its output (lonca#741).
+
+### Changed
+
+- The gh AI-trace check (`ai-trace-gh`) reads the gh call like the merge guard (root flags such as `-R`, gh aliases), checks the text inside `--body-file`/`-F`/`--notes-file`/`--input` files, `key=@file` fields and stdin bodies (read once, checked, handed to gh unchanged; over 16 MB refused), and refuses `--editor`/`-e` (the text does not exist yet). The hook scans the whole raw command, heredoc bodies included, instead of trusting its own shell parsing. `ai-trace-check` no longer skips `#` lines or hides text behind NUL bytes; the commit-msg hook checks the whole message, comment lines included (lonca#792).
+- `lane-watch` never closes a lane that still has running work, and no longer reports it as stalled: processes of the lane (marked with its name or in its systemd scope, also detached ones), containers labelled for it and hc terminals it started. Its STALLED line names the programs (never their arguments) and, for a dead terminal, hc's exit reason, signal and code.
+- Finished non-PR lanes also lose their terminal when `lane-watch` closes them; `merge-pr` says "closed <lane> after PR #N merged" and logs it in `merge.log`; `ai-cleanup` reports its own closes on its output.
+- `lane` starts on a branch that exists only on origin, waits until the agent has reported ready before returning (the first `hc send` was lost), and `lane --read` reads a fresh detached worktree at origin's head of the given branch or SHA instead of your checkout.
 - An approval code (`merge-pr --code`, `night-on --code`) counts only as the owner's whole message (`yes <code>`,
   `override <code>`, `start <code>`) typed in the session that asked for it, read from its transcript; a lane that unsets
   `LONCA_LANE` is refused by its worktree or parent processes. `required_checks` accepts only successful check runs
