@@ -21,6 +21,7 @@
 - Work that reaches other projects or the whole machine (stopping or removing containers you did not start, cleanup runs, killing processes, removing packages or users, freeing disk): label your session first (`hc label $HC_TERMINAL_ID lonca.role=machine lonca.does="<what>"`), tell every session `leads` lists what you will do and wait for objections (`hc send <address> "NOTICE from <you>: …"`), then tell them what you did.
 
 ## How to work
+- Changelog entries go in a `changelog.d/<topic>.<added|changed|fixed|removed|security>.md` fragment, never in `CHANGELOG.md`.
 - Smallest change that fully solves the task. No speculative options, wrappers or "for later" code.
 - "Done" needs evidence: the commands you ran and their output. Anything you could not run is "not verified", never "OK".
 - After two failed fix rounds, stop and report what you found with a recommendation.
