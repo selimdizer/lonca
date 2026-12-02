@@ -5,6 +5,31 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+Pending changes are in `changelog.d/` (one fragment per PR); the release step folds them in.
+
+## [0.7.0] - 2026-12-02
+
+The owner dropped enforcement in favour of written rules: AI-trace checks, merge approval codes, night mode and the git guards are gone; their rules stay in `AGENTS.md`. Changelog lines now come from one fragment per PR, CI runs once per change, and `lonca init` works without a folder argument.
+
+### Changed
+
+- Changelog lines go in one fragment per PR, `changelog.d/<card number>.<added|changed|fixed|removed|security>.md`, never in `CHANGELOG.md` (every PR editing the same `[Unreleased]` lines made all other open PRs conflict). The release step `bin/changelog-build X.Y.Z` folds the fragments into a `## [X.Y.Z]` section and deletes them; CI fails a PR that edits `CHANGELOG.md` outside a `release/*` branch. CI runs once per change (`pull_request` and pushes to `main`), not on every branch push as well.
+- `merge-pr [--dry-run] <repo> <pr> <run-dir> <lane>` is now a plain "check, then merge" command: it checks CI and the evidence for the exact head, then merges. It no longer asks for or checks approval; the dry run shows the tier and whether the project's `auto_merge` covers it, and `merge.log` records it. It refuses to merge in a lane (a dry run is allowed). Failed CI or missing evidence always refuses.
+- `lonca init` removes what older versions installed: the trace PreToolUse hook entry, the merge deny rules and the night-folder rule in the project's Claude settings, and the Codex `gh pr merge` rule. **Upgrade (plugin 0.7.0): in each project folder update the plugin (`claude plugin marketplace update lonca`, then `claude plugin update lonca@lonca --scope local`), restart the sessions, then run `lonca init` in each project.** The unused `~/.local/state/lonca/approvals/` and `~/.cache/ai-runs/night/` folders can be deleted.
+- `lonca init` and `lonca remove` take the folder as an option: without one they use the registered project that contains the current folder (by its marker), else the git top level of the current folder, else the folder itself, and say which they chose. Lanes are still refused.
+- `lonca init` unsets the `core.hooksPath` that older versions set to Lonca's git hooks, so each repository uses its own hooks again; a hooks path the repository set itself is never touched. It also drops the old git deny rules from the project's Claude settings and the old git rules from the Codex rules file (your own rules stay, and running init again changes nothing).
+
+### Fixed
+
+- Changelog fragment checks are stricter: any file in `changelog.d/` other than `README.md` must match the name rule (`843.fixed.markdown` and `.bak` files used to be dropped silently at release), the second-fragment suffix is numeric (`843-2`), the release date must be `YYYY-MM-DD`, tab-indented continuation lines are accepted and indented headings refused, and the guard handles paths with spaces.
+
+### Removed
+
+- AI-trace enforcement is gone: the `ai-trace-gh` PreToolUse hook, `ai-trace-check`, the `gh` shim (its merge and body/stdin checks), the `commit-msg` trace check, `merge-pr`'s title/body trace check, and the `lonca.strictTraces` / `lonca.toolNamesOk` settings. "No AI traces in any PR, issue, comment or commit message" stays a written rule in `AGENTS.md`.
+- Merge enforcement is gone: the `gh pr merge`, merge-endpoint and merge-mutation deny rules (Claude settings, Codex rules, omp guard), `shims/merge-check.py`, `bin/merge-owner-typed` and every approval code (`yes`, `override`, `start <code>`; `merge-pr --code/--ask/--override`). "Never merge unless the owner approved that PR in the conversation (or `auto_merge` allows it); run the checks first" stays a written rule.
+- Night mode is removed (`night-on`, the `night-mode` skill): it only existed to approve merges without codes.
+- The git protections are gone too: `git-hooks/` (the pre-push block on `main`/`master`, `ALLOW_MAIN_PUSH`, and the chain links that only existed to keep each repo's own hooks working under Lonca's `core.hooksPath`), the whole `git` shim (force-push, branch deletion, `reset --hard`, `git clean`, `--no-verify`, hooksPath/include/alias config, the lane Git hook environment check, `shims/hooks-config.py`), the matching Claude deny rules, Codex rules and omp guard patterns, and the `GIT_CONFIG_*` environment lanes carried. They are written rules in `AGENTS.md`. Still enforced: `pkill`/`killall`, `lonca init/remove/migrate` and `questions answer/drop` inside lanes, docker lane labels, the deny rules for `lonca-uninstall`, `lonca migrate/remove` and `Edit ~/.local/state/lonca/**`.
+
 ## [0.6.1] - 2026-12-02
 
 Fixes from weeks of real use: lanes are no longer closed while they still run work, the merge guard no longer blocks harmless `gh api` calls, `merge-pr` merges sooner with per-project checks and no longer refuses teammates' PRs for their text. New: `leads --ask` asks every lead at once, `lane --close` ends a lane without a false STALLED, and 12 unused vendored skills are gone. The gh AI-trace check now also reads body files and stdin bodies.
@@ -348,7 +373,8 @@ First public release.
 - `kanzo-sync`, `lane-watch`, `ai-cleanup` and their timers.
 - `install.sh` (with `--uninstall`) and the Herdr plugin.
 
-[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/selimdizer/lonca/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/selimdizer/lonca/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/selimdizer/lonca/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/selimdizer/lonca/compare/v0.4.0...v0.5.0
