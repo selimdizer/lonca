@@ -44,7 +44,7 @@ claude -p --agent "$role" --permission-mode bypassPermissions < brief.md > $RUN/
 # plain model, no role
 claude -p --model <model> --effort medium < brief.md > $RUN/$L.md
 ```
-Use the resolved role with `--agent`. Plugin-enabled repositories use `lonca:<role>`; marked repositories using the legacy install use `<role>`. Headless runs need `bypassPermissions` (nobody can answer a prompt); the deny rules and pre-push hook still apply in that mode. Inside Claude Code use the Agent tool with the same subagent names.
+Use the resolved role with `--agent`. Plugin-enabled repositories use `lonca:<role>`; marked repositories using the legacy install use `<role>`. Headless runs need `bypassPermissions` (nobody can answer a prompt); the deny rules still apply in that mode. Inside Claude Code use the Agent tool with the same subagent names.
 
 ### Codex
 ```bash

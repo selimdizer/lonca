@@ -147,8 +147,7 @@ anyway, use GitHub yourself.
 **Merge without waiting for the whole CI.** Set `wait_for_ci = false` and leads merge as soon as the evidence is ready:
 checks still running don't block, a failed one still refuses. Name the fast checks that must be green anyway in
 `required_checks = ["build", "ci / migrations"]` (the job name, or `workflow / job` as GitHub lists it; only a successful
-check run counts, not a commit status or a skipped job; running or missing refuses, and your override covers it like any
-failed CI). Slow suites then run on the base branch after the merge; a red base gets a fix PR first.
+check run counts, not a commit status or a skipped job; running or missing refuses). Slow suites then run on the base branch after the merge; a red base gets a fix PR first.
 `pre_merge_check = "<command>"` runs right before the merge, in a checkout of the base branch (so a PR can't change the
 script that gates it), with `LONCA_MERGED_TREE` pointing at a checkout of the PR merged onto that base, to read as data
 (also `LONCA_PR`, `LONCA_PR_HEAD`, `LONCA_BASE`, `LONCA_REPO`; the environment holds nothing else but `PATH` and `HOME`, and
@@ -287,7 +286,7 @@ gets it through its MCP server config, since Codex starts MCP servers with a min
 starts the lead with it, and a Claude hook gives it to every session started in a project: at once for Bash, and for
 the deja MCP tool from the next session in that folder (through `.claude/settings.local.json`, kept out of git).
 Kanzo has no such setting, so agents are told to use only their project's cards. A question for another project goes
-to its lead: `leads` lists the agent sessions open in project folders, and `leads --ask "<question>" [<project> ...]` (or `--ask-file <path>`) sends one question to every live lead, or only those of the listed projects (quoted in the message, so it reads as data; lanes cannot use it). A question that names the literal merge command is blocked by the command-text guards: put it in a file and use `--ask-file`. Like the other limits, this guards against
+to its lead: `leads` lists the agent sessions open in project folders, and `leads --ask "<question>" [<project> ...]` (or `--ask-file <path>`) sends one question to every live lead, or only those of the listed projects (quoted in the message, so it reads as data; lanes cannot use it). Like the other limits, this guards against
 accidents, not a hostile agent: lanes have full permissions and can read any file.
 
 **Lane agents:** `claude:<role>[:<model>]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, `opencode:<provider/model>`,

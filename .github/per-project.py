@@ -163,12 +163,16 @@ p.write_text(json.dumps(data))
     # the Codex rules older releases shipped lose their git and gh rules (and the owner's own stay)
     codex = runpy.run_path(str(SRC / "bin/lonca"))["retired_codex_rules"]
     old_rules = (b"# Shared hard limits (see ~/lonca/AGENTS.md). Push/merge rules wait for the owner's decision.\n"
-                 b'prefix_rule(pattern = ["git", "push", ["--force", "-f"]], decision = "forbidden",\n    justification = "x", match = ["git push -f"])\n'
-                 b'prefix_rule(pattern = [["pkill", "killall"]], decision = "forbidden", justification = "x", match = ["pkill a"])\n'
+                 b'prefix_rule(pattern = ["git", "push", ["--force", "-f", "--force-with-lease"]], decision = "forbidden",\n    justification = "No force-push. Stop and report to the owner.", match = ["git push --force origin x", "git push -f"])\n'
+                 b'prefix_rule(pattern = [["pkill", "killall"]], decision = "forbidden", justification = "Stop only processes you started, by PID.", match = ["pkill -f node"])\n'
                  b"# Agents push branches and open PRs; merges go through merge-pr after the owner's grant.\n"
-                 b'prefix_rule(pattern = ["gh", "pr", "merge"], decision = "forbidden", justification = "x", match = ["gh pr merge 1"])\n'
-                 b'prefix_rule(pattern = ["mine"], decision = "forbidden", justification = "y")\n')
-    assert codex(old_rules) == b'prefix_rule(pattern = ["mine"], decision = "forbidden", justification = "y")\n', codex(old_rules)
+                 b'prefix_rule(pattern = ["gh", "pr", "merge"], decision = "forbidden", justification = "Only the owner merges. Open or update the PR instead.", match = ["gh pr merge 12 --squash"])\n'
+                 b'prefix_rule(pattern = ["mine"], decision = "forbidden", justification = "y")\n'
+                 b'prefix_rule(pattern = ["git", "stash", "drop"], decision = "forbidden", justification = "mine too")\n'
+                 b'prefix_rule(pattern = ["gh", "pr", "close"], decision = "prompt",\n    justification = "mine as well")\n')
+    assert codex(old_rules) == (b'prefix_rule(pattern = ["mine"], decision = "forbidden", justification = "y")\n'
+                                b'prefix_rule(pattern = ["git", "stash", "drop"], decision = "forbidden", justification = "mine too")\n'
+                                b'prefix_rule(pattern = ["gh", "pr", "close"], decision = "prompt",\n    justification = "mine as well")\n'), codex(old_rules)
     assert "PreToolUse" not in settings.get("hooks", {}) and settings["hooks"]["Stop"][0]["hooks"][0]["command"] == "echo mine"
     lonca("remove", stale)
     assert "@~/lonca/AGENTS.md" in (root / AGENTS[0]).read_text().splitlines()
@@ -647,7 +651,7 @@ if sys.argv[1] == "get":
             assert Path(str(result) + ".part").read_text() == "answer-3\n"
         else:
             assert sent == f"lead-fixture DONE: [read lane fixture-read0] answer-0 — {result}" and result.read_text() == "answer-0\n", sent
-    # A read lane on a temp copy outside Git: no Git guard check, its own marker is the project.
+    # A read lane on a temp copy outside Git: its own marker is the project.
     copy = base / "read-copy"
     copy.mkdir()
     (copy / ".lonca.toml").write_text('name = "fixture"')

@@ -144,7 +144,7 @@ def main(home):
     for n in (2, 6, 7):
         pr(n, worktree=False)
     # a dry run is allowed in a lane; a real merge is not
-    plain_path = ":".join(d for d in env["PATH"].split(":") if not d.endswith("lonca/shims"))   # the git shim denies a lane without its hooks environment
+    plain_path = ":".join(d for d in env["PATH"].split(":") if not d.endswith("lonca/shims"))
     r = merge(2, "--dry-run", lane_env=dict(env, LONCA_LANE="fixture-x", PATH=plain_path))
     assert r.returncode == 0, r.stderr
     r = merge(2)

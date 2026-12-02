@@ -659,18 +659,22 @@ def plugin_installed(repo):
                and Path(p.get("projectPath") or "/").resolve() == repo for p in json.loads(result))
 
 
-def retired_codex_rules(old):
-    """The rules file without the git and gh rules (and their comments) older releases shipped, and without the
-    current block, which init appends again: what is left is the owner's own rules."""
-    out, drop = [], False
-    for line in old.splitlines(True):
-        if line.startswith(b"prefix_rule("):
-            drop = any(k in line for k in (b'pattern = ["git"', b'pattern = ["gh"', b'pattern = [["pkill"'))
-        elif not line.strip() or not line[:1].isspace():
-            drop = False
-        if not drop and not line.startswith((b"# Shared hard limits", b"# Agents push branches")):
+def codex_statements(data):
+    """A rules file as comment lines, prefix_rule(...) statements (with their continuation lines) and blank lines."""
+    out = []
+    for line in data.splitlines(True):
+        if out and line[:1].isspace() and line.strip():
+            out[-1] += line
+        else:
             out.append(line)
-    return b"".join(out)
+    return out
+
+
+def retired_codex_rules(old):
+    """The rules file without the exact rules (and comments) older releases shipped (config/codex-rules/retired.rules),
+    which init replaces by the current block. Anything else stays, a rule of the owner's about git included."""
+    retired = set(codex_statements((SRC / "config/codex-rules/retired.rules").read_bytes()))
+    return b"".join(st for st in codex_statements(old) if st not in retired)
 
 
 def codex_hooks():
@@ -1149,7 +1153,7 @@ def main():
                 if args.agent in ("claude", "codex", "opencode", "pi", "grok", "agy") and args.agent not in agents:
                     sys.exit(f"lane: ask your lead to run lonca init --agents {args.agent} {shlex.quote(str(project_root))}")
                 if not status(project_root, root):
-                    sys.exit(f"lane: project setup incomplete. Ask your lead to run lonca init {shlex.quote(str(project_root))} .")
+                    sys.exit(f"lane: project setup incomplete. Ask your lead to run lonca init {shlex.quote(str(project_root))}.")
                 return
             status(project_root)
         else:
