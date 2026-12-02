@@ -31,7 +31,7 @@ case $PWD:$repo in "$lane_wt"/*|*:"$lane_wt"/*) in_lane=1 ;; *) in_lane=${LONCA_
 LOG=$HOME/.local/state/lonca/merge.log   # the audit trail: kept, unlike the run folders in ~/.cache
 no() { echo "$me: refused PR #$pr: $*" >&2; [ "$dry" = 1 ] || echo "$(date -Iseconds) refused $repo #$pr: $(printf '%s' "$*" | tr '\n' ' ')" >> "$LOG" 2>/dev/null || true; exit 1; }   # one log line, whatever the text holds; a dry run (lane-watch, every 10 min) leaves the audit log alone
 REALPATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -v "lonca/shims" | paste -sd: -)
-GH=$(PATH=$REALPATH command -v gh)   # the real gh, not the shim
+GH=$(PATH=$REALPATH command -v gh)   # the real gh, found without the lane shims dir
 GIT=$(PATH=$REALPATH command -v git)   # the pre-merge checkout turns the repo's hooks off
 
 "$L/lonca-project" "$repo" >/dev/null || { echo "$me: no Lonca project marker for $repo" >&2; exit 1; }

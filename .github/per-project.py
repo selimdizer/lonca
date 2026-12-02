@@ -138,6 +138,14 @@ p.write_text(json.dumps(data))
     git(host, "worktree", "remove", external)
     (root / "CLAUDE.local.md").write_text("root notes\n")
     lonca("init", root)
+    # no folder given: inside a registered project the project is used, in any other git repo its top level
+    assert f"no folder given, using {root}" in lonca("init", cwd=a)
+    plain_repo = base / "noarg-repo"
+    (plain_repo / "sub").mkdir(parents=True)
+    git(plain_repo, "init", "-q")
+    assert f"no folder given, using {plain_repo}" in lonca("init", cwd=plain_repo / "sub")
+    assert (plain_repo / ".lonca.toml").exists()
+    assert f"no folder given, using {plain_repo}" in lonca("remove", cwd=plain_repo / "sub")
     private_state = home / ".local/state/lonca/projects"
     assert not any(b"project-only-fixture" in f.read_bytes() for f in private_state.rglob("*") if f.is_file())
     assert run(SRC / "bin/lonca-project", "--claude-agent", "lead", root) == "lonca:lead"
@@ -155,13 +163,7 @@ p.write_text(json.dumps(data))
         "Bash(git config *hooksPath *)", "Bash(pkill *)", "Edit(~/.cache/ai-runs/night/**)", "Read(mine)"]},
         "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [old_hook]}],
                   "Stop": [{"hooks": [{"type": "command", "command": "echo mine"}]}]}}))
-    lonca("init", stale)
-    settings = json.loads((stale / AGENTS[1]).read_bytes())
-    kept = settings["permissions"]["deny"]
-    assert "Read(mine)" in kept and "Bash(pkill *)" in kept
-    assert not [r for r in kept if "merge" in r.lower() or "night" in r or "git" in r.lower()], kept
-    # the Codex rules older releases shipped lose their git and gh rules (and the owner's own stay)
-    codex = runpy.run_path(str(SRC / "bin/lonca"))["retired_codex_rules"]
+    # the Codex rules older releases shipped, plus the owner's own git and gh rules, in the project's rules file
     old_rules = (b"# Shared hard limits (see ~/lonca/AGENTS.md). Push/merge rules wait for the owner's decision.\n"
                  b'prefix_rule(pattern = ["git", "push", ["--force", "-f", "--force-with-lease"]], decision = "forbidden",\n    justification = "No force-push. Stop and report to the owner.", match = ["git push --force origin x", "git push -f"])\n'
                  b'prefix_rule(pattern = [["pkill", "killall"]], decision = "forbidden", justification = "Stop only processes you started, by PID.", match = ["pkill -f node"])\n'
@@ -170,9 +172,25 @@ p.write_text(json.dumps(data))
                  b'prefix_rule(pattern = ["mine"], decision = "forbidden", justification = "y")\n'
                  b'prefix_rule(pattern = ["git", "stash", "drop"], decision = "forbidden", justification = "mine too")\n'
                  b'prefix_rule(pattern = ["gh", "pr", "close"], decision = "prompt",\n    justification = "mine as well")\n')
-    assert codex(old_rules) == (b'prefix_rule(pattern = ["mine"], decision = "forbidden", justification = "y")\n'
-                                b'prefix_rule(pattern = ["git", "stash", "drop"], decision = "forbidden", justification = "mine too")\n'
-                                b'prefix_rule(pattern = ["gh", "pr", "close"], decision = "prompt",\n    justification = "mine as well")\n'), codex(old_rules)
+    rules_file = stale / AGENTS[3]
+    rules_file.parent.mkdir(parents=True, exist_ok=True)
+    rules_file.write_bytes(old_rules)
+    lonca("init", stale)
+    git(stale, "config", "--local", "--get", "core.hooksPath", ok=False)
+    settings = json.loads((stale / AGENTS[1]).read_bytes())
+    kept = settings["permissions"]["deny"]
+    assert "Read(mine)" in kept and "Bash(pkill *)" in kept
+    assert not [r for r in kept if "merge" in r.lower() or "night" in r or "git" in r.lower()], kept
+    # the old blocks are gone, the owner's rules stay, the current block is there once
+    rules = rules_file.read_bytes()
+    default = (SRC / "config/codex-rules/default.rules").read_bytes()
+    assert b"gh pr merge" not in rules and b"force-push" not in rules and rules.count(default) == 1 and rules.count(b"pkill") == 2, rules
+    for own in (b'["mine"]', b'["git", "stash", "drop"]', b'["gh", "pr", "close"]'):
+        assert own in rules
+    # init again changes nothing
+    before = rules_file.read_bytes(), (stale / AGENTS[1]).read_bytes()
+    lonca("init", stale)
+    assert (rules_file.read_bytes(), (stale / AGENTS[1]).read_bytes()) == before
     assert "PreToolUse" not in settings.get("hooks", {}) and settings["hooks"]["Stop"][0]["hooks"][0]["command"] == "echo mine"
     lonca("remove", stale)
     assert "@~/lonca/AGENTS.md" in (root / AGENTS[0]).read_text().splitlines()

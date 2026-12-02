@@ -473,9 +473,12 @@ class Project:
             path = paths[".codex/rules/lonca.rules"]
             old = read(path) or b""
             rules = (SRC / "config/codex-rules/default.rules").read_bytes()
-            kept = retired_codex_rules(old.replace(rules, b"", 1))   # the current block goes back at the end, so init is idempotent
-            kept = kept.rstrip(b"\n")
-            kept = kept + b"\n\n" + rules if kept else rules
+            before, found, after = old.partition(rules)
+            if found:   # the current block stays where it is; retired rules around it go
+                kept = retired_codex_rules(before) + rules + retired_codex_rules(after)
+            else:       # an older file: retired rules go, the current block is added at the end
+                kept = retired_codex_rules(old).rstrip(b"\n")
+                kept = kept + b"\n\n" + rules if kept else rules
             self.write(path, kept)
         for name in (name for agent in agents for name in OTHER.get(agent, ())):
             if name.endswith(".toml"):
@@ -672,7 +675,8 @@ def codex_statements(data):
 
 def retired_codex_rules(old):
     """The rules file without the exact rules (and comments) older releases shipped (config/codex-rules/retired.rules),
-    which init replaces by the current block. Anything else stays, a rule of the owner's about git included."""
+    which init replaces by the current block (retired.rules may repeat a rule the current block also has: the pkill rule;
+    init treats the current block first, so that never duplicates it). Anything else stays, a rule of the owner's about git included."""
     retired = set(codex_statements((SRC / "config/codex-rules/retired.rules").read_bytes()))
     return b"".join(st for st in codex_statements(old) if st not in retired)
 
@@ -1110,6 +1114,17 @@ def questions(argv):
         os.close(fd)
     print(f"Q-{n}")
 
+def default_root():
+    """No folder given: the project (by its marker) that contains the current folder, else the git top level of it,
+    else the current folder."""
+    here = Path.cwd().resolve()
+    p = subprocess.run([SRC / "bin/lonca-project", here], capture_output=True, text=True)
+    if p.returncode == 0:
+        return Path(p.stdout.rstrip("\n").split("\t")[1]).resolve()
+    p = subprocess.run(["git", "-C", here, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return Path(p.stdout.strip()).resolve() if p.returncode == 0 else here
+
+
 def main():
     if sys.argv[1:2] == ["questions"]:
         return questions(sys.argv[2:])
@@ -1120,8 +1135,8 @@ def main():
     migration.add_argument("roots", nargs="*", type=Path)
     init = commands.add_parser("init")
     init.add_argument("--agents", help=f"comma-separated agents: {','.join(AGENTS)} (default: claude,codex)")
-    init.add_argument("dir", type=Path)
-    commands.add_parser("remove").add_argument("dir", type=Path)
+    init.add_argument("dir", type=Path, nargs="?", help="default: the project containing the current folder, else its git top level, else the folder")
+    commands.add_parser("remove").add_argument("dir", type=Path, nargs="?", help="default: as for init")
     status_cmd = commands.add_parser("status")
     status_cmd.add_argument("--agent", help=argparse.SUPPRESS)
     status_cmd.add_argument("--lane", action="store_true", help=argparse.SUPPRESS)
@@ -1141,6 +1156,9 @@ def main():
         migrate(args)
         return
     root = args.dir.resolve() if getattr(args, "dir", None) else None
+    if root is None and args.command in ("init", "remove"):
+        root = default_root()
+        print(f"{args.command}: no folder given, using {root}")
     if root and not root.is_dir() and args.command != "remove":
         parser.error(f"not a directory: {root}")
     if args.command == "status":

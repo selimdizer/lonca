@@ -168,6 +168,8 @@ lonca status ~/work/shop                  # includes newly cloned repos and conf
 lonca init ~/work/shop                    # pick up new repos
 lonca status                              # all registered projects
 lonca remove ~/work/shop
+
+cd ~/work/shop/api && lonca init          # no folder: the project containing this folder, else its git top level, else this folder
 ```
 
 The default agents are Claude and Codex. Start with `--agents codex` or `--agents claude` to select one.
