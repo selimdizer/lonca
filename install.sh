@@ -18,7 +18,7 @@ done
 src=$(cd "$(dirname "$0")" && pwd -P)
 L=$HOME/lonca
 links() {
-  for c in lonca lane lanes leads lonca-project deja-scope merge-pr merge-tier night-on kanzo-sync; do
+  for c in lonca lane lanes leads lonca-project deja-scope merge-pr merge-tier kanzo-sync; do
     link "$L/bin/$c" "$HOME/.local/bin/$c"
   done
 }

@@ -34,8 +34,59 @@ def json_bytes(data):
 
 # Rules earlier releases shipped that the current list no longer has.
 # `gh api *merge*` denied any gh api call whose text said "merge" (a reply "merge rows by id"); the narrow
-# endpoint and mutation rules replace it, and `lonca init` drops it.
-RETIRED_DENY = {"Bash(gh api *merge*)"}
+# endpoint and mutation rules replaced it. Those, the other merge denials, the night-folder rule and the git denials
+# (push to main, force-push, branch deletion, reset --hard, git clean, hook skips) went too: they are written rules
+# now (AGENTS.md), not enforced. `lonca init` drops all of them.
+RETIRED_DENY = {
+    "Bash(*/gh pr merge*)",
+    "Bash(*/merges*)",
+    "Bash(*ALLOW_MAIN_PUSH*)",
+    "Bash(*GIT_CONFIG_*)",
+    "Bash(*enablePullRequestAutoMerge*)",
+    "Bash(*enqueuePullRequest*)",
+    "Bash(*gh pr merge*)",
+    "Bash(*mergeBranch*)",
+    "Bash(*mergePullRequest*)",
+    "Bash(*pulls/*/merge*)",
+    "Bash(gh api *merge*)",
+    "Bash(gh pr merge*)",
+    "Bash(git *config *--edit*)",
+    "Bash(git *config *-e *)",
+    "Bash(git *config *-e)",
+    "Bash(git *config *edit)",
+    "Bash(git *config *include.path *)",
+    "Bash(git *config *includeIf.*.path *)",
+    "Bash(git *config *remove-section *core)",
+    "Bash(git *config *rename-section *core *)",
+    "Bash(git *config edit *)",
+    "Bash(git -C * config *--unset*hooksPath*)",
+    "Bash(git -C * config unset *hooksPath*)",
+    "Bash(git -C * push *--force*)",
+    "Bash(git -C * reset --hard*)",
+    "Bash(git branch -D *)",
+    "Bash(git clean *)",
+    "Bash(git config *--unset*hooksPath*)",
+    "Bash(git config *hooksPath *)",
+    "Bash(git config unset *hooksPath*)",
+    "Bash(git push * -d *)",
+    "Bash(git push * -f*)",
+    "Bash(git push * HEAD:main*)",
+    "Bash(git push * HEAD:master*)",
+    "Bash(git push * main *)",
+    "Bash(git push * main)",
+    "Bash(git push * master *)",
+    "Bash(git push * master)",
+    "Bash(git push *--delete*)",
+    "Bash(git push *--force*)",
+    "Bash(git push *--no-verify*)",
+    "Bash(git push *:main*)",
+    "Bash(git push *:master*)",
+    "Bash(git push --force*)",
+    "Bash(git push --no-verify*)",
+    "Bash(git push -f*)",
+    "Bash(git reset --hard*)",
+    "Edit(~/.cache/ai-runs/night/**)",
+}
 HISTORICAL_DENY = {"Bash(ok-merge*)", "Bash(*/ok-merge *)", "Bash(*merge-grants*)", "Bash(night-on*)",
                    "Bash(*/night-on *)", "Bash(git push * main*)", "Bash(git push * master*)"} | RETIRED_DENY
 

@@ -87,7 +87,7 @@ p.write_text(json.dumps(data))
     git(a, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
         "commit", "--allow-empty", "-m", "Initial fixture")
     git(a, "worktree", "add", "-q", "--detach", lane)
-    git(b, "config", "--local", "core.hooksPath", "team-hooks")
+    git(b, "config", "--local", "core.hooksPath", "team-hooks")   # the repo's own: init leaves it alone
     (a / ".claude").mkdir()
     (a / ".claude/settings.local.json").write_text('{"permissions":{"allow":["Read"]},"env":{"keep":"yes"}}')
     (a / ".codex").mkdir()
@@ -138,6 +138,14 @@ p.write_text(json.dumps(data))
     git(host, "worktree", "remove", external)
     (root / "CLAUDE.local.md").write_text("root notes\n")
     lonca("init", root)
+    # no folder given: inside a registered project the project is used, in any other git repo its top level
+    assert f"no folder given, using {root}" in lonca("init", cwd=a)
+    plain_repo = base / "noarg-repo"
+    (plain_repo / "sub").mkdir(parents=True)
+    git(plain_repo, "init", "-q")
+    assert f"no folder given, using {plain_repo}" in lonca("init", cwd=plain_repo / "sub")
+    assert (plain_repo / ".lonca.toml").exists()
+    assert f"no folder given, using {plain_repo}" in lonca("remove", cwd=plain_repo / "sub")
     private_state = home / ".local/state/lonca/projects"
     assert not any(b"project-only-fixture" in f.read_bytes() for f in private_state.rglob("*") if f.is_file())
     assert run(SRC / "bin/lonca-project", "--claude-agent", "lead", root) == "lonca:lead"
@@ -147,25 +155,60 @@ p.write_text(json.dumps(data))
     stale = base / "stale-rules"
     (stale / ".claude").mkdir(parents=True)
     git(stale, "init", "-q")
-    (stale / AGENTS[1]).write_text(json.dumps({"permissions": {"deny": ["Bash(gh api *merge*)", "Read(mine)"]}}))
+    git(stale, "config", "--local", "core.hooksPath", str(home / "lonca/git-hooks"))   # what an older init set: init unsets it
+    old_hook = {"type": "command", "command": '"$HOME/lonca/bin/ai-trace-gh" --hook'}
+    (stale / AGENTS[1]).write_text(json.dumps({"permissions": {"deny": [
+        "Bash(gh api *merge*)", "Bash(*gh pr merge*)", "Bash(*pulls/*/merge*)", "Bash(*mergePullRequest*)",
+        "Bash(git push --force*)", "Bash(git push * main)", "Bash(git reset --hard*)", "Bash(*GIT_CONFIG_*)",
+        "Bash(git config *hooksPath *)", "Bash(pkill *)", "Edit(~/.cache/ai-runs/night/**)", "Read(mine)"]},
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [old_hook]}],
+                  "Stop": [{"hooks": [{"type": "command", "command": "echo mine"}]}]}}))
+    # the Codex rules older releases shipped, plus the owner's own git and gh rules, in the project's rules file
+    old_rules = (b"# Shared hard limits (see ~/lonca/AGENTS.md). Push/merge rules wait for the owner's decision.\n"
+                 b'prefix_rule(pattern = ["git", "push", ["--force", "-f", "--force-with-lease"]], decision = "forbidden",\n    justification = "No force-push. Stop and report to the owner.", match = ["git push --force origin x", "git push -f"])\n'
+                 b'prefix_rule(pattern = [["pkill", "killall"]], decision = "forbidden", justification = "Stop only processes you started, by PID.", match = ["pkill -f node"])\n'
+                 b"# Agents push branches and open PRs; merges go through merge-pr after the owner's grant.\n"
+                 b'prefix_rule(pattern = ["gh", "pr", "merge"], decision = "forbidden", justification = "Only the owner merges. Open or update the PR instead.", match = ["gh pr merge 12 --squash"])\n'
+                 b'prefix_rule(pattern = ["mine"], decision = "forbidden", justification = "y")\n'
+                 b'prefix_rule(pattern = ["git", "stash", "drop"], decision = "forbidden", justification = "mine too")\n'
+                 b'prefix_rule(pattern = ["gh", "pr", "close"], decision = "prompt",\n    justification = "mine as well")\n')
+    rules_file = stale / AGENTS[3]
+    rules_file.parent.mkdir(parents=True, exist_ok=True)
+    rules_file.write_bytes(old_rules)
     lonca("init", stale)
-    kept = json.loads((stale / AGENTS[1]).read_bytes())["permissions"]["deny"]
-    assert "Read(mine)" in kept and "Bash(gh api *merge*)" not in kept and "Bash(*gh pr merge*)" in kept
+    git(stale, "config", "--local", "--get", "core.hooksPath", ok=False)
+    settings = json.loads((stale / AGENTS[1]).read_bytes())
+    kept = settings["permissions"]["deny"]
+    assert "Read(mine)" in kept and "Bash(pkill *)" in kept
+    assert not [r for r in kept if "merge" in r.lower() or "night" in r or "git" in r.lower()], kept
+    # the old blocks are gone, the owner's rules stay, the current block is there once
+    rules = rules_file.read_bytes()
+    default = (SRC / "config/codex-rules/default.rules").read_bytes()
+    assert b"gh pr merge" not in rules and b"force-push" not in rules and rules.count(default) == 1 and rules.count(b"pkill") == 2, rules
+    for own in (b'["mine"]', b'["git", "stash", "drop"]', b'["gh", "pr", "close"]'):
+        assert own in rules
+    # init again changes nothing
+    before = rules_file.read_bytes(), (stale / AGENTS[1]).read_bytes()
+    lonca("init", stale)
+    assert (rules_file.read_bytes(), (stale / AGENTS[1]).read_bytes()) == before
+    assert "PreToolUse" not in settings.get("hooks", {}) and settings["hooks"]["Stop"][0]["hooks"][0]["command"] == "echo mine"
     lonca("remove", stale)
     assert "@~/lonca/AGENTS.md" in (root / AGENTS[0]).read_text().splitlines()
     assert Path(root_settings["env"]["DEJA_POLICY_FILE"]).is_file()
     report = lonca("status", root)
     assert "Codex lead guards are unavailable" in report
     assert f"{root}: Claude lead guards on" in report
-    assert "own hooksPath: team-hooks" in report and "Claude plugin enabled, settings on, Codex on" in report
+    assert "Claude plugin enabled, settings on, Codex on" in report and "hooksPath" not in report
     assert str(root) in lonca("status")
     assert f"{internal}: linked worktree of {a}" in report
     assert not (internal / AGENTS[0]).exists() and "dependency" not in report
     for repo in (a, b, lane):
         assert run(SRC / "bin/lonca-project", repo).endswith("\t" + str(root))
         assert run(SRC / "bin/lonca-project", "--claude-agent", "reviewer", repo) == "lonca:reviewer"
-        origin = git(repo, "config", "--show-origin", "--get", "core.hooksPath")
-        assert origin.startswith("file:") and origin.endswith("\t" + ("team-hooks" if repo == b else str(home / "lonca/git-hooks"))), origin
+        if repo == b:
+            assert git(repo, "config", "--get", "core.hooksPath") == "team-hooks"
+        else:
+            git(repo, "config", "--get", "core.hooksPath", ok=False)
     git(other, "config", "--show-origin", "--get", "core.hooksPath", ok=False)
     for repo in (a, b):
         settings = json.loads((repo / AGENTS[1]).read_bytes())
@@ -417,8 +460,8 @@ def migration(base):
     catalog.write_text(json.dumps(market))
     settings = home / ".claude/settings.json"
     shipped = json.loads((SRC / "config/claude-permissions.json").read_bytes())["deny"]
-    assert "Bash(*GIT_CONFIG_*)" in shipped
-    owned = [*shipped, shipped[0], "Bash(ok-merge*)", "Bash(git push * main*)", "Bash(gh api *merge*)"]  # with rules earlier releases shipped
+    assert "Bash(pkill *)" in shipped
+    owned = [*shipped, shipped[0], "Bash(ok-merge*)", "Bash(git push * main*)", "Bash(gh api *merge*)", "Bash(*GIT_CONFIG_*)"]  # with rules earlier releases shipped
     private = ["Edit(~/.local/state/lonca/private/**)", "Bash(git clean ./private)"]
     defaults = legacy_defaults(home)
     settings.write_text(json.dumps({
@@ -514,8 +557,8 @@ def migration(base):
     assert "outside a Lonca project" in run(script, "outside-session", cwd=base)
     assert json.loads(catalog.read_bytes())["lonca"]["source"]["path"] == str(home / "lonca")
     run("git", "config", "--global", "--get", "core.hooksPath", ok=False)
-    assert git(repo, "config", "--local", "--get", "core.hooksPath") == str(home / "lonca/git-hooks")
-    assert git(explicit, "config", "--local", "--get", "core.hooksPath") == str(home / "lonca/git-hooks")
+    git(repo, "config", "--local", "--get", "core.hooksPath", ok=False)
+    git(explicit, "config", "--local", "--get", "core.hooksPath", ok=False)
     # Capture both real launcher forms at the terminal boundary. The smoke test
     # in omp-lane.py checks MCP discovery with the actual CLI when available.
     hc = base / "bin/hc"
@@ -555,10 +598,7 @@ if sys.argv[1] == "get":
         assert ("--smol github-copilot/" in argv[-1]) == model.startswith("github-copilot/")
         assert "at most 30 lines unless the brief sets another length" in argv[-1]
         assert any(arg.startswith("DEJA_POLICY_FILE=") for arg in argv)
-        lane_env = dict(arg.split("=", 1) for arg in argv if arg.startswith("GIT_CONFIG_"))
-        hooks_path = git(sibling, "config", "--get", "core.hooksPath", env=dict(os.environ, **lane_env))
-        assert hooks_path == str(home / "lonca/git-hooks")
-        assert all(os.access(Path(hooks_path) / hook, os.X_OK) for hook in ("pre-push", "commit-msg"))
+        assert not any(arg.startswith("GIT_CONFIG_") for arg in argv)   # lanes no longer carry a hooks path
         rec = json.loads(Path(str(result) + ".lane.json").read_bytes())
         assert Path(rec["temp"]).is_dir() and Path(rec["project"]) == repo
     # opencode, pi, Grok and Antigravity lanes copy the opted-in project files; Copilot lanes get MCP per run.
@@ -629,7 +669,7 @@ if sys.argv[1] == "get":
             assert Path(str(result) + ".part").read_text() == "answer-3\n"
         else:
             assert sent == f"lead-fixture DONE: [read lane fixture-read0] answer-0 — {result}" and result.read_text() == "answer-0\n", sent
-    # A read lane on a temp copy outside Git: no Git guard check, its own marker is the project.
+    # A read lane on a temp copy outside Git: its own marker is the project.
     copy = base / "read-copy"
     copy.mkdir()
     (copy / ".lonca.toml").write_text('name = "fixture"')
@@ -732,7 +772,7 @@ def off_switch(base):
     env = dict(os.environ, **fixture_home(base), LONCA="0", CLAUDE_ENV_FILE=str(base / "env"))
     hook_event = json.dumps({"cwd": str(repo), "session_id": "test"})
     for program, args in (("bin/deja-scope", ["--session"]), ("bin/memory-context", []),
-                          ("bin/session-tmpdir", []), ("bin/session-scope", []), ("bin/ai-trace-gh", ["--hook"])):
+                          ("bin/session-tmpdir", []), ("bin/session-scope", [])):
         assert not run(SRC / program, *args, cwd=repo, env=env, input=hook_event)
     hooks = runpy.run_path(str(SRC / "bin/lonca"))["codex_hooks"]()
     (base / "lonca").symlink_to(SRC, target_is_directory=True)
@@ -741,24 +781,6 @@ def off_switch(base):
             for hook in group["hooks"]:
                 assert not run("sh", "-c", hook["command"], cwd=repo, env=env, input=hook_event)
     assert not (base / "env").exists()
-    # No push takes place. Both guards must reject the inert input with automation off.
-    git(repo, "remote", "add", "origin", "https://example.invalid/test")
-    trace = "Co-Authored-By: Claude <noreply@anthropic.com>"
-    message = repo / "test"
-    message.write_text(trace)
-    run(SRC / "git-hooks/commit-msg", "test", cwd=repo, env=env, ok=False)
-    run(SRC / "git-hooks/pre-push", "origin", cwd=repo, env=env, input="x 1 refs/heads/main 2\n", ok=False)
-    run(SRC / "bin/ai-trace-gh", "--hook", cwd=repo, env=env,
-        input=json.dumps({"tool_input": {"command": f"gh pr comment 1 --body '{trace}'"}}), ok=False)
-    run(SRC / "bin/ai-trace-gh", "--hook", cwd=repo, env=env, input="not json", ok=False)   # a hook error denies
-    message.write_text("Ordinary message")
-    # Native hooks still receive Git's input when Lonca is off.
-    for name in ("pre-push", "commit-msg"):
-        native = repo / ".git/hooks" / name
-        native.write_text('#!/bin/sh\ncat > native-input\n')
-        native.chmod(0o755)
-        run(SRC / "git-hooks" / name, "test", cwd=repo, env=env, input="native input\n")
-        assert (repo / "native-input").read_text() == "native input\n"
 
 
 if __name__ == "__main__":

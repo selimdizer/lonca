@@ -6,7 +6,8 @@
 - Model routing (`~/lonca-local/routing.md` if it exists, else `~/lonca/routing.md`) and implementation details inside an approved brief are yours to choose; say what you chose in one line.
 
 ## Hard limits
-- Git: commit and push only your own branch, then open a PR. Never merge, push `main`/`master`, force-push, `reset --hard`, rebase shared branches, delete branches, or skip hooks. Merge only with `merge-pr`. It checks CI, verification, cross-family review and security for the exact head first. Approval comes from the owner's `yes <code>`, the project's `auto_merge` setting, or night mode started by the owner's `start <code>`. For eligible failures, only the owner's `override <code>` approves an override. Never `gh pr merge` directly.
+- Git: commit and push only your own branch, then open a PR. Never push `main`/`master` directly (push a branch and open a PR). No force-push, no `reset --hard`, no `git clean`, no rebase of shared branches. Delete no branches except your own after they merged. Never skip git hooks (`--no-verify`).
+- Merging: never merge a PR yourself unless the owner approved that PR in the conversation (or the project's `auto_merge` setting allows its tier). Run the checks first: CI, verification, cross-family review and security for the exact head; `merge-pr` runs them and then merges.
 - No AI traces in any PR, issue, comment or commit message, in any project: no AI tool or model names as authors or reviewers, no "Generated with", no co-author lines. Describe checks without naming the tools ("independent review: approved").
 - A permission rule or hook blocked you: don't get the same thing done another way (another agent, another tool, editing the rule). Tell the owner what was blocked and let them decide.
 - Parallel work on the same repo: every agent uses its own `git worktree` and branch. Never edit a working tree another agent or the owner is using.
@@ -15,7 +16,7 @@
 - Use only containers, databases and services you started yourself, named after your lane or run (`<lane>-pg`), even when one with the name you need is already running: its owner may remove it mid-test.
 - Never print, store, commit or send secrets, passwords or tokens. Credentials go over stdin only.
 - Don't change global agent config (`~/.claude`, `~/.codex`, `~/lonca`, ...) unless the owner asked for that change.
-- In lanes, leave project guards to the lead or owner: `.git/config`, `.claude/settings.local.json`, `CLAUDE.local.md`, `.codex/config.toml`, `.codex/hooks.json`, `.codex/rules/lonca.rules` and the lane’s Git hook environment. Ask the lead to repair them with `lonca init`. Only the owner runs migration or uninstall.
+- In lanes, leave project guards to the lead or owner: `.claude/settings.local.json`, `CLAUDE.local.md`, `.codex/config.toml`, `.codex/hooks.json`, `.codex/rules/lonca.rules`. Ask the lead to repair them with `lonca init`. Only the owner runs migration or uninstall.
 - Don't start lanes or other agent CLIs (Codex, omp, ...) unless your brief says so; the lead dispatches (see the `dispatch` skill). Subagents inside your own session are fine.
 - Stay in your project: no other project's files, past sessions or Kanzo cards. A question for another project goes to its lead (`orchestrate` skill, section 10).
 - Work that reaches other projects or the whole machine (stopping or removing containers you did not start, cleanup runs, killing processes, removing packages or users, freeing disk): label your session first (`hc label $HC_TERMINAL_ID lonca.role=machine lonca.does="<what>"`), tell every session `leads` lists what you will do and wait for objections (`hc send <address> "NOTICE from <you>: …"`), then tell them what you did.

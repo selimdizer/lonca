@@ -9,7 +9,7 @@ A finished read lane's terminal is removed 10 min after its report. A lane that 
 files: a review, council or test lane) is closed, and its worktree and never-pushed branch are removed. Lanes with
 commits stay until their PR is merged (ai-cleanup closes those).
 A lane with a report and an open PR whose checks are complete for its current head (merge-pr --dry-run passes: CI,
-evidence for the tier, attribution) gets one `READY: <repo>#<pr> head <sha> — run merge-pr` per head to its lead.
+evidence for the tier) gets one `READY: <repo>#<pr> head <sha> — run merge-pr` per head to its lead.
 It also refreshes every project's deja scope (deja-scope --refresh).
 """
 import json, os, shlex, subprocess, sys, time
