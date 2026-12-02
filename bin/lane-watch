@@ -23,10 +23,12 @@ for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.sta
     del os.environ[k]                      # never start the hc core with an agent's variables
 
 def hc(*a):
-    try:
-        r = subprocess.run(["hc", *a], capture_output=True, text=True)
+    try:   # bounded: a send under the state lock must not hold it (and `lane --close`) forever
+        r = subprocess.run(["hc", *a], capture_output=True, text=True, timeout=float(os.environ.get("LONCA_HC_TIMEOUT", 30)))
     except FileNotFoundError:
         sys.exit("lane-watch: herdr-core (hc) is not installed")
+    except subprocess.TimeoutExpired:
+        return 124, ""
     return r.returncode, r.stdout
 
 def work_of(term, rec):
@@ -219,8 +221,8 @@ for _, rec in records(projects):
     if os.path.exists(rec["result"]) and os.path.getsize(rec["result"]) > 0:
         rec["done"] = True
         if close_if_empty(rec):
-            if not DRY:
-                rec["closed"] = True
+            if not DRY:   # closed_at is how `lane --close` tells this mark from its own
+                rec.update(closed=True, closed_by="lane-watch", closed_at=time.time())
         else:
             ready(rec)
     elif rec.get("done"):

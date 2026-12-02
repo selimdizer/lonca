@@ -17,8 +17,19 @@ CGROUP = Path("/sys/fs/cgroup")
 
 
 def in_lane():
-    guards = {(BIN.parent / "shims").resolve(), (HOME / "lonca/shims").resolve()}
-    return bool(os.environ.get("LONCA_LANE")) or any(Path(p).resolve() in guards for p in os.get_exec_path())
+    """Inside a lane: LONCA_LANE in our environment or in any ancestor process's (a lane that unset it, `env -i`).
+    shortcut: without /proc (macOS) only our own environment is checked, when a Mac lane needs the ancestor walk."""
+    if os.environ.get("LONCA_LANE"):
+        return True
+    pid = os.getppid()
+    while pid > 1:
+        try:
+            if b"\0LONCA_LANE=" in b"\0" + Path(f"/proc/{pid}/environ").read_bytes():
+                return True
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
+        except (OSError, IndexError, ValueError):
+            return False
+    return False
 
 
 def key(path):
@@ -180,7 +191,7 @@ def remove_lane_containers(closed, dry=False):
     except FileNotFoundError:
         return []
     if ps.returncode:
-        return []
+        return [f"could not list containers (docker ps failed) for lane {', '.join(sorted(closed))}"]
     out = []
     for row in ps.stdout.splitlines():
         cid, cname, label, project = (row.split("\t") + ["", "", ""])[:4]
@@ -207,6 +218,8 @@ def remove_lane_containers(closed, dry=False):
                 out.append(f"would remove network {net} of closed lane {lane}")
             elif subprocess.run(["docker", "network", "rm", net], capture_output=True).returncode == 0:
                 out.append(f"removed network {net} of closed lane {lane}")
+            else:
+                out.append(f"could not remove network {net} of closed lane {lane}")
     return out
 
 

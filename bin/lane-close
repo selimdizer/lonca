@@ -15,6 +15,7 @@ from lonca_registry import (STATE, key, save, read_state, state_lock, registered
 if len(sys.argv) < 2 or sys.argv[1].startswith("-"):
     sys.exit("usage: lane --close <name> [reason]")
 name, reason = sys.argv[1], " ".join(sys.argv[2:]) or "closed by the lead"
+WAIT = float(os.environ.get("LONCA_CLOSE_WAIT", 20))   # seconds a stop may take to land (`hc kill` and the scope are async)
 BIN = os.path.dirname(os.path.realpath(__file__))
 
 
@@ -49,6 +50,14 @@ def hc_json(*a):
         return None, True
 
 
+def wait(done):
+    """Poll done() until it is true or WAIT seconds passed; the last answer."""
+    end = time.time() + WAIT
+    while not done() and time.time() < end:
+        time.sleep(0.5)
+    return done()
+
+
 def git(wt, *a):
     return subprocess.run(["git", "-C", str(wt), *a], capture_output=True, text=True)
 
@@ -63,8 +72,9 @@ state_path = STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp
 MARKS = ("closed", "closed_by", "close_reason", "closed_at")
 with state_lock(state_path):
     previous = read_state(state_path)
+    closed_at = time.time()
     # first: from now on lane-watch skips this lane, whatever happens to its terminal next
-    save(state_path, {**previous, "closed": True, "closed_by": "lead", "close_reason": reason, "closed_at": time.time()})
+    save(state_path, {**previous, "closed": True, "closed_by": "lead", "close_reason": reason, "closed_at": closed_at})
 
 bad = []   # what could not be stopped
 term, failed = hc_json("get", name, "--json")
@@ -72,7 +82,8 @@ if failed:
     bad.append("hc answered something unreadable about the terminal")
 elif term:
     if (term.get("labels") or {}).get("lonca.run") != rec["temp"]:
-        print(f"terminal {name} is not this lane's (its lonca.run label differs): left alone")
+        why = "its lonca.run label differs" if (term.get("labels") or {}).get("lonca.run") else "it is unlabelled: started before labels existed"
+        print(f"terminal {name} is not this lane's ({why}): left alone")
     else:
         pid = (term.get("foreground") or {}).get("pid")
         try:   # the lane's own systemd scope (`lane` starts each lane in one) holds everything it started, detached jobs too
@@ -82,33 +93,46 @@ elif term:
                     bad.append(f"could not stop {os.path.basename(path)}")
         except (OSError, IndexError):
             pass
-        rows, failed = hc_json("ls", "--json")
+        def terminals():   # (live terminals the lane started, failed)
+            rows, failed = hc_json("ls", "--json")
+            return [t for t in (rows or {}).get("terminals", [])
+                    if term.get("address") and t.get("parent") == term["address"] and t.get("state") == "live"], failed
+        kids, failed = terminals()
         if failed:
             bad.append("hc answered something unreadable about its terminals")
-        for t in (rows or {}).get("terminals", []):
-            if term.get("address") and t.get("parent") == term["address"] and t.get("state") == "live":
-                if hc("kill", t["address"])[0]:
-                    bad.append(f"could not stop terminal {t.get('name') or t['address']}")
+        for t in kids:
+            if hc("kill", t["address"])[0]:
+                bad.append(f"could not stop terminal {t.get('name') or t['address']}")
         if term.get("state") != "finished" and hc("kill", name)[0]:
             bad.append(f"could not stop terminal {name}")
-        if hc("rm", name)[0]:
+        def stopped():   # `hc kill` only asks: wait until the terminal and its children are really gone
+            now, _ = hc_json("get", name, "--json")
+            return (not now or now.get("state") == "finished") and not terminals()[0]
+        if not wait(stopped):
+            bad.append(f"terminal {name} or its terminals still run {WAIT:g}s after the stop")
+        elif hc("rm", name)[0]:
             bad.append(f"could not remove terminal {name}")
 lines = remove_lane_containers({name})
 for line in lines:
     print(line)
 bad += [l for l in lines if l.startswith("could not")]
-left = lane_work(name, None, shell_tools=str(rec.get("agent", "")).startswith("claude:"))
+def work():
+    global left
+    left = lane_work(name, None, shell_tools=str(rec.get("agent", "")).startswith("claude:"))
+    return not left   # None (no /proc) ends the wait too
+wait(work)   # the stopped processes need a moment to exit
 if left:
     bad.append(f"still running for {name}: {', '.join(left[:5])}")
 
 if bad:   # the lane may still be alive: watch it again, keep everything
     with state_lock(state_path):
         cur = read_state(state_path)
-        for k in MARKS:
-            cur.pop(k, None)
-            if k in previous:
-                cur[k] = previous[k]
-        save(state_path, cur)
+        if cur.get("closed_at") == closed_at:   # still our mark: a close written meanwhile by lane-watch stays
+            for k in MARKS:
+                cur.pop(k, None)
+                if k in previous:
+                    cur[k] = previous[k]
+            save(state_path, cur)
     sys.exit(f"lane --close: {name} not closed, worktree kept: " + "; ".join(bad))
 
 wt = Path(rec["worktree"])
@@ -129,4 +153,4 @@ elif lane_worktree(rec):
         main = os.path.dirname(git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
         r = git(main, "worktree", "remove", str(wt))
         print(f"removed worktree {wt}" if r.returncode == 0 else f"kept worktree {wt}: {r.stderr.strip()}")
-print(f"closed {name}: {reason}")
+print(f"closed {name}: {reason}" + (" (not checked: whether anything of the lane still runs, there is no /proc here)" if left is None else ""))
