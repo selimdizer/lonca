@@ -402,6 +402,45 @@ h blocked "gh pr create --body-file - < $repo/clean.md"
 h ok "gh pr create --body-file - <<'EOF'
 fine
 EOF"
+# the hook defers an unreadable body to the shim only when nothing in the command can change what `gh` resolves to
+for pre in 'PATH=/usr/bin' 'export PATH=/usr/bin' 'PATH=/usr/bin:$PATH' 'hash -p /bin/true gh' 'alias gh=true' "gh() { :; }" 'function gh { :; }' 'unalias gh' 'cd /tmp' 'source ./x' '. ./x' 'exec env' 'env PATH=/usr/bin true' 'command true' 'builtin true' 'eval true' 'printf -v PATH %s /usr/bin' 'x=`true`' 'echo ${PATH:=/usr/bin}'; do
+  h blocked "$pre; printf 'Gen%s' erated > $repo/x; gh pr create --body-file $repo/x"
+  h blocked "$pre
+printf 'Gen%s' erated > $repo/x
+gh pr create --body-file $repo/x"
+done
+h ok "printf 'fine' > $repo/x; gh pr create --body-file $repo/x"
+h ok "mkdir -p $repo/d && printf 'fine' > $repo/d/x 2>&1 && gh pr create --body-file $repo/d/x"
+h ok "f=\$(mktemp); gh pr create --body-file \$f"
+# a PATH or cd with nothing deferred is no bypass: the hook read every file itself
+h ok "PATH=/usr/bin:\$PATH; gh pr create --body-file $repo/clean.md"
+h blocked "time gh pr create --body-file $repo/missing.md"
+h blocked "sudo gh pr create --body-file $repo/missing.md"
+err=$(printf '%s' "time gh pr create --body-file $repo/missing.md" | python3 -c 'import json,sys;print(json.dumps({"tool_input":{"command":sys.stdin.read()}}))' | PATH="$S:$stubs:$PATH" "$T" --hook 2>&1)
+echo "$err" | grep -q "time" || { echo "FAIL: time gh message does not say why: $err"; fail=1; }
+# heredoc bodies are text for the file scan too; any delimiter word; a marker in a string or comment opens nothing
+h ok "cat > $repo/n.md <<'EOF'
+gh pr create --body-file $repo/missing.md
+EOF
+echo done"
+h ok "cat > $repo/n.md <<'E-O-F'
+gh pr create --body-file $repo/missing.md
+E-O-F"
+h ok "cat > $repo/n.md <<-'END.1'
+	gh pr create --body-file $repo/missing.md
+	END.1"
+h blocked "cat > $repo/n.md <<'E-O-F'
+x
+E-O-F
+gh pr create --body-file $repo/trace.md"
+h blocked "echo \"<<X\"
+gh pr create --body-file $repo/trace.md"
+h blocked "echo '
+<<X
+'
+gh pr create --body-file $repo/trace.md"
+h blocked "ls # <<X
+gh pr create --body-file $repo/trace.md"
 # one stdin copy for every `-` of a call, a cap on its size, a temp file that never outlives the call
 s blocked "$repo/body-trace.txt" api repos/o/r/issues/3/comments --input - -F body=@-
 s ok "$repo/body.txt" api repos/o/r/issues/3/comments --input - -F body=@-
@@ -409,6 +448,11 @@ head -c 20000000 /dev/zero | tr '\0' x > "$repo/big.txt"
 s blocked "$repo/big.txt" pr create --body-file -
 err=$(PATH="$S:$stubs:$PATH" gh pr create --body-file - <"$repo/big.txt" 2>&1); echo "$err" | grep -q "16 MB" || { echo "FAIL: 20 MB stdin: $err"; fail=1; }
 yes | PATH="$S:$stubs:$PATH" timeout 20 gh pr create --body-file - >/dev/null 2>&1; [ $? -ne 124 ] || { echo "FAIL: yes | gh --body-file - did not end"; fail=1; }
+# `=-` is a stdin copy only for the options gh reads a file from: `--label=-` leaves the caller's stdin alone
+yes | PATH="$S:$stubs:$PATH" timeout 20 gh pr list --label=- >/dev/null 2>&1; [ $? -eq 0 ] || { echo "FAIL: gh pr list --label=- drained stdin"; fail=1; }
+for o in --body-file=- --notes-file=- --input=- -F- -F=- "-Fbody=@-" --field=body=@-; do
+  s blocked "$repo/body-trace.txt" pr create "$o"
+done
 mkdir "$repo/tmp"; mkfifo "$repo/slow"
 sleep 5 > "$repo/slow" & writer=$!
 PATH="$S:$stubs:$PATH" TMPDIR="$repo/tmp" gh pr create --body-file - < "$repo/slow" >/dev/null 2>&1 & shimpid=$!

@@ -132,7 +132,8 @@ case $name in
     keep=$(mktemp) || deny "no temp file for the gh stdin check"
     trap 'rm -f "$keep"' EXIT
     cached=
-    for a do case $a in -|-F-|*=-|*@-) cached=$keep; break ;; esac; done
+    # only the spellings gh reads stdin for (the same set ai-trace-gh reads): `--label=-` is a plain value
+    for a do case $a in -|-F-|-F=-|--body-file=-|--notes-file=-|--input=-|--file=-|--field=-|*@-) cached=$keep; break ;; esac; done
     if [ -n "$cached" ]; then
       # in the background so a signal ends the read at once (the trap runs between commands only): kill it, clean up
       # fd 3 first: a background job gets /dev/null as fd 0 in dash (POSIX), before any redirection of its own

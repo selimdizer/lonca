@@ -112,28 +112,57 @@ def judge(args):
     r = subprocess.run([CHECK], input=text_of(args), capture_output=True, text=True)
     return r.stderr.strip() if r.returncode else None
 
-HEREDOC = re.compile(r"(?<!<)<<(-?)\s*([\"']?)([A-Za-z_]\w*)\2")
+HEREDOC = re.compile(r"(-?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|([^\s;&|<>()'\"]+))")   # what follows `<<`
 
-def split_heredocs(cmd):
-    """(the command without its heredoc bodies, the bodies): a body is text, never a command, and may hold any quote."""
-    out, bodies, pending = [], [], []   # pending: (delimiter, tabs stripped) of the heredocs the last line opened
-    for line in cmd.split("\n"):
-        if pending:
-            word, tabs = pending[0]
-            if (line.lstrip("\t") if tabs else line) == word:
-                pending.pop(0)
-            else:
-                bodies.append(line)
-            continue
-        out.append(line)
-        pending = [(m[3], m[1] == "-") for m in HEREDOC.finditer(line)]
-    return "\n".join(out), "\n".join(bodies)
+def without_heredocs(cmd):
+    """The command without its heredoc bodies: a body is text, never a command, and may hold any quote. One pass keeps
+    the quote state across lines, so `<<` inside a string or a comment opens nothing and a delimiter may be any word.
+    shortcut: a heredoc in a ${...} or backtick substitution is not seen (its body stays, which only checks more)."""
+    out, pend, stack, depth, i, n = [], [], ["n"], [0], 0, len(cmd)   # stack: n normal, s '..', d "..", each with a paren count
+    while i < n:
+        c, mode = cmd[i], stack[-1]
+        i += 1
+        out.append(c)
+        if mode == "s":
+            if c == "'":
+                stack.pop(); depth.pop()
+        elif c == "\\" and i < n:
+            out.append(cmd[i]); i += 1
+        elif mode == "d":
+            if c == '"':
+                stack.pop(); depth.pop()
+            elif c == "$" and cmd.startswith("(", i):
+                out.append("("); i += 1; stack.append("n"); depth.append(1)
+        elif c in "'\"":
+            stack.append("s" if c == "'" else "d"); depth.append(0)
+        elif c == "#" and (i < 2 or cmd[i - 2] in " \t\n;&|("):
+            j = cmd.find("\n", i); j = n if j < 0 else j
+            out.append(cmd[i:j]); i = j
+        elif c == "(":
+            depth[-1] += 1
+        elif c == ")":
+            depth[-1] -= 1
+            if depth[-1] == 0 and len(stack) > 1:
+                stack.pop(); depth.pop()
+        elif c == "<" and cmd.startswith("<", i) and not cmd.startswith("<", i + 1) and (i < 2 or cmd[i - 2] != "<"):
+            m = HEREDOC.match(cmd, i + 1)
+            if m:
+                pend.append((next(g for g in m.groups()[1:] if g is not None).replace("\\", ""), bool(m[1])))
+                out.append(cmd[i:m.end()]); i = m.end()
+        elif c == "\n":
+            while pend and i < n:
+                word, tabs = pend[0]
+                j = cmd.find("\n", i); j = n if j < 0 else j
+                line, i = cmd[i:j], j + 1
+                if (line.lstrip("\t") if tabs else line) == word:
+                    pend.pop(0)
+    return "".join(out)
 
 PUNCT = set("();&|<>\n")
 
 class Seg:
     def __init__(self):
-        self.words, self.redirect = [], False   # redirect: `< file` or `<(...)` feeds this command
+        self.words, self.redirect, self.skip = [], False, False   # redirect: `< file` or `<(...)` feeds this command; skip: the next word is an output target
 
 def segments(cmd):
     """The commands of a shell line; operators split only outside quotes. An unbalanced quote (prose): the plain
@@ -146,8 +175,12 @@ def segments(cmd):
         toks = [t for part in re.split(r"(&&|\|\||;|\||\n|<)", cmd) for t in ([part] if part in ("&&", "||", ";", "|", "\n", "<") else part.split())]
     segs = [Seg()]
     for t in toks:
-        if t and set(t) <= PUNCT:
-            if t == "<" or "<(" in t:
+        if segs[-1].skip and not set(t) <= PUNCT:
+            segs[-1].skip = False   # `> file`, `2>&1`: the target is no command
+        elif t and set(t) <= PUNCT:
+            if ">" in t and not set(t) & set("();|\n<"):
+                segs[-1].skip = True
+            elif t == "<" or "<(" in t:
                 segs[-1].redirect = True
             elif "<" not in t:   # `<<`, `<<<`: text in the command itself, not a file
                 segs.append(Seg())
@@ -158,6 +191,25 @@ def segments(cmd):
 def words(cmd):
     """Every word of the raw command, heredoc bodies included."""
     return [w for seg in segments(cmd) for w in seg.words]
+
+# What may run before a deferred gh without being able to change how `gh` resolves (PATH, hash, alias, function, cd,
+# env, command, source ...): an allow-list. Anything else is refused, so a new bypass spelling fails closed.
+SAFE_CMDS = {"gh", "cat", "printf", "echo", "tee", "mktemp", "mkdir", "touch", "true", "ls", "test", "["}
+ASSIGN = re.compile(r"[a-z_][a-z0-9_]*=")   # lowercase only: PATH, ENV, BASH_ENV, IFS ... never match; `path` (zsh) is excluded below
+
+def changes_resolution(cmd):
+    """The first thing in `cmd` that may change which `gh` runs, else None."""
+    if "`" in cmd or re.search(r"\bPATH\b|\bpath\b", cmd):
+        return "`" if "`" in cmd else "PATH"
+    for seg in segments(cmd):
+        w = seg.words
+        if not w:
+            continue
+        if ASSIGN.match(w[0]) and len(w) == 1:   # `f=$(mktemp)`: a plain variable on its own; with a command after it, that command decides
+            continue
+        if w[0] not in SAFE_CMDS or (w[0] == "printf" and "-v" in w):   # printf -v assigns any variable
+            return w[0]
+    return None
 
 GH_WORD = re.compile(r"(?<![\w-])gh(?![\w-])")
 WRITE_WORD = re.compile(r"\b(?:" + "|".join(sorted(WRITES)) + r")\b")
@@ -175,8 +227,8 @@ def hook():
     r = subprocess.run([CHECK], input=cmd, capture_output=True, text=True)
     if r.returncode:
         why = r.stderr.strip()
-    plain = 0
-    for seg in segments(split_heredocs(cmd)[0]):
+    plain_cmd, plain = without_heredocs(cmd), 0
+    for seg in segments(plain_cmd):
         plain += bool(seg.words and seg.words[0] == "gh" and not seg.redirect)   # exactly `gh`, nothing in front, no `< file`
         w = seg.words
         while w and ("=" in w[0] and not w[0].startswith("-")):
@@ -184,13 +236,19 @@ def hook():
         if not why and w and os.path.basename(w[0]) == "gh":
             why = check(w[1:])
     if not why:   # file options anywhere in the raw text: a fake heredoc marker cannot hide a call from this scan
-        r = subprocess.run([CHECK], input=text_of(words(cmd)), capture_output=True, text=True)
+        r = subprocess.run([CHECK], input=text_of(words(plain_cmd)), capture_output=True, text=True)
         why = r.stderr.strip() if r.returncode else None
     if not why and UNREAD:
-        raw_gh = sum(os.path.basename(w) == "gh" for w in words(cmd))
+        raw_gh = sum(os.path.basename(w) == "gh" for w in words(plain_cmd))
         if not (plain == raw_gh and shim_first()):
-            why = ("gh call reads " + ", ".join(sorted(set(UNREAD))) + ", which cannot be read before the command runs; "
-                   "write the body to a file in an earlier command and call plain `gh` (no env/path prefix, no `< file`)")
+            why = ("gh call reads " + ", ".join(sorted(set(UNREAD))) + ", which cannot be read before the command runs, and the shim "
+                   "cannot be relied on to read it later: only a plain `gh` (no `time`/`sudo`/`env`/`command`/path/VAR= prefix, "
+                   "no `< file`) reaches the shim; write the body to a file in an earlier command")
+        else:
+            bad = changes_resolution(plain_cmd)
+            if bad:
+                why = (f"gh call reads {', '.join(sorted(set(UNREAD)))}, which only the shim can check at run time, but this command "
+                       f"has `{bad}`, which can change what `gh` resolves to before it runs; write the body to a file in an earlier command")
     if why:
         print(why, file=sys.stderr)
         sys.exit(2)
