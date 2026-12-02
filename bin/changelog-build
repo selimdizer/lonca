@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""changelog-build VERSION [DATE]: release step. Folds changelog.d/<topic>.<type>.md into a new `## [VERSION] - DATE`
+"""changelog-build VERSION [DATE]: release step. Folds changelog.d/<card number>[-<n>].<type>.md into a new `## [VERSION] - DATE`
 section of CHANGELOG.md (headings by type, bullets as written, files sorted by name) and deletes the fragments.
 
 Fragments are Keep a Changelog bullets; type is added, changed, fixed, removed or security. The compare links at the
-bottom of CHANGELOG.md stay manual. Refuses (changing nothing) on a bad name, an empty fragment, no fragments, or text
+bottom of CHANGELOG.md stay manual. `changelog-build --check` only validates the fragments (CI runs it on every PR). Refuses (changing nothing) on a bad name or content, a version already in CHANGELOG.md, a bad date, no fragments, or text
 under [Unreleased] that is not the pointer line (move it into a fragment first).
 """
 import re
@@ -15,23 +15,33 @@ TYPES = ["added", "changed", "fixed", "removed", "security"]
 POINTER = "Pending changes are in `changelog.d/` (one fragment per PR); the release step folds them in."
 
 
-def build(root, version, day):
-    frags = sorted(p for p in (root / "changelog.d").glob("*.md") if p.name != "README.md")
+def fragments(root):
+    """Validate changelog.d/ and return ({type: [bullet text]}, [paths]); exits on the first problem."""
+    paths = sorted(p for p in (root / "changelog.d").glob("*.md") if p.name != "README.md")
     by = {t: [] for t in TYPES}
-    for p in frags:
-        m = re.fullmatch(r"[^.]+\.(%s)\.md" % "|".join(TYPES), p.name)
+    for p in paths:
+        m = re.fullmatch(r"\d+(?:-[a-z0-9]+)?\.(%s)\.md" % "|".join(TYPES), p.name)
         if not m:
-            raise SystemExit(f"bad fragment name {p.name} (want <topic>.<{'|'.join(TYPES)}>.md)")
-        text = p.read_text().strip()
-        if not text.startswith("- "):
-            raise SystemExit(f"{p.name}: a fragment is Keep a Changelog bullets (starts with '- ')")
-        by[m.group(1)].append(text)
+            raise SystemExit(f"bad fragment name {p.name} (want <card number>[-<n>].<{'|'.join(TYPES)}>.md, e.g. 843.fixed.md)")
+        if p.is_symlink() or not p.is_file():
+            raise SystemExit(f"{p.name}: not a regular file")
+        lines = [l for l in p.read_text().splitlines() if l.strip()]
+        if not lines or not lines[0].startswith("- ") or any(not l.startswith(("- ", " ")) for l in lines):
+            raise SystemExit(f"{p.name}: only '- ' bullets and indented continuation lines (no headings or prose)")
+        by[m.group(1)].append("\n".join(lines))
+    return by, paths
+
+
+def build(root, version, day):
+    by, frags = fragments(root)
     if not frags:
         raise SystemExit("no fragments in changelog.d/")
     log = root / "CHANGELOG.md"
     head, sep, rest = log.read_text().partition("## [Unreleased]\n")
     nxt = re.search(r"^## \[", rest, re.M)
     body, tail = (rest[: nxt.start()], rest[nxt.start():]) if nxt else (rest, "")
+    if re.search(r"^## \[%s\]" % re.escape(version), log.read_text(), re.M):
+        raise SystemExit(f"CHANGELOG.md already has a [{version}] section")
     if not sep or body.strip() not in ("", POINTER):
         raise SystemExit("CHANGELOG.md [Unreleased] has text of its own; move it into fragments first")
     out = f"## [Unreleased]\n\n{POINTER}\n\n## [{version}] - {day}\n\n"
@@ -44,6 +54,14 @@ def build(root, version, day):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--check"]:
+        fragments(Path.cwd())
+        sys.exit()
     if len(sys.argv) not in (2, 3) or not re.fullmatch(r"\d+\.\d+\.\d+(-[\w.]+)?", sys.argv[1]):
         raise SystemExit(__doc__)
-    build(Path.cwd(), sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else date.today().isoformat())
+    day = sys.argv[2] if len(sys.argv) == 3 else date.today().isoformat()
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        raise SystemExit(f"bad date {day} (want YYYY-MM-DD)")
+    build(Path.cwd(), sys.argv[1], day)

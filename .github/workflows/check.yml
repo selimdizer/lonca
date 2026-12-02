@@ -21,6 +21,8 @@ jobs:
         run: python3 .github/changelog-guard.py "$HEAD_REF" HEAD^1 HEAD
         env:
           HEAD_REF: ${{ github.head_ref }}
+      - name: Changelog fragments of this repo are valid
+        run: python3 bin/changelog-build --check
       - name: Changelog fragments build and guard
         run: python3 .github/changelog.py
       - name: Shell syntax
