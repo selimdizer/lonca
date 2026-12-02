@@ -16,20 +16,72 @@ BIN = Path(__file__).resolve().parent
 CGROUP = Path("/sys/fs/cgroup")
 
 
-def in_lane():
-    """Inside a lane: LONCA_LANE in our environment or in any ancestor process's (a lane that unset it, `env -i`).
-    shortcut: without /proc (macOS) only our own environment is checked, when a Mac lane needs the ancestor walk."""
-    if os.environ.get("LONCA_LANE"):
-        return True
-    pid = os.getppid()
-    while pid > 1:
-        try:
-            if b"\0LONCA_LANE=" in b"\0" + Path(f"/proc/{pid}/environ").read_bytes():
-                return True
-            pid = int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
-        except (OSError, IndexError, ValueError):
+def lane_ancestor(proc=Path("/proc"), pid=None):
+    """True when a process above `pid` (default: our parent) has LONCA_LANE in its environment: a lane that unset it
+    (`env -i`) is still inside one. `proc` is the /proc to read (tests pass a fake tree).
+    An ancestor of ours whose environment we may not read cannot be ruled out, so it counts as a lane; the one exception is
+    the top of the chain, a process whose parent is pid 1 (`systemd --user`: not dumpable, so never readable). Entries of
+    other users are not ours and are skipped. False where there is no /proc (macOS).
+    This stops mistakes, not a determined agent: reparenting (setsid, nohup &, a double fork) escapes it.
+    shortcut: a Mac lane that unsets LONCA_LANE is not recognised, until the walk is done there with ps."""
+    pid = os.getppid() if pid is None else pid
+    for _ in range(256):   # deeper than any real tree; also ends a cyclic fake one
+        if pid <= 1:
             return False
+        entry = proc / str(pid)
+        try:
+            parent = int((entry / "stat").read_text().rpartition(")")[2].split()[1])
+        except (OSError, IndexError, ValueError):
+            return False   # gone meanwhile
+        try:
+            if b"\0LONCA_LANE=" in b"\0" + (entry / "environ").read_bytes():
+                return True
+        except PermissionError:
+            if parent > 1 and entry.stat().st_uid == os.getuid():
+                return True   # ours and unreadable, below the top: cannot tell
+        except OSError:
+            return False
+        pid = parent
     return False
+
+
+def in_lane():
+    return bool(os.environ.get("LONCA_LANE")) or lane_ancestor()
+
+
+HC_TIMEOUT = float(os.environ.get("LONCA_HC_TIMEOUT", 30))   # seconds one hc call may take
+
+
+def hc_call(*a):
+    """(exit code, stdout, stderr) of `hc`; code None when it did not answer in HC_TIMEOUT, 127 when it is not installed."""
+    try:
+        r = subprocess.run(["hc", *a], capture_output=True, text=True, timeout=HC_TIMEOUT)
+    except FileNotFoundError:
+        return 127, "", ""
+    except subprocess.TimeoutExpired:
+        return None, "", ""
+    return r.returncode, r.stdout, r.stderr
+
+
+def hc_term(name):
+    """(terminal as a dict, known). A terminal hc says does not exist is ({}, True); every other failure (timeout, crash,
+    unreadable answer) is ({}, False): unknown, never proof that the terminal is gone."""
+    code, out, err = hc_call("get", name, "--json")
+    try:
+        if code == 0:
+            return json.loads(out), True
+        return {}, bool(code) and json.loads(err or out).get("error", {}).get("kind") == "not_found"
+    except (ValueError, AttributeError):
+        return {}, False
+
+
+def hc_terminals():
+    """(terminals, known): `hc ls --json`; known is False when hc did not answer."""
+    code, out, _ = hc_call("ls", "--json")
+    try:
+        return (json.loads(out).get("terminals", []), True) if code == 0 else ([], False)
+    except (ValueError, AttributeError):
+        return [], False
 
 
 def key(path):
@@ -213,6 +265,9 @@ def remove_lane_containers(closed, dry=False):
     for lane in sorted(closed):
         ls = subprocess.run(["docker", "network", "ls", "--format", "{{.Name}}",
                              "--filter", "label=com.docker.compose.project=lonca-lane-" + lane], capture_output=True, text=True)
+        if ls.returncode:
+            out.append(f"could not list networks of closed lane {lane}")
+            continue
         for net in ls.stdout.split():
             if dry:
                 out.append(f"would remove network {net} of closed lane {lane}")
@@ -296,5 +351,7 @@ def lane_containers(name):
         ps = subprocess.run(["docker", "ps", "--format", fmt], capture_output=True, text=True)
     except FileNotFoundError:
         return []
-    rows = [(row.split("\t") + ["", ""])[:3] for row in ps.stdout.splitlines()] if ps.returncode == 0 else []
+    if ps.returncode:
+        return ["docker ps failed: containers unknown"]   # not "nothing runs": the caller must not close on it
+    rows = [(row.split("\t") + ["", ""])[:3] for row in ps.stdout.splitlines()]
     return [f"container {n}" for n, label, project in rows if name in (label, project[len("lonca-lane-"):] if project.startswith("lonca-lane-") else None)]

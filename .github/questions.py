@@ -13,10 +13,10 @@ from pathlib import Path
 BIN = Path(__file__).resolve().parents[1] / "bin"
 LONCA = BIN / "lonca"
 sys.path.insert(0, str(BIN))
-from lonca_registry import in_lane  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lead_shell import lead_shell  # noqa: E402
 
-# Lanes may not answer or drop (the point of the check below); those cases run on CI and in owner shells.
-LANE = in_lane()
+lead_shell()   # a lead's process tree, also when a lane runs this
 
 
 def q(*args, ok=True, cwd=None, env=None):
@@ -86,23 +86,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "## Q-20. hand edited" in listed and "## Q-21. bare" in listed
     assert q("add", root, "--by", "lead", "--title", "Next") == "Q-22"
 
-    if LANE:
-        print("questions: answer/drop cases skipped inside a lane (CI runs them)")
-    else:
-        assert q("answer", root, "Q-1", "Down,\n## Q-7. not a question") == "Q-1"
-        q("answer", root, "Q-1", "again", ok=False)   # only open questions take an answer
-        q("drop", root, "Q-5x", "why", ok=False)
-        q("drop", root, "Q-99", "why", ok=False)
-        assert q("answer", "Q-2", "port", "8080", "please", cwd=root / "sub") == "Q-2"   # unquoted words, no dir
-        assert "[Answer]: port 8080 please\nAnswered: " in ledger.read_text()
-        assert q("drop", root, "Q-21", "moot") == "Q-21" and q("answer", root, "Q-20", "yes") == "Q-20"
-        text = ledger.read_text()
-        assert "## Q-21. bare\nAsked: unknown · Status: dropped\n\n[Answer]:\nDropped: " in text, text
-        assert "Status: answered" in text and "[Answer]: Down,\n  ## Q-7. not a question\nAnswered: " in text
-        listed = q(root)
-        assert count(listed) == 9 and "Q-1." not in listed and "Q-2." not in listed and "Q-20." not in listed, listed
-        assert count(q(root, "--all")) == 13
-        assert q("add", root, "--by", "lead", "--title", "Last") == "Q-23"
+    assert q("answer", root, "Q-1", "Down,\n## Q-7. not a question") == "Q-1"
+    q("answer", root, "Q-1", "again", ok=False)   # only open questions take an answer
+    q("drop", root, "Q-5x", "why", ok=False)
+    q("drop", root, "Q-99", "why", ok=False)
+    assert q("answer", "Q-2", "port", "8080", "please", cwd=root / "sub") == "Q-2"   # unquoted words, no dir
+    assert "[Answer]: port 8080 please\nAnswered: " in ledger.read_text()
+    assert q("drop", root, "Q-21", "moot") == "Q-21" and q("answer", root, "Q-20", "yes") == "Q-20"
+    text = ledger.read_text()
+    assert "## Q-21. bare\nAsked: unknown · Status: dropped\n\n[Answer]:\nDropped: " in text, text
+    assert "Status: answered" in text and "[Answer]: Down,\n  ## Q-7. not a question\nAnswered: " in text
+    listed = q(root)
+    assert count(listed) == 9 and "Q-1." not in listed and "Q-2." not in listed and "Q-20." not in listed, listed
+    assert count(q(root, "--all")) == 13
+    assert q("add", root, "--by", "lead", "--title", "Last") == "Q-23"
 
     # Inside a git repository the ledger must be ignored first (lonca init adds it to info/exclude).
     repo = h / "api"

@@ -14,7 +14,8 @@ It also refreshes every project's deja scope (deja-scope --refresh).
 """
 import json, os, shlex, subprocess, sys, time
 from pathlib import Path
-from lonca_registry import STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, lane_work, identity
+from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers,
+                            lane_work, identity, hc_call, hc_term, hc_terminals)
 
 DRY = "--dry-run" in sys.argv
 IDLE_MIN = 30
@@ -23,13 +24,11 @@ for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.sta
     del os.environ[k]                      # never start the hc core with an agent's variables
 
 def hc(*a):
-    try:   # bounded: a send under the state lock must not hold it (and `lane --close`) forever
-        r = subprocess.run(["hc", *a], capture_output=True, text=True, timeout=float(os.environ.get("LONCA_HC_TIMEOUT", 30)))
-    except FileNotFoundError:
+    """(exit code, stdout) of a call whose answer is only a success or a failure; a call that did not answer fails (124)."""
+    code, out, _ = hc_call(*a)
+    if code == 127:
         sys.exit("lane-watch: herdr-core (hc) is not installed")
-    except subprocess.TimeoutExpired:
-        return 124, ""
-    return r.returncode, r.stdout
+    return (124 if code is None else code), out
 
 def work_of(term, rec):
     """What the lane still runs (lane_work) plus the hc terminals it started; None when that cannot be told (no /proc)."""
@@ -37,8 +36,9 @@ def work_of(term, rec):
     work = lane_work(name, (term.get("foreground") or {}).get("pid"), shell_tools=str(rec.get("agent", "")).startswith("claude:"))
     if work is None:
         return None
-    code, out = hc("ls", "--json")
-    rows = json.loads(out).get("terminals", []) if code == 0 and out.strip() else []
+    rows, known = hc_terminals()
+    if not known:
+        return None   # hc did not answer: cannot tell whether it started terminals
     return work + [f"terminal {t.get('name') or t['address']}" for t in rows
                    if term.get("address") and t.get("parent") == term["address"] and t.get("state") == "live"]
 
@@ -155,8 +155,9 @@ def close_if_empty(rec):
     """Close a finished lane that produced nothing; True when it is closed (or needs no closing)."""
     wt, name = rec.get("worktree", ""), rec["name"]
     if rec.get("base") == "-":          # read lane: no worktree; remove its finished terminal 10 min after the report
-        code, out = hc("get", name, "--json")
-        term = json.loads(out) if code == 0 and out.strip() else {}
+        term, known = hc_term(name)
+        if not known:
+            return False                 # hc did not answer: not proof the terminal is gone; look again next run
         if not term:
             remove_read_copy(rec)
             return True                  # already gone: closed
@@ -171,8 +172,9 @@ def close_if_empty(rec):
         return True
     if time.time() - os.path.getmtime(rec["result"]) < 600 or not os.path.isdir(wt):
         return not os.path.isdir(wt)
-    code, out = hc("get", name, "--json")
-    term = json.loads(out) if code == 0 and out.strip() else {}
+    term, known = hc_term(name)
+    if not known:
+        return False                     # hc did not answer: look again next run
     st = term.get("status"); st = st.get("state") if isinstance(st, dict) else st
     if work_of(term, rec) != []:
         return False                     # work still runs (a background job, a container, a watch): never close it; None: cannot tell
@@ -228,11 +230,16 @@ for _, rec in records(projects):
     elif rec.get("done"):
         continue
     else:
-        code, out = hc("get", rec["name"], "--json")
-        term = json.loads(out) if code == 0 and out.strip() else {}
+        term, known = hc_term(rec["name"])
+        if not known:
+            print(f"{rec['name']}: hc did not answer about its terminal; skipped this run")
+            continue                     # unknown is not "gone": no STALLED, no removal, nothing saved
         state = term.get("state")
         status = (term.get("status") or {}).get("state") if isinstance(term.get("status"), dict) else term.get("status")
         running = work_of(term, rec)
+        if running is None and Path("/proc").is_dir():
+            print(f"{rec['name']}: hc did not answer about its terminals; skipped this run")
+            continue
         if not term or state == "finished":
             how = ", ".join(f"{k} {term[k]}" for k in ("reason", "signal", "exit_code") if term.get(k) is not None)
             why = f"its terminal {'is gone' if not term else 'finished' + (f' ({how})' if how else '')} and there is no report"
@@ -248,8 +255,8 @@ for _, rec in records(projects):
     # never told it stalled, and its mark is never overwritten by our older copy.
     with state_lock(state_path):
         current = read_state(state_path)
-        if current.get("closed") and not rec.get("closed"):
-            rec.update(current)
+        if current.get("closed") and (not rec.get("closed") or current.get("closed_at") != previous.get("closed_at")):
+            rec.update(current)   # a mark written while we looked (`lane --close`) wins over ours, closed_at and all
             why = None
         lead = lead_of(rec) if why and rec.get("notified") != why else None
         if lead:

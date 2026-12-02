@@ -6,9 +6,12 @@ import runpy
 import subprocess
 import tempfile
 import tomllib
+import sys
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC / ".github"))
+from lead_shell import lead_shell  # noqa: E402
 AGENTS = ("CLAUDE.local.md", ".claude/settings.local.json", ".codex/config.toml",
           ".codex/rules/lonca.rules", ".codex/hooks.json")
 
@@ -784,6 +787,7 @@ def off_switch(base):
 
 
 if __name__ == "__main__":
+    lead_shell()
     with tempfile.TemporaryDirectory() as dirname:
         base = Path(dirname).resolve()
         os.environ.update(fixture_home(base))
