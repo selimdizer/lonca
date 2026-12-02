@@ -5,56 +5,195 @@ ai-trace-gh <gh args...>          from the gh guard shim (argv after "gh")
 ai-trace-gh --hook                as a Claude PreToolUse hook (tool JSON on stdin)
 Exit 0: fine or not a text-writing gh call. Exit 2 (hook) / 1 (shim): blocked, reason on stderr.
 """
-import json, os, re, shlex, subprocess, sys
+import importlib.util, json, os, re, shlex, shutil, stat, subprocess, sys
 
 CHECK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ai-trace-check")
-WRITES = re.compile(r"^(pr|issue) (create|edit|comment|review|close|merge)\b|^(release) (create|edit)\b|^api\b")
+# Same gh-argv reading as the merge guard (alias table included): load shims/merge-check.py, no second parser.
+_spec = importlib.util.spec_from_file_location("merge_check", os.path.join(os.path.dirname(CHECK), "..", "shims", "merge-check.py"))
+merge_check = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(merge_check)
+# Token-based like merge-check: no model of gh's options (root flags like -R shift the subcommand), so any of these
+# words anywhere in the call means "this may write text". Reads (`pr view`, `pr list`) carry none.
+WRITES = {"create", "edit", "comment", "review", "close", "reopen", "merge", "api", "run"}   # run: workflow run -f
+FILE_OPTS = ("--body-file", "--notes-file", "--input", "--file", "--field")   # take a file (--field: key=@file)
+FIELD = re.compile(r"[\w.\[\]-]+=")
+
+class Unjudgeable(Exception):
+    pass
+
+# gh refuses an alias named like one of its commands, so a call starting with one needs no alias lookup
+# (`gh alias list` is a process): shortcut: an unlisted new command only costs that lookup.
+BUILTINS = {"pr", "issue", "release", "repo", "api", "run", "workflow", "search", "gist", "auth", "browse", "status",
+            "label", "cache", "config", "secret", "variable", "project", "org", "codespace", "extension", "ruleset"}
+HOOK = False        # as the Claude PreToolUse hook: runs before the command, so files and stdin do not exist yet
+GUARD = os.path.realpath(os.path.join(os.path.dirname(CHECK), "..", "shims", "guard"))
+STDIN_CACHE = os.environ.get("GH_STDIN_FILE")   # the gh shim: its capped copy of stdin ("" = none taken); the shim sets it itself
+UNREAD = []         # hook: files and stdin the command will read but that do not exist yet
+
+def expand(args):
+    """Replace a gh alias by its words, as gh would (nested ones too)."""
+    if args and args[0] in BUILTINS:
+        return args
+    try:
+        table = merge_check.aliases()
+    except Exception as e:
+        raise Unjudgeable(f"`gh alias list` failed ({type(e).__name__}), so aliases cannot be expanded; retry")
+    for _ in range(8):
+        for i, a in enumerate(args):
+            if a in table:
+                exp = table[a]
+                args = args[:i] + shlex.split(exp[1:] if exp.startswith("!") else exp) + args[i + 1:]
+                break
+        else:
+            return args
+    raise Unjudgeable("gh aliases nest too deep")
+
+def read(path):
+    """A file whose text gh will send; `-` is the shim's copy of stdin (the same bytes for every `-`). A device, a FIFO,
+    a missing file or stdin cannot be judged: the hook, which runs before the command, notes it in UNREAD (the shim sees it
+    at run time); the shim refuses."""
+    path = os.path.expanduser(path)
+    try:
+        if path == "-":
+            if HOOK or not STDIN_CACHE:
+                raise Unjudgeable("stdin cannot be read before gh reads it")
+            return open(STDIN_CACHE, errors="replace").read()
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise Unjudgeable(f"{path} is not a regular file")
+        return open(path, errors="replace").read()
+    except (OSError, Unjudgeable) as e:
+        if HOOK:
+            UNREAD.append(path)
+            return ""
+        raise e if isinstance(e, Unjudgeable) else Unjudgeable(f"{path} cannot be read (write the body file in an earlier command)")
+
+def shim_first():
+    """True when this agent's `gh` is the guard shim, which re-checks at run time what a hook cannot see."""
+    gh = shutil.which("gh")
+    return bool(gh) and os.path.realpath(gh) == GUARD
 
 def text_of(args):
-    """Words of the call plus the contents of --body-file/-F files."""
-    parts, i = [], 0
-    while i < len(args):
-        a = args[i]
-        if a in ("--body-file", "-F", "--file") and i + 1 < len(args):
-            v = args[i + 1].split("=", 1)[-1].lstrip("@")
-            try:
-                parts.append(open(os.path.expanduser(v)).read())
-            except OSError:
-                parts.append(args[i + 1])
-            i += 2
+    """Words of the call plus the contents of every file gh will read: -F/--body-file/--notes-file/--input (also
+    joined -Ffile, --opt=file) and a field `key=@file` of -F/--field."""
+    parts = list(args)
+    for i, a in enumerate(args):
+        if a in FILE_OPTS or a == "-F":
+            opt, val = a, args[i + 1] if i + 1 < len(args) else None
+        elif a.startswith("--") and a.partition("=")[0] in FILE_OPTS:
+            opt, _, val = a.partition("=")
+        elif a.startswith("-F"):
+            opt, val = "-F", a[2:].removeprefix("=")
+        else:
             continue
-        if a.startswith("--body-file="):
-            try:
-                parts.append(open(os.path.expanduser(a.split("=", 1)[1])).read())
-            except OSError:
-                pass
-        parts.append(a)
-        i += 1
+        if val is None:
+            continue
+        if opt in ("-F", "--field") and FIELD.match(val):   # key=value: a file only as key=@file
+            val = val.partition("=@")[2] if FIELD.match(val).end() == val.find("=@") + 1 else ""
+        if val:
+            parts.append(read(val))
+    if "gist" in args:   # `gh gist create <files>|-`: the files are the content
+        parts += [read(a) for a in args if a == "-" or os.path.isfile(a)]
     return "\n".join(parts)
 
 def check(args):
-    if not WRITES.match(" ".join(args[:2])):
+    try:
+        return judge(args)
+    except Unjudgeable as e:
+        return f"gh call cannot be checked for AI traces: {e}"
+
+def judge(args):
+    args = expand(args)
+    if not WRITES & set(args):
         return None
-    if args[0] == "api" and not any(k in " ".join(args) for k in ("body", "title", "comments", "issues", "pulls")):
-        return None
+    if any(a.startswith("--editor") or re.fullmatch(r"-[A-Za-z]*e[A-Za-z]*", a) for a in args):   # also a cluster, -eb
+        # shortcut: gh opens $EDITOR after this check, so the text never exists here; refused outright. Lift only
+        # if a way to see the editor's result before gh sends it appears.
+        return "gh --editor/-e: the text is typed after the guard runs and cannot be checked; pass --body or --body-file"
     r = subprocess.run([CHECK], input=text_of(args), capture_output=True, text=True)
     return r.stderr.strip() if r.returncode else None
 
+HEREDOC = re.compile(r"(?<!<)<<(-?)\s*([\"']?)([A-Za-z_]\w*)\2")
+
+def split_heredocs(cmd):
+    """(the command without its heredoc bodies, the bodies): a body is text, never a command, and may hold any quote."""
+    out, bodies, pending = [], [], []   # pending: (delimiter, tabs stripped) of the heredocs the last line opened
+    for line in cmd.split("\n"):
+        if pending:
+            word, tabs = pending[0]
+            if (line.lstrip("\t") if tabs else line) == word:
+                pending.pop(0)
+            else:
+                bodies.append(line)
+            continue
+        out.append(line)
+        pending = [(m[3], m[1] == "-") for m in HEREDOC.finditer(line)]
+    return "\n".join(out), "\n".join(bodies)
+
+PUNCT = set("();&|<>\n")
+
+class Seg:
+    def __init__(self):
+        self.words, self.redirect = [], False   # redirect: `< file` or `<(...)` feeds this command
+
+def segments(cmd):
+    """The commands of a shell line; operators split only outside quotes. An unbalanced quote (prose): the plain
+    split by operators, each part by whitespace."""
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars="();&|<>\n")
+        lex.whitespace, lex.commenters, lex.whitespace_split = " \t\r", "", True   # a newline separates commands too
+        toks = list(lex)
+    except ValueError:
+        toks = [t for part in re.split(r"(&&|\|\||;|\||\n|<)", cmd) for t in ([part] if part in ("&&", "||", ";", "|", "\n", "<") else part.split())]
+    segs = [Seg()]
+    for t in toks:
+        if t and set(t) <= PUNCT:
+            if t == "<" or "<(" in t:
+                segs[-1].redirect = True
+            elif "<" not in t:   # `<<`, `<<<`: text in the command itself, not a file
+                segs.append(Seg())
+        else:
+            segs[-1].words.append(t)
+    return segs
+
+def words(cmd):
+    """Every word of the raw command, heredoc bodies included."""
+    return [w for seg in segments(cmd) for w in seg.words]
+
+GH_WORD = re.compile(r"(?<![\w-])gh(?![\w-])")
+WRITE_WORD = re.compile(r"\b(?:" + "|".join(sorted(WRITES)) + r")\b")
+
 def hook():
-    data = json.load(sys.stdin)
-    cmd = (data.get("tool_input") or {}).get("command", "")
-    for seg in re.split(r"&&|\|\||;|\|", cmd):
-        try:
-            words = shlex.split(seg)
-        except ValueError:
-            words = seg.split()
-        while words and ("=" in words[0] and not words[0].startswith("-")):
-            words = words[1:]                      # VAR=value prefixes
-        if words and os.path.basename(words[0]) == "gh":
-            why = check(words[1:])
-            if why:
-                print(why, file=sys.stderr)
-                sys.exit(2)
+    """Trace detection never depends on parsing the shell: when the raw command has a gh word and a writing word
+    anywhere, the whole text, heredoc bodies included, is checked as written. Parsing only finds what the calls read
+    (files, stdin) and whether the shim will see them later."""
+    global HOOK
+    HOOK = True
+    cmd = (json.load(sys.stdin).get("tool_input") or {}).get("command", "")
+    if not (GH_WORD.search(cmd) and WRITE_WORD.search(cmd)):
+        sys.exit(0)
+    why = None
+    r = subprocess.run([CHECK], input=cmd, capture_output=True, text=True)
+    if r.returncode:
+        why = r.stderr.strip()
+    plain = 0
+    for seg in segments(split_heredocs(cmd)[0]):
+        plain += bool(seg.words and seg.words[0] == "gh" and not seg.redirect)   # exactly `gh`, nothing in front, no `< file`
+        w = seg.words
+        while w and ("=" in w[0] and not w[0].startswith("-")):
+            w = w[1:]                              # VAR=value prefixes
+        if not why and w and os.path.basename(w[0]) == "gh":
+            why = check(w[1:])
+    if not why:   # file options anywhere in the raw text: a fake heredoc marker cannot hide a call from this scan
+        r = subprocess.run([CHECK], input=text_of(words(cmd)), capture_output=True, text=True)
+        why = r.stderr.strip() if r.returncode else None
+    if not why and UNREAD:
+        raw_gh = sum(os.path.basename(w) == "gh" for w in words(cmd))
+        if not (plain == raw_gh and shim_first()):
+            why = ("gh call reads " + ", ".join(sorted(set(UNREAD))) + ", which cannot be read before the command runs; "
+                   "write the body to a file in an earlier command and call plain `gh` (no env/path prefix, no `< file`)")
+    if why:
+        print(why, file=sys.stderr)
+        sys.exit(2)
     sys.exit(0)
 
 if sys.argv[1:2] == ["--hook"]:

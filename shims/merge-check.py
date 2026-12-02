@@ -55,6 +55,8 @@ def payload(args):
             src = a[8:]
         if src is not None:
             src = os.path.expanduser(src)
+            if src == "-":   # the guard's capped copy of stdin (its own env value, never the caller's)
+                src = os.environ.get("GH_STDIN_FILE") or src
             if src == "-" or not stat.S_ISREG(os.stat(src).st_mode):   # stdin, a device, a FIFO: cannot be judged
                 raise ValueError("graphql payload cannot be read before gh reads it")
             parts.append(open(src, errors="replace").read())

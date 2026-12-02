@@ -4,9 +4,9 @@
 # Stricter, opt-in: `git config --global lonca.strictTraces true` also refuses any AI tool or model name
 # (claude, codex, gpt-5 …). A repo about AI tools can lift that again with `git config lonca.toolNamesOk true`.
 if [ "$(git config --bool lonca.strictTraces 2>/dev/null)" != true ] || [ "$(git config --bool lonca.toolNamesOk 2>/dev/null)" = true ]; then
-  hit=$(grep -v '^#' | grep -o -i -E 'co-authored-by:.*(claude|anthropic|openai|codex|gpt|glm|copilot|gemini|deepseek|opencode|cursor)|generated (with|by) .{0,40}(claude|ai\b|codex|gpt|copilot|llm)|🤖|noreply@anthropic\.com|(written|implemented|reviewed|authored|created) by (an? )?(ai|agent|model|llm|bot)\b' | head -1)
+  hit=$(tr -d '\000' | grep -a -o -i -E 'co-authored-by:.*(claude|anthropic|openai|codex|gpt|glm|copilot|gemini|deepseek|opencode|cursor)|generated (with|by) .{0,40}(claude|ai\b|codex|gpt|copilot|llm)|🤖|noreply@anthropic\.com|(written|implemented|reviewed|authored|created) by (an? )?(ai|agent|model|llm|bot)\b' | head -1)
 else
-hit=$(grep -v '^#' | grep -o -i -E \
+hit=$(tr -d '\000' | grep -a -o -i -E \
  'co-authored-by:.*(claude|anthropic|openai|codex|gpt|glm|copilot|gemini|deepseek|opencode|cursor)|generated (with|by) .{0,40}(claude|ai\b|codex|gpt|copilot|llm)|🤖|claude[- ]?(code|session)|\bclaude\b|anthropic|noreply@anthropic\.com|\b(opus|sonnet|fable) ?[0-9]|\bgpt-?[0-9]|\bcodex\b|\bglm\b|opencode|oh-my-pi|(written|implemented|reviewed|authored|created) by (an? )?(ai|agent|model|llm|bot)\b' \
  | head -1)
 fi
