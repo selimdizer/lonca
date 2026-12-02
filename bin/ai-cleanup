@@ -49,22 +49,6 @@ def in_use_paths():
     return used
 
 Legacy(DRY).prune()
-# merge-pr's approval codes live 1 h; batch and key files of codes never used stay behind (2 h: well past that)
-approvals = HOME / ".local/state/lonca/approvals"
-def stale_approval(f):
-    try:
-        st = f.lstat()
-    except OSError:   # gone meanwhile: merge-pr used the code
-        return False
-    return stat.S_ISREG(st.st_mode) and now - st.st_mtime > 2 * 3600
-
-if approvals.is_dir():
-    stale = [f for f in approvals.iterdir() if stale_approval(f)]
-    if not DRY:
-        for f in stale:
-            f.unlink(missing_ok=True)
-    if stale:
-        say(f"{'would remove' if DRY else 'removed'} {len(stale)} approval files older than 2 h in {approvals}")
 projects = registered()
 if not projects:
     sys.exit(0)
@@ -175,7 +159,7 @@ for root in projects:
 base = HOME / ".cache/ai-runs"
 slugs = {str(root): names([root]) for root in projects}
 for folder, members in runs.items():
-    if (any(folder.parent.name not in slugs[rec["project"]] for rec in members) or folder.parent.parent != base or folder.parent.name in ("setup", "night")
+    if (any(folder.parent.name not in slugs[rec["project"]] for rec in members) or folder.parent.parent != base or folder.parent.name == "setup"
             or any(rec["run_id"] != identity(folder) or rec.get("base") != "-" and Path(rec["worktree"]).exists() for rec in members)
             or set(folder.glob("*.lane.json")) != {Path(rec["result"] + ".lane.json") for rec in members}):
         continue

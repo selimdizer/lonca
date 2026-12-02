@@ -1,6 +1,6 @@
 #!/bin/sh
 # Command guard for agents started with full permissions (Codex bypass mode skips its own rules).
-# Symlinked as gh, git, pkill, killall, lonca, docker in ~/lonca/shims; agent launches put that dir first in PATH.
+# Symlinked as git, pkill, killall, lonca, docker in ~/lonca/shims; agent launches put that dir first in PATH.
 # Same hard limits as ~/lonca/AGENTS.md. shortcut: knows the options of the subcommands it rules on, not a full git
 # parser; the pre-push hook backs up git.
 name=$(basename "$0")
@@ -124,30 +124,6 @@ case $name in
     case ${1:-} in init|remove|migrate) deny "manage project protections from the lead or owner shell" ;; esac
     case ${1:-}:${2:-} in questions:answer|questions:drop) deny "only the lead records the owner's answers" ;; esac
     exec "$L/bin/lonca" "$@" ;;
-  gh)
-    # Only the gh call itself decides: a body or message saying "merge" never trips it (see merge-check.py).
-    # A body from stdin (`--body-file -`, `-F -`, `--input -`, `key=@-`) is read once, capped, into a private file: the
-    # merge guard and the trace check judge that copy, and gh gets it back as its stdin. GH_STDIN_FILE is always set
-    # here (empty = none taken), so a caller's own value never counts.
-    keep=$(mktemp) || deny "no temp file for the gh stdin check"
-    trap 'rm -f "$keep"' EXIT
-    cached=
-    for a do case $a in -|-F-|*=-|*@-) cached=$keep; break ;; esac; done
-    if [ -n "$cached" ]; then
-      # in the background so a signal ends the read at once (the trap runs between commands only): kill it, clean up
-      # fd 3 first: a background job gets /dev/null as fd 0 in dash (POSIX), before any redirection of its own
-      exec 3<&0
-      head -c 16777217 <&3 > "$keep" & hp=$!
-      trap 'kill $hp 2>/dev/null; exit 143' HUP INT TERM
-      wait $hp
-      exec 3<&-
-      trap - HUP INT TERM
-      [ "$(wc -c < "$keep")" -le 16777216 ] || deny "a stdin body over 16 MB; send it as a file"
-    fi
-    GH_STDIN_FILE=$cached python3 -I "$here/merge-check.py" "$@" || deny "merge only with merge-pr (checks first)"
-    GH_STDIN_FILE=$cached "$L/bin/ai-trace-gh" "$@" || exit 126
-    [ -z "$cached" ] || exec <"$keep"
-    rm -f "$keep"; trap - EXIT ;;
   git)
     if [ -n "${LONCA_LANE:-}" ] && { [ "${GIT_CONFIG_COUNT:-}" != 1 ] ||
         [ "${GIT_CONFIG_KEY_0:-}" != core.hooksPath ] || [ "${GIT_CONFIG_VALUE_0:-}" != "$HOME/lonca/git-hooks" ]; }; then

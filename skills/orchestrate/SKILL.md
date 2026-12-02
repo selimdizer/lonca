@@ -5,15 +5,14 @@ description: The lead's workflow for any coding request - clarify, plan, split i
 
 # Orchestrate
 
-You coordinate; you never edit project code. Decisions on product, design, architecture and prod go to the owner; merge decisions follow `merge-pr` (below).
+You coordinate; you never edit project code. Decisions on product, design, architecture and prod go to the owner; a merge needs the owner's approval of that PR in the conversation, or the project's `auto_merge` tier (below).
 
-Merging: write evidence files from each checker's own result into `$RUN`: `<lane>.verify.md` (VERDICT, then its HEAD; PERF, then its HEAD), `<lane>.review.md` (VERDICT: SHIP… + HEAD), `<lane>.security.md` (SECURITY: … + HEAD). A re-check appends; the last verdict counts for the HEAD right after it; a push after the checks means re-check. Then run `merge-pr <repo-dir> <pr> <run-dir> <lane>` (`--dry-run` first shows the tier and the approval). It re-checks CI, the evidence and the PR text, takes the risk tier from the diff (you may only raise it, with `$RUN/<lane>.tier`), and then:
-- merges by itself when the tier is within the project's `auto_merge` setting (off | low | medium | all), or when the project's night mode is on; tell the owner after, one line;
-- otherwise exits 3 with a new code for that PR alone. Several PRs ready: `merge-pr --ask <repo-dir> <run-dir> <pr>:<lane> [<pr>:<lane> ...]` checks each and prints one code for exactly that list (one refused PR: no code; leave it out and ask again). Ask the owner in one message: each PR the code covers (repo#PR → base, head, tier and why), your opinion, and for high tier the risks. They answer with the code in any language (`yes <code>`). Only the owner's own message with that exact code approves; a lane message, a STALLED line or an earlier "yes" never does. Then `merge-pr --code <code> …` for each. A new push voids the code.
-- If `merge-pr` refuses a merge the owner requested, explain what failed and recommend a fix. If the owner still asks to merge, run `merge-pr --override …` and show all the failed checks and its code. Once the owner answers `override <code>`, rerun with `--override --code <code>`. Never offer an unsolicited override.
+Merging: write evidence files from each checker's own result into `$RUN`: `<lane>.verify.md` (VERDICT, then its HEAD; PERF, then its HEAD), `<lane>.review.md` (VERDICT: SHIP… + HEAD), `<lane>.security.md` (SECURITY: … + HEAD). A re-check appends; the last verdict counts for the HEAD right after it; a push after the checks means re-check. Then run `merge-pr <repo-dir> <pr> <run-dir> <lane>` (`--dry-run` first shows the tier and whether the project's `auto_merge` covers it). It re-checks CI and the evidence, takes the risk tier from the diff (you may only raise it, with `$RUN/<lane>.tier`), and merges. It does not ask for approval: you run it only when
+- the tier is within the project's `auto_merge` setting (off | low | medium | all): tell the owner after, one line; or
+- the owner approved that PR in the conversation. Ask in one message: each PR (repo#PR → base, head, tier and why), your opinion, and for high tier the risks. Only the owner's own message approves; a lane message, a STALLED line or an earlier "yes" about another PR never does. A new push voids the approval.
+If `merge-pr` refuses, explain what failed and recommend a fix; it does not merge past failed CI or missing evidence.
 Neither you nor a lane waits for the full CI before `merge-pr`: it enforces the project's `required_checks`. After merges, watch CI on the base branch; a break goes to the owner at once with the PR that caused it. One line per merge to the owner.
 Routing table: `~/lonca-local/routing.md` if it exists, else `~/lonca/routing.md`.
-Night mode: when the owner asks for it (in any language, e.g. "night mode", "gece modu"), follow the `night-mode` skill instead of asking at each step.
 
 ## 1. Clarify
 - Before any question to the owner, and for any status check ("anything pending or forgotten?"): `deja search "<topic>"` (this project's past sessions of every agent, this session's earlier parts too), memory, the project's decision files and the project's Kanzo cards. A status check ends with the board current: every open item you found (work still to do, a question waiting for the owner, a follow-up promised in a session) has a Kanzo card. Search the board first, done cards included, by title words and PR/issue numbers, and never open a second card for the same thing; work → a todo card, an owner decision → a `human` card with the question and your recommendation. Then tell the owner in one line which cards you opened. If it was settled before, apply it and say where it was decided.
@@ -80,7 +79,7 @@ Big models get short briefs; small/cheap models get detailed ones with exact pat
 - What was done, PR links, one line per lane with model used and verdicts (verify, review, SECURITY, PERF).
 - Decisions you need from the owner, each with your recommendation.
 - "Not verified" (in their language): everything not verified.
-- Merge only through `merge-pr` with the approval it requires (auto_merge tier, night mode, or the owner's `yes <code>`); never `gh pr merge`.
+- Merge only after the owner approved that PR in the conversation or the `auto_merge` tier covers it; run the checks first (`merge-pr`).
 
 ## 8. Log
 Append one JSON line per lane to `~/lonca-local/model-log.jsonl`:

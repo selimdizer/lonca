@@ -413,6 +413,17 @@ class Project:
         from lonca_legacy import RETIRED_DENY
         deny = values.setdefault("permissions", {}).setdefault("deny", [])
         deny[:] = [rule for rule in deny if rule not in RETIRED_DENY]
+        # the AI-trace PreToolUse hook older releases registered (only entries that name it are touched)
+        hooks = values.get("hooks", {})
+        for event, groups in list(hooks.items()):
+            for group in groups:
+                if any("ai-trace-gh" in h.get("command", "") for h in group.get("hooks", [])):
+                    group["hooks"] = [h for h in group["hooks"] if "ai-trace-gh" not in h.get("command", "")]
+            hooks[event] = [g for g in groups if g.get("hooks") != []]
+            if not hooks[event]:
+                del hooks[event]
+        if not hooks:
+            values.pop("hooks", None)
         for rule in json.loads((SRC / "config/claude-permissions.json").read_bytes())["deny"]:
             if rule not in deny:
                 deny.append(rule)
@@ -465,9 +476,13 @@ class Project:
             self.write(path, formatted(hooks))
             path = paths[".codex/rules/lonca.rules"]
             old = read(path) or b""
+            # the merge rule older releases shipped (merging is a written rule now): drop its lines
+            kept = b"".join(line for line in old.splitlines(True)
+                            if b'pattern = ["gh", "pr", "merge"]' not in line and not line.startswith(b"# Agents push branches and open PRs"))
             rules = (SRC / "config/codex-rules/default.rules").read_bytes()
-            if rules not in old:
-                self.write(path, old + (b"\n" if old else b"") + rules)
+            if rules not in kept:
+                kept += (b"\n" if kept else b"") + rules
+            self.write(path, kept)
         for name in (name for agent in agents for name in OTHER.get(agent, ())):
             if name.endswith(".toml"):
                 self.write_mcp(paths[name], policy)

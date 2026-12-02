@@ -147,10 +147,18 @@ p.write_text(json.dumps(data))
     stale = base / "stale-rules"
     (stale / ".claude").mkdir(parents=True)
     git(stale, "init", "-q")
-    (stale / AGENTS[1]).write_text(json.dumps({"permissions": {"deny": ["Bash(gh api *merge*)", "Read(mine)"]}}))
+    old_hook = {"type": "command", "command": '"$HOME/lonca/bin/ai-trace-gh" --hook'}
+    (stale / AGENTS[1]).write_text(json.dumps({"permissions": {"deny": [
+        "Bash(gh api *merge*)", "Bash(*gh pr merge*)", "Bash(*pulls/*/merge*)", "Bash(*mergePullRequest*)",
+        "Edit(~/.cache/ai-runs/night/**)", "Read(mine)"]},
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [old_hook]}],
+                  "Stop": [{"hooks": [{"type": "command", "command": "echo mine"}]}]}}))
     lonca("init", stale)
-    kept = json.loads((stale / AGENTS[1]).read_bytes())["permissions"]["deny"]
-    assert "Read(mine)" in kept and "Bash(gh api *merge*)" not in kept and "Bash(*gh pr merge*)" in kept
+    settings = json.loads((stale / AGENTS[1]).read_bytes())
+    kept = settings["permissions"]["deny"]
+    assert "Read(mine)" in kept and "Bash(git push * main)" in kept
+    assert not [r for r in kept if "merge" in r.lower() or "night" in r], kept
+    assert "PreToolUse" not in settings.get("hooks", {}) and settings["hooks"]["Stop"][0]["hooks"][0]["command"] == "echo mine"
     lonca("remove", stale)
     assert "@~/lonca/AGENTS.md" in (root / AGENTS[0]).read_text().splitlines()
     assert Path(root_settings["env"]["DEJA_POLICY_FILE"]).is_file()
@@ -732,7 +740,7 @@ def off_switch(base):
     env = dict(os.environ, **fixture_home(base), LONCA="0", CLAUDE_ENV_FILE=str(base / "env"))
     hook_event = json.dumps({"cwd": str(repo), "session_id": "test"})
     for program, args in (("bin/deja-scope", ["--session"]), ("bin/memory-context", []),
-                          ("bin/session-tmpdir", []), ("bin/session-scope", []), ("bin/ai-trace-gh", ["--hook"])):
+                          ("bin/session-tmpdir", []), ("bin/session-scope", [])):
         assert not run(SRC / program, *args, cwd=repo, env=env, input=hook_event)
     hooks = runpy.run_path(str(SRC / "bin/lonca"))["codex_hooks"]()
     (base / "lonca").symlink_to(SRC, target_is_directory=True)
@@ -743,14 +751,7 @@ def off_switch(base):
     assert not (base / "env").exists()
     # No push takes place. Both guards must reject the inert input with automation off.
     git(repo, "remote", "add", "origin", "https://example.invalid/test")
-    trace = "Co-Authored-By: Claude <noreply@anthropic.com>"
     message = repo / "test"
-    message.write_text(trace)
-    run(SRC / "git-hooks/commit-msg", "test", cwd=repo, env=env, ok=False)
-    run(SRC / "git-hooks/pre-push", "origin", cwd=repo, env=env, input="x 1 refs/heads/main 2\n", ok=False)
-    run(SRC / "bin/ai-trace-gh", "--hook", cwd=repo, env=env,
-        input=json.dumps({"tool_input": {"command": f"gh pr comment 1 --body '{trace}'"}}), ok=False)
-    run(SRC / "bin/ai-trace-gh", "--hook", cwd=repo, env=env, input="not json", ok=False)   # a hook error denies
     message.write_text("Ordinary message")
     # Native hooks still receive Git's input when Lonca is off.
     for name in ("pre-push", "commit-msg"):

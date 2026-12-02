@@ -34,8 +34,12 @@ def json_bytes(data):
 
 # Rules earlier releases shipped that the current list no longer has.
 # `gh api *merge*` denied any gh api call whose text said "merge" (a reply "merge rows by id"); the narrow
-# endpoint and mutation rules replace it, and `lonca init` drops it.
-RETIRED_DENY = {"Bash(gh api *merge*)"}
+# endpoint and mutation rules replaced it. Those, and the other merge denials and the night-folder rule, went too:
+# merging is a written rule now (AGENTS.md), not enforced. `lonca init` drops all of them.
+RETIRED_DENY = {"Bash(gh api *merge*)", "Bash(gh pr merge*)", "Bash(*/gh pr merge*)", "Bash(*gh pr merge*)",
+                "Bash(*pulls/*/merge*)", "Bash(*/merges*)", "Bash(*mergePullRequest*)",
+                "Bash(*enablePullRequestAutoMerge*)", "Bash(*mergeBranch*)", "Bash(*enqueuePullRequest*)",
+                "Edit(~/.cache/ai-runs/night/**)"}
 HISTORICAL_DENY = {"Bash(ok-merge*)", "Bash(*/ok-merge *)", "Bash(*merge-grants*)", "Bash(night-on*)",
                    "Bash(*/night-on *)", "Bash(git push * main*)", "Bash(git push * master*)"} | RETIRED_DENY
 

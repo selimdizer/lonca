@@ -61,7 +61,7 @@ All sections are required (a lead's PR check looks for them); write "none" where
 
 ## Sections
 
-Skip all preambles and keep prose brief. No AI traces: no tool or model names, no "Generated with" line, no co-author lines; a hook rejects them. Use the user's domain language from `GLOSSARY.md`.
+Skip all preambles and keep prose brief. No AI traces: no tool or model names, no "Generated with" line, no co-author lines; Use the user's domain language from `GLOSSARY.md`.
 
 ### Summary
 

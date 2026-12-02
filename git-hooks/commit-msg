@@ -1,10 +1,1 @@
-#!/bin/sh
-# No AI attribution in commit messages of repos that are pushed anywhere (see bin/ai-trace-check);
-# local-only repos (no remote, e.g. ~/ai-memory) are skipped. Then the repo's own commit-msg hook, if any.
-# The whole message is checked as git hands it over, "#" lines included: git strips the editor template's only after
-# this hook, and a -m/-F message keeps its "#" lines. shortcut: a strict-mode tool name in the template (a branch or
-# file named like one) refuses the commit; reword the branch or set lonca.toolNamesOk.
-if [ -n "$(git remote)" ]; then "$HOME/lonca/bin/ai-trace-check" < "$1" || exit 1; fi
-own="$(git rev-parse --git-common-dir)/hooks/commit-msg"
-[ -x "$own" ] && [ "$(readlink -f "$own")" != "$(readlink -f "$0")" ] && exec "$own" "$@"
-exit 0
+_chain

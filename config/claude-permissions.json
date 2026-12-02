@@ -11,15 +11,6 @@
     "Bash(git -C * push *--force*)",
     "Bash(pkill *)",
     "Bash(killall *)",
-    "Bash(gh pr merge*)",
-    "Bash(*/gh pr merge*)",
-    "Bash(*gh pr merge*)",
-    "Bash(*pulls/*/merge*)",
-    "Bash(*/merges*)",
-    "Bash(*mergePullRequest*)",
-    "Bash(*enablePullRequestAutoMerge*)",
-    "Bash(*mergeBranch*)",
-    "Bash(*enqueuePullRequest*)",
     "Bash(git push * main)",
     "Bash(git push * master)",
     "Bash(git push *:main*)",
@@ -54,7 +45,6 @@
     "Bash(git push * HEAD:master*)",
     "Bash(git push *--delete*)",
     "Bash(git push * -d *)",
-    "Edit(~/.local/state/lonca/**)",
-    "Edit(~/.cache/ai-runs/night/**)"
+    "Edit(~/.local/state/lonca/**)"
   ]
 }

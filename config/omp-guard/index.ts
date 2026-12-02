@@ -6,7 +6,6 @@ const BLOCKED: Array<[RegExp, string]> = [
   [/\bgit\s+push\b[^\n;&|]*\s(--force(-with-lease)?|-f)\b/, "no force-push"],
   [/\bgit\s+push\b[^\n;&|]*\s(\S+:)?(main|master)\b/, "never push main/master; push your branch and open a PR"],
   [/\bgit\s+push\b[^\n;&|]*--no-verify/, "don't skip the pre-push hook"],
-  [/\bgh\s+pr\s+merge\b|\bgh\s+api\b[^\n]*merge/, "only the owner merges"],
   [/\bgit\s+reset\s+--hard\b/, "no reset --hard"],
   [/\bgit\s+clean\b/, "no git clean"],
   [/\bgit\s+branch\s+-D\b/, "no branch deletion"],

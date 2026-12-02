@@ -25,14 +25,14 @@ In an Ottoman craft guild (*lonca*) there were three ranks and one rule:
 | 🧒 **Çırak** (apprentice) | works at their own bench | **lanes**: one agent each, in its own git worktree and branch, in a terminal you can watch |
 
 **The rule:** nothing leaves the shop without inspection. A PR merges only after verification, a review by a *different*
-model family, a security pass and green CI, and only with your approval. Deny rules, command shims and git hooks stop
-agents from running `gh pr merge`, pushing to `main`, force-pushing or granting merges themselves. These are guard
-rails, not a sandbox: lanes run with full permissions as your user, so a determined agent could get around them.
+model family, a security pass and green CI, and only with your approval (or the project's `auto_merge` tier): that is a written rule in
+`AGENTS.md`, which agents follow, not something enforced. Command shims and git hooks stop pushing to `main`,
+force-pushing and skipping hooks. These are guard rails, not a sandbox: lanes run with full permissions as your user.
 
 ```
              you (usta)
                 │ "build X"                         ▲ "PR #12 ready: verify ✔ review ✔ security ✔ CI ✔"
-                ▼                                   │  you: "yes 4f2"            ← the code for that PR
+                ▼                                   │  you: "yes"                ← your approval of that PR
          ┌──── lead (kalfa) ───────────────────────┴──┐
          │ plan → split → route → brief → check → PR  │
          └──┬────────────────┬────────────────┬───────┘
@@ -45,12 +45,11 @@ rails, not a sandbox: lanes run with full permissions as your user, so a determi
 ## What it does
 
 - 🧵 **Lanes you can see.** `lane` starts an agent in its own worktree as a [Herdr](https://herdr.dev) terminal. It reports back with `DONE: <outcome>` or asks `QUESTION: …`, and `lane-watch` tells the lead when one goes quiet (it never closes a lane that still runs a process, container or terminal of its own; jobs started with `systemd-run --user` are not seen). The lead ends a lane on purpose with `lane --close <name> [reason]`: it is never reported as stalled, its terminal and work stop, and its worktree is removed unless it holds uncommitted changes or unpushed commits. A read lane that fails says so in its DONE; the brief may set a report length other than 30 lines.
-- 🔏 **One way to merge, sized to the risk.** `merge-pr` checks CI and the verify, review and security evidence for the PR's exact head commit. A script reads the diff and sets the risk tier (docs/tests = low, auth/payments/migrations/CI/dependencies = high, the rest medium). Low needs fewer checks, and you choose per project which tiers merge themselves (none, low, medium or all). Other PRs that pass wait for your `yes <code>` in chat.
-- 🌙 **Night mode.** The lead asks every question up front and proposes tonight's work for its project. You answer `start <code>` and go to bed: until the end time, every PR of that project that passes its checks merges without asking. In the morning you get what was done and the questions that came up.
+- 🔏 **A merge command that checks first, sized to the risk.** `merge-pr` checks CI and the verify, review and security evidence for the PR's exact head commit. A script reads the diff and sets the risk tier (docs/tests = low, auth/payments/migrations/CI/dependencies = high, the rest medium). Low needs fewer checks, and you choose per project which tiers merge themselves (none, low, medium or all). Other PRs wait for your approval in chat; the lead runs `merge-pr` only after it.
 - 🧠 **Memory you only fill once.** `~/ai-memory` is plain Markdown that every agent loads at start, with one group per project. Agents save decisions as they go; an optional background review catches the ones they missed.
 - 📋 **A board that keeps itself current.** With [Kanzo](https://github.com/emanuele-em/kanzo), cards move by themselves: *doing* when a lane starts, *review* when its PR opens, *done* when it merges. Issues and PRs your account opens in a project's linked repos get a card too.
 - 🧯 **Machine load.** Containers a lane starts carry its name (`docker` shim: label `lonca.lane`, compose project) and go when the lane closes; heavy suites wait for one of N machine-wide slots (`~/lonca/bin/test-slot -- <cmd>`), about `--max-wait` seconds (default 1800), then exit 75 without running (waiters print their queue position); checkers (verifier, reviewer, security-auditor) start only commands that end on their own and report only once they have; `lane --browser` gives only the Claude lane that needs one a chrome-devtools browser.
-- 🛡️ **Guards.** Deny rules, `gh`/`git` shims and git hooks block direct merges (the `gh` shim judges the exact call, so a comment body saying "merge rows by id" passes; the text rules deny any command whose raw text holds `gh pr merge` or a merge endpoint, so write "merge-pr" or send long text as a file), pushes to the default branch, force-pushes, branch deletes, co-author lines and "Generated with" lines.
+- 🛡️ **Guards.** Deny rules, the `git` shim and git hooks block pushes to the default branch, force-pushes, branch deletes and skipped hooks. Merging and AI traces (no AI tool or model names, co-author lines or "Generated with" lines in PRs, issues, comments or commits) are rules in `AGENTS.md` that agents follow, not enforced.
 
 ## Requirements
 
@@ -137,34 +136,13 @@ verified, reviewed by the other model family and security-checked. Finally it op
 ```
 acme/shop#12 → main, head 9c1e4a2, tier medium (14 files, 220 lines)
 verify PASS · review SHIP · security CLEAN · CI green. My opinion: safe to merge; it only touches the settings page.
-To merge, write: yes 4f2
+Shall I merge it?
 ```
 
-You answer `yes 4f2` (any language works because the code binds the approval), and the lead merges exactly that
-commit. The code is good for that PR's current head and base branch for one hour: if someone pushes after the checks,
-the evidence no longer matches, the checks run again and you get a new code. With several PRs ready, the lead asks
-once (`merge-pr --ask`): one code for exactly the PRs it shows you, never one an earlier question used. Only a lead
-merges; `merge-pr` refuses to run inside a lane.
-
-If you still want to merge after seeing a CI or evidence refusal, the lead can run `merge-pr --override` to show
-every failed check and ask for `override <code>`. That code is valid for one hour and applies to the same head and
-base when only the failures you saw remain. The override is recorded in the merge log, the run folder and a PR comment.
-GitHub enforces branch protection and refuses override merges that violate its rules.
-
-A code counts only when you typed it: your whole message must be `yes <code>`, `override <code>` or `start <code>` (English
-only), typed into the Claude session that asked for it, and the code must be redeemed by the same claude process that
-asked (pid and start time from `/proc`; Linux only). The asking process must really be Claude Code: its `/proc/<pid>/exe`
-has to sit in the mise install (`~/.local/share/mise/installs/claude/`), `~/.local/share/claude/versions/` or
-`~/.claude/local/` under the account's passwd home (a process merely named `claude` is not enough; an npm install, whose
-binary is `node`, has no code flow). The transcript is read only from `~/.claude/projects` of that home: `HOME` and
-`CLAUDE_CONFIG_DIR` are ignored. A lane's message (always wrapped in `<hc ...>`), `hc`'s exit notes, a new or resumed
-session's prompt and the lead's own words can't be that message; words around the code ("yes abc, but...") are refused
-too. After a `/clear` or a restart the code is void: ask again. Without such a process there is no code flow; merge on
-GitHub yourself.
-*Threat model:* lanes run as you, with no sandbox. This check stops mistakes and casual tricks only. An agent that
-leaves the lane check (`setsid`, a double fork, `hc run`) and fakes a process (copying a binary into an install
-directory, editing the transcript, typing into the lead with `hc keys`) can still approve, and so can a plain
-`gh pr merge` with the real `gh`.
+You answer yes (in any language), and the lead runs `merge-pr`, which checks CI and the evidence for that exact head
+commit once more and merges it. If someone pushes after the checks, the evidence no longer matches and the lead
+checks again. Only a lead merges; `merge-pr` refuses to run inside a lane. If a check fails, `merge-pr` refuses; to merge
+anyway, use GitHub yourself.
 
 **Merge without waiting for the whole CI.** Set `wait_for_ci = false` and leads merge as soon as the evidence is ready:
 checks still running don't block, a failed one still refuses. Name the fast checks that must be green anyway in
@@ -216,7 +194,7 @@ that folder's `AGENTS.md` (Codex finds no project root there), so init adds the 
 uses in linked worktrees. Inside a lane, Git also inherits Lonca’s hooks path for commands in sibling
 and newly cloned repositories. Status lists linked worktrees inside the project next to their main checkout.
 A repository with a custom hooks path keeps it. `LONCA=0` silences memory, deja-scope and temporary-directory
-automation for that process and its children. The default-branch push guard, attribution checks and the
+automation for that process and its children. The default-branch push guard and the
 repository's native Git hooks still run. The owner can remove the project integration with `lonca remove`.
 The git shim refuses `GIT_CONFIG_PARAMETERS` that sets a hooks path, an include or an alias, alias
 writes (`git config alias.*`, `git -c alias.*`), `--no-verify` on commit, merge, pull and push, and `-n` on commit. In a lane it also refuses any git command whose environment
@@ -284,7 +262,7 @@ skills go in `<project root>/.claude/skills/`, next to the repos rather than ins
 | Shared memory | `~/ai-memory/` (`MEMORY.md` index + one folder per project) |
 | Your own skills, agents, notes | `~/lonca-local/` (private files stay there) |
 | Run folders (briefs, reports, evidence) | `~/.cache/ai-runs/<project>/` |
-| Approval codes, merge log | `~/.local/state/lonca/approvals/`, `~/.local/state/lonca/merge.log` |
+| Merge log | `~/.local/state/lonca/merge.log` |
 | Per-project deja scope | `~/.local/state/lonca/deja/<project>.json` |
 | Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `auto_merge`, `test_slots`, `test_slot_max_wait` (see `lonca-config --help`) |
 
@@ -300,8 +278,6 @@ skills go in `<project root>/.claude/skills/`, next to the repos rather than ins
 
 | Key | What it does |
 |---|---|
-| `lonca.strictTraces true` (global) | besides attribution lines, refuse any AI tool or model name in commits, PRs and issues |
-| `lonca.toolNamesOk true` (per repo) | lifts `strictTraces` in a repo whose subject is AI tools |
 | `lonca.mergeMethod merge\|squash\|rebase` (per repo) | how `merge-pr` merges; default: what the repo allows, in that order |
 
 A repo without CI checks needs `wait_for_ci = false` in its project's `.lonca.toml` to merge at all.
@@ -352,9 +328,8 @@ lead out of the code leaves its context free for planning and checking, and ever
 for review, and Codex and omp code goes to a Claude reviewer.
 
 **Isn't approving every PR slow?** PRs up to the tier you choose merge themselves (`auto_merge`, per project or as a
-default in `~/.config/lonca/config.toml`), and the rest take two words in chat; PRs that are ready together share one
-code. The code proves the answer came from you, for that PR's current state: a lane message or an old "yes" can't
-merge anything. These are guard rails for honest mistakes, not a sandbox against a hostile agent.
+default in `~/.config/lonca/config.toml`), and the rest take one word in chat. The rule that only your approval merges is written in `AGENTS.md`;
+agents follow it, nothing enforces it.
 
 **Do I need every tool?** No: see [Requirements](#requirements). Herdr is the only one lanes insist on, because you can't
 stop an agent you can't see.
