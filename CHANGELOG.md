@@ -7,6 +7,16 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 Pending changes are in `changelog.d/` (one fragment per PR); the release step folds them in.
 
+## [0.7.1] - 2026-12-03
+
+Fixes: `lane --close` no longer risks deleting a live lane's worktree when Herdr or systemd does not answer, and release PRs are no longer high tier just for deleting changelog fragments.
+
+### Fixed
+
+- `lane --close` now waits for the stop of the terminal and its processes to land before it checks (no more "still running" on a live lane without a systemd scope), takes back only its own closed mark, counts a failed `docker ps` or network removal as a failed stop, and says when a terminal is unlabelled or when `/proc` was not checked. A lane is recognised by `LONCA_LANE` in any ancestor process too (not by the shims dir on PATH). lane-watch bounds its `hc` calls, so a stuck send cannot hold the lane's state lock.
+- changelog-build: an indented `  #848` issue reference is no longer taken for a heading (only ATX headings are refused), and fragment numbers must be ASCII digits.
+- merge-tier: deleting `changelog.d/` fragments (every release PR does) no longer makes the PR high tier; deleting any other file still does.
+
 ## [0.7.0] - 2026-12-02
 
 The owner dropped enforcement in favour of written rules: AI-trace checks, merge approval codes, night mode and the git guards are gone; their rules stay in `AGENTS.md`. Changelog lines now come from one fragment per PR, CI runs once per change, and `lonca init` works without a folder argument.
@@ -373,7 +383,8 @@ First public release.
 - `kanzo-sync`, `lane-watch`, `ai-cleanup` and their timers.
 - `install.sh` (with `--uninstall`) and the Herdr plugin.
 
-[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/selimdizer/lonca/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/selimdizer/lonca/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/selimdizer/lonca/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/selimdizer/lonca/compare/v0.5.0...v0.6.0
