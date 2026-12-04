@@ -124,6 +124,11 @@ with patch("shutil.rmtree", remove):
     # Unrecorded leftovers in the temp dir: a process's cwd, a fresh file deep inside and Claude's own dir stay.
     run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0")
     assert owned.is_dir()   # --dry-run removes nothing
+    envdirs = {k: temp / ("env-" + k) for k in ("TMPDIR", "GOCACHE", "npm_config_cache", "UV_CACHE_DIR")}
+    for d in envdirs.values():
+        d.mkdir()
+        os.utime(d, (1, 1))
+    envholder = subprocess.Popen(["sleep", "30"], env=dict(os.environ, **{k: str(d) for k, d in envdirs.items()}))
     old = [temp / "vh-config1", temp / "busy-dir", temp / "fresh-inside" / "a" / "b", temp / f"claude-{os.getuid()}"]
     for d in old:
         d.mkdir(parents=True)
@@ -138,6 +143,9 @@ with patch("shutil.rmtree", remove):
     finally:
         holder.terminate()
         holder.wait()
+        envholder.terminate()
+        envholder.wait()
+    assert all(d.is_dir() for d in envdirs.values()), out   # a live process's TMPDIR and cache dirs are in use
     assert not (temp / "vh-config1").exists() and not (temp / "rep-1.txt").exists(), out
     assert (temp / "busy-dir").is_dir() and (temp / f"claude-{os.getuid()}").is_dir()
     assert not (temp / "fresh-inside").exists()   # age 0: nothing counts as fresh; the fresh-file case follows
