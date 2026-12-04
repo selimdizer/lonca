@@ -169,17 +169,54 @@ with patch("shutil.rmtree", remove):
         out = run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
         assert "not swept" in out and victim.exists(), (bad, out)
     config.unlink()
-    # An unreadable subtree is not judged idle.
+    # An unreadable subtree is not judged idle: wait past the age after the chmod, so only onerror keeps it.
     locked = temp / "locked-tree"
     (locked / "sub").mkdir(parents=True)
     (locked / "sub/f").write_text("x")
-    time.sleep(1)
     os.chmod(locked / "sub", 0)
+    time.sleep(3)
     try:
-        run(BIN / "ai-cleanup", "--tmp-age-hours", "0.0001")
+        run(BIN / "ai-cleanup", "--tmp-age-hours", "0.0005")
         assert (locked / "sub").exists()
     finally:
         os.chmod(locked / "sub", 0o700)
+    # Paths compared canonically: a symlinked tmpdir, a live process's TMPDIR and a lane label named through the link.
+    link = home / "linktmp"
+    link.symlink_to(temp)
+    config = home / ".config/lonca/config.toml"
+    config.write_text(f'tmpdir = "{link}"\n')
+    for name in ("viaenv", "vialabel", "plain"):
+        (temp / name).mkdir()
+    hc = stubs / "hc"
+    hc.write_text("#!/bin/sh\ncase \"$1\" in ls) echo '{\"terminals\":[{\"address\":\"t1\",\"state\":\"live\"}]}';;"
+                  f" get) echo '{{\"labels\":{{\"lonca.run\":\"{link}/vialabel\"}}}}';; *) exit 1;; esac\n")
+    envholder = subprocess.Popen(["sleep", "30"], env=dict(os.environ, TMPDIR=str(link / "viaenv")))
+    try:
+        time.sleep(1)
+        out = run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
+    finally:
+        envholder.terminate(); envholder.wait()
+    assert (temp / "viaenv").is_dir() and (temp / "vialabel").is_dir() and not (temp / "plain").exists(), out
+    # `hc ls` failing means live lanes are unknown: nothing is swept.
+    hc.write_text("#!/bin/sh\nexit 1\n")
+    (temp / "plain").mkdir()
+    assert "hc did not answer" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()
+    hc.write_text(hc_real)
+    # A folder without the marker is never swept, whatever the deny list says.
+    (temp / ".lonca-tmpdir").unlink()
+    assert "no .lonca-tmpdir marker" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()
+    (temp / ".lonca-tmpdir").touch()
+    assert not (temp / "plain").exists() or "removed" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
+    # A bind mount inside an entry (same device) is not emptied (needs user namespaces; skipped without).
+    (temp / "mnt-tree/inner").mkdir(parents=True)
+    src = home / "mount-source"
+    src.mkdir()
+    (src / "precious").write_text("x")
+    probe = subprocess.run(["unshare", "-Urm", "true"], capture_output=True)
+    if probe.returncode == 0:
+        out = run("unshare", "-Urm", "sh", "-c", f'mount --bind "{src}" "{temp}/mnt-tree/inner" && exec "{BIN}/ai-cleanup" --tmp-age-hours 0')
+        assert (src / "precious").exists() and (temp / "mnt-tree").exists(), out
+    config.unlink()
     # A second run at once does nothing.
     lock = open(home / ".cache/ai-runs/setup/cleanup.flock", "a")
     fcntl.flock(lock, fcntl.LOCK_EX)

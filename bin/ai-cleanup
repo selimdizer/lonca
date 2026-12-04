@@ -63,12 +63,31 @@ if not projects:
     sys.exit(0)
 UNREAD = object()
 USED = UNREAD
+MOUNTS = UNREAD
+
+def canonical(paths):
+    """Symlinks resolved on every side of a compare: a process may name a path through a link."""
+    return None if paths is None else {os.path.realpath(p) for p in paths if p.startswith("/")}
+
+def mounts():
+    """Mount points, read once. Unknown (None) means the callers keep everything."""
+    global MOUNTS
+    if MOUNTS is UNREAD:
+        try:
+            if Path("/proc/self/mountinfo").is_file():
+                rows = [l.split()[4].encode().decode("unicode_escape") for l in open("/proc/self/mountinfo")]
+            else:   # macOS: "<dev> on <path> (<options>)"
+                rows = [l.split(" on ", 1)[1].rsplit(" (", 1)[0] for l in run("mount").stdout.splitlines() if " on " in l]
+            MOUNTS = {os.path.realpath(r) for r in rows}
+        except (OSError, IndexError):
+            MOUNTS = None
+    return MOUNTS
 
 def busy(path):
     global USED
     if USED is UNREAD:
-        USED = in_use_paths()
-    s = str(path)
+        USED = canonical(in_use_paths())
+    s = os.path.realpath(path)
     if USED is None:
         return True
     return any(u == s or u.startswith(s + "/") for u in USED)
@@ -78,6 +97,9 @@ def touched_within(path, hours):
     old mtimes but set a fresh ctime. A mount point, another device or an unreadable subtree counts as touched:
     we cannot judge it, and must never delete across it."""
     limit = now - hours * 3600
+    real = os.path.realpath(path)
+    if mounts() is None or any(m == real or m.startswith(real.rstrip("/") + "/") for m in mounts()):
+        return True   # it is or holds a mount point (or the table is unknown): never judge or delete across it
     if not os.path.isdir(path) or os.path.islink(path):   # a file or symlink: only itself
         try:
             st = os.lstat(path)
@@ -157,7 +179,7 @@ for file, rec in lanes:
             if not DRY:
                 run("hc", "kill", term["address"])
                 time.sleep(3)
-                USED = in_use_paths()
+                USED = canonical(in_use_paths())
     if not busy(wt) and lane_worktree(rec):
         say(f"remove finished worktree {wt} and branch {branch}")
         if DRY:
@@ -184,7 +206,7 @@ for root in projects:
 # not recorded anywhere, so age it here. Keep Claude Code's live task output and the temp of a lane that still exists.
 raw = run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(HOME / ".cache/lonca/tmp")).stdout.strip()
 tmpdir = Path(os.path.realpath(raw)) if os.path.isabs(raw) else None   # empty or relative would mean the cwd (HOME under systemd)
-keep = {rec["temp"] for _, rec in lanes if Path(rec["worktree"]).exists()}
+keep = {os.path.realpath(rec["temp"]) for _, rec in lanes if Path(rec["worktree"]).exists()}
 # A mis-set tmpdir must never become a mass deletion: sweep only a dedicated folder, i.e. not a shared temp dir,
 # not HOME or anything holding HOME, run records, a project or a lane worktree, and not inside a project or worktree.
 holds = [Path("/tmp"), Path("/var/tmp"), HOME, HOME / ".cache/ai-runs", *projects, *(Path(rec["worktree"]) for _, rec in lanes)]
@@ -195,29 +217,36 @@ else:
     inside = [g for g in holds[3:] if g in tmpdir.parents]   # nor sit inside a project, worktree or run folder
     reason = next((f"it is or holds {g}" for g in holds if g == tmpdir or tmpdir in g.parents), None) or (
         f"it is inside {inside[0]}" if inside else None)
+if not reason and not (tmpdir / ".lonca-tmpdir").is_file():
+    reason = "no .lonca-tmpdir marker (lane and session-tmpdir create it)"
 if not reason:
     # An idle Claude lane's TMPDIR is in no process: keep what any live terminal's lonca.run label points to.
     try:
         listing = run("hc", "ls", "--json")
-        terminals = json.loads(listing.stdout)["terminals"] if listing.returncode == 0 else None
-        for term in terminals or []:
+        if listing.returncode:
+            raise ValueError(listing.stderr)
+        for term in json.loads(listing.stdout)["terminals"]:
             if term.get("state") == "live":
                 got = run("hc", "get", term["address"], "--json")
                 if got.returncode:
                     raise ValueError(got.stderr)
-                keep.add(json.loads(got.stdout).get("labels", {}).get("lonca.run", ""))
+                keep.add(os.path.realpath(json.loads(got.stdout).get("labels", {}).get("lonca.run") or "/nonexistent"))
     except FileNotFoundError:
         pass   # no hc: no live terminals
     except (ValueError, KeyError):
         reason = "hc did not answer, so live lanes' temp dirs are unknown"
 if reason:
     say(f"temp dir {tmpdir or raw!r} not swept: {reason}; set `tmpdir` to a dedicated folder")
-for entry in sorted(tmpdir.iterdir()) if not reason and tmpdir.is_dir() else []:
+try:
+    entries = [] if reason else sorted(tmpdir.iterdir())
+except OSError:   # the folder itself vanished
+    entries = []
+for entry in entries:
     try:
         owned = entry.lstat().st_uid == UID   # it may vanish mid-run
     except OSError:
         continue
-    if (owned and entry.name != f"claude-{UID}" and str(entry) not in keep and not os.path.ismount(entry)
+    if (owned and entry.name not in (f"claude-{UID}", ".lonca-tmpdir") and str(entry) not in keep
             and not busy(entry) and not touched_within(entry, AGE_H)):
         remove(entry, f"unused for {AGE_H:g}h in the temp dir")
 
