@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remove idle temporary directories, finished worktrees and old runs recorded by registered projects.
+"""Remove idle temporary directories (recorded ones, and anything else in Lonca's temp dir), finished worktrees and old runs recorded by registered projects.
 Use --dry-run to preview, or --tmp-age-hours N to change the default 48-hour temp age.
 """
 import json, os, shutil, stat, subprocess, sys, time
@@ -68,6 +68,12 @@ def touched_within(path, hours):
     """Any change under path (the dir itself included) in the last `hours`: mtime OR ctime, since mv/tar/cp -a keep
     old mtimes but set a fresh ctime."""
     limit = now - hours * 3600
+    if not os.path.isdir(path) or os.path.islink(path):   # a file or symlink: only itself
+        try:
+            st = os.lstat(path)
+            return max(st.st_mtime, st.st_ctime) > limit
+        except OSError:
+            return True
     for root, dirs, files in os.walk(path):
         for n in [""] + dirs + files:
             try:
@@ -81,7 +87,10 @@ def touched_within(path, hours):
 def remove(path, why):
     if not DRY:
         try:
-            shutil.rmtree(path)
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.unlink(path)
         except OSError as error:
             say(f"could not remove {path}: {error}")
             return False
@@ -155,6 +164,15 @@ for root in projects:
                 and not busy(folder) and not touched_within(folder, AGE_H)):
             if remove(folder, f"recorded temp, unused for {AGE_H}h") and not DRY:
                 forget_resource(root, "temp", folder)
+
+# Whatever else agents, tests and browsers left in Lonca's own TMPDIR (the dir `lane` and session-tmpdir hand out):
+# not recorded anywhere, so age it here. Keep Claude Code's live task output and the temp of a lane that still exists.
+tmpdir = Path(run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(HOME / ".cache/lonca/tmp")).stdout.strip())
+keep = {rec["temp"] for _, rec in lanes if Path(rec["worktree"]).exists()}
+for entry in sorted(tmpdir.iterdir()) if tmpdir.is_dir() else []:
+    if (entry.name != f"claude-{UID}" and str(entry) not in keep and entry.lstat().st_uid == UID
+            and not busy(entry) and not touched_within(entry, AGE_H)):
+        remove(entry, f"unused for {AGE_H}h in the temp dir")
 
 base = HOME / ".cache/ai-runs"
 slugs = {str(root): names([root]) for root in projects}

@@ -115,14 +115,39 @@ with patch("shutil.rmtree", remove):
     assert "could not remove" in out and owned.is_dir() and not second.exists()
     assert "temporary fixture error" in (home / ".cache/ai-runs/setup/cleanup.log").read_text()
     run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
-    assert not owned.exists() and other.is_dir()
+    assert not owned.exists() and not other.exists()   # an unrecorded old dir in the temp dir is swept too
     # A name or path alone never proves ownership of a replacement directory.
     run(BIN / "session-tmpdir", input=event)
     owned = Path((home / "session-env").read_text().strip().splitlines()[-1].split("=", 1)[1])
     owned.rename(home / "previous-directory")
     owned.mkdir()
-    run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
-    assert owned.is_dir()
+    # Unrecorded leftovers in the temp dir: a process's cwd, a fresh file deep inside and Claude's own dir stay.
+    run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0")
+    assert owned.is_dir()   # --dry-run removes nothing
+    old = [temp / "vh-config1", temp / "busy-dir", temp / "fresh-inside" / "a" / "b", temp / f"claude-{os.getuid()}"]
+    for d in old:
+        d.mkdir(parents=True)
+    (temp / "rep-1.txt").write_text("log")
+    (temp / "fresh-inside/a/b/new").write_text("x")
+    for d in old[:2] + [temp / "fresh-inside/a", temp / "fresh-inside", temp / "rep-1.txt", old[3]]:
+        os.utime(d, (1, 1))
+    os.utime(temp / "fresh-inside/a/b", (1, 1))
+    holder = subprocess.Popen(["sleep", "30"], cwd=temp / "busy-dir")
+    try:
+        out = run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
+    finally:
+        holder.terminate()
+        holder.wait()
+    assert not (temp / "vh-config1").exists() and not (temp / "rep-1.txt").exists(), out
+    assert (temp / "busy-dir").is_dir() and (temp / f"claude-{os.getuid()}").is_dir()
+    assert not (temp / "fresh-inside").exists()   # age 0: nothing counts as fresh; the fresh-file case follows
+    (temp / "fresh-inside").mkdir()
+    (temp / "fresh-inside/new").write_text("x")
+    run(BIN / "ai-cleanup", "--tmp-age-hours", "1")
+    assert (temp / "fresh-inside/new").exists()
+    os.utime(temp / "fresh-inside", (1, 1))
+    run(BIN / "ai-cleanup", "--tmp-age-hours", "1")
+    assert (temp / "fresh-inside/new").exists()   # the top dir's old mtime alone does not make it idle
 
     encoded = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
     folder = home / ".claude/projects" / encoded

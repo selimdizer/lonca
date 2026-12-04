@@ -1,5 +1,5 @@
 [Unit]
-Description=Nightly cleanup of agent leftovers (merged worktrees, stale temp dirs) - ~/lonca/bin/ai-cleanup
+Description=Cleanup (every 6 hours) of agent leftovers (merged worktrees, stale temp dirs) - ~/lonca/bin/ai-cleanup
 
 [Service]
 Type=oneshot
