@@ -156,6 +156,17 @@ with patch("shutil.rmtree", remove):
     os.utime(temp / "fresh-inside", (1, 1))
     run(BIN / "ai-cleanup", "--tmp-age-hours", "1")
     assert (temp / "fresh-inside/new").exists()   # the top dir's old mtime alone does not make it idle
+    # A tmpdir that is not a dedicated folder is never swept.
+    config = home / ".config/lonca/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    victim = home / "victim"
+    victim.write_text("keep")
+    os.utime(victim, (1, 1))
+    for bad in (home, home.parent, home / ".cache", home / ".cache/ai-runs", root, root / "inside", Path("/var/tmp"), Path("/")):
+        config.write_text(f'tmpdir = "{bad}"\n')
+        out = run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0")
+        assert "not swept" in out and str(victim) not in out, (bad, out)
+    config.unlink()
 
     encoded = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
     folder = home / ".claude/projects" / encoded

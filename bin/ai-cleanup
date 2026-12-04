@@ -167,10 +167,23 @@ for root in projects:
 
 # Whatever else agents, tests and browsers left in Lonca's own TMPDIR (the dir `lane` and session-tmpdir hand out):
 # not recorded anywhere, so age it here. Keep Claude Code's live task output and the temp of a lane that still exists.
-tmpdir = Path(run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(HOME / ".cache/lonca/tmp")).stdout.strip())
+tmpdir = Path(run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(HOME / ".cache/lonca/tmp")).stdout.strip()).resolve()
 keep = {rec["temp"] for _, rec in lanes if Path(rec["worktree"]).exists()}
-for entry in sorted(tmpdir.iterdir()) if tmpdir.is_dir() else []:
-    if (entry.name != f"claude-{UID}" and str(entry) not in keep and entry.lstat().st_uid == UID
+# A mis-set tmpdir must never become a mass deletion: sweep only a dedicated folder, i.e. not a shared temp dir,
+# not HOME or anything holding HOME, run records, a project or a lane worktree, and not inside a project or worktree.
+holds = [Path("/tmp"), Path("/var/tmp"), HOME, HOME / ".cache/ai-runs", *projects, *(Path(rec["worktree"]) for _, rec in lanes)]
+holds = [g.resolve() for g in holds]   # tmpdir may be none of these and may not contain any of them
+inside = [g for g in holds[3:] if g in tmpdir.parents]   # nor sit inside a project, worktree or run folder
+reason = next((f"it is or holds {g}" for g in holds if g == tmpdir or tmpdir in g.parents), None) or (
+    f"it is inside {inside[0]}" if inside else None)
+if reason:
+    say(f"temp dir {tmpdir} not swept: {reason}; set `tmpdir` to a dedicated folder")
+for entry in sorted(tmpdir.iterdir()) if not reason and tmpdir.is_dir() else []:
+    try:
+        owned = entry.lstat().st_uid == UID   # it may vanish mid-run
+    except OSError:
+        continue
+    if (owned and entry.name != f"claude-{UID}" and str(entry) not in keep
             and not busy(entry) and not touched_within(entry, AGE_H)):
         remove(entry, f"unused for {AGE_H}h in the temp dir")
 
