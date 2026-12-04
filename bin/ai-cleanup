@@ -2,19 +2,28 @@
 """Remove idle temporary directories (recorded ones, and anything else in Lonca's temp dir), finished worktrees and old runs recorded by registered projects.
 Use --dry-run to preview, or --tmp-age-hours N to change the default 48-hour temp age.
 """
-import json, os, shutil, stat, subprocess, sys, time
+import fcntl, json, os, shutil, stat, subprocess, sys, time
 from pathlib import Path
 from lonca_legacy import Legacy
 from lonca_registry import registered, records, lane_worktree, resources, identity, names, forget_resource
 from lonca_registry import remove_lane_containers
 
 DRY = "--dry-run" in sys.argv
-AGE_H = int(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48
+AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
 HOME, UID = Path.home(), os.getuid()
 # never hand an agent session's variables to hc (it could start the core with them)
 for k in [k for k in os.environ if k == "CLAUDECODE" or k.startswith(("CLAUDE_", "CODEX_COMPANION_", "IMPECCABLE_"))]:
     del os.environ[k]
 LOG = HOME / ".cache/ai-runs/setup/cleanup.log"
+if not DRY:
+    # one run at a time (timer and a manual run); the kernel drops the lock when we exit
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    lock = open(LOG.parent / "cleanup.flock", "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("ai-cleanup: another run is in progress; this one does nothing")
+        sys.exit(0)
 now = time.time()
 out = []
 
@@ -66,7 +75,8 @@ def busy(path):
 
 def touched_within(path, hours):
     """Any change under path (the dir itself included) in the last `hours`: mtime OR ctime, since mv/tar/cp -a keep
-    old mtimes but set a fresh ctime."""
+    old mtimes but set a fresh ctime. A mount point, another device or an unreadable subtree counts as touched:
+    we cannot judge it, and must never delete across it."""
     limit = now - hours * 3600
     if not os.path.isdir(path) or os.path.islink(path):   # a file or symlink: only itself
         try:
@@ -74,15 +84,20 @@ def touched_within(path, hours):
             return max(st.st_mtime, st.st_ctime) > limit
         except OSError:
             return True
-    for root, dirs, files in os.walk(path):
+    unreadable = []
+    dev = None
+    for root, dirs, files in os.walk(path, onerror=unreadable.append):
+        if unreadable:
+            return True
         for n in [""] + dirs + files:
             try:
                 st = os.lstat(os.path.join(root, n) if n else root)
-                if max(st.st_mtime, st.st_ctime) > limit:
-                    return True
             except OSError:
-                pass
-    return False
+                continue
+            dev = st.st_dev if dev is None else dev
+            if max(st.st_mtime, st.st_ctime) > limit or st.st_dev != dev:
+                return True
+    return bool(unreadable)
 
 def remove(path, why):
     if not DRY:
@@ -162,30 +177,49 @@ for root in projects:
     for folder in resources(root, "temp"):
         if (folder.name.startswith(("lane-", "session-")) and folder.is_dir() and folder.stat().st_uid == UID
                 and not busy(folder) and not touched_within(folder, AGE_H)):
-            if remove(folder, f"recorded temp, unused for {AGE_H}h") and not DRY:
+            if remove(folder, f"recorded temp, unused for {AGE_H:g}h") and not DRY:
                 forget_resource(root, "temp", folder)
 
 # Whatever else agents, tests and browsers left in Lonca's own TMPDIR (the dir `lane` and session-tmpdir hand out):
 # not recorded anywhere, so age it here. Keep Claude Code's live task output and the temp of a lane that still exists.
-tmpdir = Path(run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(HOME / ".cache/lonca/tmp")).stdout.strip()).resolve()
+raw = run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(HOME / ".cache/lonca/tmp")).stdout.strip()
+tmpdir = Path(os.path.realpath(raw)) if os.path.isabs(raw) else None   # empty or relative would mean the cwd (HOME under systemd)
 keep = {rec["temp"] for _, rec in lanes if Path(rec["worktree"]).exists()}
 # A mis-set tmpdir must never become a mass deletion: sweep only a dedicated folder, i.e. not a shared temp dir,
 # not HOME or anything holding HOME, run records, a project or a lane worktree, and not inside a project or worktree.
 holds = [Path("/tmp"), Path("/var/tmp"), HOME, HOME / ".cache/ai-runs", *projects, *(Path(rec["worktree"]) for _, rec in lanes)]
 holds = [g.resolve() for g in holds]   # tmpdir may be none of these and may not contain any of them
-inside = [g for g in holds[3:] if g in tmpdir.parents]   # nor sit inside a project, worktree or run folder
-reason = next((f"it is or holds {g}" for g in holds if g == tmpdir or tmpdir in g.parents), None) or (
-    f"it is inside {inside[0]}" if inside else None)
+if tmpdir is None:
+    reason = f"{raw!r} is not an absolute path"
+else:
+    inside = [g for g in holds[3:] if g in tmpdir.parents]   # nor sit inside a project, worktree or run folder
+    reason = next((f"it is or holds {g}" for g in holds if g == tmpdir or tmpdir in g.parents), None) or (
+        f"it is inside {inside[0]}" if inside else None)
+if not reason:
+    # An idle Claude lane's TMPDIR is in no process: keep what any live terminal's lonca.run label points to.
+    try:
+        listing = run("hc", "ls", "--json")
+        terminals = json.loads(listing.stdout)["terminals"] if listing.returncode == 0 else None
+        for term in terminals or []:
+            if term.get("state") == "live":
+                got = run("hc", "get", term["address"], "--json")
+                if got.returncode:
+                    raise ValueError(got.stderr)
+                keep.add(json.loads(got.stdout).get("labels", {}).get("lonca.run", ""))
+    except FileNotFoundError:
+        pass   # no hc: no live terminals
+    except (ValueError, KeyError):
+        reason = "hc did not answer, so live lanes' temp dirs are unknown"
 if reason:
-    say(f"temp dir {tmpdir} not swept: {reason}; set `tmpdir` to a dedicated folder")
+    say(f"temp dir {tmpdir or raw!r} not swept: {reason}; set `tmpdir` to a dedicated folder")
 for entry in sorted(tmpdir.iterdir()) if not reason and tmpdir.is_dir() else []:
     try:
         owned = entry.lstat().st_uid == UID   # it may vanish mid-run
     except OSError:
         continue
-    if (owned and entry.name != f"claude-{UID}" and str(entry) not in keep
+    if (owned and entry.name != f"claude-{UID}" and str(entry) not in keep and not os.path.ismount(entry)
             and not busy(entry) and not touched_within(entry, AGE_H)):
-        remove(entry, f"unused for {AGE_H}h in the temp dir")
+        remove(entry, f"unused for {AGE_H:g}h in the temp dir")
 
 base = HOME / ".cache/ai-runs"
 slugs = {str(root): names([root]) for root in projects}

@@ -24,11 +24,10 @@ def seconds(v):
 def calendar(v):
     if v == "hourly":
         return {"Minute": 0}
-    m = re.fullmatch(r"\*-\*-(\*|\d\d) (\d\d):(\d\d)", v)
-    c = {"Hour": int(m.group(2)), "Minute": int(m.group(3))}
-    if m.group(1) != "*":
-        c["Day"] = int(m.group(1))
-    return c
+    m = re.fullmatch(r"\*-\*-(\*|\d\d) (\d\d(?:,\d\d)*):(\d\d)", v)
+    days = [] if m.group(1) == "*" else [{"Day": int(m.group(1))}]
+    c = [dict(d, Hour=int(h), Minute=int(m.group(3))) for h in m.group(2).split(",") for d in days or [{}]]
+    return c[0] if len(c) == 1 else c   # several hours: launchd takes an array of dicts
 
 for t in sorted(glob.glob(f"{L}/config/systemd/*.timer")):
     name = os.path.basename(t)[:-6]; label = f"dev.lonca.{name}"; dst = f"{A}/{label}.plist"
