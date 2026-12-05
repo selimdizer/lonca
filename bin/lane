@@ -44,7 +44,7 @@ fi
 project=$("$HOME/lonca/bin/lonca-project" "$repo") || { echo "lane: no Lonca project marker for $repo" >&2; exit 1; }
 proot=${project#*	}
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
-export TMPDIR="$("$HOME/lonca/bin/lonca-config" tmpdir "$HOME/.cache/lonca/tmp")"; mkdir -p "$TMPDIR"
+export TMPDIR="$("$HOME/lonca/bin/lonca-config" tmpdir "$HOME/.cache/lonca/tmp")"; mkdir -p "$TMPDIR"; "$HOME/lonca/bin/tmpdir-marker"   # marks a new or empty folder: ai-cleanup sweeps only marked ones
 command -v hc >/dev/null 2>&1 && hc server status >/dev/null 2>&1 || { echo "lane: herdr-core (hc) is not running; not starting a lane" >&2; exit 1; }
 mkdir -p "$(dirname "$result")"; result="$(cd "$(dirname "$result")" && pwd -P)/$(basename "$result")"
 # deja recall limited to this project's own sessions (deja-scope); every lane agent passes it to its deja MCP server

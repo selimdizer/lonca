@@ -541,6 +541,7 @@ class Project:
                 self.write(path, append(old, RULES))
         for repo, common in found:
             self.init_repo(repo, common, self.data["agents"], policy)
+        subprocess.run([Path(__file__).resolve().parent / "tmpdir-marker", "--adopt"], check=False)   # lets ai-cleanup sweep it
         self.save()
 
     def remove(self):

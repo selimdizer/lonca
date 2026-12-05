@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise job boundaries without registering a real project or contacting a service."""
+import fcntl
 import hashlib
 import json
 import os
@@ -25,7 +26,9 @@ def check(home):
     stubs.mkdir()
     for name in ("gh", "hc", "kanzo", "claude", "deja"):
         cli = stubs / name
-        cli.write_text('#!/bin/sh\necho invoked >> "$HOME/calls"\nexit 1\n')
+        # `hc ls` answers (no live terminals) and is not logged: ai-cleanup asks it before every sweep
+        cli.write_text('#!/bin/sh\n' + ("""[ "$1" = ls ] && { echo '{"terminals":[]}'; exit 0; }\n""" if name == "hc" else "")
+                       + 'echo invoked >> "$HOME/calls"\nexit 1\n')
         cli.chmod(0o755)
     env["PATH"] = str(stubs) + os.pathsep + env["PATH"]
 
@@ -93,6 +96,24 @@ print(legacy.directory)
     run(BIN / "session-tmpdir", input=event)
     owned = Path((home / "session-env").read_text().strip().split("=", 1)[1])
     assert owned.parent == temp and owned.exists()
+    # temp already held another session's dir: session-tmpdir does not mark it; only an explicit adoption does
+    assert not (temp / ".lonca-tmpdir").exists()
+    assert "has no .lonca-tmpdir; run `lonca init`" in run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0")
+    assert f"marking {temp}" in run(BIN / "tmpdir-marker", "--adopt") and (temp / ".lonca-tmpdir").is_file()
+    # a new or empty folder is marked by the implicit call; a non-empty one is not
+    config = home / ".config/lonca/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    fresh = home / "fresh-tmp"
+    for folder, marked in ((fresh, True), (fresh / "x", True)):
+        config.write_text(f'tmpdir = "{folder}"\n')
+        run(BIN / "tmpdir-marker")
+        assert (folder / ".lonca-tmpdir").exists() == marked
+    (home / "docs").mkdir()
+    (home / "docs/report.txt").write_text("mine")
+    config.write_text(f'tmpdir = "{home / "docs"}"\n')
+    run(BIN / "tmpdir-marker")
+    assert not (home / "docs/.lonca-tmpdir").exists()
+    config.unlink()
     assert str(owned) in run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0")
     # A single unavailable directory must not stop the rest of the sweep or lose its receipt.
     run(BIN / "session-tmpdir", input=json.dumps({"cwd": str(root), "session_id": "second"}))
@@ -115,14 +136,123 @@ with patch("shutil.rmtree", remove):
     assert "could not remove" in out and owned.is_dir() and not second.exists()
     assert "temporary fixture error" in (home / ".cache/ai-runs/setup/cleanup.log").read_text()
     run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
-    assert not owned.exists() and other.is_dir()
-    # A name or path alone never proves ownership of a replacement directory.
+    assert not owned.exists() and not other.exists()   # an unrecorded old dir in the temp dir is swept too
+    # A name or path alone never proves ownership of a replacement directory: it is not swept as a recorded
+    # folder (and its receipt stays) but only as an idle entry of the temp dir.
     run(BIN / "session-tmpdir", input=event)
     owned = Path((home / "session-env").read_text().strip().splitlines()[-1].split("=", 1)[1])
     owned.rename(home / "previous-directory")
     owned.mkdir()
-    run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
-    assert owned.is_dir()
+    out = run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
+    assert f"removed {owned} (unused for 0h in the temp dir)" in out and "recorded temp" not in out and not owned.exists(), out
+    envdirs = {k: temp / ("env-" + k) for k in ("TMPDIR", "GOCACHE", "npm_config_cache", "UV_CACHE_DIR")}
+    laneterm = temp / "idle-lane-temp"
+    for d in [*envdirs.values(), laneterm, temp / "vh-config1", temp / "busy-dir", temp / f"claude-{os.getuid()}"]:
+        d.mkdir()
+    (temp / "rep-1.txt").write_text("log")
+    # an idle lane's TMPDIR is in no process: only its terminal's lonca.run label protects it
+    hc = stubs / "hc"
+    hc_real = hc.read_text()
+    hc.write_text("#!/bin/sh\ncase \"$1\" in ls) echo '{\"terminals\":[{\"address\":\"t1\",\"state\":\"live\"}]}';;"
+                  f" get) echo '{{\"labels\":{{\"lonca.run\":\"{laneterm}\"}}}}';; *) exit 1;; esac\n")
+    holder = subprocess.Popen(["sleep", "30"], cwd=temp / "busy-dir")
+    envholder = subprocess.Popen(["sleep", "30"], env=dict(os.environ, **{k: str(d) for k, d in envdirs.items()}))
+    try:
+        dry = run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0")
+        assert str(temp / "vh-config1") in dry and (temp / "vh-config1").exists()   # --dry-run removes nothing
+        out = run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
+    finally:
+        holder.terminate(); holder.wait(); envholder.terminate(); envholder.wait()
+        hc.write_text(hc_real)
+    assert all(d.is_dir() for d in envdirs.values()), out   # a live process's TMPDIR and cache dirs are in use
+    assert laneterm.is_dir() and (temp / "busy-dir").is_dir() and (temp / f"claude-{os.getuid()}").is_dir(), out
+    assert not (temp / "vh-config1").exists() and not (temp / "rep-1.txt").exists(), out
+    # One fresh file deep inside keeps its whole tree; the rest of the old trees go (age 6 s, tree built 8 s ago).
+    for name in ("keep-tree", "drop-tree"):
+        (temp / name / "a/b").mkdir(parents=True)
+        (temp / name / "a/b/f").write_text("x")
+    time.sleep(8)
+    (temp / "keep-tree/a/b/f").write_text("fresh")
+    run(BIN / "ai-cleanup", "--tmp-age-hours", "0.0014")
+    assert (temp / "keep-tree/a/b/f").exists() and not (temp / "drop-tree").exists()
+    # A tmpdir that is not a dedicated folder is never swept.
+    config = home / ".config/lonca/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    victim = home / "victim"
+    victim.write_text("keep")
+    os.utime(victim, (1, 1))
+    for bad in ("", "~", "relative/dir", home, home.parent, home / ".cache", home / ".cache/ai-runs", root, root / "inside",
+                "/var/tmp", "/tmp", "/"):
+        config.write_text(f'tmpdir = "{bad}"\n')
+        out = run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
+        assert "not swept" in out and victim.exists(), (bad, out)
+    config.unlink()
+    # An unreadable subtree is not judged idle: wait past the age after the chmod, so only onerror keeps it.
+    locked = temp / "locked-tree"
+    (locked / "sub").mkdir(parents=True)
+    (locked / "sub/f").write_text("x")
+    os.chmod(locked / "sub", 0)
+    time.sleep(3)
+    try:
+        run(BIN / "ai-cleanup", "--tmp-age-hours", "0.0005")
+        assert (locked / "sub").exists()
+    finally:
+        os.chmod(locked / "sub", 0o700)
+    # Paths compared canonically: a symlinked tmpdir, a live process's TMPDIR and a lane label named through the link.
+    link = home / "linktmp"
+    link.symlink_to(temp)
+    config = home / ".config/lonca/config.toml"
+    config.write_text(f'tmpdir = "{link}"\n')
+    for name in ("viaenv", "vialabel", "plain"):
+        (temp / name).mkdir()
+    hc = stubs / "hc"
+    hc.write_text("#!/bin/sh\ncase \"$1\" in ls) echo '{\"terminals\":[{\"address\":\"t1\",\"state\":\"live\"}]}';;"
+                  f" get) echo '{{\"labels\":{{\"lonca.run\":\"{link}/vialabel\"}}}}';; *) exit 1;; esac\n")
+    envholder = subprocess.Popen(["sleep", "30"], env=dict(os.environ, TMPDIR=str(link / "viaenv")))
+    try:
+        time.sleep(1)
+        out = run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
+    finally:
+        envholder.terminate(); envholder.wait()
+    assert (temp / "viaenv").is_dir() and (temp / "vialabel").is_dir() and not (temp / "plain").exists(), out
+    # `hc ls` failing means live lanes are unknown: nothing is swept.
+    hc.write_text("#!/bin/sh\nexit 1\n")
+    (temp / "plain").mkdir()
+    assert "hc did not answer" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()
+    hc.write_text(hc_real)
+    # A folder without the marker is never swept, whatever the deny list says.
+    (temp / ".lonca-tmpdir").unlink()
+    assert "has no .lonca-tmpdir" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()
+    (temp / ".lonca-tmpdir").touch()
+    assert not (temp / "plain").exists() or "removed" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
+    # A bind mount inside an entry (same device) is not emptied. The tree is built inside the namespace so
+    # its owner matches; the test fails without the mount guard. Needs user namespaces.
+    src = home / "mount-source"
+    src.mkdir()
+    (src / "precious").write_text("x")
+    if subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode == 0:
+        out = run("unshare", "-Urm", "sh", "-c", f'mkdir -p "{temp}/mnt-tree/inner" && mount --bind "{src}" "{temp}/mnt-tree/inner"'
+                  f' && exec "{BIN}/ai-cleanup" --tmp-age-hours 0')
+        assert (src / "precious").exists() and (temp / "mnt-tree").exists(), out
+    else:
+        print("SKIP: user namespaces are refused here; the nested-mount test did not run")
+    config.unlink()
+    # A second run at once does nothing.
+    lock = open(home / ".cache/ai-runs/setup/cleanup.flock", "a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    assert "another run is in progress" in run(BIN / "ai-cleanup")
+    lock.close()
+    # Every timer's schedule is one the macOS installer reads.
+    import ast, re as _re
+    source = (BIN / "launchd-units").read_text()
+    fn = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "calendar")
+    scope = {"re": _re}
+    exec(compile(ast.Module([fn], []), "calendar", "exec"), scope)
+    for timer in (BIN.parent / "config/systemd").glob("*.timer"):
+        line = next((l for l in timer.read_text().splitlines() if l.startswith("OnCalendar=")), None)
+        if line:
+            assert scope["calendar"](line.split("=", 1)[1]), timer
+    assert scope["calendar"]("*-*-* 00,06:15") == [{"Hour": 0, "Minute": 15}, {"Hour": 6, "Minute": 15}]
 
     encoded = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
     folder = home / ".claude/projects" / encoded
@@ -168,6 +298,10 @@ with patch("shutil.rmtree", remove):
     assert str(wt) in dry and str(personal) not in dry
     gone = [line.split()[3] for line in dry.splitlines() if line.startswith("would remove container")]
     assert gone == ["c-lane", "c-compose"], dry   # only the closing lane's: its label or its reserved compose project
+    for bad in (wt, wt / "inside"):   # a worktree, or a folder in one, is not a dedicated temp dir
+        (home / ".config/lonca/config.toml").write_text(f'tmpdir = "{bad}"\n')
+        assert "not swept" in run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0"), bad
+    (home / ".config/lonca/config.toml").unlink()
 
     run("git", "-C", root, "remote", "add", "origin", "https://example.invalid/own/repo.git")
     tasks = [{"key": "test#" + str(i), "title": name, "status": "doing",
