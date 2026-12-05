@@ -2,7 +2,7 @@
 """Remove idle temporary directories (recorded ones, and anything else in Lonca's temp dir), finished worktrees and old runs recorded by registered projects.
 Use --dry-run to preview, or --tmp-age-hours N to change the default 48-hour temp age.
 """
-import fcntl, json, os, shutil, stat, subprocess, sys, time
+import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 from pathlib import Path
 from lonca_legacy import Legacy
 from lonca_registry import registered, records, lane_worktree, resources, identity, names, forget_resource
@@ -74,12 +74,16 @@ def mounts():
     global MOUNTS
     if MOUNTS is UNREAD:
         try:
-            if Path("/proc/self/mountinfo").is_file():
-                rows = [l.split()[4].encode().decode("unicode_escape") for l in open("/proc/self/mountinfo")]
+            if Path("/proc/self/mountinfo").is_file():   # \040 and friends are octal escapes
+                rows = [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), l.split()[4])
+                        for l in open("/proc/self/mountinfo", errors="replace")]
             else:   # macOS: "<dev> on <path> (<options>)"
-                rows = [l.split(" on ", 1)[1].rsplit(" (", 1)[0] for l in run("mount").stdout.splitlines() if " on " in l]
-            MOUNTS = {os.path.realpath(r) for r in rows}
-        except (OSError, IndexError):
+                listing = run("mount")
+                rows = [l.split(" on ", 1)[1].rsplit(" (", 1)[0] for l in listing.stdout.splitlines() if " on " in l]
+                if listing.returncode:
+                    rows = []
+            MOUNTS = {os.path.realpath(r) for r in rows} or None   # none found is as unknown as unreadable
+        except (OSError, ValueError, IndexError):
             MOUNTS = None
     return MOUNTS
 
@@ -217,8 +221,10 @@ else:
     inside = [g for g in holds[3:] if g in tmpdir.parents]   # nor sit inside a project, worktree or run folder
     reason = next((f"it is or holds {g}" for g in holds if g == tmpdir or tmpdir in g.parents), None) or (
         f"it is inside {inside[0]}" if inside else None)
+if not reason and mounts() is None:
+    reason = "the mount table is unreadable, so mount points cannot be avoided"
 if not reason and not (tmpdir / ".lonca-tmpdir").is_file():
-    reason = "no .lonca-tmpdir marker (lane and session-tmpdir create it)"
+    reason = f"{tmpdir} has no .lonca-tmpdir; run `lonca init` to adopt it"
 if not reason:
     # An idle Claude lane's TMPDIR is in no process: keep what any live terminal's lonca.run label points to.
     try:

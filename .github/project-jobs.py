@@ -96,6 +96,24 @@ print(legacy.directory)
     run(BIN / "session-tmpdir", input=event)
     owned = Path((home / "session-env").read_text().strip().split("=", 1)[1])
     assert owned.parent == temp and owned.exists()
+    # temp already held another session's dir: session-tmpdir does not mark it; only an explicit adoption does
+    assert not (temp / ".lonca-tmpdir").exists()
+    assert "has no .lonca-tmpdir; run `lonca init`" in run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0")
+    assert f"marking {temp}" in run(BIN / "tmpdir-marker", "--adopt") and (temp / ".lonca-tmpdir").is_file()
+    # a new or empty folder is marked by the implicit call; a non-empty one is not
+    config = home / ".config/lonca/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    fresh = home / "fresh-tmp"
+    for folder, marked in ((fresh, True), (fresh / "x", True)):
+        config.write_text(f'tmpdir = "{folder}"\n')
+        run(BIN / "tmpdir-marker")
+        assert (folder / ".lonca-tmpdir").exists() == marked
+    (home / "docs").mkdir()
+    (home / "docs/report.txt").write_text("mine")
+    config.write_text(f'tmpdir = "{home / "docs"}"\n')
+    run(BIN / "tmpdir-marker")
+    assert not (home / "docs/.lonca-tmpdir").exists()
+    config.unlink()
     assert str(owned) in run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0")
     # A single unavailable directory must not stop the rest of the sweep or lose its receipt.
     run(BIN / "session-tmpdir", input=json.dumps({"cwd": str(root), "session_id": "second"}))
@@ -204,18 +222,20 @@ with patch("shutil.rmtree", remove):
     hc.write_text(hc_real)
     # A folder without the marker is never swept, whatever the deny list says.
     (temp / ".lonca-tmpdir").unlink()
-    assert "no .lonca-tmpdir marker" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()
+    assert "has no .lonca-tmpdir" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()
     (temp / ".lonca-tmpdir").touch()
     assert not (temp / "plain").exists() or "removed" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
-    # A bind mount inside an entry (same device) is not emptied (needs user namespaces; skipped without).
-    (temp / "mnt-tree/inner").mkdir(parents=True)
+    # A bind mount inside an entry (same device) is not emptied. The tree is built inside the namespace so
+    # its owner matches; the test fails without the mount guard. Needs user namespaces.
     src = home / "mount-source"
     src.mkdir()
     (src / "precious").write_text("x")
-    probe = subprocess.run(["unshare", "-Urm", "true"], capture_output=True)
-    if probe.returncode == 0:
-        out = run("unshare", "-Urm", "sh", "-c", f'mount --bind "{src}" "{temp}/mnt-tree/inner" && exec "{BIN}/ai-cleanup" --tmp-age-hours 0')
+    if subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode == 0:
+        out = run("unshare", "-Urm", "sh", "-c", f'mkdir -p "{temp}/mnt-tree/inner" && mount --bind "{src}" "{temp}/mnt-tree/inner"'
+                  f' && exec "{BIN}/ai-cleanup" --tmp-age-hours 0')
         assert (src / "precious").exists() and (temp / "mnt-tree").exists(), out
+    else:
+        print("SKIP: user namespaces are refused here; the nested-mount test did not run")
     config.unlink()
     # A second run at once does nothing.
     lock = open(home / ".cache/ai-runs/setup/cleanup.flock", "a")

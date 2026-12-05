@@ -141,6 +141,7 @@ p.write_text(json.dumps(data))
     git(host, "worktree", "remove", external)
     (root / "CLAUDE.local.md").write_text("root notes\n")
     lonca("init", root)
+    assert (home / ".cache/lonca/tmp/.lonca-tmpdir").is_file()   # init adopts Lonca's temp folder for ai-cleanup
     # no folder given: inside a registered project the project is used, in any other git repo its top level
     assert f"no folder given, using {root}" in lonca("init", cwd=a)
     plain_repo = base / "noarg-repo"

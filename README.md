@@ -79,7 +79,7 @@ agent selection and reports which guards are active. Each project's init registe
 Outside a project, a plain terminal session starts without Lonca. Run `lonca init <folder>` there, or
 open the folder from Herdr to see the setup hint when the session starts.
 
-- `--timers` enables cleanup and lane monitoring for registered projects and board sync and backups. Cleanup runs every 6 hours and also clears anything unused for 48 h in the `tmpdir` folder (only once `lane` or `session-tmpdir` has put a `.lonca-tmpdir` marker there; an existing folder gets it on the next lane or session start).
+- `--timers` enables cleanup and lane monitoring for registered projects and board sync and backups. Cleanup runs every 6 hours and also clears anything unused for 48 h in the `tmpdir` folder (only once `lane` or `session-tmpdir` has put a `.lonca-tmpdir` marker there; an existing folder gets it with `lonca init`, or `install.sh --timers`).
   for their Kanzo slugs. A read lane on a temp copy counts as the registered project its marker names. The monthly maintenance card requires its configured project to be registered.
 - `--timers --memory-review` also reviews recent owner messages from registered projects. It uses your Claude plan.
 - `--sui` installs the Sui version selector and Move LSP launcher. In an initialized project, run

@@ -35,7 +35,7 @@ base = subprocess.run([os.path.join(here, "lonca-config"), "tmpdir", os.path.exp
 if not base:
     sys.exit(0)
 os.makedirs(base, exist_ok=True)
-Path(base, ".lonca-tmpdir").touch()   # the marker ai-cleanup needs before it sweeps this folder
+subprocess.run([os.path.join(here, "tmpdir-marker")])   # marks a new or empty folder only
 d = tempfile.mkdtemp(prefix="session-" + "".join(c for c in sid if c.isalnum())[:36] + "-", dir=base)
 remember(root, "temp", Path(d).resolve())
 with open(env_file, "a") as out:

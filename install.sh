@@ -69,6 +69,7 @@ if [ ! -e "$HOME/ai-memory" ]; then
   git -C "$HOME/ai-memory" -c user.name=Lonca -c user.email=lonca@localhost commit -qm 'memory: start from the Lonca template'
 fi
 if [ "$timers" = 1 ]; then
+  "$L/bin/tmpdir-marker" --adopt
   skip=""
   command -v deja >/dev/null || skip="$skip deja-index"
   command -v hc >/dev/null || skip="$skip lane-watch"
