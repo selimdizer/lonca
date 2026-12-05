@@ -73,6 +73,13 @@ if ci=$(printf '%s' "$info" | python3 -I -c '
 import json,sys; p=json.load(sys.stdin); nowait=sys.argv[1]=="false"; req=json.loads(sys.argv[2])
 assert p["state"]=="OPEN" and not p["isDraft"], "not open, or draft"
 assert p["mergeable"]=="MERGEABLE", "not mergeable: "+p["mergeable"]
+# GitHub (UI and branch protection) judges only the newest run of a check: a re-run supersedes the earlier one, which stays in the rollup
+def stamp(c): return (c.get("startedAt") or "", c.get("completedAt") or "")
+latest={}
+for c in p["statusCheckRollup"]:   # equal stamps: the later entry wins
+    k=(c.get("__typename"), c.get("workflowName"), c.get("name") or c.get("context"))
+    if k not in latest or stamp(c) >= stamp(latest[k]): latest[k]=c
+p["statusCheckRollup"]=list(latest.values())
 def running(c): return c.get("status") not in (None,"COMPLETED") or c.get("state") in ("PENDING","EXPECTED")
 def result(c): return c.get("conclusion") or c.get("state")
 def name(c): return c.get("name") or c.get("context")

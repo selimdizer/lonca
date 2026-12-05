@@ -229,6 +229,19 @@ f = open({str(home / '.local/state/lonca/merge.flock')!r}, "a"); fcntl.flock(f, 
         r = merge(14)
         assert r.returncode == 1 and f"checks not green: {why}" in r.stderr and "14" not in merged(), r.stdout + r.stderr
 
+    # a re-run supersedes the earlier run of the same check: only the newest counts, by startedAt then completedAt
+    old = lambda **kw: dict(build, startedAt="2026-01-01T10:00:00Z", completedAt="2026-01-01T10:05:00Z", **kw)
+    new = lambda **kw: dict(build, startedAt="2026-01-01T11:00:00Z", completedAt="2026-01-01T11:05:00Z", **kw)
+    for rollup, ok in (([old(conclusion="CANCELLED"), new(), migrations], True),
+                       ([new(), old(conclusion="CANCELLED"), migrations], True),   # list order does not matter
+                       ([old(), new(conclusion="CANCELLED"), migrations], False),
+                       ([new(conclusion="FAILURE"), old(), migrations], False),
+                       ([old(conclusion="CANCELLED"), dict(new(), workflowName="other", conclusion="FAILURE"), migrations], False)):  # another workflow's run is its own check
+        pr(19, worktree=False)
+        update(19, statusCheckRollup=rollup)
+        r = merge(19, "--dry-run")
+        assert (r.returncode == 0) == ok and (ok or "checks not green: ['build'" in r.stderr), (rollup, r.stdout, r.stderr)
+
     # pre_merge_check: the base's script on the PR merged onto the base as it is now; the base moved after the PRs were made
     PM = ('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\npre_merge_check = "echo pr $LONCA_PR on $LONCA_BASE > $HOME/pm_ran; sh ./check.sh"\n')
     base_config(PM, **{"check.sh": 'test -z "${PM_SECRET:-}" || { echo leaked; exit 1; }\n'
