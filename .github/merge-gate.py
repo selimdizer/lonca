@@ -229,6 +229,36 @@ f = open({str(home / '.local/state/lonca/merge.flock')!r}, "a"); fcntl.flock(f, 
         r = merge(14)
         assert r.returncode == 1 and f"checks not green: {why}" in r.stderr and "14" not in merged(), r.stdout + r.stderr
 
+    # a re-run of an Actions check supersedes the earlier run: only the newest counts (a run not completed is newest, else the latest real time)
+    T = lambda h: f"2026-01-01T{h}:00:00Z"
+    old = lambda **kw: dict(build, workflowName="ci", startedAt=T("10"), completedAt=T("10"), **kw)
+    new = lambda **kw: dict(build, workflowName="ci", startedAt=T("11"), completedAt=T("11"), **kw)
+    zero = "0001-01-01T00:00:00Z"
+    queued = dict(old(), conclusion=None, status="QUEUED", startedAt=None, completedAt=None)
+    blank = lambda **kw: dict(build, **kw)   # another app's run: no workflowName
+    other = dict(new(conclusion="FAILURE"), workflowName="other")
+    for rollup, ok in (([old(conclusion="CANCELLED"), new(), migrations], True),
+                       ([new(), old(conclusion="CANCELLED"), migrations], True),   # list order does not matter
+                       ([old(), new(conclusion="CANCELLED"), migrations], False),
+                       ([new(conclusion="FAILURE"), old(), migrations], False),
+                       ([old(conclusion="CANCELLED"), other, migrations], False),   # another workflow's run is its own check
+                       ([old(), queued, migrations], False),   # a queued re-run is the newest, with no timestamps
+                       ([queued, old(), migrations], False),
+                       ([old(), dict(old(conclusion="CANCELLED"), startedAt=None, completedAt=T("11")), migrations], False),   # cancelled before it started
+                       ([old(), dict(old(conclusion="FAILURE"), startedAt=zero, completedAt=T("11")), migrations], False),   # gh's zero time is "not set"
+                       ([blank(conclusion="CANCELLED"), blank(), migrations], False),   # no workflowName: every entry judged
+                       ([blank(conclusion="FAILURE"), blank(startedAt=T("11")), migrations], False)):
+        pr(19, worktree=False)
+        update(19, statusCheckRollup=rollup)
+        r = merge(19, "--dry-run")
+        assert (r.returncode == 0) == ok and (ok or "checks not green: ['build'" in r.stderr), (rollup, r.stdout, r.stderr)
+    # commit statuses are never collapsed: an old failure of a context still refuses
+    pr(19, worktree=False)
+    update(19, statusCheckRollup=[build, migrations, dict(context="lint", state="FAILURE", __typename="StatusContext", startedAt=T("10")),
+                                  dict(context="lint", state="SUCCESS", __typename="StatusContext", startedAt=T("11"))])
+    r = merge(19, "--dry-run")
+    assert r.returncode == 1 and "checks not green: ['lint']" in r.stderr, r.stdout + r.stderr
+
     # pre_merge_check: the base's script on the PR merged onto the base as it is now; the base moved after the PRs were made
     PM = ('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\npre_merge_check = "echo pr $LONCA_PR on $LONCA_BASE > $HOME/pm_ran; sh ./check.sh"\n')
     base_config(PM, **{"check.sh": 'test -z "${PM_SECRET:-}" || { echo leaked; exit 1; }\n'
