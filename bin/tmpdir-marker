@@ -2,9 +2,12 @@
 """tmpdir-marker [--adopt [--force]]: put the `.lonca-tmpdir` marker in Lonca's temp folder (`tmpdir` in config.toml).
 ai-cleanup sweeps only a marked folder. Without --adopt (lane, session-tmpdir) the marker goes in only when the folder is new or
 empty, so a folder that already holds other things is never marked implicitly. --adopt (lonca init, install.sh --timers) marks
-a folder that holds things only when it is a temp or cache folder (the system temp dir, /var/tmp, ~/.cache, ~/Library/Caches);
-any other folder (a misconfigured ~/Documents) needs --force (`lonca init --adopt-tmpdir`). It says which folder either way."""
-import os, subprocess, sys, tempfile
+only a folder strictly inside a temp or cache folder (the system temp dir, /var/tmp, $XDG_CACHE_HOME or ~/.cache, ~/Library/Caches);
+any other folder (a misconfigured ~/Documents, even empty) needs --force (`lonca init --adopt-tmpdir`). A shared temp folder
+or HOME itself is never marked. It says which folder."""
+import os, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from lonca_registry import temp_roots
 
 here = os.path.dirname(os.path.realpath(__file__))
 raw = subprocess.run([os.path.join(here, "lonca-config"), "tmpdir", os.path.expanduser("~/.cache/lonca/tmp")],
@@ -14,13 +17,21 @@ if not os.path.isabs(raw):
 folder = os.path.realpath(raw)
 os.makedirs(folder, exist_ok=True)
 marker = os.path.join(folder, ".lonca-tmpdir")
-home = os.path.expanduser("~")
-temp_roots = [os.path.realpath(r) for r in (tempfile.gettempdir(), "/var/tmp", home + "/.cache", home + "/Library/Caches")]
-safe = any(folder == r or folder.startswith(r + os.sep) for r in temp_roots)
-if not os.path.exists(marker) and "--adopt" in sys.argv and not safe and "--force" not in sys.argv and os.listdir(folder):
-    print(f"not marking {folder}: it is not a temp or cache folder and holds files, so ai-cleanup would sweep them. "
-          "If this is the folder to sweep, run `lonca init --adopt-tmpdir`; otherwise set `tmpdir` to a dedicated folder.")
-elif not os.path.exists(marker) and ("--adopt" in sys.argv or not os.listdir(folder)):
-    if "--adopt" in sys.argv:
-        print(f"marking {folder} as Lonca's temp folder: ai-cleanup removes what is unused there")
+roots = temp_roots()
+inside = any(folder.startswith(r + os.sep) for r in roots)
+# ai-cleanup refuses a folder that is, or holds, a shared temp root or HOME: never announce a sweep it would refuse
+broad = any(folder == r or folder + os.sep in (r + os.sep, os.path.realpath(os.path.expanduser("~")) + os.sep)
+            or r.startswith(folder + os.sep) for r in [*roots, os.path.realpath(os.path.expanduser("~"))])
+if os.path.exists(marker):
+    pass
+elif "--adopt" not in sys.argv:
+    if not os.listdir(folder):
+        open(marker, "a").close()
+elif broad:
+    print(f"not marking {folder}: it is or holds a shared temp folder or HOME; set `tmpdir` to a dedicated folder")
+elif inside or "--force" in sys.argv:
+    print(f"marking {folder} as Lonca's temp folder: ai-cleanup removes what is unused there")
     open(marker, "a").close()
+else:
+    print(f"not marking {folder}: it is not inside a temp or cache folder, so ai-cleanup would sweep files you may want. "
+          "If this is the folder to sweep, run `lonca init --adopt-tmpdir`; otherwise set `tmpdir` to a dedicated folder.")

@@ -17,7 +17,7 @@ BIN = Path(__file__).resolve().parents[1] / "bin"
 
 
 def check(home):
-    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"),
                GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
     env.pop("LONCA_PROJECT", None)
     env.pop("LONCA_LANE", None)   # the harness plays a lead's shell: no lane variable (`lane --close` refuses one, tested below); main() gives it no lane ancestor either
@@ -114,15 +114,30 @@ print(legacy.directory)
     config.write_text(f'tmpdir = "{home / "docs"}"\n')
     run(BIN / "tmpdir-marker")
     assert not (home / "docs/.lonca-tmpdir").exists()
-    # --adopt marks a non-empty folder only when it is a temp or cache folder; any other needs --force (`lonca init --adopt-tmpdir`)
+    # --adopt marks only a folder strictly inside a temp or cache folder (even an empty one); other folders need --force
+    # (`lonca init --adopt-tmpdir`); a shared temp folder, HOME or anything holding them is never marked.
     elsewhere = Path(tempfile.mkdtemp(dir=BIN.parent, prefix=".adopt-test-"))
     try:
-        (elsewhere / "report.txt").write_text("mine")
-        config.write_text(f'tmpdir = "{elsewhere}"\n')
-        assert "not marking" in run(BIN / "tmpdir-marker", "--adopt") and not (elsewhere / ".lonca-tmpdir").exists()
-        assert "marking" in run(BIN / "tmpdir-marker", "--adopt", "--force") and (elsewhere / ".lonca-tmpdir").exists()
+        for folder, files in ((elsewhere, True), (elsewhere / "empty", False)):
+            folder.mkdir(exist_ok=True)
+            if files:
+                (folder / "report.txt").write_text("mine")
+            config.write_text(f'tmpdir = "{folder}"\n')
+            assert "not marking" in run(BIN / "tmpdir-marker", "--adopt") and not (folder / ".lonca-tmpdir").exists()
+        assert "marking" in run(BIN / "tmpdir-marker", "--adopt", "--force") and (elsewhere / "empty/.lonca-tmpdir").exists()
+        run(BIN / "tmpdir-marker")   # the implicit call (lane, session-tmpdir) still marks an empty folder
+        (elsewhere / "report.txt").unlink()
+        run(BIN / "tmpdir-marker")
+        assert (elsewhere / ".lonca-tmpdir").exists() is False   # it holds the empty/ folder now
     finally:
         shutil.rmtree(elsewhere)
+    for broad in (home / ".cache", home, "/var/tmp", tempfile.gettempdir()):
+        Path(broad).mkdir(exist_ok=True)
+        config.write_text(f'tmpdir = "{broad}"\n')
+        assert "not marking" in run(BIN / "tmpdir-marker", "--adopt", "--force"), broad
+        assert not (Path(broad) / ".lonca-tmpdir").exists(), broad
+    config.write_text(f'tmpdir = "{home / ".cache/inside-root"}"\n')
+    assert "marking" in run(BIN / "tmpdir-marker", "--adopt") and (home / ".cache/inside-root/.lonca-tmpdir").exists()
     config.unlink()
     assert str(owned) in run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0")
     # A single unavailable directory must not stop the rest of the sweep or lose its receipt.
@@ -235,6 +250,14 @@ with patch("shutil.rmtree", remove):
     assert not shutil.which("hc", path=nohc["PATH"])
     out = subprocess.run([str(BIN / "ai-cleanup"), "--tmp-age-hours", "0"], env=nohc, capture_output=True, text=True)
     assert "hc is missing or did not answer" in out.stdout + out.stderr and (temp / "plain").is_dir()
+    # hc missing, null terminals or an unreadable answer is "unknown", never "no terminals" (ai-cleanup closes and sweeps nothing)
+    probe = ("import sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import hc_terminals, hc_term\n"
+             "print(hc_terminals(), hc_term('t1'))")
+    nohc_out = subprocess.run(["python3", "-c", probe, str(BIN)], env=nohc, capture_output=True, text=True).stdout
+    assert nohc_out.strip() == "([], False) ({}, False)", nohc_out
+    hc.write_text("#!/bin/sh\necho '{\"terminals\":null}'\n")   # a null list is unknown too
+    assert "hc is missing or did not answer" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()
+    hc.write_text(hc_real)
     # A folder without the marker is never swept, whatever the deny list says.
     (temp / ".lonca-tmpdir").unlink()
     assert "has no .lonca-tmpdir" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()

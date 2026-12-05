@@ -56,7 +56,7 @@ def hc_call(*a):
     """(exit code, stdout, stderr) of `hc`; code None when it did not answer in HC_TIMEOUT, 127 when it is not installed."""
     try:
         r = subprocess.run(["hc", *a], capture_output=True, text=True, timeout=HC_TIMEOUT)
-    except FileNotFoundError:
+    except OSError:   # not installed or not executable
         return 127, "", ""
     except subprocess.TimeoutExpired:
         return None, "", ""
@@ -79,9 +79,17 @@ def hc_terminals():
     """(terminals, known): `hc ls --json`; known is False when hc did not answer."""
     code, out, _ = hc_call("ls", "--json")
     try:
-        return (json.loads(out).get("terminals", []), True) if code == 0 else ([], False)
+        terminals = json.loads(out).get("terminals") if code == 0 else None
+        return (terminals, True) if isinstance(terminals, list) else ([], False)
     except (ValueError, AttributeError):
         return [], False
+
+
+def temp_roots():
+    """Shared temp and cache folders (resolved): a `tmpdir` is adopted implicitly only strictly inside one, and never is one."""
+    home = os.path.expanduser("~")
+    roots = [tempfile.gettempdir(), "/tmp", "/var/tmp", os.environ.get("XDG_CACHE_HOME") or home + "/.cache", home + "/Library/Caches"]
+    return sorted({os.path.realpath(r) for r in roots})
 
 
 def key(path):
