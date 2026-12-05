@@ -176,7 +176,9 @@ for file, rec in lanes:
     if not eligible or any(p["state"] == "OPEN" for p in prs):
         continue
     if busy(wt) and prs:
-        term, _ = hc_term(rec["name"])   # unknown (hc missing or silent) closes nothing
+        term, known = hc_term(rec["name"])   # unknown (hc missing or silent) closes nothing
+        if not known:
+            say(f"ai-cleanup: lane {rec['name']} not closed: hc is missing or did not answer, so its terminal is unknown")
         if term.get("cwd") == str(wt) and term.get("labels", {}).get("lonca.run") == rec["temp"]:
             say(f"ai-cleanup: closed lane {rec['name']}: its branch is merged or its PR closed (terminal {term['address']} in {wt})")
             if not DRY:
@@ -215,7 +217,8 @@ reason = f"{raw!r} is not an absolute path" if tmpdir is None else refuse_sweep(
 if not reason and mounts() is None:
     reason = "the mount table is unreadable, so mount points cannot be avoided"
 if not reason and ((tmpdir / ".lonca-tmpdir").is_symlink() or not (tmpdir / ".lonca-tmpdir").is_file()):
-    reason = f"{tmpdir} has no .lonca-tmpdir; run `lonca init` to adopt it"
+    reason = (f"{tmpdir}/.lonca-tmpdir is a symlink; remove it and run `lonca init`" if (tmpdir / ".lonca-tmpdir").is_symlink()
+              else f"{tmpdir} has no .lonca-tmpdir; run `lonca init` to adopt it")
 if not reason:
     # An idle Claude lane's TMPDIR is in no process: keep what any live terminal's lonca.run label points to.
     terminals, known = hc_terminals()

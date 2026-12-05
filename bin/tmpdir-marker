@@ -21,7 +21,9 @@ marker = os.path.join(folder, ".lonca-tmpdir")
 roots = temp_roots()
 inside = any(folder.startswith(r + os.sep) for r in roots)
 refused = refuse_sweep(Path(folder))   # never mark what ai-cleanup would refuse to sweep, --force or not
-if os.path.lexists(marker):
+if os.path.islink(marker):
+    print(f"not marking {folder}: {marker} is a symlink; remove it, then run `lonca init` again")
+elif os.path.lexists(marker):
     pass
 elif "--adopt" not in sys.argv:
     if not os.listdir(folder) and not refused:

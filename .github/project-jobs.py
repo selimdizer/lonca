@@ -150,7 +150,10 @@ print(legacy.directory)
     # a marker that is a dangling symlink is left alone, not followed
     (home / ".cache/tmpdir-env/.lonca-tmpdir").unlink()
     (home / ".cache/tmpdir-env/.lonca-tmpdir").symlink_to(home / "nowhere")
-    assert subprocess.run([str(BIN / "tmpdir-marker"), "--adopt"], env=env).returncode == 0 and not (home / "nowhere").exists()
+    res = subprocess.run([str(BIN / "tmpdir-marker"), "--adopt"], env=env, capture_output=True, text=True)
+    assert res.returncode == 0 and not (home / "nowhere").exists() and "is a symlink" in res.stdout, res
+    assert "is a symlink" in run(BIN / "ai-cleanup", "--dry-run"), "ai-cleanup names the symlink"
+    (home / ".cache/tmpdir-env/.lonca-tmpdir").unlink()
     config.write_text(f'tmpdir = "{home / ".cache/inside-root"}"\n')
     assert "marking" in run(BIN / "tmpdir-marker", "--adopt") and (home / ".cache/inside-root/.lonca-tmpdir").exists()
     config.unlink()
@@ -359,7 +362,12 @@ with patch("shutil.rmtree", remove):
     gone = [line.split()[3] for line in dry.splitlines() if line.startswith("would remove container")]
     assert gone == ["c-lane", "c-compose"], dry   # only the closing lane's: its label or its reserved compose project
     # hc missing while a closed-PR lane's worktree is busy: the closing block asks hc, which is unknown, so it closes nothing and does not crash
-    nohc_path = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if not (Path(p) / "hc").exists())
+    nohc_stubs = home / "stubs-nohc"   # every fake CLI (gh answers the closed PRs) except hc
+    nohc_stubs.mkdir()
+    for cli in stubs.iterdir():
+        if cli.name != "hc":
+            (nohc_stubs / cli.name).symlink_to(cli)
+    nohc_path = os.pathsep.join([str(nohc_stubs)] + [p for p in env["PATH"].split(os.pathsep) if p != str(stubs) and not (Path(p) / "hc").exists()])
     sitter = subprocess.Popen(["sleep", "30"], cwd=wt)
     try:
         time.sleep(1)
@@ -367,6 +375,7 @@ with patch("shutil.rmtree", remove):
     finally:
         sitter.terminate(); sitter.wait()
     assert res.returncode == 0 and "Traceback" not in res.stdout + res.stderr and "closed lane" not in res.stdout, res
+    assert f"lane lane-demo not closed: hc is missing" in res.stdout, res   # the run reached the closing block and found hc unknown
     for bad in (wt, wt / "inside"):   # a worktree, or a folder in one, is not a dedicated temp dir
         (home / ".config/lonca/config.toml").write_text(f'tmpdir = "{bad}"\n')
         assert "not swept" in run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0"), bad
