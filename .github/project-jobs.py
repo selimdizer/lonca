@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,7 +17,7 @@ BIN = Path(__file__).resolve().parents[1] / "bin"
 
 
 def check(home):
-    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"),
                GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
     env.pop("LONCA_PROJECT", None)
     env.pop("LONCA_LANE", None)   # the harness plays a lead's shell: no lane variable (`lane --close` refuses one, tested below); main() gives it no lane ancestor either
@@ -33,7 +34,9 @@ def check(home):
     env["PATH"] = str(stubs) + os.pathsep + env["PATH"]
 
     def run(program, *args, **kwargs):
-        return subprocess.run([program, *args], cwd=home, env=env, text=True, capture_output=True, check=True, **kwargs).stdout
+        done = subprocess.run([program, *args], cwd=home, env=env, text=True, capture_output=True, **kwargs)
+        assert done.returncode == 0, (program, args, done.stdout, done.stderr)   # show why a program failed
+        return done.stdout
 
     (home / "lonca").symlink_to(BIN.parent)
     for name in ("lane-watch", "ai-cleanup", "memory-review", "kanzo-sync", "monthly-card"):
@@ -113,6 +116,46 @@ print(legacy.directory)
     config.write_text(f'tmpdir = "{home / "docs"}"\n')
     run(BIN / "tmpdir-marker")
     assert not (home / "docs/.lonca-tmpdir").exists()
+    # --adopt marks only a folder strictly inside a temp or cache folder (even an empty one); other folders need --force
+    # (`lonca init --adopt-tmpdir`); a shared temp folder, HOME or anything holding them is never marked.
+    elsewhere = Path(tempfile.mkdtemp(dir=BIN.parent, prefix=".adopt-test-"))
+    try:
+        for folder, files in ((elsewhere, True), (elsewhere / "empty", False)):
+            folder.mkdir(exist_ok=True)
+            if files:
+                (folder / "report.txt").write_text("mine")
+            config.write_text(f'tmpdir = "{folder}"\n')
+            assert "not marking" in run(BIN / "tmpdir-marker", "--adopt") and not (folder / ".lonca-tmpdir").exists()
+        assert "marking" in run(BIN / "tmpdir-marker", "--adopt", "--force") and (elsewhere / "empty/.lonca-tmpdir").exists()
+        run(BIN / "tmpdir-marker")   # the implicit call (lane, session-tmpdir) still marks an empty folder
+        (elsewhere / "report.txt").unlink()
+        run(BIN / "tmpdir-marker")
+        assert (elsewhere / ".lonca-tmpdir").exists() is False   # it holds the empty/ folder now
+    finally:
+        shutil.rmtree(elsewhere)
+    for broad in (home / ".cache", home, "/var/tmp", "/tmp"):
+        Path(broad).mkdir(exist_ok=True)
+        config.write_text(f'tmpdir = "{broad}"\n')
+        assert "not marking" in run(BIN / "tmpdir-marker", "--adopt", "--force"), broad
+        assert not (Path(broad) / ".lonca-tmpdir").exists(), broad
+    # what ai-cleanup refuses is never marked, --force or not: "/", run records, a registered project
+    for refused in ("/", home / ".cache/ai-runs/x", root / "inner-tmp"):
+        config.write_text(f'tmpdir = "{refused}"\n')
+        assert "not marking" in run(BIN / "tmpdir-marker", "--adopt", "--force"), refused
+    assert not (root / "inner-tmp/.lonca-tmpdir").exists()
+    # TMPDIR pointing at the tmpdir itself does not make the adoption refuse it
+    config.write_text(f'tmpdir = "{home / ".cache/tmpdir-env"}"\n')
+    subprocess.run([str(BIN / "tmpdir-marker"), "--adopt"], env=dict(env, TMPDIR=str(home / ".cache/tmpdir-env")), check=True)
+    assert (home / ".cache/tmpdir-env/.lonca-tmpdir").exists()
+    # a marker that is a dangling symlink is left alone, not followed
+    (home / ".cache/tmpdir-env/.lonca-tmpdir").unlink()
+    (home / ".cache/tmpdir-env/.lonca-tmpdir").symlink_to(home / "nowhere")
+    res = subprocess.run([str(BIN / "tmpdir-marker"), "--adopt"], env=env, capture_output=True, text=True)
+    assert res.returncode == 0 and not (home / "nowhere").exists() and "is a symlink" in res.stdout, res
+    assert "is a symlink" in run(BIN / "ai-cleanup", "--dry-run"), "ai-cleanup names the symlink"
+    (home / ".cache/tmpdir-env/.lonca-tmpdir").unlink()
+    config.write_text(f'tmpdir = "{home / ".cache/inside-root"}"\n')
+    assert "marking" in run(BIN / "tmpdir-marker", "--adopt") and (home / ".cache/inside-root/.lonca-tmpdir").exists()
     config.unlink()
     assert str(owned) in run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0")
     # A single unavailable directory must not stop the rest of the sweep or lose its receipt.
@@ -218,7 +261,25 @@ with patch("shutil.rmtree", remove):
     # `hc ls` failing means live lanes are unknown: nothing is swept.
     hc.write_text("#!/bin/sh\nexit 1\n")
     (temp / "plain").mkdir()
-    assert "hc did not answer" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()
+    assert "hc is missing or did not answer" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()
+    hc.write_text(hc_real)
+    # No hc on PATH is the same: live lanes are unknown, nothing is swept.
+    nohc = dict(env, PATH=os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if not (Path(p) / "hc").exists()))
+    assert not shutil.which("hc", path=nohc["PATH"])
+    out = subprocess.run([str(BIN / "ai-cleanup"), "--tmp-age-hours", "0"], env=nohc, capture_output=True, text=True)
+    assert "hc is missing or did not answer" in out.stdout + out.stderr and (temp / "plain").is_dir()
+    # lane exports TMPDIR=<tmpdir>: that must neither stop the sweep nor the adoption
+    (temp / "viatmpdir").mkdir()
+    res = subprocess.run([str(BIN / "ai-cleanup"), "--tmp-age-hours", "0"], env=dict(env, TMPDIR=str(temp)), capture_output=True, text=True)
+    assert not (temp / "viatmpdir").exists(), res
+    (temp / "plain").mkdir(exist_ok=True)
+    # hc missing, null terminals or an unreadable answer is "unknown", never "no terminals" (ai-cleanup closes and sweeps nothing)
+    probe = ("import sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import hc_terminals, hc_term\n"
+             "print(hc_terminals(), hc_term('t1'))")
+    nohc_out = subprocess.run(["python3", "-c", probe, str(BIN)], env=nohc, capture_output=True, text=True).stdout
+    assert nohc_out.strip() == "([], False) ({}, False)", nohc_out
+    hc.write_text("#!/bin/sh\necho '{\"terminals\":null}'\n")   # a null list is unknown too
+    assert "hc is missing or did not answer" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()
     hc.write_text(hc_real)
     # A folder without the marker is never swept, whatever the deny list says.
     (temp / ".lonca-tmpdir").unlink()
@@ -231,8 +292,10 @@ with patch("shutil.rmtree", remove):
     src.mkdir()
     (src / "precious").write_text("x")
     if subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode == 0:
-        out = run("unshare", "-Urm", "sh", "-c", f'mkdir -p "{temp}/mnt-tree/inner" && mount --bind "{src}" "{temp}/mnt-tree/inner"'
+        out = run("unshare", "-Urm", "sh", "-c", f'mkdir -p "{temp}/mnt-tree/inner" "{temp}/mnt-control" && mount --bind "{src}" "{temp}/mnt-tree/inner"'
                   f' && exec "{BIN}/ai-cleanup" --tmp-age-hours 0')
+        # the control sibling is removed in the same run, so a sweep that silently did nothing cannot pass
+        assert not (temp / "mnt-control").exists(), out
         assert (src / "precious").exists() and (temp / "mnt-tree").exists(), out
     else:
         print("SKIP: user namespaces are refused here; the nested-mount test did not run")
@@ -298,6 +361,21 @@ with patch("shutil.rmtree", remove):
     assert str(wt) in dry and str(personal) not in dry
     gone = [line.split()[3] for line in dry.splitlines() if line.startswith("would remove container")]
     assert gone == ["c-lane", "c-compose"], dry   # only the closing lane's: its label or its reserved compose project
+    # hc missing while a closed-PR lane's worktree is busy: the closing block asks hc, which is unknown, so it closes nothing and does not crash
+    nohc_stubs = home / "stubs-nohc"   # every fake CLI (gh answers the closed PRs) except hc
+    nohc_stubs.mkdir()
+    for cli in stubs.iterdir():
+        if cli.name != "hc":
+            (nohc_stubs / cli.name).symlink_to(cli)
+    nohc_path = os.pathsep.join([str(nohc_stubs)] + [p for p in env["PATH"].split(os.pathsep) if p != str(stubs) and not (Path(p) / "hc").exists()])
+    sitter = subprocess.Popen(["sleep", "30"], cwd=wt)
+    try:
+        time.sleep(1)
+        res = subprocess.run([str(BIN / "ai-cleanup"), "--dry-run"], env=dict(env, PATH=nohc_path), capture_output=True, text=True)
+    finally:
+        sitter.terminate(); sitter.wait()
+    assert res.returncode == 0 and "Traceback" not in res.stdout + res.stderr and "closed lane" not in res.stdout, res
+    assert f"lane lane-demo not closed: hc is missing" in res.stdout, res   # the run reached the closing block and found hc unknown
     for bad in (wt, wt / "inside"):   # a worktree, or a folder in one, is not a dedicated temp dir
         (home / ".config/lonca/config.toml").write_text(f'tmpdir = "{bad}"\n')
         assert "not swept" in run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0"), bad

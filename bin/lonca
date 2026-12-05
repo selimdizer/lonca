@@ -502,7 +502,7 @@ class Project:
             entry["after"] = self.backup(data)
         return path, data
 
-    def init(self, agents):
+    def init(self, agents, adopt_tmpdir=False):
         if agents:
             self.data["agents"] = sorted(set(self.data["agents"] + agents)) if self.file.exists() else agents
         found = list(repos(self.root))
@@ -541,7 +541,7 @@ class Project:
                 self.write(path, append(old, RULES))
         for repo, common in found:
             self.init_repo(repo, common, self.data["agents"], policy)
-        subprocess.run([Path(__file__).resolve().parent / "tmpdir-marker", "--adopt"], check=False)   # lets ai-cleanup sweep it
+        subprocess.run([Path(__file__).resolve().parent / "tmpdir-marker", "--adopt", *(["--force"] * adopt_tmpdir)], check=False)   # lets ai-cleanup sweep it
         self.save()
 
     def remove(self):
@@ -1136,6 +1136,7 @@ def main():
     migration.add_argument("roots", nargs="*", type=Path)
     init = commands.add_parser("init")
     init.add_argument("--agents", help=f"comma-separated agents: {','.join(AGENTS)} (default: claude,codex)")
+    init.add_argument("--adopt-tmpdir", action="store_true", help="let ai-cleanup sweep the configured `tmpdir` even if it is not a temp or cache folder")
     init.add_argument("dir", type=Path, nargs="?", help="default: the project containing the current folder, else its git top level, else the folder")
     commands.add_parser("remove").add_argument("dir", type=Path, nargs="?", help="default: as for init")
     status_cmd = commands.add_parser("status")
@@ -1202,7 +1203,7 @@ def main():
             p = subprocess.run(["git", "-C", root, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
             if p.returncode == 0 and Path(p.stdout.strip()).resolve() != root:
                 parser.error("choose the repository root or its parent project directory")
-            project.init(agents)
+            project.init(agents, args.adopt_tmpdir)
         print(f"{args.command}: {root}")
     finally:
         os.close(fd)

@@ -7,6 +7,7 @@ import os
 import secrets
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 HOME = Path.home().resolve()
@@ -56,7 +57,7 @@ def hc_call(*a):
     """(exit code, stdout, stderr) of `hc`; code None when it did not answer in HC_TIMEOUT, 127 when it is not installed."""
     try:
         r = subprocess.run(["hc", *a], capture_output=True, text=True, timeout=HC_TIMEOUT)
-    except FileNotFoundError:
+    except OSError:   # not installed or not executable
         return 127, "", ""
     except subprocess.TimeoutExpired:
         return None, "", ""
@@ -79,9 +80,35 @@ def hc_terminals():
     """(terminals, known): `hc ls --json`; known is False when hc did not answer."""
     code, out, _ = hc_call("ls", "--json")
     try:
-        return (json.loads(out).get("terminals", []), True) if code == 0 else ([], False)
+        terminals = json.loads(out).get("terminals") if code == 0 else None
+        return (terminals, True) if isinstance(terminals, list) else ([], False)
     except (ValueError, AttributeError):
         return [], False
+
+
+def temp_roots():
+    """Shared temp and cache folders (resolved). Fixed system dirs, never $TMPDIR: `lane` points TMPDIR at Lonca's own tmpdir."""
+    home = os.path.expanduser("~")
+    roots = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", os.environ.get("XDG_CACHE_HOME") or home + "/.cache",
+             home + "/Library/Caches"]
+    if sys.platform == "darwin":   # the per-user temp dir under /var/folders
+        got = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True)
+        roots += [got.stdout.strip()] * (got.returncode == 0 and bool(got.stdout.strip()))
+    return sorted({os.path.realpath(r) for r in roots})
+
+
+def refuse_sweep(tmpdir):
+    """Why ai-cleanup would not sweep this resolved `tmpdir` (None if it would): a shared temp dir, HOME or anything holding HOME,
+    run records, a project or a lane worktree, or anything inside the last three. One list for ai-cleanup and tmpdir-marker."""
+    home = Path(os.path.realpath(os.path.expanduser("~")))
+    roots = [Path(r) for r in temp_roots()]
+    projects = registered()
+    inner = [home / ".cache/ai-runs", *projects, *(Path(rec["worktree"]) for _, rec in records(projects))]
+    inner = [g.resolve() for g in inner]
+    holds = [*roots, home, *inner]
+    inside = next((g for g in inner if g in tmpdir.parents), None)
+    return next((f"it is or holds {g}" for g in holds if g == tmpdir or tmpdir in g.parents), None) or (
+        f"it is inside {inside}" if inside else None)
 
 
 def key(path):

@@ -6,7 +6,7 @@ import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 from pathlib import Path
 from lonca_legacy import Legacy
 from lonca_registry import registered, records, lane_worktree, resources, identity, names, forget_resource
-from lonca_registry import remove_lane_containers
+from lonca_registry import remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep
 
 DRY = "--dry-run" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
@@ -176,12 +176,13 @@ for file, rec in lanes:
     if not eligible or any(p["state"] == "OPEN" for p in prs):
         continue
     if busy(wt) and prs:
-        result = run("hc", "get", rec["name"], "--json")
-        term = json.loads(result.stdout) if result.returncode == 0 else {}
+        term, known = hc_term(rec["name"])   # unknown (hc missing or silent) closes nothing
+        if not known:
+            say(f"ai-cleanup: lane {rec['name']} not closed: hc is missing or did not answer, so its terminal is unknown")
         if term.get("cwd") == str(wt) and term.get("labels", {}).get("lonca.run") == rec["temp"]:
             say(f"ai-cleanup: closed lane {rec['name']}: its branch is merged or its PR closed (terminal {term['address']} in {wt})")
             if not DRY:
-                run("hc", "kill", term["address"])
+                hc_call("kill", term["address"])
                 time.sleep(3)
                 USED = canonical(in_use_paths())
     if not busy(wt) and lane_worktree(rec):
@@ -211,36 +212,23 @@ for root in projects:
 raw = run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(HOME / ".cache/lonca/tmp")).stdout.strip()
 tmpdir = Path(os.path.realpath(raw)) if os.path.isabs(raw) else None   # empty or relative would mean the cwd (HOME under systemd)
 keep = {os.path.realpath(rec["temp"]) for _, rec in lanes if Path(rec["worktree"]).exists()}
-# A mis-set tmpdir must never become a mass deletion: sweep only a dedicated folder, i.e. not a shared temp dir,
-# not HOME or anything holding HOME, run records, a project or a lane worktree, and not inside a project or worktree.
-holds = [Path("/tmp"), Path("/var/tmp"), HOME, HOME / ".cache/ai-runs", *projects, *(Path(rec["worktree"]) for _, rec in lanes)]
-holds = [g.resolve() for g in holds]   # tmpdir may be none of these and may not contain any of them
-if tmpdir is None:
-    reason = f"{raw!r} is not an absolute path"
-else:
-    inside = [g for g in holds[3:] if g in tmpdir.parents]   # nor sit inside a project, worktree or run folder
-    reason = next((f"it is or holds {g}" for g in holds if g == tmpdir or tmpdir in g.parents), None) or (
-        f"it is inside {inside[0]}" if inside else None)
+# A mis-set tmpdir must never become a mass deletion: sweep only a dedicated folder (refuse_sweep).
+reason = f"{raw!r} is not an absolute path" if tmpdir is None else refuse_sweep(tmpdir)
 if not reason and mounts() is None:
     reason = "the mount table is unreadable, so mount points cannot be avoided"
-if not reason and not (tmpdir / ".lonca-tmpdir").is_file():
-    reason = f"{tmpdir} has no .lonca-tmpdir; run `lonca init` to adopt it"
+if not reason and ((tmpdir / ".lonca-tmpdir").is_symlink() or not (tmpdir / ".lonca-tmpdir").is_file()):
+    reason = (f"{tmpdir}/.lonca-tmpdir is a symlink; remove it and run `lonca init`" if (tmpdir / ".lonca-tmpdir").is_symlink()
+              else f"{tmpdir} has no .lonca-tmpdir; run `lonca init` to adopt it")
 if not reason:
     # An idle Claude lane's TMPDIR is in no process: keep what any live terminal's lonca.run label points to.
-    try:
-        listing = run("hc", "ls", "--json")
-        if listing.returncode:
-            raise ValueError(listing.stderr)
-        for term in json.loads(listing.stdout)["terminals"]:
-            if term.get("state") == "live":
-                got = run("hc", "get", term["address"], "--json")
-                if got.returncode:
-                    raise ValueError(got.stderr)
-                keep.add(os.path.realpath(json.loads(got.stdout).get("labels", {}).get("lonca.run") or "/nonexistent"))
-    except FileNotFoundError:
-        pass   # no hc: no live terminals
-    except (ValueError, KeyError):
-        reason = "hc did not answer, so live lanes' temp dirs are unknown"
+    terminals, known = hc_terminals()
+    for term in terminals:
+        if term.get("state") == "live":
+            got, ok = hc_term(term["address"])
+            known = known and ok
+            keep.add(os.path.realpath(got.get("labels", {}).get("lonca.run") or "/nonexistent"))
+    if not known:
+        reason = "hc is missing or did not answer, so live lanes' temp dirs are unknown"
 if reason:
     say(f"temp dir {tmpdir or raw!r} not swept: {reason}; set `tmpdir` to a dedicated folder")
 try:
