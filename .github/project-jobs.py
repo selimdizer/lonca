@@ -34,7 +34,9 @@ def check(home):
     env["PATH"] = str(stubs) + os.pathsep + env["PATH"]
 
     def run(program, *args, **kwargs):
-        return subprocess.run([program, *args], cwd=home, env=env, text=True, capture_output=True, check=True, **kwargs).stdout
+        done = subprocess.run([program, *args], cwd=home, env=env, text=True, capture_output=True, **kwargs)
+        assert done.returncode == 0, (program, args, done.stdout, done.stderr)   # show why a program failed
+        return done.stdout
 
     (home / "lonca").symlink_to(BIN.parent)
     for name in ("lane-watch", "ai-cleanup", "memory-review", "kanzo-sync", "monthly-card"):
@@ -131,11 +133,24 @@ print(legacy.directory)
         assert (elsewhere / ".lonca-tmpdir").exists() is False   # it holds the empty/ folder now
     finally:
         shutil.rmtree(elsewhere)
-    for broad in (home / ".cache", home, "/var/tmp", tempfile.gettempdir()):
+    for broad in (home / ".cache", home, "/var/tmp", "/tmp"):
         Path(broad).mkdir(exist_ok=True)
         config.write_text(f'tmpdir = "{broad}"\n')
         assert "not marking" in run(BIN / "tmpdir-marker", "--adopt", "--force"), broad
         assert not (Path(broad) / ".lonca-tmpdir").exists(), broad
+    # what ai-cleanup refuses is never marked, --force or not: "/", run records, a registered project
+    for refused in ("/", home / ".cache/ai-runs/x", root / "inner-tmp"):
+        config.write_text(f'tmpdir = "{refused}"\n')
+        assert "not marking" in run(BIN / "tmpdir-marker", "--adopt", "--force"), refused
+    assert not (root / "inner-tmp/.lonca-tmpdir").exists()
+    # TMPDIR pointing at the tmpdir itself does not make the adoption refuse it
+    config.write_text(f'tmpdir = "{home / ".cache/tmpdir-env"}"\n')
+    subprocess.run([str(BIN / "tmpdir-marker"), "--adopt"], env=dict(env, TMPDIR=str(home / ".cache/tmpdir-env")), check=True)
+    assert (home / ".cache/tmpdir-env/.lonca-tmpdir").exists()
+    # a marker that is a dangling symlink is left alone, not followed
+    (home / ".cache/tmpdir-env/.lonca-tmpdir").unlink()
+    (home / ".cache/tmpdir-env/.lonca-tmpdir").symlink_to(home / "nowhere")
+    assert subprocess.run([str(BIN / "tmpdir-marker"), "--adopt"], env=env).returncode == 0 and not (home / "nowhere").exists()
     config.write_text(f'tmpdir = "{home / ".cache/inside-root"}"\n')
     assert "marking" in run(BIN / "tmpdir-marker", "--adopt") and (home / ".cache/inside-root/.lonca-tmpdir").exists()
     config.unlink()
@@ -250,6 +265,11 @@ with patch("shutil.rmtree", remove):
     assert not shutil.which("hc", path=nohc["PATH"])
     out = subprocess.run([str(BIN / "ai-cleanup"), "--tmp-age-hours", "0"], env=nohc, capture_output=True, text=True)
     assert "hc is missing or did not answer" in out.stdout + out.stderr and (temp / "plain").is_dir()
+    # lane exports TMPDIR=<tmpdir>: that must neither stop the sweep nor the adoption
+    (temp / "viatmpdir").mkdir()
+    res = subprocess.run([str(BIN / "ai-cleanup"), "--tmp-age-hours", "0"], env=dict(env, TMPDIR=str(temp)), capture_output=True, text=True)
+    assert not (temp / "viatmpdir").exists(), res
+    (temp / "plain").mkdir(exist_ok=True)
     # hc missing, null terminals or an unreadable answer is "unknown", never "no terminals" (ai-cleanup closes and sweeps nothing)
     probe = ("import sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import hc_terminals, hc_term\n"
              "print(hc_terminals(), hc_term('t1'))")
@@ -338,6 +358,15 @@ with patch("shutil.rmtree", remove):
     assert str(wt) in dry and str(personal) not in dry
     gone = [line.split()[3] for line in dry.splitlines() if line.startswith("would remove container")]
     assert gone == ["c-lane", "c-compose"], dry   # only the closing lane's: its label or its reserved compose project
+    # hc missing while a closed-PR lane's worktree is busy: the closing block asks hc, which is unknown, so it closes nothing and does not crash
+    nohc_path = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if not (Path(p) / "hc").exists())
+    sitter = subprocess.Popen(["sleep", "30"], cwd=wt)
+    try:
+        time.sleep(1)
+        res = subprocess.run([str(BIN / "ai-cleanup"), "--dry-run"], env=dict(env, PATH=nohc_path), capture_output=True, text=True)
+    finally:
+        sitter.terminate(); sitter.wait()
+    assert res.returncode == 0 and "Traceback" not in res.stdout + res.stderr and "closed lane" not in res.stdout, res
     for bad in (wt, wt / "inside"):   # a worktree, or a folder in one, is not a dedicated temp dir
         (home / ".config/lonca/config.toml").write_text(f'tmpdir = "{bad}"\n')
         assert "not swept" in run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0"), bad

@@ -7,6 +7,7 @@ import os
 import secrets
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 HOME = Path.home().resolve()
@@ -86,10 +87,28 @@ def hc_terminals():
 
 
 def temp_roots():
-    """Shared temp and cache folders (resolved): a `tmpdir` is adopted implicitly only strictly inside one, and never is one."""
+    """Shared temp and cache folders (resolved). Fixed system dirs, never $TMPDIR: `lane` points TMPDIR at Lonca's own tmpdir."""
     home = os.path.expanduser("~")
-    roots = [tempfile.gettempdir(), "/tmp", "/var/tmp", os.environ.get("XDG_CACHE_HOME") or home + "/.cache", home + "/Library/Caches"]
+    roots = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", os.environ.get("XDG_CACHE_HOME") or home + "/.cache",
+             home + "/Library/Caches"]
+    if sys.platform == "darwin":   # the per-user temp dir under /var/folders
+        got = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True)
+        roots += [got.stdout.strip()] * (got.returncode == 0 and bool(got.stdout.strip()))
     return sorted({os.path.realpath(r) for r in roots})
+
+
+def refuse_sweep(tmpdir):
+    """Why ai-cleanup would not sweep this resolved `tmpdir` (None if it would): a shared temp dir, HOME or anything holding HOME,
+    run records, a project or a lane worktree, or anything inside the last three. One list for ai-cleanup and tmpdir-marker."""
+    home = Path(os.path.realpath(os.path.expanduser("~")))
+    roots = [Path(r) for r in temp_roots()]
+    projects = registered()
+    inner = [home / ".cache/ai-runs", *projects, *(Path(rec["worktree"]) for _, rec in records(projects))]
+    inner = [g.resolve() for g in inner]
+    holds = [*roots, home, *inner]
+    inside = next((g for g in inner if g in tmpdir.parents), None)
+    return next((f"it is or holds {g}" for g in holds if g == tmpdir or tmpdir in g.parents), None) or (
+        f"it is inside {inside}" if inside else None)
 
 
 def key(path):

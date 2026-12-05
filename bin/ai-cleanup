@@ -6,7 +6,7 @@ import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 from pathlib import Path
 from lonca_legacy import Legacy
 from lonca_registry import registered, records, lane_worktree, resources, identity, names, forget_resource
-from lonca_registry import remove_lane_containers, hc_call, hc_term, hc_terminals, temp_roots
+from lonca_registry import remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep
 
 DRY = "--dry-run" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
@@ -210,20 +210,11 @@ for root in projects:
 raw = run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(HOME / ".cache/lonca/tmp")).stdout.strip()
 tmpdir = Path(os.path.realpath(raw)) if os.path.isabs(raw) else None   # empty or relative would mean the cwd (HOME under systemd)
 keep = {os.path.realpath(rec["temp"]) for _, rec in lanes if Path(rec["worktree"]).exists()}
-# A mis-set tmpdir must never become a mass deletion: sweep only a dedicated folder, i.e. not a shared temp dir,
-# not HOME or anything holding HOME, run records, a project or a lane worktree, and not inside a project or worktree.
-roots = [Path(r) for r in temp_roots()]
-holds = [*roots, HOME, HOME / ".cache/ai-runs", *projects, *(Path(rec["worktree"]) for _, rec in lanes)]
-holds = [g.resolve() for g in holds]   # tmpdir may be none of these and may not contain any of them
-if tmpdir is None:
-    reason = f"{raw!r} is not an absolute path"
-else:
-    inside = [g for g in holds[len(roots) + 1:] if g in tmpdir.parents]   # nor sit inside a project, worktree or run folder
-    reason = next((f"it is or holds {g}" for g in holds if g == tmpdir or tmpdir in g.parents), None) or (
-        f"it is inside {inside[0]}" if inside else None)
+# A mis-set tmpdir must never become a mass deletion: sweep only a dedicated folder (refuse_sweep).
+reason = f"{raw!r} is not an absolute path" if tmpdir is None else refuse_sweep(tmpdir)
 if not reason and mounts() is None:
     reason = "the mount table is unreadable, so mount points cannot be avoided"
-if not reason and not (tmpdir / ".lonca-tmpdir").is_file():
+if not reason and ((tmpdir / ".lonca-tmpdir").is_symlink() or not (tmpdir / ".lonca-tmpdir").is_file()):
     reason = f"{tmpdir} has no .lonca-tmpdir; run `lonca init` to adopt it"
 if not reason:
     # An idle Claude lane's TMPDIR is in no process: keep what any live terminal's lonca.run label points to.
