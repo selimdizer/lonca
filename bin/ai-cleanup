@@ -237,10 +237,8 @@ if not reason:
                 if got.returncode:
                     raise ValueError(got.stderr)
                 keep.add(os.path.realpath(json.loads(got.stdout).get("labels", {}).get("lonca.run") or "/nonexistent"))
-    except FileNotFoundError:
-        pass   # no hc: no live terminals
-    except (ValueError, KeyError):
-        reason = "hc did not answer, so live lanes' temp dirs are unknown"
+    except (FileNotFoundError, ValueError, KeyError):   # hc missing or silent: live lanes' temp dirs are unknown
+        reason = "hc is missing or did not answer, so live lanes' temp dirs are unknown"
 if reason:
     say(f"temp dir {tmpdir or raw!r} not swept: {reason}; set `tmpdir` to a dedicated folder")
 try:

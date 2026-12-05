@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""tmpdir-marker [--adopt]: put the `.lonca-tmpdir` marker in Lonca's temp folder (`tmpdir` in config.toml).
+"""tmpdir-marker [--adopt [--force]]: put the `.lonca-tmpdir` marker in Lonca's temp folder (`tmpdir` in config.toml).
 ai-cleanup sweeps only a marked folder. Without --adopt (lane, session-tmpdir) the marker goes in only when the folder is new or
 empty, so a folder that already holds other things is never marked implicitly. --adopt (lonca init, install.sh --timers) marks
-it whatever it holds, and says which folder."""
-import os, subprocess, sys
+a folder that holds things only when it is a temp or cache folder (the system temp dir, /var/tmp, ~/.cache, ~/Library/Caches);
+any other folder (a misconfigured ~/Documents) needs --force (`lonca init --adopt-tmpdir`). It says which folder either way."""
+import os, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.realpath(__file__))
 raw = subprocess.run([os.path.join(here, "lonca-config"), "tmpdir", os.path.expanduser("~/.cache/lonca/tmp")],
@@ -13,7 +14,13 @@ if not os.path.isabs(raw):
 folder = os.path.realpath(raw)
 os.makedirs(folder, exist_ok=True)
 marker = os.path.join(folder, ".lonca-tmpdir")
-if not os.path.exists(marker) and ("--adopt" in sys.argv or not os.listdir(folder)):
+home = os.path.expanduser("~")
+temp_roots = [os.path.realpath(r) for r in (tempfile.gettempdir(), "/var/tmp", home + "/.cache", home + "/Library/Caches")]
+safe = any(folder == r or folder.startswith(r + os.sep) for r in temp_roots)
+if not os.path.exists(marker) and "--adopt" in sys.argv and not safe and "--force" not in sys.argv and os.listdir(folder):
+    print(f"not marking {folder}: it is not a temp or cache folder and holds files, so ai-cleanup would sweep them. "
+          "If this is the folder to sweep, run `lonca init --adopt-tmpdir`; otherwise set `tmpdir` to a dedicated folder.")
+elif not os.path.exists(marker) and ("--adopt" in sys.argv or not os.listdir(folder)):
     if "--adopt" in sys.argv:
         print(f"marking {folder} as Lonca's temp folder: ai-cleanup removes what is unused there")
     open(marker, "a").close()

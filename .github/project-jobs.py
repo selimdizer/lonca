@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -113,6 +114,15 @@ print(legacy.directory)
     config.write_text(f'tmpdir = "{home / "docs"}"\n')
     run(BIN / "tmpdir-marker")
     assert not (home / "docs/.lonca-tmpdir").exists()
+    # --adopt marks a non-empty folder only when it is a temp or cache folder; any other needs --force (`lonca init --adopt-tmpdir`)
+    elsewhere = Path(tempfile.mkdtemp(dir=BIN.parent, prefix=".adopt-test-"))
+    try:
+        (elsewhere / "report.txt").write_text("mine")
+        config.write_text(f'tmpdir = "{elsewhere}"\n')
+        assert "not marking" in run(BIN / "tmpdir-marker", "--adopt") and not (elsewhere / ".lonca-tmpdir").exists()
+        assert "marking" in run(BIN / "tmpdir-marker", "--adopt", "--force") and (elsewhere / ".lonca-tmpdir").exists()
+    finally:
+        shutil.rmtree(elsewhere)
     config.unlink()
     assert str(owned) in run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0")
     # A single unavailable directory must not stop the rest of the sweep or lose its receipt.
@@ -218,8 +228,13 @@ with patch("shutil.rmtree", remove):
     # `hc ls` failing means live lanes are unknown: nothing is swept.
     hc.write_text("#!/bin/sh\nexit 1\n")
     (temp / "plain").mkdir()
-    assert "hc did not answer" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()
+    assert "hc is missing or did not answer" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()
     hc.write_text(hc_real)
+    # No hc on PATH is the same: live lanes are unknown, nothing is swept.
+    nohc = dict(env, PATH=os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if not (Path(p) / "hc").exists()))
+    assert not shutil.which("hc", path=nohc["PATH"])
+    out = subprocess.run([str(BIN / "ai-cleanup"), "--tmp-age-hours", "0"], env=nohc, capture_output=True, text=True)
+    assert "hc is missing or did not answer" in out.stdout + out.stderr and (temp / "plain").is_dir()
     # A folder without the marker is never swept, whatever the deny list says.
     (temp / ".lonca-tmpdir").unlink()
     assert "has no .lonca-tmpdir" in run(BIN / "ai-cleanup", "--tmp-age-hours", "0") and (temp / "plain").is_dir()
@@ -231,8 +246,10 @@ with patch("shutil.rmtree", remove):
     src.mkdir()
     (src / "precious").write_text("x")
     if subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode == 0:
-        out = run("unshare", "-Urm", "sh", "-c", f'mkdir -p "{temp}/mnt-tree/inner" && mount --bind "{src}" "{temp}/mnt-tree/inner"'
+        out = run("unshare", "-Urm", "sh", "-c", f'mkdir -p "{temp}/mnt-tree/inner" "{temp}/mnt-control" && mount --bind "{src}" "{temp}/mnt-tree/inner"'
                   f' && exec "{BIN}/ai-cleanup" --tmp-age-hours 0')
+        # the control sibling is removed in the same run, so a sweep that silently did nothing cannot pass
+        assert not (temp / "mnt-control").exists(), out
         assert (src / "precious").exists() and (temp / "mnt-tree").exists(), out
     else:
         print("SKIP: user namespaces are refused here; the nested-mount test did not run")
