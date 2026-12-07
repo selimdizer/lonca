@@ -3,6 +3,9 @@
 import json
 import os
 import runpy
+import shlex
+import shutil
+import socket
 import subprocess
 import tempfile
 import tomllib
@@ -36,6 +39,84 @@ def git(repo, *args, **kwargs):
 
 def snapshot(repo, paths):
     return {name: (repo / name).read_bytes() if (repo / name).is_file() else None for name in paths}
+
+
+def lane_env(home, base, repo, brief, main):
+    """lonca#1310: [lane.env] reaches every lane, and what a lane appends to $LONCA_LANE_ENV stays for later shell calls."""
+    marker = repo / ".lonca.toml"
+    original = marker.read_bytes()
+    fake = base / "fake-agents"
+    fake.mkdir()
+    # each `bash` below is a fresh shell, like an agent's tool calls; the profile must not win over the lane's value
+    agent = """#!/bin/sh
+echo "start=$DATABASE_URL" >> "$HOME/seen"
+bash -c 'echo "export MINE=kept" >> "$LONCA_LANE_ENV"'
+bash -lc 'echo "later=$MINE $DATABASE_URL" >> "$HOME/seen"'
+bash -c 'DATABASE_URL=inline bash -c "echo nested=\\$DATABASE_URL" >> "$HOME/seen"'
+printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
+"""
+    for name in ("omp", "codex", "claude"):
+        (fake / name).write_text(agent)
+        (fake / name).chmod(0o755)
+    (home / ".bash_profile").write_text("export DATABASE_URL=from-profile\n")
+    mine = home / "my $x `env` rc"
+    mine.write_text('echo mine >> "$HOME/seen"\n')
+    name_of = {k: k for k in ("omp", "codex", "claude")}
+    try:
+        marker.write_bytes(original + b'\n[lane.env]\nDATABASE_URL = "postgres://x:x@db.invalid:1/it\'s $HOME" # deny\n')
+        want = "postgres://x:x@db.invalid:1/it's $HOME"
+        for kind, model in (("omp", "omp:example/small"), ("codex", "codex:m"), ("claude", "claude:implementer")):
+            result = home / f".cache/ai-runs/fixture/run/env-{kind}.result"
+            run(SRC / "bin/lane", repo, "feat/env-" + kind, model, brief, result, main)
+            argv = json.loads((home / "terminal.json").read_bytes())
+            command = argv[argv.index("--") + 1:]
+            # the launcher itself, as hc would run it, with the fake agent found before the real one
+            command[-1] = f'PATH={fake}:$PATH; ' + command[-1]
+            # under both kinds of /bin/sh, with no SHLVL and a socket as stdin (how Node-based agents run commands:
+            # bash then takes itself for a remote shell and skips BASH_ENV)
+            for shell in filter(None, (shutil.which("dash"), shutil.which("bash"))):
+                link = base / ("sh-" + Path(shell).name) / "sh"
+                link.parent.mkdir(exist_ok=True)
+                if not link.exists():
+                    link.symlink_to(shell)
+                (home / "seen").unlink(missing_ok=True)
+                env = {k: v for k, v in os.environ.items() if k not in ("SHLVL", "BASH_ENV")}
+                env["PATH"] = f"{link.parent}{os.pathsep}{env['PATH']}"
+                env["BASH_ENV"] = str(mine)   # the user's own, kept, even with shell characters in its name
+                (fake / name_of[kind]).write_text(agent.replace("#!/bin/sh", f"#!{link}"))
+                a, b = socket.socketpair()
+                with a, b:
+                    run(*command, env=env, stdin=a)
+                seen = (home / "seen").read_text().splitlines()
+                assert [x for x in seen if x != "mine"] == ["start=" + want, "later=kept " + want, "nested=inline"], (kind, shell, seen)
+                assert "mine" in seen, (kind, shell, seen)
+            assert "$LONCA_LANE_ENV" in command[-1], "the lane is told how to keep a variable"
+            assert ("LONCA_LANE_ENV" in (home / "prefix").read_text()) == (kind == "omp")
+            if kind == "codex":
+                assert "shell_environment_policy.set.BASH_ENV" in command[-1]
+            if kind == "claude":
+                words = shlex.split(command[-1].split("exec ", 1)[1])
+                start = json.loads(words[words.index("--settings") + 1])["hooks"]["SessionStart"][0]
+                assert start["matcher"] == "startup|resume|clear|compact", start
+                hook = start["hooks"][0]["command"]
+                temp = json.loads(Path(str(result) + ".lane.json").read_bytes())["temp"]
+                session = base / "claude-env"
+                run("sh", "-c", hook, env=dict(os.environ, CLAUDE_ENV_FILE=str(session)))
+                got = run("sh", "-c", f'. "{session}"; echo "$MINE"',
+                          env=dict(os.environ, LONCA_LANE_ENV=temp + "/lane.env"))
+                assert got == "kept", got
+        # a table lane cannot apply must stop it: starting without the deny values would be silent
+        for bad in (b'[lane.env]\nPATH = "/x"\n', b'[lane.env]\n"A B" = "x"\n', b'[lane.env]\nA = 1\n', b'lane = "x"\n',
+                    b'[lane.env]\nDATABASE_URL = postgres://unquoted\n',
+                    *(f'[lane.env]\n{n} = "x"\n'.encode() for n in ("LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "IFS",
+                      "CDPATH", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND"))):
+            marker.write_bytes(original + b"\n" + bad)
+            refused = subprocess.run([SRC / "bin/lane", repo, "feat/env-bad", "omp:example/small", brief,
+                                      home / ".cache/ai-runs/fixture/run/env-bad.result", main], capture_output=True, text=True)
+            assert refused.returncode and "[lane.env] in " in refused.stderr and "Traceback" not in refused.stderr, (bad, refused.stderr)
+    finally:
+        marker.write_bytes(original)
+        (home / ".bash_profile").unlink()
 
 
 def test(base):
@@ -572,6 +653,9 @@ from pathlib import Path
 home = Path(os.environ["HOME"])
 if sys.argv[1] == "run":
     (home / "terminal.json").write_text(json.dumps(sys.argv[1:]))
+if sys.argv[1] == "ls":   # the started lane reports ready at once, so `lane` does not wait 90 s for it
+    run = json.loads((home / "terminal.json").read_bytes())
+    print(json.dumps({"terminals": [{"name": run[run.index("--name") + 1], "status": "idle"}]}))
 if sys.argv[1] == "send":
     with (home / "hc-sent").open("a") as sent:
         sent.write(" ".join(sys.argv[2:]) + "\\n")
@@ -635,6 +719,7 @@ if sys.argv[1] == "get":
     run(SRC / "bin/lane", repo, "feat/pi-skills", "pi:x/y", brief, result, "with-skills")
     argv = json.loads((home / "terminal.json").read_bytes())
     assert "pi --model x/y" in argv[-1] and "--approve" not in argv[-1], argv[-1]
+    lane_env(home, base, repo, brief, main)
     # Two branches that map to one worktree folder: the second is refused, not run in the first one's worktree.
     first = json.loads((home / ".cache/ai-runs/fixture/run/fixture.result.lane.json").read_bytes())
     result = home / ".cache/ai-runs/fixture/run/clash.result"

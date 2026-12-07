@@ -7,7 +7,7 @@ Slots are lock files under ~/.local/state/lonca/test-slots (flock; a crashed hol
 Any waiter takes any free slot. Waiters also register by arrival time, only to show their queue position: it prints
 the holders and its position once when it starts waiting, then each change. The command's exit code is passed through.
 No slot within --max-wait seconds (else `test_slot_max_wait` in the config, else 1800): prints who holds them and exits
-75 without running the command;
+75 without running the command (also saying NOT RUN on stdout, for a caller that pipes the output away);
 report that suite as not verified. A test-slot inside a held slot (a verify
 script that wraps itself) runs its command at once: the holder marks its command's environment (LONCA_TEST_SLOT).
 """
@@ -144,6 +144,9 @@ while True:
         place.unlink(missing_ok=True)
         print(f"test-slot: no test slot after {max_wait} s (queue position {pos}); held by: {holders()}",
               file=sys.stderr, flush=True)
+        # on stdout with the words people grep for: `... | grep` drops both the exit code and stderr
+        print(f"NOT RUN: test-slot FAILED to get a slot (error, exit 75), 0 tests passed or failed: {shlex.join(cmd)}",
+              flush=True)
         sys.exit(75)   # EX_TEMPFAIL: the command never ran
     if told is None:
         print(f"waiting for a test slot (queue position {pos}): " + holders(), file=sys.stderr, flush=True)

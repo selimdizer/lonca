@@ -4,21 +4,72 @@
 Like mise/EditorConfig/direnv: a lane worktree counts as its main repo; from there walk up to / and the closest
 `.lonca.toml` (or `lonca.toml`) marks the project root, so one marker in a parent folder groups several repos.
 Its `name = "..."` names the project (memory group, Kanzo slug); default: the folder's name in lower case.
-No marker: exit 1. LONCA_PROJECT overrides the name.
+No marker: exit 1 (--lane-env: nothing, exit 0). LONCA_PROJECT overrides the name.
+
+  lonca-project --lane-env <dir>   the marker's [lane.env] table as shell `export` lines (`lane` gives them to every
+                                   lane); exits with an error rather than skip an entry it cannot apply.
 """
-import json, os, re, subprocess, sys
+import json, os, re, shlex, subprocess, sys
 
 def marker_name(path):
     try:
         import tomllib  # Python 3.11+
         with open(path, "rb") as f:
-            return tomllib.load(f).get("name")
+            try:
+                return tomllib.load(f).get("name")
+            except tomllib.TOMLDecodeError as e:
+                table = "[lane.env] in " if "lane.env" in open(path, errors="replace").read() else ""
+                sys.exit(f"lonca-project: {table}{path}: {e}")
     except ImportError:  # older Python (macOS ships 3.9): the one key Lonca reads
         m = re.search(r'^\s*name\s*=\s*["\']([^"\']+)["\']', open(path).read(), re.M)
         return m.group(1) if m else None
 
+def lane_env(path):
+    def bad(why):
+        sys.exit(f"lonca-project: [lane.env] in {path}: {why}")
+    text = open(path, encoding="utf-8").read()
+    try:
+        import tomllib
+        try:
+            lane = tomllib.loads(text).get("lane", {})
+        except tomllib.TOMLDecodeError as e:
+            bad(e)
+        table = lane.get("env", {}) if isinstance(lane, dict) else None
+        if not isinstance(table, dict):
+            bad("lane.env must be a table")
+    except ImportError:   # Python < 3.11: only a [lane.env] section of NAME = "value" lines without backslashes
+        table, inside = {}, False
+        for line in text.splitlines():
+            s = line.strip()
+            if s.startswith("["):
+                inside = re.fullmatch(r"\[lane\.env\]\s*(#.*)?", s) is not None
+                if not inside and re.match(r"\[\s*[\"']?lane\b", s):
+                    bad("write it as a [lane.env] section (this Python reads no other form)")
+            elif inside and s and not s.startswith("#"):
+                m = re.fullmatch(r"""([A-Za-z_]\w*)\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?""", s)
+                if not m or m[1] in table:
+                    bad(f'this Python reads only NAME = "value" lines, not: {s.split("=")[0]}')
+                table[m[1]] = m[2] if m[2] is not None else m[3]
+            elif re.match(r"[\"']?lane[\"']?\s*[.=]", s):
+                bad("write it as a [lane.env] section (this Python reads no other form)")
+    for name, value in table.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            bad(f"{name!r} is not a variable name")
+        if name in ("PATH", "HOME", "TMPDIR", "BASH_ENV", "DEJA_POLICY_FILE", "PI_SHELL_PREFIX") or name.startswith("LONCA"):
+            bad(f"{name} is set by lane itself")
+        # these change what every lane command runs, not which service it reaches
+        if name in ("LD_PRELOAD", "LD_LIBRARY_PATH", "IFS", "CDPATH", "ENV", "SHELLOPTS", "BASHOPTS", "PS4",
+                    "PROMPT_COMMAND") or name.startswith("DYLD_"):
+            bad(f"{name} changes how the lane's shells run; not allowed here")
+        if not isinstance(value, str) or "\0" in value:
+            bad(f"{name} must be a string")
+        print(f"export {name}={shlex.quote(value)}")
+
 args = sys.argv[1:]
 role = None
+want_env = args[:1] == ["--lane-env"]
+if want_env:
+    args = args[1:]
 if args[:1] == ["--claude-agent"] and len(args) >= 2:
     role, args = args[1], args[2:]
 start = os.path.realpath(args[0] if args else os.getcwd())
@@ -34,6 +85,9 @@ while True:
             name = os.environ.get("LONCA_PROJECT") or marker_name(os.path.join(d, n)) or os.path.basename(d).lower()
             if not isinstance(name, str) or not name or name in (".", "..") or os.path.basename(name) != name or not name.isprintable():
                 sys.exit("invalid Lonca project name")
+            if want_env:
+                lane_env(os.path.join(d, n))
+                sys.exit(0)
             if role:
                 local = os.path.join(repo or start, ".claude/settings.local.json")
                 try:
@@ -48,4 +102,4 @@ while True:
     if d == "/":
         break
     d = os.path.dirname(d)
-sys.exit(1)
+sys.exit(0 if want_env else 1)

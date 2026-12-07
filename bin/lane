@@ -34,6 +34,8 @@ if [ $browser = 1 ]; then
   [ -f "$HOME/lonca-local/mcp/chrome-devtools.json" ] || { echo "lane --browser: no $HOME/lonca-local/mcp/chrome-devtools.json" >&2; exit 1; }
 fi
 repo=$(realpath "$repo")
+# [lane.env] in the project marker, read first: a bad marker stops the lane with its own message, nothing created
+lane_env=$("$HOME/lonca/bin/lonca-project" --lane-env "$repo") || exit 1
 # Read lanes only read files (also temp copies outside Git): no Git guards to check.
 if [ $ro = 0 ] && ! "$HOME/lonca/bin/lonca" status --lane --agent "${agent%%:*}" "$repo" >/dev/null; then
   root=$("$HOME/lonca/bin/lonca-project" "$repo" || true)
@@ -57,6 +59,7 @@ psk="$proot/.claude/skills"
 card=$(sed -n 's/^Card:[[:space:]]*\([A-Za-z0-9_-]*#[0-9][0-9]*\).*/\1/p' "$brief" | head -1)
 [ -n "$card" ] && prompt="$prompt Your Kanzo card is $card (kanzo MCP tools; in Claude load them with ToolSearch first): set it to doing now, add a short comment on what you did at each milestone, set its url to your PR when you open it, and move it to review when you finish or get stuck."
 prompt="$prompt Stay inside this project: no other project's Kanzo cards (never project \"all\" or another slug) and no other project's files or past sessions."
+prompt="$prompt Your shell calls do not share variables: to keep one for later calls, append an export line to the file \$LONCA_LANE_ENV (e.g. your own test database URL; never real credentials). If a later call does not see it, start that call with: . \"\$LONCA_LANE_ENV\""
 
 # Quote a TOML string as one argument of the command passed to the lane shell.
 override() {
@@ -164,13 +167,22 @@ c=$(live_cwd "$name"); [ -n "$c" ] && [ "$c" != "$wt" ] && name="$(printf '%s' "
 # its own temp folder, so a cleanup inside it can't reach another lane's files (ai-cleanup removes it once idle);
 # Claude's and Codex's own settings may pin TMPDIR for their tools, so they get it through their override flags too
 ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX")
+# The lane's own env: the project's [lane.env] first, then what the lane appends (later lines win). Sourced by the
+# launcher and again before each shell call: Claude through CLAUDE_ENV_FILE (hook below), omp through its command
+# prefix, other bash `-c` calls through BASH_ENV (unset there, so scripts they start keep per-command overrides).
+lenv="$ltmp/lane.env" benv="$ltmp/bash_env"
+printf '%s\n' "$lane_env" > "$lenv"
+printf '%s\n' 'if [ -n "${BASH_EXECUTION_STRING+x}" ]; then unset BASH_ENV; [ ! -f "$LONCA_LANE_ENV" ] || . "$LONCA_LANE_ENV"; fi' > "$benv"
+printf '%s\n' '[ -z "${LONCA_USER_BASH_ENV:-}" ] || . "$LONCA_USER_BASH_ENV"' >> "$benv"   # your own BASH_ENV, by value: never re-expanded
 case $agent in
   omp:*) cmd="$cmd"' --extension "$HOME/lonca/config/omp-lane"' ;;
   opencode:*) export OPENCODE_CONFIG_DIR="$HOME/lonca/config/opencode" ;;
-  claude:*) settings=$(python3 -I -c 'import json,shlex,sys; print(shlex.quote(json.dumps({"env":{"TMPDIR":sys.argv[1]},"attribution":{"commit":"","pr":""},"includeCoAuthoredBy":False})))' "$ltmp")
+  claude:*) hook='[ -z "$CLAUDE_ENV_FILE" ] || echo '\''[ ! -f "$LONCA_LANE_ENV" ] || . "$LONCA_LANE_ENV"'\'' >> "$CLAUDE_ENV_FILE"'
+            settings=$(python3 -I -c 'import json,shlex,sys; print(shlex.quote(json.dumps({"env":{"TMPDIR":sys.argv[1]},"attribution":{"commit":"","pr":""},"includeCoAuthoredBy":False,"hooks":{"SessionStart":[{"matcher":"startup|resume|clear|compact","hooks":[{"type":"command","command":sys.argv[2]}]}]}})))' "$ltmp" "$hook")
             cmd="$cmd --settings $settings" ;;
-  codex:*)  cmd="$cmd -c $(override shell_environment_policy.set.TMPDIR "$ltmp")"
- ;;
+  codex:*)  for v in "TMPDIR=$ltmp" "LONCA_LANE_ENV=$lenv" "BASH_ENV=$benv"; do
+              cmd="$cmd -c $(override "shell_environment_policy.set.${v%%=*}" "${v#*=}")"
+            done ;;
 esac
   # Started from a lead inside the Herdr app: open the lane as its own tab in the lead's space
   space=$( [ -n "${HC_TERMINAL_ID:-}" ] && hc get "$HC_TERMINAL_ID" --json 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("labels",{}).get("herdr.space",""))' 2>/dev/null || true)
@@ -186,6 +198,7 @@ esac
     quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
   fi
   [ $ro = 1 ] || run="exec $cmd '$quoted'"
+  case $ro$agent in 0omp:*) run="export PI_SHELL_PREFIX=\"[ ! -f \\\"\\\$LONCA_LANE_ENV\\\" ] || . \\\"\\\$LONCA_LANE_ENV\\\"; \${PI_SHELL_PREFIX:-}\"; $run" ;; esac
   set -- --label "repo=$(basename "$(realpath "$repo")")"
   [ -n "$space" ] && set -- "$@" --label "herdr.space=$space" --label "herdr.tab=lane-$name"
   [ $ro = 1 ] && set -- "$@" --no-notify   # it sends DONE itself and exits right after: no second "exited" note
@@ -225,7 +238,10 @@ PY
   # shellcheck disable=SC2016
   hc run --bg --outlive-parent --name "$name" --cwd "$wt" "$@" \
     -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" \
-       "TMPDIR=$ltmp" "DEJA_POLICY_FILE=$DEJA_POLICY_FILE" ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} sh -c 'export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"
+       "TMPDIR=$ltmp" "DEJA_POLICY_FILE=$DEJA_POLICY_FILE" "LONCA_LANE_ENV=$lenv" ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} sh -c 'export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"
+      . "$LONCA_LANE_ENV"
+      # SHLVL: unset (dash sets none), a `bash -c` with a socket stdin takes itself for a remote shell and skips BASH_ENV
+      export LONCA_USER_BASH_ENV="${BASH_ENV:-}" BASH_ENV="$TMPDIR/bash_env" SHLVL="${SHLVL:-1}"
       c="systemd-run --user --scope --quiet --expand-environment=no -p MemoryMax=16G -p MemorySwapMax=4G -p OOMPolicy=continue --"; $c true 2>/dev/null || c=
       exec $c sh -c "$1"' sh "$run" >/dev/null ||   # hc passes no env: set it here
     { [ -z "${rcopy:-}" ] || git -C "$repo" worktree remove "$wt" 2>/dev/null
