@@ -72,6 +72,8 @@ def test_slot(home):
             r = subprocess.run([SRC / "bin/test-slot", *extra, "--", "touch", ran], env=env, capture_output=True, text=True,
                                timeout=20)
             assert r.returncode == 75 and time.monotonic() - t0 < wait + 5 and not ran.exists(), (r.returncode, r.stderr)
+            # stdout too: `... | grep` drops the exit code and stderr, and the greps people use match this line
+            assert r.stdout.startswith("NOT RUN: test-slot FAILED") and "0 tests passed" in r.stdout and "touch" in r.stdout, r.stdout
             assert f"no test slot after {wait} s (queue position 1); held by: lane-h?[2J: sleep 30" in r.stderr and "\x1b" not in r.stderr, r.stderr
     finally:
         hold.terminate(); hold.wait(10)   # test-slot passes SIGTERM on to its sleep
@@ -95,6 +97,8 @@ def test_slot(home):
     r = subprocess.run([SRC / "bin/test-slot", "--", "true"], env=env, capture_output=True, text=True, timeout=10)
     assert r.returncode and "symlinks are refused" in r.stderr and victim.read_text() == "keep", r.stderr
     # every instruction names the path that exists in a lane (~/lonca/bin is not on a lane's PATH)
+    for doc in ("agents/implementer.md", "agents/verifier.md", "skills/orchestrate/SKILL.md", "skills/verify/SKILL.md"):
+        assert "summary line" in (SRC / doc).read_text(), doc   # a pass needs the suite's own evidence
     for doc in ("agents/implementer.md", "agents/verifier.md", "skills/orchestrate/SKILL.md"):
         text = (SRC / doc).read_text()
         assert "test-slot" in text and text.count("test-slot") == text.count("~/lonca/bin/test-slot"), doc

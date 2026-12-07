@@ -30,6 +30,7 @@ Routing table: `~/lonca-local/routing.md` if it exists, else `~/lonca/routing.md
 ## 3. Split into lanes
 - Lanes must be independent and touch disjoint files; otherwise run them in sequence.
 - Every lane gets its own branch (`<type>/<lane>`); `lane` makes its worktree under `~/.herdr/worktrees`.
+- A project whose tests fall back to a shared local service (a database or cache on localhost) should list those variables under `[lane.env]` in its `.lonca.toml` with an unroutable value (README, "Lane environment"): a lane that forgets its override then fails instead of writing there. Propose it to the owner.
 
 ## 3b. Board (Kanzo, MCP tools `kanzo`)
 - One card per lane in the repo's Kanzo project (found from the git remote), with "Card: <id>" in the brief. No Kanzo project has this repo yet: create one (`create_project`, slug = the project name from `lonca-project`) and `link_repo` the remote, then tell the owner in one line; `kanzo-sync` picks it up by itself. Waiting on another lane: set "waits on".
@@ -43,7 +44,7 @@ Why:             the user-visible reason, Closes #N if there is an issue
 Done looks like: checkable bullet points
 Paths:           files/dirs this lane may touch
 Never:           what must not happen (scope, APIs, data)
-Quality bar:     tests required, standards, the `verify` skill if present; focused tests for what changed (`required_checks` and CI cover the rest; a wider suite only if you say so here, via `~/lonca/bin/test-slot -- <command>`); root cause first, one `Root cause:` sentence per item in the report, no symptom patches; report to the exact result path
+Quality bar:     tests required, standards, the `verify` skill if present; focused tests for what changed (`required_checks` and CI cover the rest; a wider suite only if you say so here, via `~/lonca/bin/test-slot -- <command>`); a suite counts as passed only with its own summary line quoted in the report; root cause first, one `Root cause:` sentence per item in the report, no symptom patches; report to the exact result path
 Assumptions:     the open choices you settled yourself (step 1), one line each
 Worktree/branch: <path> / <branch>
 Base:            <branch the PR targets> (omit for the remote's default branch)

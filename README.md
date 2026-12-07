@@ -48,7 +48,7 @@ Lanes run with full permissions as your user.
 - 🔏 **A merge command that checks first, sized to the risk.** `merge-pr` checks CI and the verify, review and security evidence for the PR's exact head commit. A script reads the diff and sets the risk tier (docs/tests = low, auth/payments/migrations/CI/dependencies = high, the rest medium). Low needs fewer checks, and you choose per project which tiers merge themselves (none, low, medium or all). Other PRs wait for your approval in chat; the lead runs `merge-pr` only after it.
 - 🧠 **Memory you only fill once.** `~/ai-memory` is plain Markdown that every agent loads at start, with one group per project. Agents save decisions as they go; an optional background review catches the ones they missed.
 - 📋 **A board that keeps itself current.** With [Kanzo](https://github.com/emanuele-em/kanzo), cards move by themselves: *doing* when a lane starts, *review* when its PR opens, *done* when it merges. Issues and PRs your account opens in a project's linked repos get a card too.
-- 🧯 **Machine load.** Containers a lane starts carry its name (`docker` shim: label `lonca.lane`, compose project) and go when the lane closes; heavy suites wait for one of N machine-wide slots (`~/lonca/bin/test-slot -- <cmd>`), about `--max-wait` seconds (default 1800), then exit 75 without running (waiters print their queue position); checkers (verifier, reviewer, security-auditor) start only commands that end on their own and report only once they have; `lane --browser` gives only the Claude lane that needs one a chrome-devtools browser.
+- 🧯 **Machine load.** Containers a lane starts carry its name (`docker` shim: label `lonca.lane`, compose project) and go when the lane closes; heavy suites wait for one of N machine-wide slots (`~/lonca/bin/test-slot -- <cmd>`), about `--max-wait` seconds (default 1800), then exit 75 without running and print `NOT RUN` on stdout (waiters print their queue position); checkers (verifier, reviewer, security-auditor) start only commands that end on their own and report only once they have; `lane --browser` gives only the Claude lane that needs one a chrome-devtools browser.
 - 🛡️ **Few guards, written rules.** Pushing to the default branch, force-pushes, branch deletes, skipped hooks, merging without your approval and AI traces (no AI tool or model names, co-author lines or "Generated with" lines in PRs, issues, comments or commits) are rules in `AGENTS.md` that agents follow, not enforced. Still enforced: no `pkill`/`killall`, no `lonca init/remove/migrate` inside a lane, lane labels on containers.
 
 ## Requirements
@@ -294,6 +294,26 @@ accidents, not a hostile agent: lanes have full permissions and can read any fil
 **Lane agents:** `claude:<role>[:<model>]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, `opencode:<provider/model>`,
 `copilot:<model>`, `agy:<model>` (Antigravity), `pi:<provider/model>`, `grok:<model>`.
 Crush and Amp take no starting prompt, so they get the rules and skills but don't run lanes.
+
+## Lane environment
+
+Each shell call an agent makes may be a fresh shell, so an `export` from an earlier call is gone, and tests then use
+their built-in defaults, often a shared service on localhost. Two things help:
+
+- **A project's lane values.** In the project's `.lonca.toml`, at the end of the file:
+
+  ```toml
+  [lane.env]
+  DATABASE_URL = "postgres://lane:lane@db.invalid:5432/none"   # .invalid never resolves
+  REDIS_URL = "redis://redis.invalid:6379"
+  ```
+
+  `lane` gives these to every lane, so a forgotten override fails loudly. Values are plain strings (no `$` expansion);
+  don't put credentials here. This is a default, not a sandbox: tests that ignore the variable still reach localhost.
+  On Python older than 3.11 use only `NAME = "value"` lines without backslashes; `lane` refuses what it cannot read.
+- **What a lane sets once.** An `export` line appended to `$LONCA_LANE_ENV` holds for the lane's later shell calls.
+  It is sourced for Claude (`CLAUDE_ENV_FILE`), omp (`PI_SHELL_PREFIX`) and agents that run commands with
+  `bash -c` (`BASH_ENV`). An agent that uses another shell starts the call with `. "$LONCA_LANE_ENV"`.
 
 ## Herdr plugin
 
