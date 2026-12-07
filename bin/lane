@@ -34,6 +34,8 @@ if [ $browser = 1 ]; then
   [ -f "$HOME/lonca-local/mcp/chrome-devtools.json" ] || { echo "lane --browser: no $HOME/lonca-local/mcp/chrome-devtools.json" >&2; exit 1; }
 fi
 repo=$(realpath "$repo")
+# [lane.env] in the project marker, read first: a bad marker stops the lane with its own message, nothing created
+lane_env=$("$HOME/lonca/bin/lonca-project" --lane-env "$repo") || exit 1
 # Read lanes only read files (also temp copies outside Git): no Git guards to check.
 if [ $ro = 0 ] && ! "$HOME/lonca/bin/lonca" status --lane --agent "${agent%%:*}" "$repo" >/dev/null; then
   root=$("$HOME/lonca/bin/lonca-project" "$repo" || true)
@@ -43,8 +45,6 @@ if [ $ro = 0 ] && ! "$HOME/lonca/bin/lonca" status --lane --agent "${agent%%:*}"
 fi
 project=$("$HOME/lonca/bin/lonca-project" "$repo") || { echo "lane: no Lonca project marker for $repo" >&2; exit 1; }
 proot=${project#*	}
-# [lane.env] in the project marker, read before anything is created: a bad entry stops the lane
-lane_env=$("$HOME/lonca/bin/lonca-project" --lane-env "$repo") || exit 1
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
 export TMPDIR="$("$HOME/lonca/bin/lonca-config" tmpdir "$HOME/.cache/lonca/tmp")"; mkdir -p "$TMPDIR"; "$HOME/lonca/bin/tmpdir-marker"   # marks a new or empty folder: ai-cleanup sweeps only marked ones
 command -v hc >/dev/null 2>&1 && hc server status >/dev/null 2>&1 || { echo "lane: herdr-core (hc) is not running; not starting a lane" >&2; exit 1; }
@@ -173,11 +173,12 @@ ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX")
 lenv="$ltmp/lane.env" benv="$ltmp/bash_env"
 printf '%s\n' "$lane_env" > "$lenv"
 printf '%s\n' 'if [ -n "${BASH_EXECUTION_STRING+x}" ]; then unset BASH_ENV; [ ! -f "$LONCA_LANE_ENV" ] || . "$LONCA_LANE_ENV"; fi' > "$benv"
+printf '%s\n' '[ -z "${LONCA_USER_BASH_ENV:-}" ] || . "$LONCA_USER_BASH_ENV"' >> "$benv"   # your own BASH_ENV, by value: never re-expanded
 case $agent in
   omp:*) cmd="$cmd"' --extension "$HOME/lonca/config/omp-lane"' ;;
   opencode:*) export OPENCODE_CONFIG_DIR="$HOME/lonca/config/opencode" ;;
   claude:*) hook='[ -z "$CLAUDE_ENV_FILE" ] || echo '\''[ ! -f "$LONCA_LANE_ENV" ] || . "$LONCA_LANE_ENV"'\'' >> "$CLAUDE_ENV_FILE"'
-            settings=$(python3 -I -c 'import json,shlex,sys; print(shlex.quote(json.dumps({"env":{"TMPDIR":sys.argv[1]},"attribution":{"commit":"","pr":""},"includeCoAuthoredBy":False,"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":sys.argv[2]}]}]}})))' "$ltmp" "$hook")
+            settings=$(python3 -I -c 'import json,shlex,sys; print(shlex.quote(json.dumps({"env":{"TMPDIR":sys.argv[1]},"attribution":{"commit":"","pr":""},"includeCoAuthoredBy":False,"hooks":{"SessionStart":[{"matcher":"startup|resume|clear|compact","hooks":[{"type":"command","command":sys.argv[2]}]}]}})))' "$ltmp" "$hook")
             cmd="$cmd --settings $settings" ;;
   codex:*)  for v in "TMPDIR=$ltmp" "LONCA_LANE_ENV=$lenv" "BASH_ENV=$benv"; do
               cmd="$cmd -c $(override "shell_environment_policy.set.${v%%=*}" "${v#*=}")"
@@ -239,8 +240,8 @@ PY
     -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" \
        "TMPDIR=$ltmp" "DEJA_POLICY_FILE=$DEJA_POLICY_FILE" "LONCA_LANE_ENV=$lenv" ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} sh -c 'export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"
       . "$LONCA_LANE_ENV"
-      [ -z "${BASH_ENV:-}" ] || printf ". \"%s\"\n" "$BASH_ENV" >> "$TMPDIR/bash_env"
-      export BASH_ENV="$TMPDIR/bash_env"
+      # SHLVL: unset (dash sets none), a `bash -c` with a socket stdin takes itself for a remote shell and skips BASH_ENV
+      export LONCA_USER_BASH_ENV="${BASH_ENV:-}" BASH_ENV="$TMPDIR/bash_env" SHLVL="${SHLVL:-1}"
       c="systemd-run --user --scope --quiet --expand-environment=no -p MemoryMax=16G -p MemorySwapMax=4G -p OOMPolicy=continue --"; $c true 2>/dev/null || c=
       exec $c sh -c "$1"' sh "$run" >/dev/null ||   # hc passes no env: set it here
     { [ -z "${rcopy:-}" ] || git -C "$repo" worktree remove "$wt" 2>/dev/null

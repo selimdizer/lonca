@@ -4,6 +4,8 @@ import json
 import os
 import runpy
 import shlex
+import shutil
+import socket
 import subprocess
 import tempfile
 import tomllib
@@ -57,6 +59,9 @@ printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
         (fake / name).write_text(agent)
         (fake / name).chmod(0o755)
     (home / ".bash_profile").write_text("export DATABASE_URL=from-profile\n")
+    mine = home / "my $x `env` rc"
+    mine.write_text('echo mine >> "$HOME/seen"\n')
+    name_of = {k: k for k in ("omp", "codex", "claude")}
     try:
         marker.write_bytes(original + b'\n[lane.env]\nDATABASE_URL = "postgres://x:x@db.invalid:1/it\'s $HOME" # deny\n')
         want = "postgres://x:x@db.invalid:1/it's $HOME"
@@ -65,19 +70,35 @@ printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
             run(SRC / "bin/lane", repo, "feat/env-" + kind, model, brief, result, main)
             argv = json.loads((home / "terminal.json").read_bytes())
             command = argv[argv.index("--") + 1:]
-            (home / "seen").unlink(missing_ok=True)
             # the launcher itself, as hc would run it, with the fake agent found before the real one
             command[-1] = f'PATH={fake}:$PATH; ' + command[-1]
-            run(*command)
-            seen = (home / "seen").read_text().splitlines()
-            assert seen == ["start=" + want, "later=kept " + want, "nested=inline"], (kind, seen)
+            # under both kinds of /bin/sh, with no SHLVL and a socket as stdin (how Node-based agents run commands:
+            # bash then takes itself for a remote shell and skips BASH_ENV)
+            for shell in filter(None, (shutil.which("dash"), shutil.which("bash"))):
+                link = base / ("sh-" + Path(shell).name) / "sh"
+                link.parent.mkdir(exist_ok=True)
+                if not link.exists():
+                    link.symlink_to(shell)
+                (home / "seen").unlink(missing_ok=True)
+                env = {k: v for k, v in os.environ.items() if k not in ("SHLVL", "BASH_ENV")}
+                env["PATH"] = f"{link.parent}{os.pathsep}{env['PATH']}"
+                env["BASH_ENV"] = str(mine)   # the user's own, kept, even with shell characters in its name
+                (fake / name_of[kind]).write_text(agent.replace("#!/bin/sh", f"#!{link}"))
+                a, b = socket.socketpair()
+                with a, b:
+                    run(*command, env=env, stdin=a)
+                seen = (home / "seen").read_text().splitlines()
+                assert [x for x in seen if x != "mine"] == ["start=" + want, "later=kept " + want, "nested=inline"], (kind, shell, seen)
+                assert "mine" in seen, (kind, shell, seen)
             assert "$LONCA_LANE_ENV" in command[-1], "the lane is told how to keep a variable"
             assert ("LONCA_LANE_ENV" in (home / "prefix").read_text()) == (kind == "omp")
             if kind == "codex":
                 assert "shell_environment_policy.set.BASH_ENV" in command[-1]
             if kind == "claude":
                 words = shlex.split(command[-1].split("exec ", 1)[1])
-                hook = json.loads(words[words.index("--settings") + 1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+                start = json.loads(words[words.index("--settings") + 1])["hooks"]["SessionStart"][0]
+                assert start["matcher"] == "startup|resume|clear|compact", start
+                hook = start["hooks"][0]["command"]
                 temp = json.loads(Path(str(result) + ".lane.json").read_bytes())["temp"]
                 session = base / "claude-env"
                 run("sh", "-c", hook, env=dict(os.environ, CLAUDE_ENV_FILE=str(session)))
@@ -85,11 +106,14 @@ printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
                           env=dict(os.environ, LONCA_LANE_ENV=temp + "/lane.env"))
                 assert got == "kept", got
         # a table lane cannot apply must stop it: starting without the deny values would be silent
-        for bad in (b'[lane.env]\nPATH = "/x"\n', b'[lane.env]\n"A B" = "x"\n', b'[lane.env]\nA = 1\n', b'lane = "x"\n'):
+        for bad in (b'[lane.env]\nPATH = "/x"\n', b'[lane.env]\n"A B" = "x"\n', b'[lane.env]\nA = 1\n', b'lane = "x"\n',
+                    b'[lane.env]\nDATABASE_URL = postgres://unquoted\n',
+                    *(f'[lane.env]\n{n} = "x"\n'.encode() for n in ("LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "IFS",
+                      "CDPATH", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND"))):
             marker.write_bytes(original + b"\n" + bad)
             refused = subprocess.run([SRC / "bin/lane", repo, "feat/env-bad", "omp:example/small", brief,
                                       home / ".cache/ai-runs/fixture/run/env-bad.result", main], capture_output=True, text=True)
-            assert refused.returncode and "lane.env" in refused.stderr, (bad, refused.stderr)
+            assert refused.returncode and "[lane.env] in " in refused.stderr and "Traceback" not in refused.stderr, (bad, refused.stderr)
     finally:
         marker.write_bytes(original)
         (home / ".bash_profile").unlink()

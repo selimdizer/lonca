@@ -142,6 +142,22 @@ esac
         assert (home / "reads").read_text().strip() == str(reads)
 
 
+def lane_env_fallback(home):
+    """Python < 3.11 has no tomllib: [lane.env] is read as simple lines, and any other form is refused, not skipped."""
+    code = "import runpy, sys; sys.modules['tomllib'] = None; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+
+    def read(text):
+        (home / ".lonca.toml").write_text(text)
+        return subprocess.run([sys.executable, "-c", code, SRC / "bin/lonca-project", "--lane-env", home],
+                              env=fixture_env(home), capture_output=True, text=True)
+
+    r = read('name = "a"\n[lane.env]\nA = "x y" # c\nB = \'$H\'\n[other]\nC = "n"\n')
+    assert r.returncode == 0 and r.stdout == "export A='x y'\nexport B='$H'\n", (r.stdout, r.stderr)
+    for bad in ('[lane]\nenv = {A = "x"}\n', 'lane.env.A = "x"\n', '[lane.env]\nA = "a\\\\b"\n', '[lane.env]\nA = x\n'):
+        r = read(bad)
+        assert r.returncode and "[lane.env] in " in r.stderr and "Traceback" not in r.stderr and not r.stdout, (bad, r.stderr)
+
+
 def docker(*a, **kw):
     return subprocess.run(["docker", *a], capture_output=True, text=True, **kw)
 
@@ -192,7 +208,7 @@ def lane_containers(home):
 
 base = Path(tempfile.mkdtemp())
 try:
-    for t in (test_slot, merge_pr_unknown, lane_containers):
+    for t in (test_slot, merge_pr_unknown, lane_env_fallback, lane_containers):
         home = base / t.__name__
         home.mkdir()
         t(home)

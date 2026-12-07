@@ -4,7 +4,7 @@
 Like mise/EditorConfig/direnv: a lane worktree counts as its main repo; from there walk up to / and the closest
 `.lonca.toml` (or `lonca.toml`) marks the project root, so one marker in a parent folder groups several repos.
 Its `name = "..."` names the project (memory group, Kanzo slug); default: the folder's name in lower case.
-No marker: exit 1. LONCA_PROJECT overrides the name.
+No marker: exit 1 (--lane-env: nothing, exit 0). LONCA_PROJECT overrides the name.
 
   lonca-project --lane-env <dir>   the marker's [lane.env] table as shell `export` lines (`lane` gives them to every
                                    lane); exits with an error rather than skip an entry it cannot apply.
@@ -15,7 +15,11 @@ def marker_name(path):
     try:
         import tomllib  # Python 3.11+
         with open(path, "rb") as f:
-            return tomllib.load(f).get("name")
+            try:
+                return tomllib.load(f).get("name")
+            except tomllib.TOMLDecodeError as e:
+                table = "[lane.env] in " if "lane.env" in open(path, errors="replace").read() else ""
+                sys.exit(f"lonca-project: {table}{path}: {e}")
     except ImportError:  # older Python (macOS ships 3.9): the one key Lonca reads
         m = re.search(r'^\s*name\s*=\s*["\']([^"\']+)["\']', open(path).read(), re.M)
         return m.group(1) if m else None
@@ -53,6 +57,10 @@ def lane_env(path):
             bad(f"{name!r} is not a variable name")
         if name in ("PATH", "HOME", "TMPDIR", "BASH_ENV", "DEJA_POLICY_FILE", "PI_SHELL_PREFIX") or name.startswith("LONCA"):
             bad(f"{name} is set by lane itself")
+        # these change what every lane command runs, not which service it reaches
+        if name in ("LD_PRELOAD", "LD_LIBRARY_PATH", "IFS", "CDPATH", "ENV", "SHELLOPTS", "BASHOPTS", "PS4",
+                    "PROMPT_COMMAND") or name.startswith("DYLD_"):
+            bad(f"{name} changes how the lane's shells run; not allowed here")
         if not isinstance(value, str) or "\0" in value:
             bad(f"{name} must be a string")
         print(f"export {name}={shlex.quote(value)}")
@@ -94,4 +102,4 @@ while True:
     if d == "/":
         break
     d = os.path.dirname(d)
-sys.exit(1)
+sys.exit(0 if want_env else 1)

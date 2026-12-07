@@ -309,7 +309,8 @@ their built-in defaults, often a shared service on localhost. Two things help:
   ```
 
   `lane` gives these to every lane, so a forgotten override fails loudly. Values are plain strings (no `$` expansion);
-  don't put credentials here. This is a default, not a sandbox: tests that ignore the variable still reach localhost.
+  don't put credentials here, and
+  names that change how shells run (`PATH`, `LD_PRELOAD`, `IFS`, …) are refused. This is a default, not a sandbox: tests that ignore the variable still reach localhost.
   On Python older than 3.11 use only `NAME = "value"` lines without backslashes; `lane` refuses what it cannot read.
 - **What a lane sets once.** An `export` line appended to `$LONCA_LANE_ENV` holds for the lane's later shell calls.
   It is sourced for Claude (`CLAUDE_ENV_FILE`), omp (`PI_SHELL_PREFIX`) and agents that run commands with
