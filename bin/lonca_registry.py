@@ -4,7 +4,9 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -258,17 +260,151 @@ def lane_worktree(rec):
     return git.returncode == 0 and git.stdout.splitlines() == [str(repo / ".git"), "refs/heads/" + branch]
 
 
+def mount_points():
+    """Mount points (resolved); None when unknown: callers then keep everything."""
+    try:
+        if Path("/proc/self/mountinfo").is_file():   # \040 and friends are octal escapes
+            with open("/proc/self/mountinfo", errors="replace") as f:
+                rows = [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), l.split()[4]) for l in f]
+        else:   # macOS: "<dev> on <path> (<options>)"
+            listing = subprocess.run(["mount"], capture_output=True, text=True)
+            rows = [l.split(" on ", 1)[1].rsplit(" (", 1)[0] for l in listing.stdout.splitlines() if " on " in l]
+            if listing.returncode:
+                rows = []
+        return {os.path.realpath(r) for r in rows} or None   # none found is as unknown as unreadable
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def in_use_paths(proc=Path("/proc")):
+    """Resolved paths open, mapped, used as cwd, or named by any process; None where /proc is missing (macOS): then
+    nothing counts as free.
+    Also None when no process could be read at all."""
+    if not proc.is_dir():
+        return None
+    used, read = set(), False
+    for p in proc.iterdir():
+        if not p.name.isdigit():
+            continue
+        try:
+            used.add(os.readlink(p / "cwd"))
+            read = True
+            for fd in (p / "fd").iterdir():
+                used.add(os.readlink(fd))
+        except OSError:
+            pass
+        try:
+            for line in (p / "maps").read_text(errors="ignore").splitlines():
+                fields = line.split(None, 5)
+                if len(fields) == 6:
+                    used.add(fields[5])
+        except OSError:
+            pass
+        # a path only named in a process's env or args (a server's config dir) counts as in use too
+        for f in ("environ", "cmdline"):
+            try:
+                data = (p / f).read_bytes()
+                read = True
+                for part in data.decode(errors="ignore").replace("=", "\0").replace(":", "\0").split("\0"):
+                    if part.startswith("/"):
+                        used.add(part.rstrip("/"))
+            except OSError:
+                pass
+    # symlinks resolved on every side of a compare: a process may name a path through a link
+    return {os.path.realpath(u) for u in used if u.startswith("/")} if read else None
+
+
+def path_in_use(path, used):
+    """True when something at or below `path` is in `used` (from in_use_paths), or that cannot be told."""
+    s = os.path.realpath(path)
+    return used is None or any(u == s or u.startswith(s + "/") for u in used)
+
+
+def release_temp(rec, dry=False):
+    """Remove an ended lane's own temp folder: only the recorded one (identity and owner token), never across a mount, and only when
+    no process of any kind uses it (unknown counts as used). Returns log lines."""
+    root, temp = Path(rec["project"]), Path(rec["temp"])
+    if not temp.name.startswith("lane-") or temp not in resources(root, "temp"):
+        return []
+    if path_in_use(temp, in_use_paths()):
+        return [f"kept temp {temp}: a process uses it, or cannot tell (no /proc)"]
+    mounted = mount_points()
+    if mounted is None or any(m == str(temp) or m.startswith(f"{temp}/") for m in mounted):
+        return [f"kept temp {temp}: it is or holds a mount point, or the mount table is unreadable"]
+    if dry:
+        return [f"would remove temp {temp} of ended lane {rec['name']}"]
+    try:
+        shutil.rmtree(temp)
+    except OSError as error:
+        return [f"could not remove temp {temp}: {error}"]
+    forget_resource(root, "temp", temp)
+    return [f"removed temp {temp} of ended lane {rec['name']}"]
+
+
+def remove_pushed_worktree(rec, dry=False):
+    """Remove a lane's worktree only when that loses nothing: no uncommitted changes, no commit that no remote has.
+    Returns (removed, log line), or (False, None) when it is not this lane's worktree (or already gone)."""
+    if not lane_worktree(rec):
+        return False, None
+    wt = rec["worktree"]
+    git = lambda at, *a: subprocess.run(["git", "-C", at, *a], capture_output=True, text=True)
+    dirty = git(wt, "status", "--porcelain")
+    unpushed = git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes")   # commits no remote branch has
+    if dirty.returncode or unpushed.returncode or dirty.stdout or unpushed.stdout.strip() != "0":
+        return False, f"kept worktree {wt}: it has uncommitted changes or commits that are not pushed"
+    if dry:
+        return True, f"would remove worktree {wt}"
+    done = git(rec["repo"], "worktree", "remove", wt)
+    return done.returncode == 0, f"removed worktree {wt}" if done.returncode == 0 else f"kept worktree {wt}: {done.stderr.strip()}"
+
+
+def docker_sockets():
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    return ["/var/run/docker.sock", os.path.expanduser("~/.docker/run/docker.sock"),
+            *([os.path.join(runtime, "docker.sock")] if runtime else [])]
+
+
+def docker_absent():
+    """No sign of a daemon (DOCKER_HOST, a socket) and no docker binary on PATH other than Lonca's shim (a link to
+    shims/guard). This PATH is not the lane's: a daemon without a client here is unknown, never absent."""
+    if os.environ.get("DOCKER_HOST") or any(os.path.exists(s) for s in docker_sockets()):
+        return False
+    for folder in os.get_exec_path():
+        exe = os.path.join(folder, "docker")
+        if os.path.isfile(exe) and os.access(exe, os.X_OK) and os.path.basename(os.path.realpath(exe)) != "guard":
+            return False
+    return True
+
+
+def stop_lane_containers(name):
+    """Stop (keep) a lane's running containers. Returns log lines; "could not ..." ones mean some may still run."""
+    out = []
+    for item in lane_containers(name):
+        if not item.startswith("container "):
+            return [f"could not list containers ({item}) for lane {name}"]
+        cname = item.split(" ", 1)[1]
+        stopped = subprocess.run(["docker", "stop", cname], capture_output=True).returncode == 0
+        out.append(f"{'stopped' if stopped else 'could not stop'} container {cname} of lane {name}")
+    return out
+
+
+def name_has_worktree(name, lanes):
+    """A lane of this name still has its worktree: the name's compose project may be its own (ai-cleanup's gone - live)."""
+    return any(rec["name"] == name and Path(rec["worktree"]).exists() for _, rec in lanes)
+
+
 def remove_lane_containers(closed, dry=False):
     """Remove the containers (and compose networks) of closed lanes: label lonca.lane=<lane> or the reserved compose
-    project lonca-lane-<lane> (both set by the docker shim). Nothing else is touched; volumes stay. Returns log lines."""
+    project lonca-lane-<lane> (both set by the docker shim), and the volumes of that compose project (`down -v`).
+    Nothing else is touched: other volumes, images and build cache stay. Returns log lines."""
     closed = {n for n in closed if n}
-    if not closed:
+    if not closed or docker_absent():
         return []
     fmt = '{{.ID}}\t{{.Names}}\t{{.Label "lonca.lane"}}\t{{.Label "com.docker.compose.project"}}'
     try:
         ps = subprocess.run(["docker", "ps", "-a", "--no-trunc", "--format", fmt], capture_output=True, text=True)
     except FileNotFoundError:
-        return []
+        return [f"could not list containers (a docker daemon, but no docker command) for lane {', '.join(sorted(closed))}"]
     if ps.returncode:
         return [f"could not list containers (docker ps failed) for lane {', '.join(sorted(closed))}"]
     out = []
@@ -280,14 +416,30 @@ def remove_lane_containers(closed, dry=False):
         inspect = subprocess.run(["docker", "inspect", "-f",
                                   '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', cid],
                                  capture_output=True, text=True)
-        volumes = inspect.stdout.split()
+        own = project == "lonca-lane-" + lane   # its compose volumes go below, its anonymous ones with `rm -v`
+        volumes = [] if own else inspect.stdout.split()
         kept = f"; kept volumes: {' '.join(volumes)}" if volumes else ""
         if dry:
             out.append(f"would remove container {cname} of closed lane {lane}{kept}")
-        elif subprocess.run(["docker", "rm", "-f", cid], capture_output=True).returncode == 0:
+        elif subprocess.run(["docker", "rm", "-f", *(["-v"] if own else []), cid], capture_output=True).returncode == 0:
             out.append(f"removed container {cname} of closed lane {lane}{kept}")
         else:
             out.append(f"could not remove container {cname} of closed lane {lane}")
+    ls = subprocess.run(["docker", "volume", "ls", "--format", '{{.Name}}\t{{.Label "com.docker.compose.project"}}'],
+                        capture_output=True, text=True)
+    if ls.returncode:
+        out.append(f"could not list volumes for lane {', '.join(sorted(closed))}")
+    for row in ls.stdout.splitlines():
+        volume, _, project = row.partition("\t")
+        lane = project[len("lonca-lane-"):] if project.startswith("lonca-lane-") else None
+        if lane not in closed:
+            continue
+        if dry:
+            out.append(f"would remove volume {volume} of closed lane {lane}")
+        elif subprocess.run(["docker", "volume", "rm", volume], capture_output=True).returncode == 0:
+            out.append(f"removed volume {volume} of closed lane {lane}")
+        else:
+            out.append(f"could not remove volume {volume} of closed lane {lane}")
     # compose networks hold no data, but each takes one of docker's few address pools
     for lane in sorted(closed):
         ls = subprocess.run(["docker", "network", "ls", "--format", "{{.Name}}",
@@ -373,11 +525,13 @@ def lane_work(name, fg_pid, shell_tools=True):
 
 def lane_containers(name):
     """Names of the running containers of a lane (label lonca.lane or compose project lonca-lane-<name>)."""
+    if docker_absent():
+        return []
     fmt = '{{.Names}}\t{{.Label "lonca.lane"}}\t{{.Label "com.docker.compose.project"}}'
     try:
         ps = subprocess.run(["docker", "ps", "--format", fmt], capture_output=True, text=True)
     except FileNotFoundError:
-        return []
+        return ["docker command not found: containers unknown"]
     if ps.returncode:
         return ["docker ps failed: containers unknown"]   # not "nothing runs": the caller must not close on it
     rows = [(row.split("\t") + ["", ""])[:3] for row in ps.stdout.splitlines()]

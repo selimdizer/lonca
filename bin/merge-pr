@@ -153,6 +153,7 @@ for t in json.load(sys.stdin).get("terminals", []):
     done
     echo "$me: removed $wt"
     echo "$(date -Iseconds) removed worktree $wt + branch $branch after merging $repo #$pr" >> "$LOG"
+    python3 "$L/lane-close" --merged "$wt" || echo "$me: could not clean up the lane of $wt; ai-cleanup takes it later"
   else echo "$me: left $wt (uncommitted changes); ai-cleanup takes it once clean"; fi
 done
 echo "$me: merged $nwo#$pr into $base ($method, tier $tier)"

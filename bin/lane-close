@@ -5,14 +5,19 @@ Marks the lane closed by its lead in lane-watch's state for it (so it is never r
 (systemd scope, containers, the hc terminals it started, its own terminal) and removes its worktree, but only when
 every stop worked, nothing of the lane still runs, and removing loses nothing (no uncommitted changes, no commits that
 no remote has). When a stop fails or work remains, the mark is taken back (lane-watch watches the lane again), the
-worktree stays and this exits 1. Only a lead (or the owner outside every project) closes, and only its project's lanes.
+worktree stays and this exits 1. A closed lane's temp folder is removed when no process uses it; its containers and
+volumes only once its worktree is gone (a kept worktree keeps them, stopped). Only a lead (or the owner outside every project) closes, and only its project's lanes.
+
+lane-close --merged <worktree>: merge-pr's part, after it removed the worktree and stopped its terminals: the
+containers and temp folder of the lanes that ran there.
 """
 import json, os, subprocess, sys, time
 from pathlib import Path
-from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers,
-                            lane_work, identity, in_lane, HC_TIMEOUT, hc_call, hc_term, hc_terminals)
+from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, remove_lane_containers,
+                            lane_work, identity, in_lane, stop_lane_containers, name_has_worktree, release_temp, remove_pushed_worktree, in_use_paths, path_in_use, HC_TIMEOUT, hc_call, hc_term, hc_terminals)
 
-if len(sys.argv) < 2 or sys.argv[1].startswith("-"):
+merged = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--merged" else None
+if len(sys.argv) < 2 or sys.argv[1].startswith("-") and not merged:
     sys.exit("usage: lane --close <name> [reason]")
 name, reason = sys.argv[1], " ".join(sys.argv[2:]) or "closed by the lead"
 WAIT = float(os.environ.get("LONCA_CLOSE_WAIT", 20))   # seconds a stop may take to land (`hc kill` and the scope are async)
@@ -48,6 +53,25 @@ def wait(done):
 def git(wt, *a):
     return subprocess.run(["git", "-C", str(wt), *a], capture_output=True, text=True)
 
+
+if merged:
+    lanes = list(records(registered()))
+    for _, rec in lanes:
+        if rec["worktree"] != merged or rec.get("base") == "-" or Path(merged).exists():
+            continue
+        claude = str(rec.get("agent", "")).startswith("claude:")
+        def idle():   # nothing of the lane runs (its containers go below); cannot tell is not idle
+            work = lane_work(rec["name"], None, shell_tools=claude)
+            return (work is not None and all(w.startswith("container ") for w in work)
+                    and not path_in_use(rec["temp"], in_use_paths()))
+        # None (no /proc) will not change by waiting
+        if lane_work(rec["name"], None, shell_tools=claude) is None or not wait(idle):   # killed terminals exit async
+            print(f"kept temp and containers of lane {rec['name']}: something still uses them, or cannot tell")
+            continue
+        lines = [] if name_has_worktree(rec["name"], lanes) else remove_lane_containers({rec["name"]})
+        for line in lines + release_temp(rec):
+            print(line)
+    sys.exit(0)
 
 found = [rec for _, rec in records(registered()) if rec["name"] == name]
 if len(found) != 1:
@@ -104,7 +128,7 @@ elif term:
             bad.append(f"terminal {name} or its terminals still run or hc did not answer, {WAIT:g}s after the stop")
         elif seen and hc("rm", name):
             bad.append(f"could not remove terminal {name}")
-lines = remove_lane_containers({name})
+lines = stop_lane_containers(name)   # stopped, not removed: whether their data goes depends on the worktree
 for line in lines:
     print(line)
 bad += [l for l in lines if l.startswith("could not")]
@@ -136,13 +160,14 @@ elif rec.get("base") == "-":   # a read lane's detached copy of origin's head: o
     if wt.is_dir() and wt.resolve() == wt and home and wt.name.startswith("read-") and identity(wt) == rec.get("worktree_id"):
         r = git(repo, "worktree", "remove", str(wt))
         print(f"removed the read copy {wt}" if r.returncode == 0 else f"kept {wt}: {r.stderr.strip()}")
-elif lane_worktree(rec):
-    dirty = git(wt, "status", "--porcelain")
-    unpushed = git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes")   # commits no remote branch has
-    if dirty.returncode or unpushed.returncode or dirty.stdout or unpushed.stdout.strip() != "0":
-        print(f"kept worktree {wt}: it has uncommitted changes or commits that are not pushed")
-    else:
-        main = os.path.dirname(git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
-        r = git(main, "worktree", "remove", str(wt))
-        print(f"removed worktree {wt}" if r.returncode == 0 else f"kept worktree {wt}: {r.stderr.strip()}")
+else:
+    line = remove_pushed_worktree(rec)[1]
+    if line:
+        print(line)
+# a failure from here on is only logged: ai-cleanup retries the containers and volumes of a lane without a worktree
+if left is not None:   # cannot tell what runs: remove nothing
+    gone = [] if wt.exists() else remove_lane_containers({name})
+    # the temp folder is scratch, also where the worktree stays
+    for line in gone + release_temp(rec):
+        print(line)
 print(f"closed {name}: {reason}" + (" (not checked: whether anything of the lane still runs, there is no /proc here)" if left is None else ""))

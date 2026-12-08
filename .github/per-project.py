@@ -720,6 +720,16 @@ if sys.argv[1] == "get":
     argv = json.loads((home / "terminal.json").read_bytes())
     assert "pi --model x/y" in argv[-1] and "--approve" not in argv[-1], argv[-1]
     lane_env(home, base, repo, brief, main)
+    # a nearly full disk: no lane starts, and nothing is created for it
+    config = home / ".config/lonca/config.toml"
+    saved_config = config.read_text() if config.exists() else None
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text((saved_config or "") + "min_free_gb = 1000000000\n")
+    full = subprocess.run([SRC / "bin/lane", repo, "feat/full", "omp:example/small", brief,
+                           home / ".cache/ai-runs/fixture/run/full.result", main], capture_output=True, text=True)
+    assert full.returncode == 1 and "GB free" in full.stderr and "min_free_gb" in full.stderr, full.stderr
+    assert not list((home / ".herdr/worktrees").glob("*/feat-full"))
+    config.write_text(saved_config) if saved_config is not None else config.unlink()
     # Two branches that map to one worktree folder: the second is refused, not run in the first one's worktree.
     first = json.loads((home / ".cache/ai-runs/fixture/run/fixture.result.lane.json").read_bytes())
     result = home / ".cache/ai-runs/fixture/run/clash.result"

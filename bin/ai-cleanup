@@ -2,11 +2,11 @@
 """Remove idle temporary directories (recorded ones, and anything else in Lonca's temp dir), finished worktrees and old runs recorded by registered projects.
 Use --dry-run to preview, or --tmp-age-hours N to change the default 48-hour temp age.
 """
-import fcntl, json, os, re, shutil, stat, subprocess, sys, time
+import fcntl, json, os, shutil, stat, subprocess, sys, time
 from pathlib import Path
 from lonca_legacy import Legacy
 from lonca_registry import registered, records, lane_worktree, resources, identity, names, forget_resource
-from lonca_registry import remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep
+from lonca_registry import remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep, mount_points, release_temp, in_use_paths, path_in_use
 
 DRY = "--dry-run" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
@@ -33,30 +33,6 @@ def say(msg):
 def run(*a, cwd=None):
     return subprocess.run(a, cwd=cwd, capture_output=True, text=True)
 
-def in_use_paths():
-    """Paths open, used as cwd, or named by any process; None where /proc is missing (macOS): then nothing counts as free."""
-    if not Path("/proc").is_dir():
-        return None
-    used = set()
-    for p in Path("/proc").iterdir():
-        if not p.name.isdigit():
-            continue
-        try:
-            used.add(os.readlink(p / "cwd"))
-            for fd in (p / "fd").iterdir():
-                used.add(os.readlink(fd))
-        except OSError:
-            pass
-        # a path only named in a process's env or args (a server's config dir) counts as in use too
-        for f in ("environ", "cmdline"):
-            try:
-                for part in (p / f).read_bytes().decode(errors="ignore").replace("=", "\0").replace(":", "\0").split("\0"):
-                    if part.startswith("/"):
-                        used.add(part.rstrip("/"))
-            except OSError:
-                pass
-    return used
-
 Legacy(DRY).prune()
 projects = registered()
 if not projects:
@@ -65,36 +41,18 @@ UNREAD = object()
 USED = UNREAD
 MOUNTS = UNREAD
 
-def canonical(paths):
-    """Symlinks resolved on every side of a compare: a process may name a path through a link."""
-    return None if paths is None else {os.path.realpath(p) for p in paths if p.startswith("/")}
-
 def mounts():
-    """Mount points, read once. Unknown (None) means the callers keep everything."""
+    """Mount points, read once."""
     global MOUNTS
     if MOUNTS is UNREAD:
-        try:
-            if Path("/proc/self/mountinfo").is_file():   # \040 and friends are octal escapes
-                rows = [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), l.split()[4])
-                        for l in open("/proc/self/mountinfo", errors="replace")]
-            else:   # macOS: "<dev> on <path> (<options>)"
-                listing = run("mount")
-                rows = [l.split(" on ", 1)[1].rsplit(" (", 1)[0] for l in listing.stdout.splitlines() if " on " in l]
-                if listing.returncode:
-                    rows = []
-            MOUNTS = {os.path.realpath(r) for r in rows} or None   # none found is as unknown as unreadable
-        except (OSError, ValueError, IndexError):
-            MOUNTS = None
+        MOUNTS = mount_points()
     return MOUNTS
 
 def busy(path):
     global USED
     if USED is UNREAD:
-        USED = canonical(in_use_paths())
-    s = os.path.realpath(path)
-    if USED is None:
-        return True
-    return any(u == s or u.startswith(s + "/") for u in USED)
+        USED = in_use_paths()
+    return path_in_use(path, USED)
 
 def touched_within(path, hours):
     """Any change under path (the dir itself included) in the last `hours`: mtime OR ctime, since mv/tar/cp -a keep
@@ -184,7 +142,7 @@ for file, rec in lanes:
             if not DRY:
                 hc_call("kill", term["address"])
                 time.sleep(3)
-                USED = canonical(in_use_paths())
+                USED = in_use_paths()
     if not busy(wt) and lane_worktree(rec):
         say(f"remove finished worktree {wt} and branch {branch}")
         if DRY:
@@ -192,6 +150,9 @@ for file, rec in lanes:
         if not DRY and run("git", "worktree", "remove", str(wt), cwd=repo).returncode == 0:
             # Compare-and-delete: leave a branch advanced concurrently alone.
             run("git", "update-ref", "-d", "refs/heads/" + branch, head.stdout.strip(), cwd=repo)
+            if not busy(rec["temp"]):
+                for msg in release_temp(rec):
+                    say(msg)
 
 # A lane is closed once its worktree is gone (removed above, by merge-pr after its merge, or by lane-watch):
 # its containers go too. A name reused by a lane that still has its worktree is not closed.
