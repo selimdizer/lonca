@@ -276,17 +276,19 @@ def mount_points():
         return None
 
 
-def in_use_paths():
+def in_use_paths(proc=Path("/proc")):
     """Resolved paths open, mapped, used as cwd, or named by any process; None where /proc is missing (macOS): then
-    nothing counts as free."""
-    if not Path("/proc").is_dir():
+    nothing counts as free.
+    Also None when no process could be read at all."""
+    if not proc.is_dir():
         return None
-    used = set()
-    for p in Path("/proc").iterdir():
+    used, read = set(), False
+    for p in proc.iterdir():
         if not p.name.isdigit():
             continue
         try:
             used.add(os.readlink(p / "cwd"))
+            read = True
             for fd in (p / "fd").iterdir():
                 used.add(os.readlink(fd))
         except OSError:
@@ -301,13 +303,15 @@ def in_use_paths():
         # a path only named in a process's env or args (a server's config dir) counts as in use too
         for f in ("environ", "cmdline"):
             try:
-                for part in (p / f).read_bytes().decode(errors="ignore").replace("=", "\0").replace(":", "\0").split("\0"):
+                data = (p / f).read_bytes()
+                read = True
+                for part in data.decode(errors="ignore").replace("=", "\0").replace(":", "\0").split("\0"):
                     if part.startswith("/"):
                         used.add(part.rstrip("/"))
             except OSError:
                 pass
     # symlinks resolved on every side of a compare: a process may name a path through a link
-    return {os.path.realpath(u) for u in used if u.startswith("/")}
+    return {os.path.realpath(u) for u in used if u.startswith("/")} if read else None
 
 
 def path_in_use(path, used):
@@ -354,8 +358,17 @@ def remove_pushed_worktree(rec, dry=False):
     return done.returncode == 0, f"removed worktree {wt}" if done.returncode == 0 else f"kept worktree {wt}: {done.stderr.strip()}"
 
 
+def docker_sockets():
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    return ["/var/run/docker.sock", os.path.expanduser("~/.docker/run/docker.sock"),
+            *([os.path.join(runtime, "docker.sock")] if runtime else [])]
+
+
 def docker_absent():
-    """No docker binary on PATH other than Lonca's shim (a link to shims/guard)."""
+    """No sign of a daemon (DOCKER_HOST, a socket) and no docker binary on PATH other than Lonca's shim (a link to
+    shims/guard). This PATH is not the lane's: a daemon without a client here is unknown, never absent."""
+    if os.environ.get("DOCKER_HOST") or any(os.path.exists(s) for s in docker_sockets()):
+        return False
     for folder in os.get_exec_path():
         exe = os.path.join(folder, "docker")
         if os.path.isfile(exe) and os.access(exe, os.X_OK) and os.path.basename(os.path.realpath(exe)) != "guard":
@@ -391,7 +404,7 @@ def remove_lane_containers(closed, dry=False):
     try:
         ps = subprocess.run(["docker", "ps", "-a", "--no-trunc", "--format", fmt], capture_output=True, text=True)
     except FileNotFoundError:
-        return []
+        return [f"could not list containers (a docker daemon, but no docker command) for lane {', '.join(sorted(closed))}"]
     if ps.returncode:
         return [f"could not list containers (docker ps failed) for lane {', '.join(sorted(closed))}"]
     out = []
@@ -518,7 +531,7 @@ def lane_containers(name):
     try:
         ps = subprocess.run(["docker", "ps", "--format", fmt], capture_output=True, text=True)
     except FileNotFoundError:
-        return []
+        return ["docker command not found: containers unknown"]
     if ps.returncode:
         return ["docker ps failed: containers unknown"]   # not "nothing runs": the caller must not close on it
     rows = [(row.split("\t") + ["", ""])[:3] for row in ps.stdout.splitlines()]

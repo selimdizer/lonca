@@ -233,7 +233,7 @@ def release_ended(rec, starting, lanes, announced):
             return   # someone is in there: look again next run
         # the dirty check runs right before the removal, and git itself refuses a worktree changed after it
         removed, line = remove_pushed_worktree(rec, DRY)
-        lines += [line] if removed else []
+        lines += [line] if line else []   # a kept one says why
     if (removed or not os.path.exists(wt)) and not name_has_worktree(rec["name"], [x for x in lanes if x[1]["worktree"] != wt]):
         lines += remove_lane_containers({rec["name"]}, DRY)
     lines += release_temp(rec, DRY)

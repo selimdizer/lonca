@@ -64,7 +64,8 @@ if merged:
             work = lane_work(rec["name"], None, shell_tools=claude)
             return (work is not None and all(w.startswith("container ") for w in work)
                     and not path_in_use(rec["temp"], in_use_paths()))
-        if not wait(idle):   # killed terminals exit async
+        # None (no /proc) will not change by waiting
+        if lane_work(rec["name"], None, shell_tools=claude) is None or not wait(idle):   # killed terminals exit async
             print(f"kept temp and containers of lane {rec['name']}: something still uses them, or cannot tell")
             continue
         lines = [] if name_has_worktree(rec["name"], lanes) else remove_lane_containers({rec["name"]})

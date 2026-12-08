@@ -613,7 +613,8 @@ esac
         docker_log.write_text("")
         out = run(BIN / "lane-watch")
         assert "STALLED: close-gone" in out and all(state()["gone"]), (state(), out)   # the message's path still exists
-        run(BIN / "lane-watch")
+        out = run(BIN / "lane-watch")
+        assert "kept worktree " + str(ended["gonedirty"][0]) in out, out   # says why it stays
         assert state() == {"gone": (False, False), "gonedirty": (True, False), "fresh": (True, True),
                            "visited": (True, True), "cwd": (True, True), "env": (False, True),
                            "twin": (False, False), "merged": (True, True)}, state()
@@ -629,9 +630,10 @@ sys.argv = [sys.argv[1] + "/lane-close", "--merged", sys.argv[2]]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
         docker_log.write_text("")
-        subprocess.run(["python3", "-c", unknown, str(BIN), str(cwt)], env={**env, "LONCA_CLOSE_WAIT": "1"}, check=True,
+        t0 = time.time()
+        subprocess.run(["python3", "-c", unknown, str(BIN), str(cwt)], env={**env, "LONCA_CLOSE_WAIT": "30"}, check=True,
                        capture_output=True)
-        assert ctemp.is_dir() and not removed_volumes()
+        assert ctemp.is_dir() and not removed_volumes() and time.time() - t0 < 15   # cannot tell: no point in waiting
         kept = run("python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import lonca_registry as r; "
                    "r.in_use_paths = lambda: None; print([r.release_temp(x) for _, x in r.records(r.registered()) "
                    "if x['name'] == 'close-merged'])", str(BIN))
@@ -672,10 +674,32 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     broken.mkdir()
     (broken / "docker").write_text("#!/bin/sh\nexit 127\n")
     (broken / "docker").chmod(0o755)
-    probe_docker = ("import os, sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import lane_containers; "
-                    "os.environ['PATH'] = sys.argv[2]; print(lane_containers('x'))")
-    assert run("python3", "-c", probe_docker, str(BIN), str(only)).strip() == "[]"
-    assert "unknown" in run("python3", "-c", probe_docker, str(BIN), str(broken))
+    probe_docker = """import os, sys
+sys.path.insert(0, sys.argv[1])
+import lonca_registry as r
+os.environ.pop("DOCKER_HOST", None)
+os.environ["PATH"] = sys.argv[2]
+r.docker_sockets = lambda: [sys.argv[3]]   # this machine may run docker
+if len(sys.argv) > 4:
+    os.environ["DOCKER_HOST"] = sys.argv[4]
+print(r.lane_containers("x"), r.remove_lane_containers({"x"}))
+"""
+    probed_docker = lambda path, sock, *host: run("python3", "-c", probe_docker, str(BIN), str(path), str(sock), *host).strip()
+    nosock = home / "no.sock"
+    assert probed_docker(only, nosock) == "[] []"
+    assert "unknown" in probed_docker(broken, nosock)
+    # a daemon this PATH has no client for (snap, rootless wrapper) is unknown, not absent
+    empty = home / "no-docker"
+    empty.mkdir()
+    (home / "docker.sock").write_text("")
+    for got in (probed_docker(only, home / "docker.sock"), probed_docker(empty, home / "docker.sock"),
+                probed_docker(only, nosock, "tcp://127.0.0.1:1")):
+        assert "unknown" in got and "could not list containers" in got, got
+    # a /proc where nothing can be read is unknown, not "nothing is in use"
+    (home / "emptyproc/1").mkdir(parents=True)
+    assert run("python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; "
+               "from lonca_registry import in_use_paths; print(in_use_paths(Path(sys.argv[2])))",
+               str(BIN), str(home / "emptyproc")).strip() == "None"
     # a commit no remote has keeps the worktree
     cwt, ctemp = new_lane("unpushed")
     run("git", "-C", cwt, "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "--allow-empty", "-qm", "Mine")
