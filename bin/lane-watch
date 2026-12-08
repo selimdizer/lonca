@@ -14,7 +14,7 @@ It also refreshes every project's deja scope (deja-scope --refresh).
 """
 import json, os, shlex, subprocess, sys, time
 from pathlib import Path
-from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers,
+from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree, hc_terminals,
                             lane_work, identity, hc_call, hc_term, hc_terminals)
 
 DRY = "--dry-run" in sys.argv
@@ -198,20 +198,50 @@ def close_if_empty(rec):
             return False
         if branch:
             git(main, "branch", "-D", branch)   # never pushed and empty
-        lines = [msg] + remove_lane_containers({name})
+        lines = [msg] + remove_lane_containers({name}) + release_temp(rec)
         for line in lines[1:]:
             print(line)
-        os.makedirs(os.path.dirname(LOG), exist_ok=True)
-        with open(LOG, "a") as f:
-            f.write("".join(time.strftime("%Y-%m-%d %H:%M ") + line + "\n" for line in lines))
+        log(lines)
     return True
+
+
+def log(lines):
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    with open(LOG, "a") as f:
+        f.write("".join(time.strftime("%Y-%m-%d %H:%M ") + line + "\n" for line in lines))
+
+
+def release_ended(rec, starting):
+    """A lane whose terminal ended by itself (exit, crash, kill): its containers, temp folder and, when that loses
+    nothing, its worktree. A name started in the last 10 min is left alone: its terminal may not exist yet."""
+    # once per lane: its temp folder marks a lane not yet cleaned up (a worktree kept now is ai-cleanup's, once merged)
+    if rec.get("base") == "-" or rec["name"] in starting or not os.path.isdir(rec["temp"]):
+        return
+    term, known = hc_term(rec["name"])
+    if not known or term and term.get("state") != "finished":
+        return
+    running = work_of(term, rec)   # containers are leftovers here; a process or child terminal keeps everything
+    if running is None or any(not w.startswith("container ") for w in running):
+        return
+    lines = remove_lane_containers({rec["name"]}, DRY) + release_temp(rec, DRY)
+    terminals, known = hc_terminals()
+    visited = any(f"{t.get('cwd')}/".startswith(rec["worktree"] + "/") for t in terminals if t.get("state") == "live")
+    if known and not visited:
+        removed, line = remove_pushed_worktree(rec, DRY)
+        lines += [line] if removed else []
+    for line in lines:
+        print(line)
+    if lines and not DRY:
+        log(lines)
 
 
 now = time.time()
 projects = registered()
 if not projects:
     sys.exit(0)
-for _, rec in records(projects):
+lanes = list(records(projects))
+starting = {rec["name"] for _, rec in lanes if now - rec.get("started", 0) < 600}
+for _, rec in lanes:
     # The receipt identifies an immutable launch record. Persist watch state
     # separately so a timer interruption cannot corrupt that launch record.
     state_path = STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
@@ -270,6 +300,8 @@ for _, rec in records(projects):
         state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified", "ready_head", "lead") if k in rec}
         if not DRY and state != previous:
             save(state_path, {**current, **state})
+    if not rec.get("closed"):
+        release_ended(rec, starting)
 
 # keep every project's deja scope current (a project that appeared since the last run is left out of the others)
 if not DRY:

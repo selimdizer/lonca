@@ -568,9 +568,29 @@ print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))
         assert r.returncode == 0 and f"closed close-{tag}: review round over" in r.stdout, r.stdout + r.stderr
         assert (f"rm close-{tag}" in calls.read_text().splitlines()) and cwt.is_dir() == dirty, r.stdout
         assert ("kept worktree" in r.stdout) == dirty, r.stdout
+        assert not ctemp.exists(), r.stdout   # its temp folder goes with it, also when the worktree is kept
         assert stat(state_of(ctemp))["closed_by"] == "lead"
         out = run(BIN / "lane-watch")   # its terminal finished (killed), no report: still never STALLED
         assert f"STALLED: close-{tag}" not in out, out
+    # a lane whose terminal ended by itself: temp folder and pushed worktree go; unsaved work, a fresh start and a
+    # shell someone has open in the worktree keep it; merge-pr's `--merged` takes the temp folder of its lane
+    ended = {}
+    for tag in ("gone", "gonedirty", "fresh", "visited", "merged"):
+        cwt, ctemp = ended[tag] = new_lane(tag)
+        if tag not in ("fresh", "merged"):
+            f = home / f".cache/ai-runs/test/close-{tag}/result.lane.json"
+            f.write_text(json.dumps(dict(json.loads(f.read_text()), started=time.time() - 3600)))
+    (ended["gonedirty"][0] / "unsaved").write_text("x")
+    terms.write_text(json.dumps({"lead-cwd": str(root), "extra": [
+        {"address": "t-v", "state": "live", "cwd": str(ended["visited"][0])}]}))
+    run(BIN / "lane-watch")
+    left = {tag: (cwt.is_dir(), ctemp.is_dir()) for tag, (cwt, ctemp) in ended.items()}
+    assert left == {"gone": (False, False), "gonedirty": (True, False), "fresh": (True, True),
+                    "visited": (True, False), "merged": (True, True)}, left
+    cwt, ctemp = ended["merged"]
+    run("git", "-C", root, "worktree", "remove", cwt)
+    run(BIN / "lane-close", "--merged", cwt)
+    assert not ctemp.exists() and ended["fresh"][1].is_dir()
     # a commit no remote has keeps the worktree
     cwt, ctemp = new_lane("unpushed")
     run("git", "-C", cwt, "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "--allow-empty", "-qm", "Mine")
@@ -598,6 +618,7 @@ print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))
     try:
         time.sleep(1)
         r = closing("busy", ctemp=ctemp)
+        assert ctemp.is_dir(), "temp folder of a lane that still runs"
         assert r.returncode == 1 and "still running" in r.stderr and cwt.is_dir(), r.stdout + r.stderr
         assert "closed" not in stat(state_of(ctemp)), "the mark stayed on a lane that still runs"
     finally:

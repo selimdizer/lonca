@@ -2,11 +2,11 @@
 """Remove idle temporary directories (recorded ones, and anything else in Lonca's temp dir), finished worktrees and old runs recorded by registered projects.
 Use --dry-run to preview, or --tmp-age-hours N to change the default 48-hour temp age.
 """
-import fcntl, json, os, re, shutil, stat, subprocess, sys, time
+import fcntl, json, os, shutil, stat, subprocess, sys, time
 from pathlib import Path
 from lonca_legacy import Legacy
 from lonca_registry import registered, records, lane_worktree, resources, identity, names, forget_resource
-from lonca_registry import remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep
+from lonca_registry import remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep, mount_points, release_temp
 
 DRY = "--dry-run" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
@@ -70,21 +70,10 @@ def canonical(paths):
     return None if paths is None else {os.path.realpath(p) for p in paths if p.startswith("/")}
 
 def mounts():
-    """Mount points, read once. Unknown (None) means the callers keep everything."""
+    """Mount points, read once."""
     global MOUNTS
     if MOUNTS is UNREAD:
-        try:
-            if Path("/proc/self/mountinfo").is_file():   # \040 and friends are octal escapes
-                rows = [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), l.split()[4])
-                        for l in open("/proc/self/mountinfo", errors="replace")]
-            else:   # macOS: "<dev> on <path> (<options>)"
-                listing = run("mount")
-                rows = [l.split(" on ", 1)[1].rsplit(" (", 1)[0] for l in listing.stdout.splitlines() if " on " in l]
-                if listing.returncode:
-                    rows = []
-            MOUNTS = {os.path.realpath(r) for r in rows} or None   # none found is as unknown as unreadable
-        except (OSError, ValueError, IndexError):
-            MOUNTS = None
+        MOUNTS = mount_points()
     return MOUNTS
 
 def busy(path):
@@ -192,6 +181,9 @@ for file, rec in lanes:
         if not DRY and run("git", "worktree", "remove", str(wt), cwd=repo).returncode == 0:
             # Compare-and-delete: leave a branch advanced concurrently alone.
             run("git", "update-ref", "-d", "refs/heads/" + branch, head.stdout.strip(), cwd=repo)
+            if not busy(rec["temp"]):
+                for msg in release_temp(rec):
+                    say(msg)
 
 # A lane is closed once its worktree is gone (removed above, by merge-pr after its merge, or by lane-watch):
 # its containers go too. A name reused by a lane that still has its worktree is not closed.

@@ -7,6 +7,8 @@ from the base's .lonca.toml."""
 import json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
+from lead_shell import lead_shell  # noqa: E402
+
 SRC = Path(__file__).resolve().parents[1]
 GH = r'''#!/bin/sh
 pr=$3; [ "$1" = api ] && pr=$(echo "$*" | sed 's|.*/pulls/\([0-9]*\)/files.*|\1|')
@@ -177,12 +179,25 @@ f = open({str(home / '.local/state/lonca/merge.flock')!r}, "a"); fcntl.flock(f, 
     (home / "terminals.json").write_text(json.dumps({"terminals": [
         {"address": "t3", "cwd": str(wt3)}, {"address": "t3sub", "cwd": f"{wt3}/sub"},
         {"address": "t30", "cwd": f"{wt3}0"}, {"address": "t4", "cwd": str(wt4)}]}))
+    # lane 3 is a recorded lane of a registered project: its temp folder goes with the merge
+    ltemp = home / "temps/lane-3"
+    ltemp.mkdir(parents=True)
+    subprocess.run([sys.executable, "-c", """import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from lonca_registry import REGISTRY, key, save, identity
+repo = Path(sys.argv[2])
+save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): {"ready": True, "identity": identity(repo / ".git")}}})
+""", SRC / "bin", repo], env=env, check=True)
+    subprocess.run([sys.executable, SRC / "bin/lane-record", "lane-3", wt3, "", "fixture", "main", run / "lane-3.result",
+                    "", "lane-3", repo, repo, ltemp], env=env, check=True)
     for n in (3, 4):
         r = merge(n)
         assert r.returncode == 0, r.stderr
     assert not wt3.exists() and not git("branch", "--list", "lane-3", cwd=repo), "merged lane left behind"
     assert wt4.exists() and git("branch", "--list", "lane-4", cwd=repo), "unpushed commits removed"
     assert "not the merged head" in r.stdout, r.stdout
+    assert not ltemp.exists(), "merged lane's temp folder left behind"
     # terminals closed only for the removed worktree and below it: not lane-30's, not the kept lane-4's
     assert (home / "killed").read_text().split() == ["t3", "t3sub"], (home / "killed").read_text()
 
@@ -310,6 +325,7 @@ f = open({str(home / '.local/state/lonca/merge.flock')!r}, "a"); fcntl.flock(f, 
     assert r.returncode == 1 and "must be a list of check names" in r.stderr, r.stdout + r.stderr
 
 
+lead_shell()   # merge-pr is the lead's; its cleanup step refuses a lane above it
 with tempfile.TemporaryDirectory() as dirname:
     main(Path(dirname).resolve())
 print("ok merge gate")

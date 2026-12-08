@@ -163,7 +163,7 @@ def docker(*a, **kw):
 
 
 def lane_containers(home):
-    """Through the docker shim, a lane's containers carry its name; closing it removes only those, volumes stay."""
+    """Through the docker shim, a lane's containers carry its name; closing it removes only those, and the volumes of its own compose project."""
     if docker("info").returncode:
         assert not os.environ.get("CI"), "docker is needed in CI"
         print("docker not running: container cleanup not checked")
@@ -192,12 +192,12 @@ def lane_containers(home):
         from lonca_registry import remove_lane_containers
         assert remove_lane_containers({closed}, dry=True) and docker("inspect", names[0]).returncode == 0
         log = remove_lane_containers({closed})
-        assert len(log) == 3 and all("closed lane " + closed in line for line in log), log
-        assert any("kept volumes: " + volume in line for line in log), log
+        assert len(log) == 4 and all("closed lane " + closed in line for line in log), log
+        assert any("removed volume " + volume in line for line in log), log
         left = docker("ps", "-a", "--format", "{{.Names}}").stdout.split()
         assert names[0] not in left and project + "-s-1" not in left, left
         assert names[1] in left and names[2] in left and closed + "-s-1" in left, left
-        assert docker("volume", "inspect", volume).returncode == 0, "named volumes stay"
+        assert docker("volume", "inspect", volume).returncode, "the lane's compose volume removed"
         assert docker("network", "inspect", project + "_default").returncode, "the lane's compose network removed"
         assert docker("network", "inspect", closed + "_default").returncode == 0, "the owner's network stays"
     finally:

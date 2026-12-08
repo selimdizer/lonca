@@ -5,14 +5,18 @@ Marks the lane closed by its lead in lane-watch's state for it (so it is never r
 (systemd scope, containers, the hc terminals it started, its own terminal) and removes its worktree, but only when
 every stop worked, nothing of the lane still runs, and removing loses nothing (no uncommitted changes, no commits that
 no remote has). When a stop fails or work remains, the mark is taken back (lane-watch watches the lane again), the
-worktree stays and this exits 1. Only a lead (or the owner outside every project) closes, and only its project's lanes.
+worktree stays and this exits 1. A closed lane's temp folder is removed. Only a lead (or the owner outside every project) closes, and only its project's lanes.
+
+lane-close --merged <worktree>: merge-pr's part, after it removed the worktree and stopped its terminals: the
+containers and temp folder of the lanes that ran there.
 """
 import json, os, subprocess, sys, time
 from pathlib import Path
-from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers,
-                            lane_work, identity, in_lane, HC_TIMEOUT, hc_call, hc_term, hc_terminals)
+from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, remove_lane_containers,
+                            lane_work, identity, in_lane, release_temp, remove_pushed_worktree, HC_TIMEOUT, hc_call, hc_term, hc_terminals)
 
-if len(sys.argv) < 2 or sys.argv[1].startswith("-"):
+merged = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--merged" else None
+if len(sys.argv) < 2 or sys.argv[1].startswith("-") and not merged:
     sys.exit("usage: lane --close <name> [reason]")
 name, reason = sys.argv[1], " ".join(sys.argv[2:]) or "closed by the lead"
 WAIT = float(os.environ.get("LONCA_CLOSE_WAIT", 20))   # seconds a stop may take to land (`hc kill` and the scope are async)
@@ -48,6 +52,20 @@ def wait(done):
 def git(wt, *a):
     return subprocess.run(["git", "-C", str(wt), *a], capture_output=True, text=True)
 
+
+if merged:
+    for _, rec in records(registered()):
+        if rec["worktree"] != merged or rec.get("base") == "-" or Path(merged).exists():
+            continue
+        for line in remove_lane_containers({rec["name"]}):
+            print(line)
+        claude = str(rec.get("agent", "")).startswith("claude:")
+        if wait(lambda: not lane_work(rec["name"], None, shell_tools=claude)):   # killed terminals exit async
+            for line in release_temp(rec):
+                print(line)
+        else:
+            print(f"kept temp {rec['temp']}: something of lane {rec['name']} still runs; ai-cleanup takes it once idle")
+    sys.exit(0)
 
 found = [rec for _, rec in records(registered()) if rec["name"] == name]
 if len(found) != 1:
@@ -136,13 +154,11 @@ elif rec.get("base") == "-":   # a read lane's detached copy of origin's head: o
     if wt.is_dir() and wt.resolve() == wt and home and wt.name.startswith("read-") and identity(wt) == rec.get("worktree_id"):
         r = git(repo, "worktree", "remove", str(wt))
         print(f"removed the read copy {wt}" if r.returncode == 0 else f"kept {wt}: {r.stderr.strip()}")
-elif lane_worktree(rec):
-    dirty = git(wt, "status", "--porcelain")
-    unpushed = git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes")   # commits no remote branch has
-    if dirty.returncode or unpushed.returncode or dirty.stdout or unpushed.stdout.strip() != "0":
-        print(f"kept worktree {wt}: it has uncommitted changes or commits that are not pushed")
-    else:
-        main = os.path.dirname(git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
-        r = git(main, "worktree", "remove", str(wt))
-        print(f"removed worktree {wt}" if r.returncode == 0 else f"kept worktree {wt}: {r.stderr.strip()}")
+else:
+    line = remove_pushed_worktree(rec)[1]
+    if line:
+        print(line)
+# the terminal and its work are stopped: the temp folder is scratch, also where the worktree stays
+for line in release_temp(rec):
+    print(line)
 print(f"closed {name}: {reason}" + (" (not checked: whether anything of the lane still runs, there is no /proc here)" if left is None else ""))
