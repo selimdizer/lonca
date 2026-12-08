@@ -276,12 +276,54 @@ def mount_points():
         return None
 
 
+def in_use_paths():
+    """Resolved paths open, mapped, used as cwd, or named by any process; None where /proc is missing (macOS): then
+    nothing counts as free."""
+    if not Path("/proc").is_dir():
+        return None
+    used = set()
+    for p in Path("/proc").iterdir():
+        if not p.name.isdigit():
+            continue
+        try:
+            used.add(os.readlink(p / "cwd"))
+            for fd in (p / "fd").iterdir():
+                used.add(os.readlink(fd))
+        except OSError:
+            pass
+        try:
+            for line in (p / "maps").read_text(errors="ignore").splitlines():
+                fields = line.split(None, 5)
+                if len(fields) == 6:
+                    used.add(fields[5])
+        except OSError:
+            pass
+        # a path only named in a process's env or args (a server's config dir) counts as in use too
+        for f in ("environ", "cmdline"):
+            try:
+                for part in (p / f).read_bytes().decode(errors="ignore").replace("=", "\0").replace(":", "\0").split("\0"):
+                    if part.startswith("/"):
+                        used.add(part.rstrip("/"))
+            except OSError:
+                pass
+    # symlinks resolved on every side of a compare: a process may name a path through a link
+    return {os.path.realpath(u) for u in used if u.startswith("/")}
+
+
+def path_in_use(path, used):
+    """True when something at or below `path` is in `used` (from in_use_paths), or that cannot be told."""
+    s = os.path.realpath(path)
+    return used is None or any(u == s or u.startswith(s + "/") for u in used)
+
+
 def release_temp(rec, dry=False):
-    """Remove an ended lane's own temp folder: only the recorded one (identity and owner token), never across a mount.
-    The caller makes sure nothing of the lane still runs. Returns log lines."""
+    """Remove an ended lane's own temp folder: only the recorded one (identity and owner token), never across a mount, and only when
+    no process of any kind uses it (unknown counts as used). Returns log lines."""
     root, temp = Path(rec["project"]), Path(rec["temp"])
     if not temp.name.startswith("lane-") or temp not in resources(root, "temp"):
         return []
+    if path_in_use(temp, in_use_paths()):
+        return [f"kept temp {temp}: a process uses it, or cannot tell (no /proc)"]
     mounted = mount_points()
     if mounted is None or any(m == str(temp) or m.startswith(f"{temp}/") for m in mounted):
         return [f"kept temp {temp}: it is or holds a mount point, or the mount table is unreadable"]
@@ -312,19 +354,43 @@ def remove_pushed_worktree(rec, dry=False):
     return done.returncode == 0, f"removed worktree {wt}" if done.returncode == 0 else f"kept worktree {wt}: {done.stderr.strip()}"
 
 
+def docker_absent():
+    """No docker binary on PATH other than Lonca's shim (a link to shims/guard)."""
+    for folder in os.get_exec_path():
+        exe = os.path.join(folder, "docker")
+        if os.path.isfile(exe) and os.access(exe, os.X_OK) and os.path.basename(os.path.realpath(exe)) != "guard":
+            return False
+    return True
+
+
+def stop_lane_containers(name):
+    """Stop (keep) a lane's running containers. Returns log lines; "could not ..." ones mean some may still run."""
+    out = []
+    for item in lane_containers(name):
+        if not item.startswith("container "):
+            return [f"could not list containers ({item}) for lane {name}"]
+        cname = item.split(" ", 1)[1]
+        stopped = subprocess.run(["docker", "stop", cname], capture_output=True).returncode == 0
+        out.append(f"{'stopped' if stopped else 'could not stop'} container {cname} of lane {name}")
+    return out
+
+
+def name_has_worktree(name, lanes):
+    """A lane of this name still has its worktree: the name's compose project may be its own (ai-cleanup's gone - live)."""
+    return any(rec["name"] == name and Path(rec["worktree"]).exists() for _, rec in lanes)
+
+
 def remove_lane_containers(closed, dry=False):
     """Remove the containers (and compose networks) of closed lanes: label lonca.lane=<lane> or the reserved compose
     project lonca-lane-<lane> (both set by the docker shim), and the volumes of that compose project (`down -v`).
     Nothing else is touched: other volumes, images and build cache stay. Returns log lines."""
     closed = {n for n in closed if n}
-    if not closed:
+    if not closed or docker_absent():
         return []
     fmt = '{{.ID}}\t{{.Names}}\t{{.Label "lonca.lane"}}\t{{.Label "com.docker.compose.project"}}'
     try:
         ps = subprocess.run(["docker", "ps", "-a", "--no-trunc", "--format", fmt], capture_output=True, text=True)
     except FileNotFoundError:
-        return []
-    if ps.returncode == 127:   # the docker shim on PATH, no docker behind it
         return []
     if ps.returncode:
         return [f"could not list containers (docker ps failed) for lane {', '.join(sorted(closed))}"]
@@ -446,12 +512,12 @@ def lane_work(name, fg_pid, shell_tools=True):
 
 def lane_containers(name):
     """Names of the running containers of a lane (label lonca.lane or compose project lonca-lane-<name>)."""
+    if docker_absent():
+        return []
     fmt = '{{.Names}}\t{{.Label "lonca.lane"}}\t{{.Label "com.docker.compose.project"}}'
     try:
         ps = subprocess.run(["docker", "ps", "--format", fmt], capture_output=True, text=True)
     except FileNotFoundError:
-        return []
-    if ps.returncode == 127:   # the docker shim on PATH, no docker behind it
         return []
     if ps.returncode:
         return ["docker ps failed: containers unknown"]   # not "nothing runs": the caller must not close on it

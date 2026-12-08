@@ -8,7 +8,7 @@
 #   lane --close <name> [reason]
 #     the lead ends a lane on purpose: lane-watch will not report it STALLED; stops its terminal and work, removes its
 #     worktree (a read copy too) unless that has uncommitted changes or unpushed commits (then it is kept and says so),
-#     its temp folder, and the containers and volumes of its compose project
+#     its temp folder when no process uses it; containers and compose volumes only once the worktree is gone (else stopped)
 #   lane --browser <repo-dir> <branch> claude:<role> <brief-file> <result-file> [base-branch]
 #     a Claude lane with a browser: chrome-devtools MCP from ~/lonca-local/mcp/chrome-devtools.json (Codex/omp: not needed now)
 #   agent: claude:<role>[:<model>] (role: implementer|reviewer|verifier|security-auditor; model: e.g. sonnet, opus;

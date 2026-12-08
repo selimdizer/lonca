@@ -572,25 +572,110 @@ print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))
         assert stat(state_of(ctemp))["closed_by"] == "lead"
         out = run(BIN / "lane-watch")   # its terminal finished (killed), no report: still never STALLED
         assert f"STALLED: close-{tag}" not in out, out
-    # a lane whose terminal ended by itself: temp folder and pushed worktree go; unsaved work, a fresh start and a
-    # shell someone has open in the worktree keep it; merge-pr's `--merged` takes the temp folder of its lane
+    # a lane whose terminal ended by itself: temp folder, pushed worktree and compose volumes go; unsaved work, a fresh
+    # start, a shell or process someone has in there and a same-named lane keep them; a report-less lane waits one run
+    docker_stub = stubs / "docker"
+    old_docker = docker_stub.read_text()
+    docker_log = home / "docker.calls"
+    docker_stub.write_text('''#!/bin/sh
+echo "$*" >> "$HOME/docker.calls"
+case "$1 $2" in
+  "volume ls") [ ! -e "$HOME/volumes.fail" ] || exit 1
+    for n in gone gonedirty twin merged dirty volfail; do printf 'v-%s\\tlonca-lane-close-%s\\n' $n $n; done ;;
+esac
+''')
+    def edit(tag, **fields):
+        f = home / f".cache/ai-runs/test/close-{tag}/result.lane.json"
+        f.write_text(json.dumps(dict(json.loads(f.read_text()), **fields)))
     ended = {}
-    for tag in ("gone", "gonedirty", "fresh", "visited", "merged"):
-        cwt, ctemp = ended[tag] = new_lane(tag)
+    for tag in ("gone", "gonedirty", "fresh", "visited", "cwd", "env", "twin", "merged"):
+        ended[tag] = new_lane(tag)
         if tag not in ("fresh", "merged"):
-            f = home / f".cache/ai-runs/test/close-{tag}/result.lane.json"
-            f.write_text(json.dumps(dict(json.loads(f.read_text()), started=time.time() - 3600)))
+            edit(tag, started=time.time() - 3600)
     (ended["gonedirty"][0] / "unsaved").write_text("x")
+    # another lane of twin's name still has its worktree
+    other = temp / "lane-other-twin"
+    other.mkdir()
+    ores = home / ".cache/ai-runs/test/other-twin/result"
+    ores.parent.mkdir(parents=True)
+    run(BIN / "lane-record", "close-twin", ended["gonedirty"][0], "", "fixture", "main", ores, "", "close/gonedirty", root, root, other)
+    f = Path(str(ores) + ".lane.json")
+    f.write_text(json.dumps(dict(json.loads(f.read_text()), started=time.time() - 3600)))
+    outsiders = [   # no LONCA_LANE, not in the lane's scope: a shell cd'd into it, a server whose config is in its temp
+        subprocess.Popen(["sleep", "600"], cwd=ended["cwd"][0], env={"PATH": env["PATH"]}),
+        subprocess.Popen(["sleep", "600"], env={"PATH": env["PATH"], "CONFIG": str(ended["env"][1])})]
     terms.write_text(json.dumps({"lead-cwd": str(root), "extra": [
         {"address": "t-v", "state": "live", "cwd": str(ended["visited"][0])}]}))
-    run(BIN / "lane-watch")
-    left = {tag: (cwt.is_dir(), ctemp.is_dir()) for tag, (cwt, ctemp) in ended.items()}
-    assert left == {"gone": (False, False), "gonedirty": (True, False), "fresh": (True, True),
-                    "visited": (True, False), "merged": (True, True)}, left
-    cwt, ctemp = ended["merged"]
-    run("git", "-C", root, "worktree", "remove", cwt)
-    run(BIN / "lane-close", "--merged", cwt)
-    assert not ctemp.exists() and ended["fresh"][1].is_dir()
+    state = lambda: {tag: (cwt.is_dir(), ctemp.is_dir()) for tag, (cwt, ctemp) in ended.items()}
+    removed_volumes = lambda: sorted(l.split()[-1] for l in docker_log.read_text().splitlines() if l.startswith("volume rm"))
+    try:
+        time.sleep(1)
+        docker_log.write_text("")
+        out = run(BIN / "lane-watch")
+        assert "STALLED: close-gone" in out and all(state()["gone"]), (state(), out)   # the message's path still exists
+        run(BIN / "lane-watch")
+        assert state() == {"gone": (False, False), "gonedirty": (True, False), "fresh": (True, True),
+                           "visited": (True, True), "cwd": (True, True), "env": (False, True),
+                           "twin": (False, False), "merged": (True, True)}, state()
+        assert removed_volumes() == ["v-gone"], docker_log.read_text()   # not dirty's, not twin's
+        cwt, ctemp = ended["merged"]
+        run("git", "-C", root, "worktree", "remove", cwt)
+        # cannot tell what runs (no /proc): nothing goes
+        unknown = """import runpy, sys
+sys.path.insert(0, sys.argv[1])
+import lonca_registry
+lonca_registry.lane_work = lambda *a, **k: None
+sys.argv = [sys.argv[1] + "/lane-close", "--merged", sys.argv[2]]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        docker_log.write_text("")
+        subprocess.run(["python3", "-c", unknown, str(BIN), str(cwt)], env={**env, "LONCA_CLOSE_WAIT": "1"}, check=True,
+                       capture_output=True)
+        assert ctemp.is_dir() and not removed_volumes()
+        kept = run("python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import lonca_registry as r; "
+                   "r.in_use_paths = lambda: None; print([r.release_temp(x) for _, x in r.records(r.registered()) "
+                   "if x['name'] == 'close-merged'])", str(BIN))
+        assert ctemp.is_dir() and "cannot tell" in kept, kept
+        holder = subprocess.Popen(["sleep", "600"], cwd=ctemp, env={"PATH": env["PATH"]})
+        outsiders.append(holder)
+        time.sleep(1)
+        subprocess.run([BIN / "lane-close", "--merged", cwt], env={**env, "LONCA_CLOSE_WAIT": "1"}, check=True, capture_output=True)
+        assert ctemp.is_dir()
+        holder.kill(); holder.wait()
+        docker_log.write_text("")
+        run(BIN / "lane-close", "--merged", cwt)
+        assert not ctemp.exists() and ended["fresh"][1].is_dir() and removed_volumes() == ["v-merged"]
+    finally:
+        for o in outsiders:
+            o.kill(); o.wait()
+    run(BIN / "lane-watch")   # nobody is in them any more: they go now, not inside a later, timed run
+    assert not ended["cwd"][0].exists() and not ended["env"][1].exists()
+    for f in [home / f".cache/ai-runs/test/close-{tag}/result.lane.json" for tag in ended] + [Path(str(ores) + ".lane.json")]:
+        f.unlink()   # these lanes are done: later lane-watch runs (one is timed) need not look at them
+    # `--close` that keeps the worktree keeps the lane's volumes; a failing volume list does not undo a close
+    cwt, ctemp = new_lane("dirty2")
+    (cwt / "unsaved").write_text("x")
+    docker_log.write_text("")
+    r = closing("dirty2", ctemp=ctemp)
+    assert r.returncode == 0 and "volume" not in docker_log.read_text(), r.stdout + docker_log.read_text()
+    cwt, ctemp = new_lane("volfail")
+    (home / "volumes.fail").write_text("")
+    r = closing("volfail", ctemp=ctemp)
+    (home / "volumes.fail").unlink()
+    assert r.returncode == 0 and not cwt.exists() and "could not list volumes" in r.stdout, r.stdout + r.stderr
+    docker_stub.write_text(old_docker)
+    # no docker means no docker binary behind the shim, not one call that exits 127
+    only = home / "only-shim"
+    only.mkdir()
+    (only / "docker").symlink_to(BIN.parent / "shims/guard")
+    broken = home / "broken-docker"
+    broken.mkdir()
+    (broken / "docker").write_text("#!/bin/sh\nexit 127\n")
+    (broken / "docker").chmod(0o755)
+    probe_docker = ("import os, sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import lane_containers; "
+                    "os.environ['PATH'] = sys.argv[2]; print(lane_containers('x'))")
+    assert run("python3", "-c", probe_docker, str(BIN), str(only)).strip() == "[]"
+    assert "unknown" in run("python3", "-c", probe_docker, str(BIN), str(broken))
     # a commit no remote has keeps the worktree
     cwt, ctemp = new_lane("unpushed")
     run("git", "-C", cwt, "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "--allow-empty", "-qm", "Mine")
@@ -736,13 +821,14 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         assert r.returncode == 1 and "hc did not answer" in r.stderr and cwt.is_dir() and "closed" not in stat(state_of(ctemp)) \
             and time.time() - t0 < 25, (hung, r.stdout, r.stderr)
     (home / "hang").unlink()
-    # a failed docker network listing is a failed stop, and a failed docker ps keeps the lane "running"
+    # a failed docker network listing comes after the worktree is gone: logged, ai-cleanup retries; a failed docker ps
+    # keeps the lane "running"
     cwt, ctemp = new_lane("net")
     (stubs / "docker").write_text('#!/bin/sh\ncase "$1" in network) exit 1 ;; *) exit 0 ;; esac\n')
     (stubs / "docker").chmod(0o755)
     try:
         r = closing("net", ctemp=ctemp)
-        assert r.returncode == 1 and "could not list networks" in r.stdout + r.stderr and cwt.is_dir(), r.stdout + r.stderr
+        assert r.returncode == 0 and "could not list networks" in r.stdout and not cwt.exists(), r.stdout + r.stderr
         (stubs / "docker").write_text("#!/bin/sh\nexit 1\n")
         assert json.loads(run("python3", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import lane_containers; "
                               "print(json.dumps(lane_containers('x')))", str(BIN))) == ["docker ps failed: containers unknown"]

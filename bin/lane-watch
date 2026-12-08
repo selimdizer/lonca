@@ -15,6 +15,7 @@ It also refreshes every project's deja scope (deja-scope --refresh).
 import json, os, shlex, subprocess, sys, time
 from pathlib import Path
 from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree, hc_terminals,
+                            in_use_paths, path_in_use, name_has_worktree,
                             lane_work, identity, hc_call, hc_term, hc_terminals)
 
 DRY = "--dry-run" in sys.argv
@@ -211,11 +212,12 @@ def log(lines):
         f.write("".join(time.strftime("%Y-%m-%d %H:%M ") + line + "\n" for line in lines))
 
 
-def release_ended(rec, starting):
-    """A lane whose terminal ended by itself (exit, crash, kill): its containers, temp folder and, when that loses
-    nothing, its worktree. A name started in the last 10 min is left alone: its terminal may not exist yet."""
-    # once per lane: its temp folder marks a lane not yet cleaned up (a worktree kept now is ai-cleanup's, once merged)
-    if rec.get("base") == "-" or rec["name"] in starting or not os.path.isdir(rec["temp"]):
+def release_ended(rec, starting, lanes, announced):
+    """A lane whose terminal ended by itself (exit, crash, kill): its temp folder and, when that loses nothing, its
+    worktree; its containers and volumes only once the worktree is gone. A name started in the last 10 min is left
+    alone (its terminal may not exist yet), and so is a report-less lane until a run after the one that told the lead."""
+    # once per lane: its temp folder marks a lane not yet cleaned up (a worktree kept dirty is ai-cleanup's, once merged)
+    if not announced or rec.get("base") == "-" or rec["name"] in starting or not os.path.isdir(rec["temp"]):
         return
     term, known = hc_term(rec["name"])
     if not known or term and term.get("state") != "finished":
@@ -223,12 +225,18 @@ def release_ended(rec, starting):
     running = work_of(term, rec)   # containers are leftovers here; a process or child terminal keeps everything
     if running is None or any(not w.startswith("container ") for w in running):
         return
-    lines = remove_lane_containers({rec["name"]}, DRY) + release_temp(rec, DRY)
-    terminals, known = hc_terminals()
-    visited = any(f"{t.get('cwd')}/".startswith(rec["worktree"] + "/") for t in terminals if t.get("state") == "live")
-    if known and not visited:
+    lines, wt, removed = [], rec["worktree"], False
+    if os.path.exists(wt):
+        terminals, known = hc_terminals()
+        if not known or any(f"{t.get('cwd')}/".startswith(wt + "/") for t in terminals if t.get("state") == "live") \
+                or path_in_use(wt, in_use_paths()):
+            return   # someone is in there: look again next run
+        # the dirty check runs right before the removal, and git itself refuses a worktree changed after it
         removed, line = remove_pushed_worktree(rec, DRY)
         lines += [line] if removed else []
+    if (removed or not os.path.exists(wt)) and not name_has_worktree(rec["name"], [x for x in lanes if x[1]["worktree"] != wt]):
+        lines += remove_lane_containers({rec["name"]}, DRY)
+    lines += release_temp(rec, DRY)
     for line in lines:
         print(line)
     if lines and not DRY:
@@ -301,7 +309,7 @@ for _, rec in lanes:
         if not DRY and state != previous:
             save(state_path, {**current, **state})
     if not rec.get("closed"):
-        release_ended(rec, starting)
+        release_ended(rec, starting, lanes, rec.get("done") or previous.get("notified", "").startswith("its terminal "))
 
 # keep every project's deja scope current (a project that appeared since the last run is left out of the others)
 if not DRY:
