@@ -300,33 +300,102 @@ with patch("shutil.rmtree", remove):
     else:
         print("SKIP: user namespaces are refused here; the nested-mount test did not run")
     config.unlink()
-    # Go's build cache over go_cache_max_gb loses its oldest entries (only <hex>-a / <hex>-d), never the newest or other files.
+    # Go's build cache over go_cache_max_gb loses its least recently used entries (only <hex64>-a / -d, files or directories).
     gocache = home / "gocache"
-    (gocache / "ab").mkdir(parents=True)
-    (gocache / "README").write_text("Go cache")
-    (gocache / "trim.txt").write_text("1")
     go = stubs / "go"
-    go.write_text(f'#!/bin/sh\necho "{gocache}"\n')
-    go.chmod(0o755)
-    for i, age in enumerate((10, 9, 8, 7)):
-        f = gocache / "ab" / f"{i:064x}-d"
-        f.write_bytes(b"x" * 400_000)
-        os.utime(f, (time.time() - age * 86400,) * 2)
-    (gocache / "ab" / f"{9:064x}-d").write_bytes(b"x" * 400_000)   # used just now
-    (gocache / "ab" / "keep.txt").write_bytes(b"x" * 400_000)   # not a cache entry
-    (home / ".config/lonca").mkdir(parents=True, exist_ok=True)
     cfg = home / ".config/lonca/config.toml"
-    cfg.write_text("go_cache_max_gb = 0.001\n")
-    assert "would trim Go build cache" in run(BIN / "ai-cleanup", "--dry-run") and len(list((gocache / "ab").iterdir())) == 6
+    (home / ".config/lonca").mkdir(parents=True, exist_ok=True)
+    cleanup_log = home / ".cache/ai-runs/setup/cleanup.log"
+
+    def entry(i, ext, age_h, kind):   # kind: "dir" (as Go writes executables/data), "file"
+        name = f"{i:064x}-{ext}"
+        f = gocache / name[:2] / name
+        if kind == "dir":
+            f.mkdir()
+            (f / "data").write_bytes(b"x" * 400_000)
+            os.utime(f / "data", (time.time() - age_h * 3600,) * 2)
+        else:
+            f.write_bytes(b"x" * 400_000)
+        os.utime(f, (time.time() - age_h * 3600,) * 2)
+        return name
+
+    def fresh_cache(cache_path=None):
+        shutil.rmtree(gocache, ignore_errors=True)
+        for i in range(256):
+            (gocache / f"{i:02x}").mkdir(parents=True)
+        (gocache / "README").write_text("Go cache")
+        (gocache / "trim.txt").write_text("1")
+        go.write_text(f'#!/bin/sh\necho "{cache_path or gocache}"\n')
+        go.chmod(0o755)
+        cfg.write_text("go_cache_max_gb = 0.001\n")
+
+    def names():
+        return sorted(x.name for d in gocache.iterdir() if d.is_dir() and not d.is_symlink() for x in d.iterdir())
+
+    # normal trim: 24 h floor, mixed dir/file entries, non-entries and a symlinked subdir are never touched
+    fresh_cache()
+    outside = home / "outside"
+    outside.mkdir()
+    (outside / f"{99:064x}-d").write_bytes(b"x" * 400_000)
+    os.utime(outside / f"{99:064x}-d", (1, 1))
+    shutil.rmtree(gocache / "ff")
+    (gocache / "ff").symlink_to(outside)
+    old = [entry(i, "d" if i % 2 else "a", 24 * (10 - i), "dir" if i < 2 else "file") for i in range(4)]
+    new = entry(9, "d", 0.1, "dir")
+    (gocache / new[:2] / "keep.txt").write_bytes(b"x" * 400_000)
+    (gocache / new[:2] / "abcd-d").write_bytes(b"x" * 400_000)   # suffix alone is not an entry name
+    dry = run(BIN / "ai-cleanup", "--dry-run")
+    assert "would trim Go build cache" in dry and len(names()) == 7, dry
     out = run(BIN / "ai-cleanup")
-    left = sorted(x.name for x in (gocache / "ab").iterdir())
-    assert "trimmed Go build cache" in out and left == [f"{3:064x}-d", f"{9:064x}-d", "keep.txt"], (out, left)
-    assert (gocache / "trim.txt").read_text() == "1" and "Go build cache" in (home / ".cache/ai-runs/setup/cleanup.log").read_text()
+    assert "trimmed Go build cache" in out and "EMERGENCY" not in out, out
+    assert names() == sorted([old[3], new, "keep.txt", "abcd-d"]), names()
+    assert (outside / f"{99:064x}-d").exists() and (gocache / "trim.txt").read_text() == "1"
+    assert "Go build cache" in cleanup_log.read_text()
+    # nothing older than 24 h and under twice the cap: left alone (Go's "do not trim what was used in the last day")
+    fresh_cache()
+    kept = [entry(i, "d", 12, "dir") for i in range(3)]
+    assert "left alone" in run(BIN / "ai-cleanup") and len(names()) == 3
+    # still above twice the cap after the 24 h floor: emergency trim with a 2 h floor, the newest stay
+    fresh_cache()
+    ents = [entry(i, "d", 3 + i, "file") for i in range(8)] + [entry(20, "d", 0.5, "file")]
+    out = run(BIN / "ai-cleanup")
+    assert "EMERGENCY" in out and ents[-1] in names() and ents[0] in names() and len(names()) < 9, (out, names())   # newest stay
+    # not trimmed, and why: GOCACHE off, no README, a malformed cap; no go at all says nothing
+    fresh_cache()
+    entry(0, "d", 100, "file"), entry(1, "d", 100, "file"), entry(2, "d", 100, "file")
+    go.write_text('#!/bin/sh\necho off\n')
+    assert "not an existing Go cache" in run(BIN / "ai-cleanup") and len(names()) == 3
+    fresh_cache()
+    entry(0, "d", 100, "file"), entry(1, "d", 100, "file"), entry(2, "d", 100, "file")
+    (gocache / "README").unlink()
+    assert "not an existing Go cache" in run(BIN / "ai-cleanup") and len(names()) == 3
+    (gocache / "README").write_text("Go cache")
+    cfg.write_text('go_cache_max_gb = "50GB"\n')
+    out = run(BIN / "ai-cleanup")
+    assert "go_cache_max_gb" in out and "not a number" in out and len(names()) == 3 and "not a number" in cleanup_log.read_text(), out
+    cfg.write_text("go_cache_max_gb = 0.001\n")
+    nogo = dict(env, PATH=os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if not (Path(p) / "go").exists()))
+    done = subprocess.run([str(BIN / "ai-cleanup")], env=nogo, capture_output=True, text=True)
+    assert done.returncode == 0 and "Go build cache" not in done.stdout and len(names()) == 3, done
+    # a symlinked GOCACHE is followed to the real cache; the `gocache` config key wins over `go env`
+    link = home / "gocache-link"
+    link.symlink_to(gocache)
+    fresh_cache(link)
+    entry(0, "d", 100, "file"), entry(1, "d", 100, "file"), entry(2, "d", 100, "file")
+    assert "trimmed Go build cache" in run(BIN / "ai-cleanup") and len(names()) < 3
+    fresh_cache("/nonexistent")
+    entry(0, "d", 100, "file"), entry(1, "d", 100, "file"), entry(2, "d", 100, "file")
+    cfg.write_text(f'go_cache_max_gb = 0.001\ngocache = "{gocache}"\n')
+    assert "trimmed Go build cache" in run(BIN / "ai-cleanup") and len(names()) < 3
     cfg.write_text("go_cache_max_gb = 0\n")   # off
-    (gocache / "ab" / f"{8:064x}-d").write_bytes(b"x" * 2_000_000)
-    os.utime(gocache / "ab" / f"{8:064x}-d", (1, 1))
-    assert "Go build cache" not in run(BIN / "ai-cleanup") and (gocache / "ab" / f"{8:064x}-d").exists()
+    fresh_cache()
+    entry(0, "d", 100, "file"), entry(1, "d", 100, "file"), entry(2, "d", 100, "file")
+    cfg.write_text("go_cache_max_gb = 0\n")
+    assert "Go build cache" not in run(BIN / "ai-cleanup") and len(names()) == 3
     cfg.unlink()
+    go.unlink()
+    shutil.rmtree(gocache)
+    link.unlink()
     # A second run at once does nothing.
     lock = open(home / ".cache/ai-runs/setup/cleanup.flock", "a")
     fcntl.flock(lock, fcntl.LOCK_EX)
