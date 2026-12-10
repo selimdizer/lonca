@@ -218,6 +218,84 @@ for folder, members in runs.items():
                 forget_resource(rec["project"], "lane", rec["result"] + ".lane.json")
                 forget_resource(rec["project"], "watch", rec["temp"])
 
+# Go's build cache has no size limit (it drops only entries unused for 5 days), so parallel lanes can fill the disk.
+# Trim it to a cap the way Go does: remove only cache entries (<hex>-a / <hex>-d in the 256 two-hex subdirs), oldest
+# mtime first (Go refreshes an entry's mtime when it uses one older than 1 h). That is safe beside a running build:
+# Go's own trim deletes the same files under the same concurrency; a missing entry is a cache miss and is rebuilt,
+# a file already opened stays readable after unlink, and writes go to a temp file and rename. Go's trim.txt is left alone.
+def go_cache_trim():
+    cap_gb = float(run(str(Path(__file__).resolve().parent / "lonca-config"), "go_cache_max_gb", "50").stdout.strip() or 0)
+    if cap_gb <= 0 or not shutil.which("go"):
+        return
+    raw = run("go", "env", "GOCACHE").stdout.strip()
+    cache = Path(raw)
+    if not cache.is_absolute() or not (cache / "README").is_file():   # "off", unset or not a Go cache: never touch it
+        return
+    os.nice(10)
+    hour = 3600
+    def entries():
+        for i in range(256):
+            try:
+                with os.scandir(cache / f"{i:02x}") as it:
+                    for e in it:
+                        if e.name.endswith(("-a", "-d")):
+                            yield e
+            except OSError:
+                pass
+    def size(e):   # allocated bytes; an executable entry is a directory
+        try:
+            st = e.stat(follow_symlinks=False)
+            if not e.is_dir(follow_symlinks=False):
+                return st.st_blocks * 512
+            return st.st_blocks * 512 + sum(os.lstat(os.path.join(r, n)).st_blocks * 512
+                                            for r, d, f in os.walk(e.path) for n in d + f)
+        except OSError:
+            return 0
+    # one pass, no per-file memory: allocated bytes per hour of last use
+    by_hour, total = {}, 0
+    for e in entries():
+        try:
+            h = int(e.stat(follow_symlinks=False).st_mtime // hour)
+        except OSError:
+            continue
+        n = size(e)
+        by_hour[h] = by_hour.get(h, 0) + n
+        total += n
+    cap = cap_gb * 2**30
+    if total <= cap:
+        return
+    # trim to 80 % of the cap so the next run does not trim again; never touch the last hour (Go's mtime precision)
+    excess, cutoff, newest = total - cap * 0.8, None, int(now // hour) - 1
+    for h in sorted(by_hour):
+        if excess <= 0 or h >= newest:
+            break
+        excess -= by_hour[h]
+        cutoff = h
+    if cutoff is None:
+        return
+    freed, files, deadline = 0, 0, time.time() + 600   # bounded: the rest waits for the next run
+    for e in entries():
+        if time.time() > deadline:
+            break
+        try:
+            old = int(e.stat(follow_symlinks=False).st_mtime // hour) <= cutoff
+        except OSError:
+            continue
+        if old:
+            n = size(e)
+            if DRY:
+                freed, files = freed + n, files + 1
+                continue
+            try:
+                shutil.rmtree(e.path) if e.is_dir(follow_symlinks=False) else os.unlink(e.path)
+                freed, files = freed + n, files + 1
+            except OSError:
+                pass
+    say(f"{'would trim' if DRY else 'trimmed'} Go build cache {cache}: {total / 2**30:.1f} GB over the {cap_gb:g} GB cap, "
+        f"{'would remove' if DRY else 'removed'} {files} oldest entries, {freed / 2**30:.1f} GB")
+
+go_cache_trim()
+
 if not DRY and out:
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with open(LOG, "a") as f:

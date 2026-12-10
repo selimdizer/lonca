@@ -300,6 +300,33 @@ with patch("shutil.rmtree", remove):
     else:
         print("SKIP: user namespaces are refused here; the nested-mount test did not run")
     config.unlink()
+    # Go's build cache over go_cache_max_gb loses its oldest entries (only <hex>-a / <hex>-d), never the newest or other files.
+    gocache = home / "gocache"
+    (gocache / "ab").mkdir(parents=True)
+    (gocache / "README").write_text("Go cache")
+    (gocache / "trim.txt").write_text("1")
+    go = stubs / "go"
+    go.write_text(f'#!/bin/sh\necho "{gocache}"\n')
+    go.chmod(0o755)
+    for i, age in enumerate((10, 9, 8, 7)):
+        f = gocache / "ab" / f"{i:064x}-d"
+        f.write_bytes(b"x" * 400_000)
+        os.utime(f, (time.time() - age * 86400,) * 2)
+    (gocache / "ab" / f"{9:064x}-d").write_bytes(b"x" * 400_000)   # used just now
+    (gocache / "ab" / "keep.txt").write_bytes(b"x" * 400_000)   # not a cache entry
+    (home / ".config/lonca").mkdir(parents=True, exist_ok=True)
+    cfg = home / ".config/lonca/config.toml"
+    cfg.write_text("go_cache_max_gb = 0.001\n")
+    assert "would trim Go build cache" in run(BIN / "ai-cleanup", "--dry-run") and len(list((gocache / "ab").iterdir())) == 6
+    out = run(BIN / "ai-cleanup")
+    left = sorted(x.name for x in (gocache / "ab").iterdir())
+    assert "trimmed Go build cache" in out and left == [f"{3:064x}-d", f"{9:064x}-d", "keep.txt"], (out, left)
+    assert (gocache / "trim.txt").read_text() == "1" and "Go build cache" in (home / ".cache/ai-runs/setup/cleanup.log").read_text()
+    cfg.write_text("go_cache_max_gb = 0\n")   # off
+    (gocache / "ab" / f"{8:064x}-d").write_bytes(b"x" * 2_000_000)
+    os.utime(gocache / "ab" / f"{8:064x}-d", (1, 1))
+    assert "Go build cache" not in run(BIN / "ai-cleanup") and (gocache / "ab" / f"{8:064x}-d").exists()
+    cfg.unlink()
     # A second run at once does nothing.
     lock = open(home / ".cache/ai-runs/setup/cleanup.flock", "a")
     fcntl.flock(lock, fcntl.LOCK_EX)

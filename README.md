@@ -79,7 +79,7 @@ agent selection and reports which guards are active. Each project's init registe
 Outside a project, a plain terminal session starts without Lonca. Run `lonca init <folder>` there, or
 open the folder from Herdr to see the setup hint when the session starts.
 
-- `--timers` enables cleanup and lane monitoring for registered projects, board sync for their Kanzo slugs, and backups. Cleanup runs every 6 hours. It also clears anything unused for 48 h in the `tmpdir` folder, but only a folder carrying a `.lonca-tmpdir` marker. `lane` and `session-tmpdir` mark only a new or empty folder. `lonca init` and `install.sh --timers` adopt a folder only when it lies inside a temp or cache folder (the system temp dir, `/var/tmp`, `$XDG_CACHE_HOME` or `~/.cache`, `~/Library/Caches`); any other folder, even an empty one, needs `lonca init --adopt-tmpdir`, so a misconfigured personal folder is never swept by accident. Without a working `hc` (missing or not answering) the sweep is skipped, because live lanes' temp dirs are unknown. On macOS the temp sweep removes nothing today: there is no `/proc` to tell which files a process uses, so every entry counts as busy.
+- `--timers` enables cleanup and lane monitoring for registered projects, board sync for their Kanzo slugs, and backups. Cleanup runs every 6 hours. It also keeps Go's build cache (`go env GOCACHE`, skipped without `go`) under `go_cache_max_gb` (default 50, `0` = off): over the cap it removes the least recently used entries, the same mtime rule Go uses itself, down to 80 % of the cap, at low priority and for at most 10 minutes a run; Go has no size limit of its own, so parallel lanes otherwise fill the disk. 50 GB holds a warm cache of several large projects with race and cover variants. It also clears anything unused for 48 h in the `tmpdir` folder, but only a folder carrying a `.lonca-tmpdir` marker. `lane` and `session-tmpdir` mark only a new or empty folder. `lonca init` and `install.sh --timers` adopt a folder only when it lies inside a temp or cache folder (the system temp dir, `/var/tmp`, `$XDG_CACHE_HOME` or `~/.cache`, `~/Library/Caches`); any other folder, even an empty one, needs `lonca init --adopt-tmpdir`, so a misconfigured personal folder is never swept by accident. Without a working `hc` (missing or not answering) the sweep is skipped, because live lanes' temp dirs are unknown. On macOS the temp sweep removes nothing today: there is no `/proc` to tell which files a process uses, so every entry counts as busy.
   The monthly maintenance card requires its configured project to be registered. A read lane on a temp copy counts as the registered project its marker names.
 - `--timers --memory-review` also reviews recent owner messages from registered projects. It uses your Claude plan.
 - `--sui` installs the Sui version selector and Move LSP launcher. In an initialized project, run
@@ -258,7 +258,7 @@ skills go in `<project root>/.claude/skills/`, next to the repos rather than ins
 | Run folders (briefs, reports, evidence) | `~/.cache/ai-runs/<project>/` |
 | Merge log | `~/.local/state/lonca/merge.log` |
 | Per-project deja scope | `~/.local/state/lonca/deja/<project>.json` |
-| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `auto_merge`, `test_slots`, `test_slot_max_wait`, `min_free_gb` (see `lonca-config --help`) |
+| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `auto_merge`, `test_slots`, `test_slot_max_wait`, `min_free_gb`, `go_cache_max_gb` (see `lonca-config --help`) |
 
 **Environment variables:**
 
