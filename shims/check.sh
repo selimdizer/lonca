@@ -43,4 +43,21 @@ d "mine compose up -d" env LONCA_LANE=ml-x COMPOSE_PROJECT_NAME=mine docker comp
 d "- run busybox" env LONCA_LANE=1 docker run busybox
 d "- run busybox" env -u LONCA_LANE docker run busybox
 d "- compose up" env -u LONCA_LANE docker compose up
+# pgrep -f never lists the shell that runs it (its command line holds the pattern), finds other processes, and otherwise
+# behaves like the real one: exit codes, -c, -d, -n, -o, and a flag-looking word inside the pattern
+sh -c 'sleep 30; : zzm-other' & o1=$!
+sh -c 'sleep 30; : zzm-other' & o2=$!
+sleep 1
+d "$o1
+$o2" sh -c "$S/pgrep -f zzm-other 2>/dev/null"
+d "" sh -c "$S/pgrep -f 'zzm-other -c y' 2>/dev/null; true"        # -c inside a pattern is not the flag
+d "2" sh -c "$S/pgrep -f '(' >/dev/null 2>&1; echo \$?"            # the real pgrep's error code
+d "1" sh -c "$S/pgrep -f zzm-nobody >/dev/null 2>&1; echo \$?"
+d "$o1,$o2" sh -c "$S/pgrep -d, -f zzm-other 2>/dev/null"
+d "$o1,$o2" sh -c "$S/pgrep -fd, zzm-other 2>/dev/null"
+d "2" sh -c "$S/pgrep -c -f zzm-other 2>/dev/null"
+d "$o2" sh -c "$S/pgrep -n -f zzm-other 2>/dev/null"                # the caller is the newest, but not a candidate
+d "$o1" sh -c "$S/pgrep -o -f zzm-other 2>/dev/null"
+case $(sh -c "$S/pgrep -f zzm-other 2>&1 >/dev/null") in *"left out"*) ;; *) echo "FAIL: pgrep says nothing about what it left out"; fail=1 ;; esac
+kill $o1 $o2
 [ $fail -eq 0 ] && echo "all shim cases pass"; exit $fail

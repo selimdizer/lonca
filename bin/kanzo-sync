@@ -10,7 +10,7 @@ Human cards are left alone. Writes go through `kanzo mcp`; reads use `kanzo expo
 from pathlib import Path
 from urllib.parse import urlsplit
 from lonca_registry import names, registered, records, identity
-import datetime, json, os, re, subprocess, sys, time
+import datetime, json, os, re, subprocess, sys, threading, time
 
 DRY = "--dry-run" in sys.argv
 LOG = os.path.expanduser("~/.cache/ai-runs/setup/kanzo-sync.log")
@@ -40,7 +40,16 @@ class Kanzo:
         self.i += 1
         self.send({"jsonrpc": "2.0", "id": self.i, "method": method, "params": params})
         while True:
-            r = json.loads(self.p.stdout.readline())
+            # a silent kanzo would block the oneshot unit forever: killing it ends the read with an empty line
+            timer = threading.Timer(120, self.p.kill)
+            timer.start()
+            try:
+                line = self.p.stdout.readline()
+            finally:
+                timer.cancel()
+            if not line:
+                raise RuntimeError(f"{method}: kanzo mcp did not answer")
+            r = json.loads(line)
             if r.get("id") == self.i:
                 if "error" in r or r.get("result", {}).get("isError"):
                     raise RuntimeError(f"{method} {params}: {r}")

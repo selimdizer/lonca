@@ -10,16 +10,19 @@ files: a review, council or test lane) is closed, and its worktree and never-pus
 commits stay until their PR is merged (ai-cleanup closes those).
 A lane with a report and an open PR whose checks are complete for its current head (merge-pr --dry-run passes: CI,
 evidence for the tier) gets one `READY: <repo>#<pr> head <sha> — run merge-pr` per head to its lead.
+A session (outside the lanes) whose agent has background shells older than STALE_HOURS gets one `STALE: …` line
+(program names and pids, never command lines) per set of root shells, in its own input (label `lonca.keep-shells` silences it).
 It also delivers the messages `tell` queued for a blocked terminal, and refreshes every project's deja scope (deja-scope --refresh).
 """
 import json, os, shlex, subprocess, sys, time
 from pathlib import Path
 from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree, hc_terminals,
                             in_use_paths, path_in_use, name_has_worktree,
-                            lane_work, identity, hc_call, hc_term, hc_terminals)
+                            lane_work, identity, hc_call, hc_term, hc_terminals, stale_shells)
 
 DRY = "--dry-run" in sys.argv
 IDLE_MIN = 30
+STALE_HOURS = float(os.environ.get("LONCA_STALE_HOURS", 24))   # the variable is for tests
 LOG = os.path.expanduser("~/.cache/ai-runs/setup/lane-watch.log")
 for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.startswith(("CLAUDE_", "CODEX_COMPANION_"))]:
     del os.environ[k]                      # never start the hc core with an agent's variables
@@ -310,6 +313,55 @@ for _, rec in lanes:
             save(state_path, {**current, **state})
     if not rec.get("closed"):
         release_ended(rec, starting, lanes, rec.get("done") or previous.get("notified", "").startswith("its terminal "))
+
+def tell_stale_shells():
+    """Tell each agent session outside the lanes (lanes are judged by lane_work) once about its background shells older
+    than STALE_HOURS: the session itself is the lead to tell. The root shells (pid and start
+    tick) are remembered: it is told again only when they change. A session labelled lonca.keep-shells is left alone. Linux only (/proc).
+    hc answers and the /proc scan happen before the state lock is taken; unknown (hc or /proc silent) keeps what was told."""
+    terminals, known = hc_terminals()
+    if not known:
+        return
+    lanes_dir, sessions = str(Path.home() / ".herdr/worktrees") + "/", {}
+    for t in terminals:
+        if t.get("state") != "live" or (t.get("agent") or "") in ("", "sh", "bash", "zsh", "fish") or str(t.get("cwd") or "").startswith(lanes_dir):
+            continue
+        term, ok = hc_term(t["address"])
+        pid = (term.get("foreground") or {}).get("pid")
+        if ok and pid and "lonca.keep-shells" not in (term.get("labels") or {}):
+            sessions[t["address"]] = pid
+    stale = stale_shells(sessions.values(), STALE_HOURS * 3600) if sessions else {}
+    if stale is None:
+        return
+    path = STATE / "stale-shells.json"
+    told = read_state(path)
+    seen = {t["address"] for t in terminals}
+    now_told = {a: v for a, v in told.items() if a in seen}   # a session hc no longer lists is forgotten; one it could not describe keeps its entry
+    for address, pid in sessions.items():
+        roots, names = stale.get(pid, ([], []))
+        ids = [f"{p}:{start}" for p, start in roots]
+        now_told.pop(address, None)
+        if not ids:
+            continue
+        now_told[address] = ids
+        if told.get(address) == ids:
+            continue
+        msg = (f"STALE: {len(ids)} background shell(s) of this session have run for over {STALE_HOURS:g} h "
+               f"(pids {', '.join(i.split(':')[0] for i in ids[:8])}; running: {', '.join(names[:5])}). "
+               f"Check with ps -o pid,etime,args -p <pid>; stop the ones you no longer need, by PID (kill <pid>). "
+               f"If they should run (a dev server), silence this: hc label {address} lonca.keep-shells=1")
+        print(f"{address}: {msg}")
+        if DRY or hc("send", address, msg)[0] != 0:
+            now_told[address] = told.get(address, [])   # not delivered: try again next run
+            if not now_told[address]:
+                del now_told[address]
+    if not DRY:
+        with state_lock(path):
+            if now_told != read_state(path):
+                save(path, now_told)
+
+
+tell_stale_shells()
 
 # messages `tell` queued while their terminal was blocked
 if not DRY:

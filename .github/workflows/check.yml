@@ -111,6 +111,8 @@ jobs:
           bad = [(f, w, m.tier_of(f, {})) for f, w in cases if m.tier_of(f, {})[0] != w]
           assert not bad, bad
           assert m.tier_of([F("src/app.py")], {"high_paths": ["src/app.py"]})[0] == "high"
+          why = m.tier_of([F("a.md"), F("x.sql"), F("y.sql"), F("z.sql"), F("w.sql")], {})[1]
+          assert why == "x.sql is a high-risk path; y.sql is a high-risk path; z.sql is a high-risk path (+1 more)", why
           PY
       - name: merge-pr gate (lane refused, no approval code, failed CI and missing evidence refuse, required_checks, pre_merge_check, fetched settings, crash-safe lock, worktree at the merged head, file list)
         run: python3 .github/merge-gate.py
