@@ -31,9 +31,13 @@ state = (home / ("state." + a[1])).read_text().strip() if (home / ("state." + a[
 err = lambda kind, code: (print(json.dumps({"error": {"kind": kind, "message": kind}}), file=sys.stderr), sys.exit(code))
 if (home / "slow").exists():
     time.sleep(float((home / "slow").read_text()))
+(home / "sends").open("a").write(a[3] + "\\n")
 if state == "blocked":
-    if (home / "flip").exists():
-        (home / "ident").write_text("9")   # the terminal is replaced while tell waits
+    if (home / "flip").exists():   # while tell waits: a new terminal answers the address, or hc gives no identity
+        if (home / "flip").read_text() == "nofields":
+            (home / "nofields").write_text("")
+        else:
+            (home / "ident").write_text("9")
     err("blocked", 9)
 if state in ("gone", "needs_target"):
     err(state, 3 if state == "gone" else 7)
@@ -141,12 +145,16 @@ def main():
         (home / "absent").write_text(""); state("blocked")
         tell("t1", "DONE: i")
         (home / "absent").unlink(); state("ok")
-        assert "did not exist" in tell("--flush").stderr and "DONE: i" not in typed()
-        # the wait loop stops when the terminal is replaced under it
-        (home / "flip").write_text(""); state("blocked")
-        flipped = subprocess.run([BIN / "tell", "t1", "DONE: j"], env=dict(env, LONCA_TELL_WAIT="3"), text=True, capture_output=True)
-        (home / "flip").unlink(); (home / "ident").write_text("1"); state("ok")
-        assert flipped.returncode != 0 and "replaced" in flipped.stderr and not [f for f in queued() if "DONE: j" in f.read_text()], flipped
+        assert "could not be matched" in tell("--flush").stderr and "DONE: i" not in typed()
+        # the wait loop stops when the terminal is replaced (or unidentifiable) under it: one send only, the item is queued
+        for flip in ("ident", "nofields"):
+            (home / "flip").write_text(flip); state("blocked"); (home / "sends").unlink(missing_ok=True)
+            flipped = subprocess.run([BIN / "tell", "t1", "DONE: j"], env=dict(env, LONCA_TELL_WAIT="3"), text=True, capture_output=True)
+            (home / "flip").unlink(); (home / "ident").write_text("1"); (home / "nofields").unlink(missing_ok=True); state("ok")
+            assert flipped.returncode == 0 and "queued" in flipped.stdout and (home / "sends").read_text() == "DONE: j\n", (flip, flipped)
+            assert "DONE: j" not in typed()
+            for f in queued():
+                f.unlink()
         # identity unknown ([] or None) at the first attempt: no waiting for whatever appears under the name
         for mode in ("nofields", "absent"):
             (home / mode).write_text(""); state("blocked")
