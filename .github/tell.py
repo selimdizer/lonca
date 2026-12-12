@@ -17,7 +17,13 @@ if a[0] == "ls":   # one session outside every project: the owner's setup sessio
     print(json.dumps({"terminals": [{"address": "s1", "state": "live", "agent": "claude-code", "cwd": "/"}]}))
     sys.exit(0)
 if a[0] == "get":
-    print(json.dumps({"address": a[1], "pid": 100, "created_ms": int(ident), "labels": {"lonca.role": "machine"}, "foreground": {"cwd": "/"}}))
+    if (home / "absent").exists() and a[1] == "t1":
+        print(json.dumps({"error": {"kind": "not_found", "message": "no terminal"}}), file=sys.stderr)
+        sys.exit(3)
+    term = {"address": a[1], "pid": 7, "created_ms": int(ident), "labels": {"lonca.role": "machine"}, "foreground": {"cwd": "/", "pid": 100}}
+    if (home / "nofields").exists() and a[1] == "t1":
+        del term["created_ms"]
+    print(json.dumps(term))
     sys.exit(0)
 assert a[0] == "send" and "--force" not in a and a[2] == "--", a   # the text always follows `--`
 state = (home / ("state." + a[1])).read_text().strip() if (home / ("state." + a[1])).exists() else (home / "state").read_text().strip()
@@ -25,6 +31,8 @@ err = lambda kind, code: (print(json.dumps({"error": {"kind": kind, "message": k
 if (home / "slow").exists():
     time.sleep(float((home / "slow").read_text()))
 if state == "blocked":
+    if (home / "flip").exists():
+        (home / "ident").write_text("9")   # the terminal is replaced while tell waits
     err("blocked", 9)
 if state in ("gone", "needs_target"):
     err(state, 3 if state == "gone" else 7)
@@ -118,6 +126,26 @@ def main():
         before = len(typed())
         assert tell("--flush").returncode == 0 and typed()[-1].startswith("tell: a queued message could not be delivered") \
             and "DONE: e" not in typed() and len(typed()) == before + 1, typed()
+        # identity unknown (hc gave no created_ms) when queued: never typed, said once; none at queue time: undeliverable
+        (home / "ident").write_text("1"); (home / "state.s1").write_text("ok"); state("blocked")
+        (home / "nofields").write_text("")
+        tell("t1", "DONE: h")
+        (home / "nofields").unlink(); state("ok")
+        before = len(typed())
+        first = tell("--flush"); again = tell("--flush")
+        assert "DONE: h" not in typed() and "cannot be matched" in first.stderr and "cannot be matched" not in again.stderr, (first, again)
+        assert len(typed()) == before + 1 and "DONE: h" in tell("--list").stdout
+        for f in queued():
+            f.unlink()
+        (home / "absent").write_text(""); state("blocked")
+        tell("t1", "DONE: i")
+        (home / "absent").unlink(); state("ok")
+        assert "replaced" in tell("--flush").stderr and "DONE: i" not in typed()
+        # the wait loop stops when the terminal is replaced under it
+        (home / "flip").write_text(""); state("blocked")
+        flipped = subprocess.run([BIN / "tell", "t1", "DONE: j"], env=dict(env, LONCA_TELL_WAIT="3"), text=True, capture_output=True)
+        (home / "flip").unlink(); (home / "ident").write_text("1"); state("ok")
+        assert flipped.returncode != 0 and "replaced" in flipped.stderr and not [f for f in queued() if "DONE: j" in f.read_text()], flipped
         # a flusher whose next item vanishes (another flusher took it) goes on
         (home / "ident").write_text("2"); state("blocked")
         for n in "fg":

@@ -41,9 +41,12 @@ def send(to, text):
 
 
 def identity(to):
-    """[pid, created_ms] of the terminal now; [] when it does not exist; None when hc cannot say."""
+    """[foreground pid, created_ms] of the terminal now; [] when it does not exist; None when hc cannot say."""
     term, known = hc_term(to)
-    return ([term.get("pid"), term.get("created_ms")] if term else []) if known else None
+    if not known:
+        return None
+    me = [(term.get("foreground") or {}).get("pid"), term.get("created_ms")] if term else []
+    return None if None in me else me   # a field hc did not give is unknown, never a match
 
 
 def queue(to, text, who, unsure=False, notice=False):
@@ -115,13 +118,19 @@ def flush_one(f, now):
         except (OSError, ValueError, KeyError, TypeError):
             dead = claim.with_suffix(".undeliverable"); claim.rename(dead)
             return notify(f"unreadable queued message, kept at {dead}")
-        if m.get("who"):   # recorded at queue time; unknown then (hc silent) means no check
-            now_is = identity(to)
-            if now_is is None:   # hc cannot say who is there: not now
-                claim.rename(f)
-                return
-            if now_is != m["who"]:   # the terminal it was meant for is gone, or the name is another one now
-                return retire(claim, "the terminal it was for is gone or replaced", m)
+        who = m.get("who")   # recorded at queue time: [] no such terminal, None hc could not say, else its identity
+        if who is None:   # nothing proves the terminal now is the one it was meant for: never typed, said once, given up after STUCK
+            if not m.get("noticed"):
+                m["noticed"] = True; claim.write_text(json.dumps(m))
+                notify(f"a queued message for {to} cannot be matched to its terminal; waiting in {f}")
+            if now - m.get("at", now) > STUCK:
+                return retire(claim, "its terminal could not be identified", m)
+            return claim.rename(f)
+        now_is = identity(to)
+        if now_is is None:   # hc cannot say who is there: not now
+            return claim.rename(f)
+        if now_is != who:   # gone ([]) or another terminal under that name
+            return retire(claim, "the terminal it was for is gone or replaced", m)
         r, why = send(to, ("[repeat?] " if m.get("unsure") else "") + text)
         if r == OK:
             claim.unlink()
@@ -146,6 +155,8 @@ def main():
         r, why = send(to, text)
         if r == BLOCKED and time.monotonic() < end:
             time.sleep(STEP)
+            if who and identity(to) not in (None, who):   # a dialog answered, the terminal replaced meanwhile
+                sys.exit(f"tell: not delivered to {to}: the terminal was replaced while it waited")
             continue
         break
     if r == FAIL:
