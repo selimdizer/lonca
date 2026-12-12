@@ -646,6 +646,7 @@ def migration(base):
     git(explicit, "config", "--local", "--get", "core.hooksPath", ok=False)
     # Capture both real launcher forms at the terminal boundary. The smoke test
     # in omp-lane.py checks MCP discovery with the actual CLI when available.
+    os.environ["LONCA_ACK_WAIT"] = "0"   # no agent confirms in these fixtures: `lane` does not wait 90 s for it
     hc = base / "bin/hc"
     hc.write_text("""#!/usr/bin/env python3
 import json, os, sys
@@ -653,6 +654,10 @@ from pathlib import Path
 home = Path(os.environ["HOME"])
 if sys.argv[1] == "run":
     (home / "terminal.json").write_text(json.dumps(sys.argv[1:]))
+if sys.argv[1] == "run" and os.environ.get("ACK_STUB"):   # the agent that read its brief: runs `lane-done --ack '<result>'` from its prompt
+    for a in sys.argv:
+        if "--ack '" in a:
+            Path(a.split("--ack '", 1)[1].split("'", 1)[0] + ".ack").touch()
 if sys.argv[1] == "ls":   # the started lane reports ready at once, so `lane` does not wait 90 s for it
     run = json.loads((home / "terminal.json").read_bytes())
     print(json.dumps({"terminals": [{"name": run[run.index("--name") + 1], "status": "idle"}]}))
@@ -763,6 +768,34 @@ if sys.argv[1] == "get":
     for name in (first["name"], second["name"]):
         (live / name).unlink()
     live.rmdir()
+    # lonca#1005: the agent's confirmation is waited for; without it the lane says so. A clean leftover worktree of the
+    # branch (a lane folder under another name) is reused, a changed one or one outside the lane folders is refused with the fix.
+    ack = home / ".cache/ai-runs/fixture/run/ack.result"
+    quiet = subprocess.run([SRC / "bin/lane", repo, "feat/ack", "omp:example/small", brief, ack, main], capture_output=True, text=True)
+    assert quiet.returncode == 0 and "has not confirmed reading the brief" in quiet.stderr, quiet
+    near = subprocess.run([SRC / "bin/lane", repo, "feat/ack2", "omp:example/small", brief, ack, main], capture_output=True, text=True,
+                          env={**os.environ, "LONCA_ACK_WAIT": "20", "ACK_STUB": "1"})
+    assert near.returncode == 0 and "read the brief" in near.stdout and "not confirmed" not in near.stderr, near
+    git(repo, "branch", "feat/left", main)
+    left = home / ".herdr/worktrees/leftover"
+    git(repo, "worktree", "add", "-q", left, "feat/left")
+    reuse = subprocess.run([SRC / "bin/lane", repo, "feat/left", "omp:example/small", brief, home / ".cache/ai-runs/fixture/run/left.result", main],
+                           capture_output=True, text=True)
+    assert reuse.returncode == 0 and f"in {left} " in reuse.stdout, reuse
+    (left / "x").write_text("changed")
+    git(left, "add", "x")
+    (left / "x").write_text("changed again")
+    dirty = subprocess.run([SRC / "bin/lane", repo, "feat/left", "omp:example/small", brief, home / ".cache/ai-runs/fixture/run/left.result", main],
+                           capture_output=True, text=True)
+    assert dirty.returncode and "uncommitted changes" in dirty.stderr and "worktree remove" in dirty.stderr, dirty
+    git(left, "reset", "-q"); (left / "x").unlink()
+    git(repo, "worktree", "remove", left)
+    outside = base / "outside-wt"
+    git(repo, "worktree", "add", "-q", outside, "feat/left")
+    away = subprocess.run([SRC / "bin/lane", repo, "feat/left", "omp:example/small", brief, home / ".cache/ai-runs/fixture/run/left.result", main],
+                          capture_output=True, text=True)
+    assert away.returncode and "outside the lane worktrees" in away.stderr and "switch" in away.stderr, away
+    git(repo, "worktree", "remove", outside)
     # A read lane that fails says so in its DONE and keeps its output; one that succeeds names its report.
     fake = base / "fake-omp"
     fake.mkdir()

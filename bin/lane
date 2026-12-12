@@ -79,7 +79,7 @@ psk="$proot/.claude/skills"
 # The brief's "Card:" line (Kanzo task, e.g. shop#44): the lane keeps that card current itself
 card=$(sed -n 's/^Card:[[:space:]]*\([A-Za-z0-9_-]*#[0-9][0-9]*\).*/\1/p' "$brief" | head -1)
 [ -n "$card" ] && prompt="$prompt Your Kanzo card is $card (kanzo MCP tools; in Claude load them with ToolSearch first): set it to doing now, add a short comment on what you did at each milestone, set its url to your PR when you open it, and move it to review when you finish or get stuck."
-[ $ro = 1 ] || prompt="$prompt Right after you have read the brief, run: lane-done --ack '$result' (the lead's lane start waits for it)."
+[ $ro = 1 ] || prompt="$prompt Right after you have read the brief, run: ~/lonca/bin/lane-done --ack '$result' (the lead's lane start waits for it)."
 prompt="$prompt Stay inside this project: no other project's Kanzo cards (never project \"all\" or another slug) and no other project's files or past sessions."
 prompt="$prompt Your shell calls do not share variables: to keep one for later calls, append an export line to the file \$LONCA_LANE_ENV (e.g. your own test database URL; never real credentials). If a later call does not see it, start that call with: . \"\$LONCA_LANE_ENV\""
 
@@ -225,7 +225,7 @@ esac
       failed="hc send $HC_TERMINAL_ID \"DONE: [read lane $name] read lane failed (exit \$rc), no report; its output — $result.part\"; exit 1"
     run="echo 'lane $name: omp ${agent#omp:}, read-only, no screen while it works: the report appears here when it finishes.'; { $cmd -p --no-session --tools read,grep,glob '$quoted'; echo \$? > '$result.rc'; } | tee '$result.part'; rc=\$(cat '$result.rc'); rm -f '$result.rc'; if [ \"\$rc\" = 0 ] && mv '$result.part' '$result'; then $ok; else $failed; fi"
   elif [ -n "${HC_TERMINAL_ID:-}" ]; then
-    prompt="$prompt Talk to your lead (hc terminal $HC_TERMINAL_ID; hc adds your name itself) only in two cases: a question the brief does not answer -> hc send $HC_TERMINAL_ID 'QUESTION: <question>' and wait, the answer is typed into your input; after writing the report -> run lane-done '$result' '<one plain line for the owner: the outcome, e.g. PR #N opened, tests pass / 3 findings, 1 high / blocked on X>' (it checks your branch is pushed and named in the report, the files you changed, scratch files and the logs you cite, then sends DONE to the lead with that result; fix what it reports FAIL first, and a fix round is checked for a new commit). No progress or status messages: those go in the report."
+    prompt="$prompt Talk to your lead (hc terminal $HC_TERMINAL_ID; hc adds your name itself) only in two cases: a question the brief does not answer -> hc send $HC_TERMINAL_ID 'QUESTION: <question>' and wait, the answer is typed into your input; after writing the report -> run ~/lonca/bin/lane-done '$result' '<one plain line for the owner: the outcome, e.g. PR #N opened, tests pass / 3 findings, 1 high / blocked on X>' (it checks your branch is pushed and named in the report, the files you changed, scratch files and the logs you cite, then sends DONE to the lead with that result; fix what it reports FAIL first, and a fix round is checked for a new commit). No progress or status messages: those go in the report."
     quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
   fi
   [ $ro = 1 ] || run="exec $cmd '$quoted'"
@@ -295,9 +295,9 @@ sys.exit(1)' "$name" && break
   fi
   # The agent runs `lane-done --ack` once it has read the brief (its prompt says so): say when it did not, within what is left of 90 s
   if [ $ro = 0 ]; then
-    j=$i; while [ ! -e "$result.ack" ] && [ $j -le 90 ]; do sleep 1; j=$((j+1)); done
+    j=$i; while [ ! -e "$result.ack" ] && [ $j -le "${LONCA_ACK_WAIT:-90}" ]; do sleep 1; j=$((j+1)); done   # LONCA_ACK_WAIT is for tests
     [ -e "$result.ack" ] && echo "lane: $name read the brief" ||
-      echo "lane: WARNING: $name has not confirmed reading the brief (no lane-done --ack after ~90 s); check: hc read $name --lines 40" >&2
+      echo "lane: WARNING: $name has not confirmed reading the brief (no lane-done --ack in time); check: hc read $name --lines 40" >&2
   fi
   [ -n "$card" ] && { "$HOME/lonca/bin/kanzo-sync" set "$card" doing >/dev/null 2>&1 || echo "lane: could not set $card to doing" >&2; }
   [ $ro = 1 ] && { echo "lane: read-only $name in $wt (hc terminal $name) -> $result"; exit 0; }

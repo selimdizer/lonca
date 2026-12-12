@@ -31,6 +31,14 @@ def brief_paths(brief):
     return None
 
 
+def no_push(brief):
+    """True when the brief says the lane does not push (`Push: no`)."""
+    try:
+        return any(re.match(r"push:\s*no\b", l, re.I) for l in open(brief))
+    except OSError:
+        return False
+
+
 def check(rec):
     """(failures, warnings) for the lane's current state; a failure is something the lead would otherwise find out later."""
     fails, warns = [], []
@@ -40,8 +48,15 @@ def check(rec):
     except OSError:
         return ["no result file"], []
     state = read_state(state_path(rec))
-    missing = [p for p in dict.fromkeys(re.findall(r"(?:~|/[\w.-]+)(?:/[\w.@+-]+)*\.log\b", text))
-               if not os.path.exists(os.path.expanduser(p))]
+    temp = rec.get("temp") or os.environ.get("TMPDIR", "")   # the lane's own TMPDIR is its record's temp folder
+    ours = [p for p in (wt, temp, str(Path(rec["result"]).parent)) if p]
+    cited = re.findall(r"(?<![\w/.~$-])((?:~|/)?[\w.@+$-]+(?:/[\w.@+$-]+)*\.log)\b",
+                       text.replace("${TMPDIR}", temp).replace("$TMPDIR", temp))
+    missing = []
+    for p in dict.fromkeys(cited):
+        full = os.path.normpath(os.path.join(wt, os.path.expanduser(p)))   # a relative path is the worktree's
+        if any(full.startswith(o.rstrip("/") + "/") for o in ours) and not os.path.exists(full):
+            missing.append(p)   # an absolute path elsewhere (/var/log/x.log in prose) is not the lane's own output
     if missing:
         fails.append("the result cites logs that do not exist: " + ", ".join(missing[:3]))
     head = _git(wt, "rev-parse", "HEAD") if branch and os.path.isdir(wt) else None
@@ -50,16 +65,19 @@ def check(rec):
     if _git(wt, "status", "--porcelain"):
         warns.append("uncommitted changes in the worktree")
     if state.get("round_head") == head:
-        fails.append("fix round: no new commit since the round started")
+        fails.append(f"fix round: no new commit since the round started ({len(state.get('round_items', []))} item(s))")
     ahead = _git(wt, "rev-list", "--count", f"origin/{base}..HEAD")
     if ahead in (None, "0"):
         return fails, warns       # nothing committed: no push or PR expected
-    remote = (_git(wt, "ls-remote", "--heads", "origin", branch) or "").split()
+    # where the branch goes: its push remote (a fork flow), else its own remote, else origin
+    to = _git(wt, "config", f"branch.{branch}.pushRemote") or _git(wt, "config", "remote.pushDefault") or _git(wt, "config", f"branch.{branch}.remote") or "origin"
+    remote = (_git(wt, "ls-remote", "--heads", to, branch) or "").split()
     if not remote:
-        fails.append(f"branch {branch} is not on origin")
+        if not no_push(rec.get("brief", "")):
+            fails.append(f"branch {branch} is not on {to}")
     elif remote[0] != head:
-        fails.append(f"origin has {remote[0][:9]}, local HEAD is {head[:9]}")
-    if not any(head.startswith(t) for t in re.findall(r"\b[0-9a-f]{7,40}\b", text)):
+        fails.append(f"{to} has {remote[0][:9]}, local HEAD is {head[:9]}")
+    if not any(head.startswith(t) for t in re.findall(r"\b[0-9a-f]{7,40}\b", text.lower())):
         fails.append(f"the result does not name HEAD {head[:9]}")
     files = (_git(wt, "diff", "--name-only", f"origin/{base}...HEAD") or "").splitlines()
     scratch = [f for f in files if re.search(r"(^|/)\.tmp[^/]*$|\.(bak|orig)$", f)]
@@ -69,12 +87,16 @@ def check(rec):
     added = [l for l in (_git(wt, "diff", "-U0", f"origin/{base}...HEAD") or "").splitlines() if l.startswith("+") and home in l]
     if added:
         fails.append(f"{len(added)} added line(s) hold the absolute home path {home}")
-    pr = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "body"], cwd=wt, capture_output=True, text=True)
     try:
-        if any(home in (p.get("body") or "") for p in json.loads(pr.stdout)):
+        pr = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "body"], cwd=wt,
+                            capture_output=True, text=True, timeout=float(os.environ.get("LONCA_GH_TIMEOUT", 20)))
+        bodies = json.loads(pr.stdout) if pr.returncode == 0 else None
+        if bodies is not None and any(home in (p.get("body") or "") for p in bodies):
             fails.append(f"the PR body holds the absolute home path {home}")
-    except (ValueError, AttributeError):
-        pass                      # no gh or no PR: nothing to read
+    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
+        bodies = None
+    if bodies is None:
+        warns.append("gh did not answer: the PR body was not checked")
     allowed = brief_paths(rec.get("brief", ""))
     if allowed:
         outside = [f for f in files if not any(fnmatch.fnmatch(f, p) or f.startswith(p.rstrip("/") + "/") for p in allowed)]

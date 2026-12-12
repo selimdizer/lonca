@@ -44,10 +44,10 @@ def main():
     # no commit yet: nothing to push, a clean report passes; a cited log that is missing fails
     result.write_text("nothing to change")
     assert done().strip() == "check: OK"
-    result.write_text(f"see {home}/missing/pw.log")
+    result.write_text(f"see {run_dir}/missing/pw.log")
     assert "FAIL: the result cites logs that do not exist" in done()
-    (home / "ok.log").write_text("x")
-    result.write_text(f"see {home}/ok.log")
+    (run_dir / "ok.log").write_text("x")
+    result.write_text(f"see {run_dir}/ok.log")
     assert done().strip() == "check: OK"
 
     # a commit that was not pushed, and a report that does not name it
@@ -90,14 +90,64 @@ def main():
     assert calls.read_text().strip() == f"send lead-1 DONE: PR #1 opened [check: {out.split('check: ', 1)[1].strip()}] — {result}"
 
     # fix round: the lead marks HEAD; a DONE without a new commit says so, a new commit clears it
-    assert "starts at " + head[:9] in run(BIN / "lane-done", "--round", result, "fix.md")
-    assert "FAIL: fix round: no new commit since the round started" in done()
+    fix = run_dir / "x.fix1.md"
+    fix.write_text("# fix\n1. one\n2) two\nprose\n")
+    run(BIN / "lane-done", "--round", result, run_dir / "nope.md", ok=False)
+    empty = run_dir / "empty.md"
+    empty.write_text("no numbered items\n")
+    run(BIN / "lane-done", "--round", result, empty, ok=False)
+    assert "starts at " + head[:9] + ", 2 numbered item(s)" in run(BIN / "lane-done", "--round", result, fix)
+    assert "FAIL: fix round: no new commit since the round started (2 item(s))" in done()
     (wt / "other.txt").write_text("fixed")
     run("git", "-C", wt, "commit", "-qam", "fix")
     run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
     head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
     result.write_text(f"pushed {head[:9]}")
     assert "fix round" not in done()
+
+    # a check without an outcome is not a DONE: it must not silence the lane-watch backstop (item 4)
+    marks = lambda: [json.loads(f.read_text()).get("checked") for f in (home / ".local/state/lonca").rglob("watch/*.json")]
+    result.write_text(f"pushed {head[:9]} again")
+    done()
+    assert marks()[0] != result.stat().st_mtime_ns, marks()
+    done("PR #1 fixed")
+    assert marks() and marks()[0] == result.stat().st_mtime_ns, marks()
+
+    # logs: relative to the worktree, $TMPDIR, an absolute path under the run dir; prose mentions elsewhere are not ours
+    result.write_text(f"pushed {head[:9]}; log run/x.log, $TMPDIR/q.log, {run_dir}/gone.log, see /var/log/other.log")
+    out = done()
+    assert "run/x.log" in out and "q.log" in out and "gone.log" in out and "other.log" not in out, out
+    (wt / "run").mkdir()
+    (wt / "run/x.log").write_text("x")
+    (home / "tmp").mkdir()
+    (home / "tmp/q.log").write_text("q")
+    (run_dir / "gone.log").write_text("g")
+    assert done().startswith("check: OK"), done()
+    # 7+ hex in any case
+    result.write_text(f"pushed {head[:9].upper()}")
+    assert done().startswith("check: OK")
+    # a lane that must not push (the brief says so) and has no remote branch
+    run("git", "-C", wt, "push", "-q", "origin", ":refs/heads/lane")
+    assert "branch lane is not on origin" in done()
+    brief.write_text("# Lane\nPush: no\nPaths: other.txt\n")
+    assert done().startswith("check: OK")
+    brief.write_text("# Lane\nPaths: other.txt\n")
+    # a fork flow: the branch lives on its push remote, not on origin
+    fork = home / "fork.git"
+    run("git", "init", "-q", "--bare", "-b", "main", fork)
+    run("git", "-C", wt, "remote", "add", "fork", fork)
+    run("git", "-C", wt, "push", "-q", "fork", "HEAD:refs/heads/lane")
+    run("git", "-C", wt, "config", "branch.lane.pushRemote", "fork")
+    assert done().startswith("check: OK"), done()
+    run("git", "-C", wt, "config", "--unset", "branch.lane.pushRemote")
+    # gh that hangs: the PR body is skipped, said so, nothing raises, the DONE still goes out
+    (stubs / "gh").write_text("#!/bin/sh\nsleep 5\n")
+    run("git", "-C", wt, "config", "branch.lane.pushRemote", "fork")
+    env["LONCA_GH_TIMEOUT"] = "1"
+    calls.unlink()
+    out = done("slow gh")
+    assert out.startswith("check: OK") and "gh did not answer: the PR body was not checked" in out and "DONE: slow gh" in calls.read_text(), out
+    del env["LONCA_GH_TIMEOUT"]
 
     # ack: `lane` waits for this file
     run(BIN / "lane-done", "--ack", result)
