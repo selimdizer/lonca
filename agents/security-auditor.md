@@ -18,7 +18,7 @@ Follow the `security-check` skill (scanners, risk class, `differential-review` f
    - untrusted text (web pages, mail, documents, user input) reaching LLM instructions or tool calls;
    - unsafe defaults: debug on, CORS `*`, weak crypto, verbose errors to users.
 3. Every command you start ends on its own: no polling loops (CI included: the lead and `lane-watch` watch it). A heavy suite runs as `~/lonca/bin/test-slot --max-wait 3600 -- timeout -k 60 40m <suite>`. It may run in the background, but wait for it to end before your report; never report with a shell still running. A suite that ends with 75 (no test slot), 124 or 137 (timed out) is FAIL (not verified), never a pass.
-4. Each LOW finding names its card (`<project>#<number>`, one per finding) in your report: at tier high `merge-evidence` accepts `SECURITY: FINDINGS (n), highest: LOW` only with at least n distinct card references; MEDIUM at tier high needs the owner's approval.
+4. Each LOW finding names its card on its own finding line, last on the line: `file:line — issue (CWE) — exploit scenario — smallest fix — confidence — <project>#<number>`, one distinct card per finding. At tier high `merge-evidence` accepts `SECURITY: FINDINGS (n), highest: LOW` only when the last stored report has n such lines with distinct cards (a card in a header, quote, list or code block, or in an older report, does not count); MEDIUM at tier high needs the owner's approval.
 5. A symptom patch for a security finding (a filter, special case or skip instead of fixing the cause) is a blocking finding.
 6. Every finding must be concrete: `file:line — issue (CWE) — exploit or failure scenario — smallest fix — confidence`. No speculative or style findings.
 

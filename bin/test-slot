@@ -9,7 +9,8 @@ Locks are shared across projects (flock). Waiters register for queue position di
 waiter can take a free lock. Nested commands can reuse their heavy slot or the same live
 named lock. A named resource needs its own lock even when called from inside a heavy slot.
 
-The command inherits the lock, so it stays held while the command runs even if test-slot itself is killed.
+The command inherits the lock, so it stays held while the command runs even if test-slot itself is killed. A background
+process the command leaves running keeps the lock too, and waiters see its holder text until it exits.
 The command's exit code is passed through. After --max-wait seconds (test_slot_max_wait
 in the config, default 1800), exit 75 and print NOT RUN on stdout without starting it.
 """
@@ -259,7 +260,7 @@ def run(fd, i):
     leave_line()
     try:
         # The command inherits the lock fd, so the lock lives as long as the command even if this wrapper is SIGKILLed.
-        # shortcut: a background descendant that keeps the fd also keeps the lock; fix with a per-command lock owner if it bites.
+        # A background descendant that keeps the fd keeps the lock (documented, intended: it still uses the resource).
         p = start(cmd, env=env, pass_fds=(fd,))
         signal.signal(signal.SIGINT, signal.SIG_IGN)   # Ctrl-C reaches the command itself
         for s in (signal.SIGTERM, signal.SIGHUP):
@@ -267,7 +268,7 @@ def run(fd, i):
         rc = p.wait()
         return rc if rc >= 0 else 128 - rc
     finally:
-        os.ftruncate(fd, 0)
+        pass   # the holder text stays: a background child may still hold the lock, and the next holder overwrites it
 
 
 def status(pos, metrics):

@@ -75,6 +75,7 @@ def expand_alias(real, args, positions):
         listing = subprocess.check_output([real, "alias", "list"], text=True, stderr=subprocess.DEVNULL,
                                           timeout=5, env=env)
     except (OSError, subprocess.SubprocessError):
+        print("lonca guard: gh aliases unknown; guarding by literal command only", file=sys.stderr)
         return args   # no alias list (gh unauthenticated or failing): gh itself cannot expand one either
     aliases = {}
     for key, value in re.findall(r"^(\S.*?):(?:[ \t]+([^\n]*)|$)", listing, re.M):

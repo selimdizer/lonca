@@ -258,7 +258,18 @@ def named_slots(home):
         time.sleep(0.05)
     else:
         raise AssertionError("the lock was not released after the command ended")
-    assert not lock.read_text()
+    # A background child keeps the lock after the command returns, and its holder text stays true.
+    r = subprocess.run([*named, "--", "sh", "-c", "sleep 3 >/dev/null 2>&1 &"], env=dict(env, LONCA_LANE="bg-lane"),
+                       capture_output=True, text=True, timeout=10)
+    assert r.returncode == 0, r
+    r = subprocess.run([*named, "--", "true"], env=env, capture_output=True, text=True, timeout=10)
+    assert r.returncode == 75 and "bg-lane" in r.stderr and "held by: none" not in r.stderr, r
+    for _ in range(100):   # the background child ends, the lock is free again
+        if subprocess.run([*named, "--", "true"], env=env, timeout=10).returncode == 0:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("the lock was not released after the background child ended")
     subprocess.run([*named, "--", "true"], env=env, check=True, timeout=10)
     bad = subprocess.run([*slot, "--resource", "../shared", "--", "true"], env=env, capture_output=True, timeout=10)
     assert bad.returncode and b"resource name" in bad.stderr, bad
@@ -367,7 +378,7 @@ def resource_setup(home):
     subprocess.run(setup, env=env, check=True, timeout=10)
     gh = [sys.executable, "-I", installed / "lonca-resource-guard", shims / "gh"]
     r = subprocess.run([*gh, "pr", "list"], env=env, capture_output=True, text=True, timeout=10)
-    assert r.returncode == 0, r.stderr
+    assert r.returncode == 0 and "aliases unknown" in r.stderr, r.stderr
     r = subprocess.run([*gh, "workflow", "run", "x.yml"], env=env, capture_output=True, text=True, timeout=10)
     assert r.returncode == 126 and "needs resource one" in r.stderr, r.stderr
 

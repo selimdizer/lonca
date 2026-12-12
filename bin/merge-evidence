@@ -14,9 +14,12 @@ is written, and it is stored in full. Without either, HEAD is not checked (the o
 
 CHECK: merge-evidence <run-dir> <lane> <pr-head-sha> [low|medium|high]: exit 0 when the lane's checks pass for exactly this
 head, as the tier asks (default medium): verify PASS, review SHIP and a security result with no HIGH finding always
-(for low the security result may come from the scanners alone); PERF: OK required for high, and at high the security result is CLEAN or FINDINGS (n), highest: LOW with at least n distinct
-card references (<project>#<number>, e.g. lonca#1234) in the security file; MEDIUM at high needs the owner's approval, and for medium whenever a
-PERF line exists (perf runs on hot paths); low ignores PERF.
+(for low the security result may come from the scanners alone); PERF: OK required for high, and for medium whenever a
+PERF line exists (perf runs on hot paths); low ignores PERF. At high the security result must also be CLEAN or
+FINDINGS (n), highest: LOW with at least n distinct cards, each named on its own finding line of that result
+(`file:line — issue — ... — <project>#<number>`, e.g. `bin/x:3 — leak — ... — lonca#1234`; only the last stored text
+counts: quoted, fenced, listed or header lines ("Card: ...") and older results do not);
+MEDIUM at high needs the owner's approval. low ignores PERF.
 
 Files (written by the lead from each checker's own result; verdict words ignore case, PERF and SECURITY allow
 parenthesized notes free of verdict words):
@@ -131,10 +134,10 @@ def pr_head(run, lane, pr, repo):
         repo, ref = repo or rec["repo"], pr or rec["branch"]
     except (OSError, ValueError, KeyError):
         pass
-    if not ref:
-        return None
     if repo and not os.path.isdir(repo):
         sys.exit(f"merge-evidence: -R {repo} is not a folder: nothing written")
+    if not ref:
+        return None
     if not repo:
         sys.exit(f"merge-evidence: --pr {pr} needs the lane record ({lane}.result.md.lane.json in the run folder) or -R <repo-dir>")
     r = subprocess.run(["gh", "pr", "view", ref, "--json", "headRefOid", "-q", ".headRefOid"], cwd=repo,
@@ -173,8 +176,19 @@ def write(argv):
                 sys.exit(f"merge-evidence: the text judged {h[6:]}, the PR head is {pr_sha[:12]}: nothing written, re-check")
         new = [f"HEAD: {pr_sha}" if l.startswith("HEAD:") else l for l in new]   # stored in full
     with open(os.path.join(run, f"{lane}.{kind}.md"), "a") as f:
-        f.write(text.rstrip("\n") + "\n\n" + "\n".join(new) + "\n")
+        f.write((ENTRY + "\n" if kind == "security" else "") + text.rstrip("\n") + "\n\n" + "\n".join(new) + "\n")
     print(f"{lane}.{kind}.md: " + "; ".join(new[::2]) + (" (HEAD matches the PR head)" if pr_sha else " (HEAD not checked: no PR given or derivable)"))
+
+
+ENTRY = "<!-- merge-evidence entry -->"   # WRITE puts it before each stored security text: where one check's findings begin
+FINDING = re.compile(r"[^\s>`*#~-]\S*:\d+\S*\s.*\s([A-Za-z][\w.-]*#\d+)")
+
+
+def finding_cards(lines):
+    """Cards named on the finding lines of the last stored security entry (after the last ENTRY line; a file written
+    by hand without one counts as a single entry). Quoted, fenced, listed and header lines never match."""
+    start = max((j + 1 for j, l in enumerate(lines) if l == ENTRY), default=0)
+    return {m[1] for l in lines[start:] if (m := FINDING.fullmatch(l))}
 
 
 def check(run, lane, head, kind, key, *accepted, optional=False):
@@ -257,14 +271,15 @@ results += [check(run, lane, head, "review", "VERDICT", "SHIP"),
                   "FINDINGS (<n>), highest: LOW", "FINDINGS (<n>), highest: MEDIUM")]
 if tier == "high":
     name, line, _ = results[-1]
-    if "highest: MEDIUM" in line:
+    value = verdict("security", "SECURITY", line)   # the normalized value, as check() judged it
+    if "highest: MEDIUM" in value:
         sys.exit(f"{name}: '{line}': MEDIUM at tier high needs the owner's approval")
-    if "highest: LOW" in line:
-        count = int(re.search(r"\((\d+)\)", line)[1])
-        cards = set(re.findall(r"(?<![\w.-])[A-Za-z][\w.-]*#\d+\b", open(os.path.join(run, name)).read()))
+    if "highest: LOW" in value:
+        count = int(re.search(r"\((\d+)\)", value)[1])
+        cards = finding_cards(clean(open(os.path.join(run, name))))
         if len(cards) < count:
-            sys.exit(f"{name}: '{line}': at tier high each LOW finding needs its card (<project>#<number>); "
-                     f"{count} findings, {len(cards)} distinct cards found")
+            sys.exit(f"{name}: '{line}': at tier high each LOW finding needs its card on its own finding line "
+                     f"(`file:line — ... — <project>#<number>`) in the last result; {count} findings, {len(cards)} distinct cards found")
 stale = [item for item in results if item and not head.startswith(item[2])]
 proof = None
 if stale:
