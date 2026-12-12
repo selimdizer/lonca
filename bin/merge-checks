@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Read and judge the checks on a GitHub PR head and diagnose required failures against the base."""
+import json
+import os
+import subprocess
+import sys
+import time
+from collections import defaultdict
+from datetime import datetime, timezone
+
+
+QUERY = """
+query($owner: String!, $repo: String!, $ref: String!, $endCursor: String) {
+  repository(owner: $owner, name: $repo) {
+    object(expression: $ref) {
+      ... on Commit {
+        oid
+        statusCheckRollup {
+          contexts(first: 100, after: $endCursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              __typename
+              ... on CheckRun {
+                name status conclusion startedAt completedAt databaseId
+                checkSuite { app { id } workflowRun { workflow { name } } }
+              }
+              ... on StatusContext { context state }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+RED = {"ACTION_REQUIRED", "CANCELLED", "ERROR", "FAILURE", "STALE", "STARTUP_FAILURE", "TIMED_OUT"}
+
+
+def rollup(gh, nwo, ref, timeout=None):
+    owner, repo = nwo.split("/", 1)
+    result = subprocess.run([gh, "api", "graphql", "--paginate",
+                             "-f", f"owner={owner}", "-f", f"repo={repo}", "-f", f"ref={ref}", "-f", f"query={QUERY}",
+                             "--jq", ".data.repository.object"],
+                            capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise ValueError("GitHub could not read the check rollup")
+    checks = []
+    head = None
+    for page in result.stdout.splitlines():
+        commit = json.loads(page)
+        if not commit or not commit.get("oid") or (head and commit["oid"] != head):
+            raise ValueError("the check rollup has no single head")
+        head = commit["oid"]
+        if commit["statusCheckRollup"]:
+            checks.extend(commit["statusCheckRollup"]["contexts"]["nodes"])
+    if head is None:
+        raise ValueError("the check rollup has no head")
+    return head, latest(checks)
+
+
+def name(check):
+    return check.get("name") or check.get("context")
+
+
+def identity(check):
+    if check["__typename"] == "StatusContext":
+        return ("status", name(check))
+    suite = check.get("checkSuite") or {}
+    workflow = ((suite.get("workflowRun") or {}).get("workflow") or {}).get("name")
+    app = (suite.get("app") or {}).get("id")
+    if workflow:
+        return ("workflow", workflow, name(check))
+    if app:
+        return ("app", app, name(check))
+    return ("unknown app", name(check))
+
+
+def labels(check):
+    key = identity(check)
+    if key[0] == "workflow":
+        return (key[-1], f"{key[1]} / {key[-1]}")
+    return (key[-1],)
+
+
+def running(check):
+    return check.get("status") not in (None, "COMPLETED") or check.get("state") in ("PENDING", "EXPECTED")
+
+
+def result(check):
+    return check.get("conclusion") or check.get("state")
+
+
+def timestamp(check):
+    stamps = []
+    for key in ("startedAt", "completedAt"):
+        try:
+            stamp = datetime.fromisoformat(check[key].replace("Z", "+00:00"))
+        except (KeyError, AttributeError, ValueError):
+            continue
+        if stamp.year > 1:   # GitHub's zero time means the timestamp is unset
+            stamps.append(stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc))
+    return max(stamps, default=None)
+
+
+def latest(checks):
+    groups = defaultdict(list)
+    ungrouped = []
+    for check in checks:
+        key = identity(check)
+        if key[0] in ("status", "unknown app"):
+            ungrouped.append(check)
+        else:
+            groups[key].append(check)
+    for group in groups.values():
+        # Preserve the rule for an in-flight rerun. If any candidate has no time, compare available run IDs instead.
+        candidates = [c for c in group if running(c)] or group
+        stamps = [timestamp(c) for c in candidates]
+        ids = [c.get("databaseId") or 0 for c in candidates]
+        if None in stamps and all(ids):
+            ranks = ids
+        else:
+            ranks = [(s or datetime.min.replace(tzinfo=timezone.utc), i) for s, i in zip(stamps, ids)]
+        index = max(range(len(candidates)), key=lambda i: (ranks[i], i))
+        ungrouped.append(candidates[index])
+    return ungrouped
+
+
+def required_red(gh, nwo, base, red):
+    try:
+        head, checks = rollup(gh, nwo, f"refs/heads/{base}")
+    except (KeyError, TypeError, ValueError):
+        return f"could not read checks on the head of {base}"
+    detail = []
+    for failed in red:
+        same = [c for c in checks if identity(c) == identity(failed)]
+        if any(result(c) in RED for c in same):
+            state = "also red"
+        else:
+            state = "not red" if same else "no matching check"
+        detail.append(f"{labels(failed)[-1]}: {state} on {base}@{head[:12]}")
+    return "; ".join(detail)
+
+
+def main():
+    gh, nwo, pr, head, base, required, wait_ci, wait = sys.argv[1:]
+    required = set(json.loads(required))
+    nowait = wait_ci == "false"
+    ref = f"refs/pull/{pr}/head"
+
+    def is_required(check):
+        return any(label in required for label in labels(check))
+
+    # During a wait, read the live PR ref to spot a push. Judge the same head again after acquiring the merge lock.
+    if int(wait):
+        end = time.monotonic() + int(wait)
+        step = float(os.environ.get("LONCA_WAIT_INTERVAL", "15"))
+        while time.monotonic() < end:
+            try:
+                oid, checks = rollup(gh, nwo, ref, timeout=max(end - time.monotonic(), 1))
+            except (KeyError, TypeError, ValueError, subprocess.TimeoutExpired):
+                pass
+            else:
+                if oid != head:
+                    sys.exit(f"the PR head moved during the wait ({head[:7]} -> {oid[:7]}): check the new head and run again")
+                relevant = [c for c in checks if not required or is_required(c)]
+                if any(result(c) in RED for c in relevant):
+                    return
+                if not any(running(c) for c in relevant) and required <= {label for c in relevant for label in labels(c)}:
+                    return
+            time.sleep(min(step, max(end - time.monotonic(), 0)))
+        sys.exit(75)
+
+    try:
+        oid, checks = rollup(gh, nwo, head)
+    except (KeyError, TypeError, ValueError):
+        sys.exit("cannot read checks on the PR head")
+    if oid != head:
+        sys.exit(f"the PR head moved ({head[:7]} -> {oid[:7]}): check the new head and run again")
+    if not checks and not nowait:
+        sys.exit("no CI checks on the PR (set wait_for_ci = false for a repo without CI)")
+
+    def ok_run(check):
+        return check["__typename"] == "CheckRun" and result(check) == "SUCCESS"
+
+    def good(check):
+        if is_required(check) and check["__typename"] == "CheckRun":
+            return ok_run(check)
+        return result(check) in ("SUCCESS", "SKIPPED", "NEUTRAL") or (nowait and running(check) and not is_required(check))
+
+    bad = [check for check in checks if not good(check)]
+    seen = {label for check in checks if ok_run(check) for label in labels(check)}
+    seen.update(label for check in bad for label in labels(check))
+    missing = sorted(required - seen)
+    if bad or missing:
+        message = f"checks not green: {[name(check) for check in bad] + missing}"
+        red = [check for check in bad if is_required(check) and result(check) in RED]
+        if red:
+            message += f"; {required_red(gh, nwo, base, red)}"
+        sys.exit(message)
+
+
+if __name__ == "__main__":
+    main()
