@@ -228,9 +228,9 @@ def main():
     result.write_text(f"pushed {head[:9]}\nlogin with {pw} please\n")
     out = done()
     assert f"{result.name}:2 project-secret:FAKE_SANDBOX_PW" in out and pw not in out, out
-    result.write_text(f"pushed {head[:9]}\nDB_PASSWORD=hunter2-not-real $KEY_FILE token = args.token\n{tok} lonca:allow-secret\n")
+    result.write_text(f"pushed {head[:9]}\nDB_PASSWORD=hunter2-not-real\n$KEY_FILE token = args.token\n{tok} lonca:allow-secret\n")
     out = done()
-    assert "generic-secret-assignment" in out and "args.token" not in out and ":3 " not in out, out
+    assert "generic-secret-assignment" in out and "args.token" not in out and ":4 " not in out, out
     result.write_text(f"pushed {head[:9]}\nclean\n")
     assert "secret scan" not in done()
     (wt / "conf.env").write_text(f"x=1\nAPI_TOKEN={tok[:20]}0a9B8c7D6e5F4g3H2i1J0k9\n")
@@ -243,9 +243,56 @@ def main():
     assert "conf.env:2 " in out and "FAIL" in out and "0a9B8c7D6e5F4g3H2i1J0k9" not in out, out
     # lonca redact: the lead cleans a file by rule name
     (home / "t.txt").write_text(f"a {tok} b\nok\n")
-    assert run(BIN / "lonca", "redact", home / "t.txt", "github-token").strip() == "1 line(s) changed"
+    assert run(BIN / "lonca", "redact", home / "t.txt", "github-token").strip() == "1 replacement(s)"
     assert (home / "t.txt").read_text() == "a [REDACTED:github-token] b\nok\n"
     del env["FAKE_SANDBOX_PW"]
+
+    # fix round 1: ordinary code is not a hit; more formats; whole key block; bad input is an error or a warning, never a traceback
+    sys.path.insert(0, str(BIN))
+    import lonca_secrets as ls
+    corpus = ["token = get_token(user)", "api_key = os.environ['API_KEY']", "self.token = token", "secret = compute_hash(arg)",
+              "password = args.password", "const apiKey = process.env.API_KEY;", "if token == None: return", "TOKEN_TTL = 3600",
+              "key = lookup(\"abc\")", "password: str = field()", "SECRET_KEY = settings.SECRET_KEY", "token_type = 'bearer'",
+              "def check_password(pw, hash):", "auth_token = request.headers['Authorization']", "key=value", "export PATH=$HOME/bin",
+              "monkey = banana1234", "the secret is out", "password = \"$DB_PASSWORD\"", "url = postgres://lane:lane@db.invalid:5432/none"]
+    assert [l for l in corpus if ls.scan_line(l)] == [], [l for l in corpus if ls.scan_line(l)]
+    fake = {"sk-key": "sk-" + "ant-api03-" + "Ab1" * 12, "gitlab-token": "glpat-" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn", "npm-token": "npm_" + "Ab1Cd2Ef3G" * 3 + "h4Ij5K",
+            "sendgrid-key": "SG." + "Ab1" * 7 + "A" + "." + "Cd2" * 14 + "C", "webhook-secret": "whsec_" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8",
+            "db-uri-password": "postgres://app:" + "S3cr3t" + "Pw9@db.example.com/app", "generic-secret-assignment": 'api_key = "' + "Zq8" + "x7Lm2Pw9Rt4" + '"'}
+    for rule, v in fake.items():
+        assert rule in ls.scan_line("x " + v + " y"), rule
+    assert "generic-secret-assignment" in ls.scan_line("DB_PASSWORD=hunter2-not-real")
+    key = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nAAAA\nBBBB\n-----END PGP PRIVATE KEY BLOCK-----"
+    assert "private-key" in ls.scan_line(key.splitlines()[0])
+    (home / "k.txt").write_text(f"before\n{key}\nafter\n")
+    assert run(BIN / "lonca", "redact", home / "k.txt", "private-key").strip() == "1 replacement(s)"
+    assert (home / "k.txt").read_text() == "before\n[REDACTED:private-key]\nafter\n", (home / "k.txt").read_text()
+    for bad in ("no-such-rule", "project-secret:NOT_SET_ANYWHERE"):
+        r = subprocess.run([str(BIN / "lonca"), "redact", str(home / "k.txt"), bad], env=env, text=True, capture_output=True)
+        assert r.returncode == 1 and "Traceback" not in r.stderr and r.stderr.strip(), (bad, r)
+    (home / "bin.dat").write_bytes(b"\xff\xfe\x00bad")
+    r = subprocess.run([str(BIN / "lonca"), "redact", str(home / "bin.dat"), "all"], env=env, text=True, capture_output=True)
+    assert r.returncode == 1 and "Traceback" not in r.stderr, r
+    # a relative secrets file entry is read from the project folder
+    (home / "proj/creds.txt").write_text("PW=" + pw + "\n")
+    (home / "proj/.lonca.toml").write_text('secrets = ["creds.txt"]\n')
+    assert [r for r, v in ls.declared(home / "proj")] == ["project-secret-file:creds.txt"]
+    # a non-UTF-8 diff and secrets file do not kill the check; an unreadable diff is a warning
+    pre = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    (wt / "latin.txt").write_bytes(b"caf\xe9 \xff\n")
+    run("git", "-C", wt, "add", "-A")
+    run("git", "-C", wt, "commit", "-qm", "latin1")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    (home / "proj/creds.txt").write_bytes(b"\xff\xfe")
+    lane_json.write_text(json.dumps({**rec, "start_head": pre}))
+    result.write_text(f"pushed {head[:9]}\n")
+    out = done()
+    assert "Traceback" not in out and "secret scan" not in out and "WARN" in out, out
+    lane_json.write_text(json.dumps({**rec, "start_head": "0" * 40}))
+    out = done()
+    assert "diff was not scanned" in out, out
+    lane_json.write_text(json.dumps({**rec, "start_head": start}))
 
     # ack: `lane` waits for this file
     run(BIN / "lane-done", "--ack", result)

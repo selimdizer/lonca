@@ -1186,9 +1186,12 @@ def redact_cmd(argv):
     """lonca redact <file> <rule|all>: replace what a secret-scan rule matches with [REDACTED:rule] (the lead's tool for a transcript or report)."""
     if len(argv) != 2:
         sys.exit("usage: lonca redact <file> <rule|all>   rules: private-key aws-access-key gcp-api-key github-token slack-token stripe-key jwt "
-                 "generic-secret-assignment project-secret:<ENV_NAME>")
+                 "sk-key gitlab-token npm-token sendgrid-key webhook-secret db-uri-password generic-secret-assignment project-secret:<ENV_NAME>")
     from lonca_secrets import redact
-    print(f"{redact(argv[0], argv[1])} line(s) changed")
+    try:
+        print(f"{redact(argv[0], argv[1])} replacement(s)")
+    except (ValueError, OSError) as e:
+        sys.exit(f"lonca redact: {e}")
 
 
 def main():

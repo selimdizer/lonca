@@ -22,7 +22,7 @@ GIT_TIMEOUT = float(os.environ.get("LONCA_GIT_TIMEOUT", 20))   # seconds one git
 def _git(wt, *a):
     """stdout of a git call; None when it failed or did not answer in GIT_TIMEOUT."""
     try:
-        r = subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, timeout=GIT_TIMEOUT)
+        r = subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, errors="replace", timeout=GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout.strip() if r.returncode == 0 else None
@@ -68,8 +68,12 @@ def check(rec):
             missing.append(p)   # an absolute path elsewhere (/var/log/x.log in prose) is not the lane's own output
     if missing:
         fails.append("the result cites logs that do not exist: " + ", ".join(missing[:3]))
+    lits = declared(rec.get("project"), warns)   # the project's declared secrets, read now and never printed
+    hits = scan_text(text, Path(rec["result"]).name, lits)
     head = _git(wt, "rev-parse", "HEAD") if branch and os.path.isdir(wt) else None
     if not head:
+        if hits:
+            fails.append(f"secret scan: {len(hits)} hit(s): " + ", ".join(hits[:5]))
         return fails, warns
     if _git(wt, "status", "--porcelain"):
         warns.append("uncommitted changes in the worktree")
@@ -77,8 +81,10 @@ def check(rec):
         fails.append(f"fix round: no new commit since the round started ({len(state.get('round_items', []))} item(s))")
     since = rec.get("start_head")   # the lane's own commits only; without it (older records) everything past the base
     span = f"{since}..HEAD" if since else f"origin/{base}...HEAD"
-    lits = declared(rec.get("project"))   # the project's declared secrets, read now and never printed
-    hits = scan_text(text, Path(rec["result"]).name, lits) + scan_diff(_git(wt, "diff", "-U0", span) or "", lits)
+    diff = _git(wt, "diff", "-U0", span)   # once: the secret scan and the home-path check read it
+    if diff is None:
+        warns.append("the diff was not scanned for secrets or home paths (git did not answer)")
+    hits += scan_diff(diff or "", lits)
     if hits:   # rule and place only; `lonca redact <file> <rule>` cleans a file
         fails.append(f"secret scan: {len(hits)} hit(s): " + ", ".join(hits[:5]))
     ahead = _git(wt, "rev-list", "--count", f"{since}..HEAD" if since else f"origin/{base}..HEAD")
@@ -107,7 +113,7 @@ def check(rec):
     if scratch:
         fails.append("scratch files committed: " + ", ".join(scratch[:3]))
     home = str(Path.home()) + "/"
-    added = [l for l in (_git(wt, "diff", "-U0", span) or "").splitlines() if l.startswith("+") and home in l]
+    added = [l for l in (diff or "").splitlines() if l.startswith("+") and home in l]
     if added:
         fails.append(f"{len(added)} added line(s) hold the absolute home path {home}")
     try:
