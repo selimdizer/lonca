@@ -36,6 +36,10 @@ PY
     ;;
   api*"repos/{owner}/{repo}/pulls/$pr/files"*)   # GitHub sends 100 files per page; later pages only with --paginate
     case " $* " in *" --paginate "*) cat "$HOME/files_$pr" ;; *) head -100 "$HOME/files_$pr" ;; esac ;;
+  "pr checks $pr "*)   # --watch: `checks_hang_<pr>` never finishes (the caller's timeout ends it); else done at once
+    [ ! -e "$HOME/checks_hang_$pr" ] || exec /bin/sleep 30
+    echo "$*" >> "$HOME/watched" ;;
+  "pr view "*" --json headRefOid -q .headRefOid") cat "$HOME/head_${3#lane-}" ;;
   "pr merge $pr --merge --match-head-commit "*)
     [ ! -e "$HOME/fail_merge_$pr" ] || { echo "branch protection refused the merge" >&2; exit 1; }
     echo "$pr" >> "$HOME/merged" ;;
@@ -216,6 +220,49 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     update(8)
     r = merge(8)
     assert r.returncode == 0 and merged()[-1] == "8", r.stdout + r.stderr
+
+    # --wait: checks that finish are waited for (required ones only when the project lists them); checks that do not
+    # finish in time: a clear "nothing merged" on stdout, exit 75, no merge
+    pr(9, worktree=False)
+    (home / "checks_hang_9").write_text("")
+    r = merge(9, "--wait", "1")
+    assert r.returncode == 75 and "still waiting, nothing merged" in r.stdout and "9" not in merged(), r.stdout + r.stderr
+    (home / "checks_hang_9").unlink()
+    r = merge(9, "--wait", "60")
+    assert r.returncode == 0 and merged()[-1] == "9" and "waiting up to 60s" in r.stdout, r.stdout + r.stderr
+    assert "pr checks 9 --watch --interval 15" in (home / "watched").read_text()
+    r = merge(9, "--wait", "x")
+    assert r.returncode == 2 and "needs a number" in r.stderr, r.stderr
+
+    # merge-evidence <run> <lane> <kind>: verbatim text, result lines last, whichever end they were at
+    ev = lambda lane, kind, text, *a: subprocess.run([SRC / "bin/merge-evidence", run, lane, kind, *a], input=text, env=env,
+                                                     capture_output=True, text=True)
+    h = "abcdef0123456789"
+    r = ev("e1", "review", f"**VERDICT: SHIP**\nHEAD: {h}\n\nlong review body\nmore\n")   # at the start, decorated
+    assert r.returncode == 0, r.stderr
+    body = (run / "e1.review.md").read_text()
+    assert body.startswith("**VERDICT: SHIP**") and body.endswith(f"VERDICT: SHIP\nHEAD: {h}\n"), body
+    r = ev("e1", "verify", f"notes\nHEAD: {h}\nVERDICT: NEEDS_WORK\nPERF: RISK\n")   # HEAD before the verdict
+    assert r.returncode == 0 and (run / "e1.verify.md").read_text().endswith(f"VERDICT: NEEDS_WORK\nHEAD: {h}\nPERF: RISK\nHEAD: {h}\n")
+    ev("e1", "verify", f"VERDICT: PASS\nHEAD: {h}\nPERF: OK\n")   # a re-check appends
+    assert (run / "e1.verify.md").read_text().count("VERDICT: NEEDS_WORK") == 2   # history kept (the text plus its result line)
+    ev("e1", "security", f"text\nSECURITY: FINDINGS (2), highest: LOW\nHEAD: {h}\n")
+    chk = lambda tier="medium": subprocess.run([SRC / "bin/merge-evidence", run, "e1", h, tier], env=env, capture_output=True, text=True)
+    assert chk().returncode == 0, chk().stderr
+    (home / "head_e1").write_text(f"{h[:10]}deadbeef")
+    for text, why in (("VERDICT: PASS | NEEDS_WORK\nHEAD: " + h, "unknown value"), ("VERDICT: LGTM\nHEAD: " + h, "unknown value"),
+                      ("VERDICT: SHIP\n", "no HEAD"), ("nothing here\n", "no VERDICT: line")):
+        r = ev("e2", "review", text)
+        assert r.returncode and why in r.stderr and not (run / "e2.review.md").exists(), (text, r.stderr)
+    # HEAD against the PR head: the lane record names the branch; nothing is written for another commit
+    pr(10)
+    subprocess.run([sys.executable, SRC / "bin/lane-record", "e3", home, "", "fixture", "main", run / "e3.result.md",
+                    "", "lane-10", repo, repo, home], env=env, check=True)
+    head10 = (home / "head_10").read_text()
+    r = ev("e3", "review", f"VERDICT: SHIP\nHEAD: {h}\n")
+    assert r.returncode and "the PR head is" in r.stderr and not (run / "e3.review.md").exists(), r.stderr
+    r = ev("e3", "review", f"VERDICT: SHIP\nHEAD: {head10[:12]}\n")
+    assert r.returncode == 0 and "matches the PR head" in r.stdout, r.stdout + r.stderr
 
     # required_checks and pre_merge_check, from the base's .lonca.toml (the copy fetched from origin counts)
     def base_config(text, **files):

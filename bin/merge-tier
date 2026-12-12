@@ -101,15 +101,18 @@ def project_config(repo, base):
 def tier_of(files, cfg):
     """files: [{path, additions, deletions, changeType?}] -> (tier, why)"""
     extra = cfg.get("high_paths") or []
+    risky = []   # why each high-risk file is high; the first few go in the reason
     for f in files:
         p = f["path"]
         name = os.path.basename(p)
         if name.lower() in INSTRUCTIONS or any(fnmatch.fnmatch(p, g) or fnmatch.fnmatch(name, g) for g in HIGH + extra):
-            return "high", f"{p} is a high-risk path"
+            risky.append(f"{p} is a high-risk path"); continue
         if RISKY_WORDS.search(p) and not DOCS.search(p) and not TEST.search(p):
-            return "high", f"{p} looks like auth/payment/secrets code"
+            risky.append(f"{p} looks like auth/payment/secrets code"); continue
         if f.get("changeType") in ("RENAMED", "DELETED", "COPIED") and not (f["changeType"] == "DELETED" and p.startswith("changelog.d/")):
-            return "high", f"{p} is {f['changeType'].lower()}"
+            risky.append(f"{p} is {f['changeType'].lower()}")
+    if risky:
+        return "high", "; ".join(risky[:3]) + (f" (+{len(risky) - 3} more)" if len(risky) > 3 else "")
     lines = sum(f.get("additions", 0) + f.get("deletions", 0) for f in files)
     docs_or_tests = all((DOCS.search(f["path"]) and not re.search(r"(^|/)(SECURITY|INSTALL)", f["path"], re.I))
                         or TEST.search(f["path"]) and os.path.basename(f["path"]) != "conftest.py" for f in files)

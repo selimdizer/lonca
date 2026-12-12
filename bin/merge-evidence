@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-"""merge-evidence <run-dir> <lane> <pr-head-sha> [low|medium|high]: exit 0 when the lane's checks pass for exactly this
+"""Two forms.
+  merge-evidence <run-dir> <lane> <verify|review|security> [file|-] [--pr <n>]   WRITE: store a checker's text, add its result lines
+  merge-evidence <run-dir> <lane> <pr-head-sha> [low|medium|high]                CHECK (merge-pr runs this)
+
+WRITE: appends the checker's text verbatim (a re-check appends: history stays, and the last verdict is the one that
+counts) plus the final lines merge-pr reads: VERDICT/SECURITY, HEAD, and for verify also PERF, HEAD. The verdict, PERF
+and HEAD lines may be at the start or the end of the text (a trailing `**` or `#`/`-` decoration is ignored); the last
+verdict line counts, its HEAD is the first HEAD: line after it, else the last one before it. A verdict word that is not
+one of the values below is refused, nothing written. With --pr <n>, or when <run-dir>/<lane>.result.md.lane.json names the
+lane's repo and branch, the HEAD must be that PR's head, else nothing is written.
+
+CHECK: merge-evidence <run-dir> <lane> <pr-head-sha> [low|medium|high]: exit 0 when the lane's checks pass for exactly this
 head, as the tier asks (default medium): verify PASS, review SHIP and a security result with no HIGH finding always
 (for low the security result may come from the scanners alone); PERF: OK required for high, and for medium whenever a
 PERF line exists (perf runs on hot paths); low ignores PERF.
@@ -13,8 +24,80 @@ after it, which must be the PR head (at least 7 characters of it). So a PASS jud
 even when a later check appends HEAD: B to the same file.
 
 """
-import os, re, sys
+import json, os, re, subprocess, sys
 
+KINDS = {  # kind -> [(line prefix, whole-line pattern)] ; the first is the verdict
+    "verify": [("VERDICT: ", r"VERDICT: (PASS|NEEDS_WORK)"), ("PERF: ", r"PERF: (OK|REGRESSION|RISK)")],
+    "review": [("VERDICT: ", r"VERDICT: (SHIP|NEEDS_WORK|MAJOR_RETHINK)")],
+    "security": [("SECURITY: ", r"SECURITY: (CLEAN|FINDINGS \(\d+\), highest: (LOW|MEDIUM|HIGH))")],
+}
+
+
+def norm(line):
+    """One evidence line without markdown decoration: '**VERDICT: PASS**' and '- HEAD: abc' read as written."""
+    return re.sub(r"[\s*`]+$", "", re.sub(r"^[\s>#*`-]+", "", line))
+
+
+def result_lines(lines, kind):
+    """The lines to append: for each result kind present (last one counts), the line and its HEAD; [] when none."""
+    out = []
+    for prefix, good in KINDS[kind]:
+        idx = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+        if not idx:
+            continue
+        i = idx[-1]
+        if not re.fullmatch(good, lines[i]):
+            sys.exit(f"merge-evidence: unknown value in '{lines[i]}' for {kind}: nothing written")
+        heads = [(j, l.split(":", 1)[1].strip()) for j, l in enumerate(lines) if l.startswith("HEAD:")]
+        h = next((x for j, x in heads if j > i), None) or next((x for j, x in reversed(heads) if j < i), "")
+        if not re.fullmatch(r"[0-9a-f]{7,40}", h):
+            sys.exit(f"merge-evidence: no HEAD: <sha> line for '{lines[i]}': nothing written")
+        out += [lines[i], f"HEAD: {h}"]
+    return out
+
+
+def pr_head(run, lane, pr):
+    """The PR head, or None when no PR is named and the lane record has none (then HEAD is not checked)."""
+    repo = None
+    try:
+        rec = json.load(open(os.path.join(run, f"{lane}.result.md.lane.json")))
+        repo, ref = rec["repo"], pr or rec["branch"]
+    except (OSError, ValueError, KeyError):
+        ref = pr
+    if not ref:
+        return None
+    r = subprocess.run(["gh", "pr", "view", ref, "--json", "headRefOid", "-q", ".headRefOid"], cwd=repo,
+                       capture_output=True, text=True)
+    if r.returncode:
+        if pr:
+            sys.exit(f"merge-evidence: cannot read PR {pr}: {r.stderr.strip()[-200:]}")
+        return None   # a lane without a PR yet
+    return r.stdout.strip()
+
+
+def write(argv):
+    pr = None
+    if "--pr" in argv:
+        i = argv.index("--pr")
+        pr = argv[i + 1] if i + 1 < len(argv) else sys.exit("merge-evidence: --pr needs a number")
+        argv = argv[:i] + argv[i + 2:]
+    run, lane, kind = argv[:3]
+    src = argv[3] if len(argv) > 3 else "-"
+    text = sys.stdin.read() if src == "-" else open(src).read()
+    new = result_lines([norm(l) for l in text.splitlines()], kind)
+    if not new:
+        sys.exit(f"merge-evidence: no {KINDS[kind][0][0].strip()} line in the text: nothing written")
+    pr_sha = pr_head(run, lane, pr)
+    for h in new[1::2]:
+        if pr_sha and not pr_sha.startswith(h[len("HEAD: "):]):
+            sys.exit(f"merge-evidence: the text judged {h[6:]}, the PR head is {pr_sha[:12]}: nothing written, re-check")
+    with open(os.path.join(run, f"{lane}.{kind}.md"), "a") as f:
+        f.write(text.rstrip("\n") + "\n\n" + "\n".join(new) + "\n")
+    print(f"{lane}.{kind}.md: " + "; ".join(new[::2]) + (f" (HEAD matches the PR head)" if pr_sha else " (HEAD not checked against a PR)"))
+
+
+if len(sys.argv) > 3 and sys.argv[3] in KINDS:
+    write(sys.argv[1:]); sys.exit(0)
 run, lane, head = sys.argv[1:4]
 tier = sys.argv[4] if len(sys.argv) > 4 else "medium"
 
@@ -27,7 +110,7 @@ def read(kind):
     name = f"{lane}.{kind}.md"
     try:
         with open(os.path.join(run, name)) as evidence:
-            return [line.strip() for line in evidence]
+            return [norm(line) for line in evidence]
     except OSError:
         fail(f"missing {name}")
 

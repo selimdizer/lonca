@@ -1,5 +1,5 @@
 #!/bin/sh
-# merge-pr [--dry-run] <repo-dir> <pr-number> <run-dir> <lane>: the convenient way to merge a PR after the checks.
+# merge-pr [--dry-run] [--wait <seconds>] <repo-dir> <pr-number> <run-dir> <lane>: the convenient way to merge a PR after the checks.
 #
 # Checks, always: the PR is open, not a draft, mergeable; CI is green (with `wait_for_ci = false` in the project's
 #   .lonca.toml, checks still running don't block; a failed one always does); the lane's evidence files fit the PR's
@@ -13,15 +13,18 @@
 #   with LONCA_MERGED_TREE = a checkout of the PR merged onto that base, to read as data (plus LONCA_PR, LONCA_PR_HEAD,
 #   LONCA_BASE, LONCA_REPO; nothing else but PATH and HOME). A merge conflict or non-zero exit refuses; the output goes
 #   to <run-dir>/<lane>.pre_merge.log and the screen, the merge log gets one status line.
+# --wait <seconds>: first wait up to that long for the required checks (all checks, without required_checks and with
+#   wait_for_ci on) to finish (`gh pr checks --watch`, no polling here). On timeout: "still waiting, nothing merged" on
+#   stdout, exit 75, no merge. Run it with a tool timeout longer than <seconds>: the merge itself comes only after the wait.
 # The lead runs it; a lane (LONCA_LANE set, or a Lonca lane worktree as the working folder) is refused.
 # The merge method follows the repo (merge commit, else squash, else rebase; `git config lonca.mergeMethod` overrides)
 # and merges exactly the checked head (--match-head-commit). One merge at a time (a lock). Log: ~/.local/state/lonca/merge.log
 set -eu
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*|LONCA_PROJECT)$'); do unset "$v"; done   # the project comes from the repo's marker
-dry=0
-while [ $# -gt 0 ]; do case $1 in --dry-run) dry=1; shift ;; -h|--help) sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; *) break ;; esac; done
+dry=0 wait=0
+while [ $# -gt 0 ]; do case $1 in --dry-run) dry=1; shift ;; --wait) case ${2:-} in ''|*[!0-9]*) echo "merge-pr: --wait needs a number of seconds" >&2; exit 2 ;; esac; wait=$2; shift 2 ;; -h|--help) sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; *) break ;; esac; done
 me=merge-pr
-usage() { echo "usage: $me [--dry-run] <repo-dir> <pr-number> <run-dir> <lane>   ($me --help)" >&2; exit 2; }
+usage() { echo "usage: $me [--dry-run] [--wait <seconds>] <repo-dir> <pr-number> <run-dir> <lane>   ($me --help)" >&2; exit 2; }
 [ $# -eq 4 ] || usage; repo=$(realpath "$1") pr=$2 run=$3 lane=$4
 L=$HOME/lonca/bin
 # a lane is refused (a dry run is not): its env marker, or its worktree as the working folder or repo
@@ -57,6 +60,19 @@ level=$(setting auto_merge); [ -n "$level" ] || level=$("$L/lonca-config" auto_m
 wait_ci=$(setting wait_for_ci)
 required=$(printf '%s' "$cfg" | python3 -I -c 'import json,sys; v=json.load(sys.stdin).get("required_checks") or []; v=[v] if isinstance(v, str) else v; sys.exit("required_checks must be a list of check names") if not isinstance(v, list) or not all(isinstance(x, str) for x in v) else print(json.dumps(v))' 2>&1) || no "$required"
 pre_merge=$(printf '%s' "$cfg" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("pre_merge_check") or "")')
+
+# --wait: let the checks finish first (before the lock, so a long wait blocks no other merge). A failed check ends the
+# watch early and the checks below refuse it; only running out of time is a different answer.
+if [ "$wait" -gt 0 ] && { [ "$required" != "[]" ] || [ "$wait_ci" != false ]; }; then
+  req=; [ "$required" = "[]" ] || req=--required
+  echo "$me: waiting up to ${wait}s for the checks of #$pr; nothing merges before they finish"
+  rc=0; (cd "$repo" && timeout "$wait" "$GH" pr checks "$pr" $req --watch --interval 15 >/dev/null 2>&1) || rc=$?
+  [ "$rc" != 124 ] || { echo "$me: still waiting, nothing merged (#$pr: checks not finished after ${wait}s)"; exit 75; }
+  # the PR may have moved while waiting: read it again
+  info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,statusCheckRollup,headRefOid,baseRefName,headRefName 2>/dev/null) || no "cannot read the PR"
+  head=$(printf '%s' "$info" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["headRefOid"])')
+  short=${head%"${head#???????}"}
+fi
 
 # One merge at a time on this machine; a dry run takes no lock. fd 9 holds
 # it; the kernel drops it when merge-pr dies, so a crash leaves no stale lock. Taken late and released right after the
