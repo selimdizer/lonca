@@ -709,6 +709,13 @@ if sys.argv[1] == "get":
         run(SRC / "bin/lane", "--read", repo, "read-evil", "omp:example/small", brief, evil, main)
     finally:
         del os.environ["HC_TERMINAL_ID"]
+    # A writer lane started by a lead: its prompt is data; no command in its text runs when the lane starts.
+    (home / "hc-sent").unlink(missing_ok=True)
+    run(SRC / "bin/lane", repo, "feat/lead-prompt", "claude:implementer", brief,
+        home / ".cache/ai-runs/fixture/run/lead-prompt.result", main, env=dict(os.environ, HC_TERMINAL_ID="t1"))
+    argv = json.loads((home / "terminal.json").read_bytes())
+    assert "Never use hc send with --force" in argv[-1], argv[-1]
+    assert not (home / "hc-sent").exists(), "starting a lane sent an hc message"
     stub = base / "bin/omp"
     stub.write_text(f"#!/bin/sh\necho '$(touch {home}/pwned3) first line'\n")
     stub.chmod(0o755)
