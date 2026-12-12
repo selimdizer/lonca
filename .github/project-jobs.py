@@ -764,7 +764,8 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
         f = Path(str(demo) + ".lane.json"); d = json.loads(f.read_text()); d.update(fields); f.write_text(json.dumps(d))
     demo = home / ".cache/ai-runs/test/demo/result"
     secret = "--token=hunter2"
-    running = subprocess.Popen(["sh", "-c", "sleep 600; true # " + secret], env={**env, "LONCA_LANE": "lane-demo"}, start_new_session=True)
+    running = subprocess.Popen(["python3", "-c", "import time; time.sleep(600)", secret],
+                               env={**env, "LONCA_LANE": "lane-demo"}, start_new_session=True)
     try:
         bare = home / "origin.git"
         run("git", "init", "-q", "--bare", bare)

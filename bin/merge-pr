@@ -150,10 +150,12 @@ LEVEL=$level TIER=$tier python3 -I -c 'import os,sys; r={"low":0,"medium":1,"hig
 if [ $dry = 1 ]; then echo "$me: dry run OK for $nwo#$pr -> $base, tier $tier ($why), covered by auto_merge: $auto"; exit 0; fi
 if [ -n "$pre_merge" ]; then   # right before the merge, under the merge lock; the lock keeps merge-pr's own merges from moving the base
   pm=$(mktemp -d) pmc=0; mkdir -p "$run"; pmlog=$run/$lane.pre_merge.log
-  g() { "$GIT" -C "$repo" -c core.hooksPath=/dev/null "$@"; }   # the repo's hooks never run here
+  # Adding a Git worktree can also prune missing checkouts. Keep their metadata while making our scratch copies.
+  g() { "$GIT" -C "$repo" -c core.hooksPath=/dev/null -c gc.worktreePruneExpire=never "$@"; }
   { g fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" "$head" &&
     g worktree add -q --detach "$pm/base" "origin/$base" && g worktree add -q --detach "$pm/merged" "origin/$base" &&
-    "$GIT" -C "$pm/merged" -c core.hooksPath=/dev/null -c user.name=lonca -c user.email=lonca@localhost merge -q --no-edit --no-ff "$head"; } >"$pmlog" 2>&1 || pmc=1
+    "$GIT" -C "$pm/merged" -c core.hooksPath=/dev/null -c gc.worktreePruneExpire=never \
+      -c user.name=lonca -c user.email=lonca@localhost merge -q --no-edit --no-ff "$head"; } >"$pmlog" 2>&1 || pmc=1
   # the command and its scripts come from the base: a PR cannot change the check that gates it; it reads its files as data
   [ "$pmc" = 1 ] || (cd "$pm/base" && env -i HOME="$HOME" PATH="$PATH" LONCA_PR="$pr" LONCA_PR_HEAD="$head" LONCA_BASE="$base" \
     LONCA_REPO="$repo" LONCA_MERGED_TREE="$pm/merged" sh -c "$pre_merge") >"$pmlog" 2>&1 || pmc=1

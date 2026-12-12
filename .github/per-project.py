@@ -694,6 +694,11 @@ if sys.argv[1] == "get":
     refused = subprocess.run([SRC / "bin/lane", repo, "feat/pi", "pi:x/y", brief, result, main], capture_output=True, text=True)
     assert refused.returncode and "lonca init --agents pi" in refused.stderr, refused.stderr
     run(script, "init", "--agents", "opencode,pi,grok,agy", repo)
+    unavailable = base / "unavailable-worktree"
+    git(repo, "worktree", "add", "-q", "--detach", unavailable)
+    unavailable_gitdir = Path(git(unavailable, "rev-parse", "--absolute-git-dir"))
+    unavailable.rename(base / "moved-worktree")
+    git(repo, "config", "gc.worktreePruneExpire", "now")
     for agent, copied in (("pi:x/y", ".pi/mcp.json"), ("grok:g", ".grok/config.toml"), ("agy:a", ".agents/rules/lonca.md"),
                           ("copilot:c", None), ("opencode:o/p", ".opencode/opencode.json")):
         kind = agent.split(":")[0]
@@ -710,6 +715,8 @@ if sys.argv[1] == "get":
         assert ("--additional-mcp-config" in argv[-1] and policy in argv[-1]) == (kind == "copilot")
         assert ("--approve" in argv[-1]) == (kind == "pi")
         assert any(arg.startswith("OPENCODE_CONFIG_DIR=") for arg in argv) == (kind == "opencode")
+    assert unavailable_gitdir.is_dir(), "starting a lane pruned another checkout's metadata"
+    git(repo, "config", "--unset", "gc.worktreePruneExpire")
     # A branch that tracks pi resources gets pi's own trust prompt, not --approve.
     git(sibling, "fetch", "-q", "origin")
     git(sibling, "checkout", "-q", "-b", "with-skills", "origin/" + main)

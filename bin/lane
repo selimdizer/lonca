@@ -121,11 +121,13 @@ esac
 quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
 
 rkey="$(basename "$(dirname "$repo")")-$(basename "$repo")"
+# Git can prune missing checkouts when adding a worktree. Leave their metadata intact.
+add_worktree() { git -C "$repo" -c gc.worktreePruneExpire=never worktree add "$@"; }
 if [ $ro = 1 ]; then
   case $agent in omp:*) ;; *) echo "lane --read: omp agents only (Claude read-only roles are subagents)" >&2; exit 2 ;; esac
   wt=$(realpath "$repo") ref=$base base=-
   if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then   # a fresh detached copy of origin's state: never the owner's (maybe stale) checkout
-    git -C "$repo" fetch -q origin || echo "lane --read: WARNING: could not fetch origin; reading what this clone already has" >&2
+    git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin || echo "lane --read: WARNING: could not fetch origin; reading what this clone already has" >&2
     [ -n "$ref" ] || ref=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD || true)
     [ -n "$ref" ] || { ref=HEAD; echo "lane --read: WARNING: $repo has no origin/HEAD; reading its local HEAD ($(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo none))" >&2; }
     sha=$(git -C "$repo" rev-parse -q --verify "origin/${ref#origin/}^{commit}" || git -C "$repo" rev-parse -q --verify "$ref^{commit}") ||
@@ -141,7 +143,7 @@ else
 # <parent>-<repo> keeps same-named repos of different projects apart
 wt="$HOME/.herdr/worktrees/$rkey/$(printf '%s' "$branch" | tr '/' '-')"
 mkdir -p "$(dirname "$wt")"
-git -C "$repo" fetch -q origin
+git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin
 [ -n "$base" ] || base=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD | sed 's|^origin/||')
 [ -n "$base" ] || base=main
 if [ -d "$wt" ] && git -C "$wt" rev-parse -q --verify HEAD >/dev/null 2>&1; then
@@ -150,13 +152,13 @@ if [ -d "$wt" ] && git -C "$wt" rev-parse -q --verify HEAD >/dev/null 2>&1; then
     { echo "lane: existing worktree does not match $repo and $branch" >&2; exit 1; }
   :                                                         # worktree of an earlier run of this lane: reuse it
 elif git -C "$repo" show-ref -q --verify "refs/heads/$branch"; then
-  git -C "$repo" worktree add -q "$wt" "$branch"            # rerun of an existing lane branch
+  add_worktree -q "$wt" "$branch"                         # rerun of an existing lane branch
 elif git -C "$repo" show-ref -q --verify "refs/remotes/origin/$branch"; then
   echo "lane: WARNING: $branch already exists on origin (last commit by $(git -C "$repo" log -1 --format='%an, %ar' "origin/$branch" | LC_ALL=C tr -d '[:cntrl:]' | cut -c1-60)); the lane starts on it and may push to it" >&2
   from=origin/$branch
-  git -C "$repo" worktree add -q "$wt" -b "$branch" "origin/$branch"   # a branch only on origin (a PR head): start on it, not on base
+  add_worktree -q "$wt" -b "$branch" "origin/$branch"     # a branch only on origin (a PR head): start on it, not on base
 else
-  git -C "$repo" worktree add -q "$wt" -b "$branch" "origin/$base"
+  add_worktree -q "$wt" -b "$branch" "origin/$base"
   branch_created=1
 fi
 # opencode (servers in OPENCODE_CONFIG_DIR did not show up), pi, Grok and Antigravity: no per-run MCP option, so copy their project files (lonca init --agents, OTHER in bin/lonca) from the main checkout.
@@ -245,7 +247,7 @@ PY
   # A read lane's copy of origin's head: made only now, and removed again if the terminal does not start
   if [ -n "${rcopy:-}" ]; then
     mkdir -p "$(dirname "$wt")"
-    [ -d "$wt" ] || git -C "$repo" worktree add -q --detach "$wt" "$rcopy"
+    [ -d "$wt" ] || add_worktree -q --detach "$wt" "$rcopy"
   fi
   # Record ownership before the terminal starts (a failed launch is still recoverable).
   python3 "$HOME/lonca/bin/lane-record" "$name" "$wt" "${HC_TERMINAL_ID:-}" "$agent" "$base" "$result" "$card" \
