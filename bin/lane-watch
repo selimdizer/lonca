@@ -8,6 +8,9 @@ session of the lane's project, else that project's one live lead; with no such l
 A finished read lane's terminal is removed 10 min after its report. A lane that wrote its report 10+ min ago, is not working, and left nothing behind (no commits on its branch, no changed
 files: a review, council or test lane) is closed, and its worktree and never-pushed branch are removed. Lanes with
 commits stay until their PR is merged (ai-cleanup closes those).
+A lane with a report that is idle (not working, nothing of its own running, nothing changed) for pause_idle_min (config.toml,
+default 15; 0 = off) is paused (`lane --pause`): its agent stops, its worktree stays, the lead resumes it with `lane --resume`.
+A paused lane is never STALLED and its worktree is not removed here.
 A lane with a report and an open PR whose checks are complete for its current head (merge-pr --dry-run passes: CI,
 evidence for the tier) gets one `READY: <repo>#<pr> head <sha> — run merge-pr` per head to its lead.
 A session (outside the lanes) whose agent has background shells older than STALE_HOURS gets one `STALE: …` line
@@ -22,6 +25,13 @@ from lonca_registry import (STATE, key, save, read_state, state_lock, registered
 
 DRY = "--dry-run" in sys.argv
 IDLE_MIN = 30
+HERE = os.path.dirname(os.path.realpath(__file__))
+def _pause_min():
+    try:
+        return float(subprocess.run([os.path.join(HERE, "lonca-config"), "pause_idle_min", "15"], capture_output=True, text=True).stdout.strip() or 15)
+    except ValueError:
+        return 15.0
+PAUSE_MIN = _pause_min()
 STALE_HOURS = float(os.environ.get("LONCA_STALE_HOURS", 24))   # the variable is for tests
 LOG = os.path.expanduser("~/.cache/ai-runs/setup/lane-watch.log")
 for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.startswith(("CLAUDE_", "CODEX_COMPANION_"))]:
@@ -209,6 +219,33 @@ def close_if_empty(rec):
     return True
 
 
+def pause_if_idle(rec):
+    """Pause a lane that reported and has been idle for PAUSE_MIN: its idle agent costs ~450 MB and several processes."""
+    if PAUSE_MIN <= 0 or rec.get("base") == "-" or str(rec.get("agent", "")).split(":")[0] not in ("claude", "codex", "omp"):
+        return False
+    name, wt = rec["name"], rec["worktree"]
+    if not lane_worktree(rec):
+        return False
+    term, known = hc_term(name)
+    status = (term.get("status") or {}).get("state") if isinstance(term.get("status"), dict) else term.get("status")
+    if not (known and term and term.get("state") == "live" and status in ("idle", "done")
+            and term.get("cwd") == wt and (term.get("labels") or {}).get("lonca.run") == rec["temp"]):
+        return False
+    if work_of(term, rec) != []:
+        return False                     # a job, container or terminal of its own: pausing would kill it; None: cannot tell
+    if (time.time() - max(newest_change(wt), os.path.getmtime(rec["result"]))) / 60 < PAUSE_MIN:
+        return False
+    msg = f"{'would pause' if DRY else 'paused'} {name}: report written, idle for {PAUSE_MIN:g} min (lane --resume {name} to continue)"
+    if DRY:
+        print(msg)
+        return True
+    r = subprocess.run([os.path.join(HERE, "lane-pause"), "pause", "--auto", name], capture_output=True, text=True)
+    msg = msg if r.returncode == 0 else f"could not pause {name}: {(r.stderr or r.stdout).strip()[:200]}"
+    print(msg)
+    log([msg])
+    return r.returncode == 0
+
+
 def log(lines):
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     with open(LOG, "a") as f:
@@ -263,13 +300,16 @@ for _, rec in lanes:
     why = None
     if os.path.exists(rec["result"]) and os.path.getsize(rec["result"]) > 0:
         rec["done"] = True
-        if close_if_empty(rec):
+        if rec.get("paused"):
+            ready(rec)                   # nothing runs: only the READY note; closing is the lead's
+        elif close_if_empty(rec):
             if not DRY:   # closed_at is how `lane --close` tells this mark from its own
                 rec.update(closed=True, closed_by="lane-watch", closed_at=time.time())
         else:
             ready(rec)
-    elif rec.get("done"):
-        continue
+            rec["paused"] = pause_if_idle(rec)   # release_ended below must not take a lane just paused for gone
+    elif rec.get("paused") or rec.get("done"):
+        continue                         # paused on purpose: its terminal is gone, that is no stall
     else:
         term, known = hc_term(rec["name"])
         if not known:
@@ -311,7 +351,7 @@ for _, rec in lanes:
         state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified", "ready_head", "lead") if k in rec}
         if not DRY and state != previous:
             save(state_path, {**current, **state})
-    if not rec.get("closed"):
+    if not rec.get("closed") and not rec.get("paused"):
         release_ended(rec, starting, lanes, rec.get("done") or previous.get("notified", "").startswith("its terminal "))
 
 def tell_stale_shells():

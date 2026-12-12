@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""lane --pause <name> | lane-pause pause [--auto] <name> | info <name> | resumed <name>
+
+pause: stops the lane's agent (and what it started) but keeps its worktree, branch, temp folder and lane record, and
+stores the agent's session id so `lane --resume` can pick the same session up again. A paused lane is not STALLED, not
+gone, and its worktree is never removed unless its PR is merged. Refused while the lane runs anything besides its idle
+agent (a process, container or terminal of its own: stopping would kill it) and when the lane is not this project's.
+--auto (lane-watch): only agents whose session can be found (claude, codex, omp), else refused.
+Session ids: Claude gets one at start (`claude --session-id`, in the record); Codex and omp are asked at pause time
+for the newest session whose working folder is the lane's worktree.
+info: the lane's record as shell assignments for `lane --resume`. resumed: clears the paused mark (lane calls it).
+"""
+import json, os, shlex, subprocess, sys, time
+from pathlib import Path
+from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_work, in_lane, hc_term,
+                            hc_terminals, lane_worktree, stop_lane_terminal)
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+WAIT = float(os.environ.get("LONCA_CLOSE_WAIT", 20))   # seconds a stop may take to land
+SESSION_AGENTS = ("claude", "codex", "omp")
+
+
+def first_lines(path, n=3):
+    try:
+        with open(path) as f:
+            return [json.loads(l) for l in (f.readline() for _ in range(n)) if l.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def newest(pattern_root, glob, match, limit=300):
+    files = sorted(Path(pattern_root).glob(glob), key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+    for f in files:
+        got = match(first_lines(f))
+        if got:
+            return got
+    return None
+
+
+def discover(rec):
+    """The agent's session id for this lane's worktree, or None (not found, or an agent without a way to resume)."""
+    kind, wt = str(rec.get("agent", "")).split(":")[0], os.path.realpath(rec["worktree"])
+    if kind == "claude":
+        return rec.get("session") or None
+    if kind == "codex":
+        def codex(lines):   # first line: session_meta with the working folder
+            p = (lines[0].get("payload") or {}) if lines and lines[0].get("type") == "session_meta" else {}
+            return p.get("id") if p.get("cwd") and os.path.realpath(p["cwd"]) == wt else None
+        return newest(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions", "*/*/*/rollout-*.jsonl", codex)
+    if kind == "omp":
+        def omp(lines):
+            for l in lines:
+                if l.get("type") == "session" and l.get("cwd") and os.path.realpath(l["cwd"]) == wt:
+                    return l.get("id")
+        return newest(Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".omp/agent") / "sessions", "*/*.jsonl", omp)
+    return None
+
+
+def find(name):
+    found = [rec for _, rec in records(registered()) if rec["name"] == name]
+    if len(found) != 1:
+        sys.exit(f"lane --pause/--resume: {'no' if not found else 'several'} registered lane named {name}")
+    rec = found[0]
+    if rec.get("base") == "-":
+        sys.exit(f"lane: {name} is a read lane: it has no worktree to keep")
+    return rec
+
+
+def state_path(rec):
+    return STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
+
+
+def project_of(path):
+    p = subprocess.run([os.path.join(BIN, "lonca-project"), path], capture_output=True, text=True)
+    return p.stdout.split("\t")[0] if p.returncode == 0 else ""
+
+
+def pause(name, auto):
+    if in_lane():
+        sys.exit("lane --pause: only the lead (or lane-watch) pauses a lane, not a lane")
+    rec = find(name)
+    caller = project_of(os.getcwd())
+    if caller and caller != project_of(rec["repo"]):
+        sys.exit(f"lane --pause: {name} belongs to another project than {caller}")
+    path = state_path(rec)
+    prior = read_state(path)
+    if prior.get("closed") or prior.get("paused"):
+        sys.exit(f"lane --pause: {name} is already {'closed' if prior.get('closed') else 'paused'}")
+    if not lane_worktree(rec):
+        sys.exit(f"lane --pause: {name} has no worktree of its own to keep")
+    term, known = hc_term(name)
+    if not known:
+        sys.exit(f"lane --pause: hc did not answer about terminal {name}: cannot tell whether it runs")
+    if not term or term.get("state") == "finished":
+        sys.exit(f"lane --pause: terminal {name} is not running: nothing to pause")
+    if (term.get("labels") or {}).get("lonca.run") != rec["temp"]:
+        sys.exit(f"lane --pause: terminal {name} is not this lane's (its lonca.run label differs): left alone")
+    kind = str(rec.get("agent", "")).split(":")[0]
+    work = lane_work(name, (term.get("foreground") or {}).get("pid"), shell_tools=kind == "claude")
+    rows, ok = hc_terminals()
+    if work is None or not ok:
+        sys.exit(f"lane --pause: cannot tell whether {name} still runs something (no /proc, or hc silent): not pausing")
+    work += [f"terminal {t.get('name') or t['address']}" for t in rows
+             if term.get("address") and t.get("parent") == term["address"] and t.get("state") == "live"]
+    if work:
+        sys.exit(f"lane --pause: {name} still runs {', '.join(work[:5])}: pausing would kill it; not pausing")
+    sid = discover(rec)
+    if auto and not sid:
+        sys.exit(f"lane --pause: no session id found for {name} ({kind}): not pausing on its own")
+    paused_at = time.time()
+    with state_lock(path):   # first: from now on lane-watch skips this lane, whatever happens to its terminal next
+        save(path, {**read_state(path), "paused": True, "paused_at": paused_at, "session": sid})
+    bad = stop_lane_terminal(name, rec, WAIT)
+    left = lane_work(name, None, shell_tools=kind == "claude")
+    if left:
+        bad.append(f"still running for {name}: {', '.join(left[:5])}")
+    if bad:   # the agent may still be alive: take the mark back
+        with state_lock(path):
+            cur = read_state(path)
+            if cur.get("paused_at") == paused_at:
+                for k in ("paused", "paused_at", "session"):
+                    cur.pop(k, None)
+                if "session" in prior:
+                    cur["session"] = prior["session"]
+                save(path, cur)
+        sys.exit(f"lane --pause: {name} not paused: " + "; ".join(bad))
+    how = f"session {sid}" if sid else f"{kind} has no session to resume: lane --resume will start a new one with the brief and the last report"
+    print(f"paused {name}: worktree {rec['worktree']} kept; {how}")
+
+
+def info(name):
+    rec = find(name)
+    st = read_state(state_path(rec))
+    if st.get("closed"):
+        sys.exit(f"lane --resume: {name} was closed")
+    if not st.get("paused"):
+        sys.exit(f"lane --resume: {name} is not paused")
+    fields = {"r_repo": rec["repo"], "r_branch": rec.get("branch", ""), "r_agent": rec.get("agent", ""), "r_brief": rec.get("brief", ""),
+              "r_result": rec["result"], "r_base": rec.get("base", ""), "r_name": name, "r_temp": rec["temp"],
+              "r_session": st.get("session") or "", "r_card": rec.get("card", "")}
+    for k, v in fields.items():
+        print(f"{k}={shlex.quote(str(v))}")
+
+
+def resumed(name, sid=None):
+    rec = find(name)
+    path = state_path(rec)
+    with state_lock(path):
+        cur = read_state(path)
+        for k in ("paused", "paused_at"):
+            cur.pop(k, None)
+        if sid:
+            cur["session"] = sid
+        save(path, {**cur, "resumed_at": time.time()})
+
+
+args = sys.argv[1:]
+if len(args) == 3 and args[:2] == ["pause", "--auto"]:
+    pause(args[2], True)
+elif len(args) == 2 and args[0] == "pause":
+    pause(args[1], False)
+elif len(args) == 2 and args[0] == "info":
+    info(args[1])
+elif len(args) in (2, 3) and args[0] == "resumed":
+    resumed(*args[1:])
+else:
+    sys.exit(__doc__)

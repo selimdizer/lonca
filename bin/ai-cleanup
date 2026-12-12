@@ -6,7 +6,7 @@ Use --dry-run to preview, or --tmp-age-hours N to change the default 48-hour tem
 import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 from pathlib import Path
 from lonca_legacy import Legacy
-from lonca_registry import registered, records, lane_worktree, resources, identity, names, forget_resource
+from lonca_registry import registered, records, lane_worktree, lane_paused, resources, identity, names, forget_resource
 from lonca_registry import remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep, mount_points, release_temp, in_use_paths, path_in_use
 
 DRY = "--dry-run" in sys.argv
@@ -134,6 +134,8 @@ for file, rec in lanes:
                                                    default.stdout.strip(), cwd=repo).returncode == 0
     if not eligible or any(p["state"] == "OPEN" for p in prs):
         continue
+    if lane_paused(rec) and not any(p["state"] == "MERGED" for p in prs):
+        continue   # a paused lane's worktree is its lead's to resume or close: only a merged PR frees it
     if busy(wt) and prs:
         term, known = hc_term(rec["name"])   # unknown (hc missing or silent) closes nothing
         if not known:

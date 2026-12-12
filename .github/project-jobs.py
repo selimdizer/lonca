@@ -1055,6 +1055,133 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     out = run(BIN / "lane-watch")
     assert "STALLED: race-lane" not in out and "STALLED: race-lane" not in calls.read_text(), out
     assert not (home / "hook.py").exists() and stat(state_of(ctemp)).get("closed_by") == "lead", "the mark was lost or the hook never ran"
+    # `lane --pause` / `lane --resume`: the agent stops and everything else stays; nothing calls the lane stalled, gone or merged
+    sid = "11111111-1111-4111-8111-111111111111"
+    def paused_lane(tag, agent="claude:implementer", session=sid, result=True, age=3600):
+        cwt, ctemp = new_lane(tag)
+        brief = home / f"{tag}.brief.md"; brief.write_text("do the lane")
+        edit(tag, agent=agent, session=session, brief=str(brief), started=time.time() - age)
+        res = home / f".cache/ai-runs/test/close-{tag}/result"
+        if result:
+            res.write_text("report"); os.utime(res, (time.time() - age, time.time() - age))
+        return cwt, ctemp, res
+    def at(tag, cwt, ctemp, status="done", **more):
+        return {"state": "live", "address": f"t-{tag}", "name": f"close-{tag}", "cwd": str(cwt), "status": status,
+                "labels": {"lonca.run": str(ctemp)}, **more}
+    def put(**t):
+        terms.write_text(json.dumps({"lead-cwd": str(root), **{k: v for k, v in t.items() if k != "extra"}, "extra": t.get("extra", [])}))
+    def pausing(tag, *a):
+        return subprocess.run([BIN / "lane", "--pause", f"close-{tag}", *a], cwd=home, env=env, text=True, capture_output=True)
+    cwt, ctemp, res = paused_lane("pause")
+    # busy: a terminal the lane started would be killed with it
+    put(**{"close-pause": at("pause", cwt, ctemp)}, extra=[{"address": "t-pkid", "name": "pkid", "parent": "t-pause", "state": "live"}])
+    r = pausing("pause")
+    assert r.returncode == 1 and "still runs terminal pkid" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stdout + r.stderr
+    put(**{"close-pause": at("pause", cwt, ctemp)})
+    calls.write_text("")
+    r = pausing("pause")
+    assert r.returncode == 0 and f"paused close-pause" in r.stdout and sid in r.stdout, r.stdout + r.stderr
+    st = stat(state_of(ctemp))
+    assert st["paused"] and st["session"] == sid and "kill close-pause" in calls.read_text().splitlines(), st
+    assert cwt.is_dir() and ctemp.is_dir() and Path(str(res) + ".lane.json").exists()
+    r = pausing("pause")
+    assert r.returncode == 1 and "already paused" in r.stderr, r.stderr
+    put()   # its terminal is gone: not STALLED, not removed
+    out = run(BIN / "lane-watch")
+    assert "STALLED: close-pause" not in out and "removed" not in out and cwt.is_dir() and ctemp.is_dir(), out
+    assert "paused" in next(l for l in run(BIN / "lanes", "--all").splitlines() if "close-pause" in l)
+    # no report yet and the terminal gone: still not STALLED
+    cwt2, ctemp2, _ = paused_lane("nores", result=False)
+    put(**{"close-nores": at("nores", cwt2, ctemp2)})
+    assert pausing("nores").returncode == 0
+    put()
+    out = run(BIN / "lane-watch")
+    assert "STALLED: close-nores" not in out and cwt2.is_dir(), out
+    # ai-cleanup: a paused lane whose PR was closed (not merged) or has none keeps its worktree; a merged PR frees it
+    oid = run("git", "-C", cwt, "rev-parse", "HEAD").strip()
+    gh_old = gh.read_text()
+    for state, goes in (("CLOSED", False), ("MERGED", True)):
+        gh.write_text("#!/bin/sh\necho '" + json.dumps([{"headRefName": "close/pause", "headRefOid": oid, "number": 7, "state": state}]) + "'\n")
+        dry = run(BIN / "ai-cleanup", "--dry-run")
+        assert (str(cwt) in dry) == goes, (state, dry)
+    gh.write_text("#!/bin/sh\necho '[]'\n")
+    assert str(cwt) not in run(BIN / "ai-cleanup", "--dry-run")   # no PR, head is on main: an idle lane would go, a paused one stays
+    gh.write_text(gh_old)
+    # `lane --close` closes a paused lane normally
+    r = subprocess.run([BIN / "lane", "--close", "close-pause", "done"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and f"closed close-pause" in r.stdout and not cwt.exists() and not ctemp.exists(), r.stdout + r.stderr
+    # session ids: Claude's is in the record, Codex's and omp's are found by their working folder
+    codex_id, omp_id = "01a2694a-0000-7000-8000-000000000001", "01a2694a-0000-7000-8000-000000000002"
+    cx = home / ".codex/sessions/2026/12/12"; cx.mkdir(parents=True)
+    om = home / ".omp/agent/sessions/x"; om.mkdir(parents=True)
+    for tag, agent, want in (("cx", "codex:gpt", codex_id), ("om", "omp:p/m", omp_id), ("ot", "copilot:x", None)):
+        cwt, ctemp, _ = paused_lane(tag, agent=agent, session="")
+        (cx / f"rollout-{tag}.jsonl").write_text(json.dumps({"type": "session_meta", "payload": {"id": codex_id, "cwd": str(cwt)}}) + "\n")
+        (om / f"2026_{tag}.jsonl").write_text(json.dumps({"type": "title"}) + "\n" + json.dumps({"type": "session", "id": omp_id, "cwd": str(cwt)}) + "\n")
+        put(**{f"close-{tag}": at(tag, cwt, ctemp)})
+        assert pausing(tag).returncode == 0, tag
+        assert stat(state_of(ctemp)).get("session") == want, (tag, stat(state_of(ctemp)))
+    # lane-watch pauses a lane idle past pause_idle_min after its report, by itself, and only then
+    (home / ".config/lonca").mkdir(parents=True, exist_ok=True)
+    (home / ".config/lonca/config.toml").write_text("pause_idle_min = 0.01\n")
+    quiet = lambda w: [os.utime(p, (time.time() - 3600,) * 2) for p in [w, *w.rglob("*")] if not p.is_symlink() and ".git/" not in str(p)]
+    cwt, ctemp, res = paused_lane("auto")
+    run("git", "-C", cwt, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "work")   # a lane with nothing is closed, not paused
+    quiet(cwt); time.sleep(1)
+    calls.write_text("")
+    put(**{"close-auto": at("auto", cwt, ctemp, status="working")})
+    assert "paused close-auto" not in run(BIN / "lane-watch") and "paused" not in stat(state_of(ctemp))   # working: left alone
+    put(**{"close-auto": at("auto", cwt, ctemp)}, extra=[{"address": "t-akid", "name": "akid", "parent": "t-auto", "state": "live"}])
+    assert "paused close-auto" not in run(BIN / "lane-watch") and "paused" not in stat(state_of(ctemp))   # runs a terminal of its own
+    put(**{"close-auto": at("auto", cwt, ctemp)})
+    assert "would pause close-auto" in run(BIN / "lane-watch", "--dry-run") and "paused" not in stat(state_of(ctemp))
+    out = run(BIN / "lane-watch")
+    assert "paused close-auto" in out and stat(state_of(ctemp))["paused"] and "kill close-auto" in calls.read_text().splitlines(), out
+    put()
+    assert cwt.is_dir() and "removed" not in run(BIN / "lane-watch") and cwt.is_dir()
+    cwt, ctemp, _ = paused_lane("nosid", agent="codex:gpt", session="")   # no session to find: not paused on its own
+    run("git", "-C", cwt, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "work")
+    quiet(cwt); time.sleep(1)
+    put(**{"close-nosid": at("nosid", cwt, ctemp)})
+    out = run(BIN / "lane-watch")
+    assert "could not pause close-nosid" in out and "paused" not in stat(state_of(ctemp)), out
+    (home / ".config/lonca/config.toml").unlink()
+    # (the fixture project is not `lonca init`ed: `lane` asks `lonca status --lane`, so resume runs with that one guard answering yes)
+    (home / "lonca").unlink()
+    (home / "lonca/bin").mkdir(parents=True)
+    for f in BIN.iterdir():
+        (home / "lonca/bin" / f.name).symlink_to(f)
+    (home / "lonca/bin/lonca").unlink()
+    (home / "lonca/bin/lonca").write_text("#!/bin/sh\nexit 0\n"); (home / "lonca/bin/lonca").chmod(0o755)
+    (home / "lonca/shims").symlink_to(BIN.parent / "shims")
+    # `lane --resume`: a new terminal in the same worktree with the same name, the same session, the fix request typed in
+    def resuming(tag, *a):
+        return subprocess.run([BIN / "lane", "--resume", f"close-{tag}", *a], cwd=home, env=env, text=True, capture_output=True)
+    fix = home / "fix.md"; fix.write_text("fix it")
+    calls.write_text("")
+    ctemp_auto = temp / "lane-close-auto"
+    cwt, ctemp = wt_base / "close-auto", ctemp_auto
+    put(**{"close-auto": at("auto", cwt, ctemp)}, extra=[at("auto", cwt, ctemp)])
+    r = resuming("auto", str(fix))
+    assert r.returncode == 0 and f"session {sid}" in r.stdout, r.stdout + r.stderr
+    run_line = calls.read_text()[calls.read_text().index("run --bg"):]   # the multi-line script is one logged call
+    assert "--name close-auto" in run_line and f"--cwd {cwt}" in run_line and f"--resume '{sid}'" in run_line and "--session-id" not in run_line, run_line
+    assert any(l.startswith("send close-auto -- Your lead resumed you for a fix round. Read " + str(fix)) for l in calls.read_text().splitlines()), calls.read_text()
+    assert "paused" not in stat(state_of(ctemp)) and ctemp.is_dir() and stat(state_of(ctemp))["session"] == sid
+    r = resuming("auto")
+    assert r.returncode == 1 and "is not paused" in r.stderr, r.stderr
+    # an agent that cannot resume starts a new session with the brief, the report and the commits as context
+    ctemp_ot = temp / "lane-close-ot"
+    cwt = wt_base / "close-ot"
+    calls.write_text("")
+    put(**{"close-ot": at("ot", cwt, ctemp_ot)}, extra=[at("ot", cwt, ctemp_ot)])
+    r = resuming("ot", str(fix))
+    assert r.returncode == 0 and "NEW session" in r.stdout + r.stderr, r.stdout + r.stderr
+    run_line = calls.read_text()[calls.read_text().index("run --bg"):]   # the multi-line script is one logged call
+    assert "was paused and is resumed as a NEW session" in run_line and "--resume" not in run_line, run_line
+    assert "paused" not in stat(state_of(ctemp_ot))
+    shutil.rmtree(home / "lonca")
+    (home / "lonca").symlink_to(BIN.parent)
     # Receipts of files that are not lane records are skipped, not fatal, for every record reader.
     bad = home / ".cache/ai-runs/test/bad"
     bad.mkdir(parents=True)
