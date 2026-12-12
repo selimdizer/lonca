@@ -45,8 +45,8 @@ def _looks_secret(v):
 
 
 MAX_SECRETS_FILE = 1 << 20
-ID_KIND = {"id", "ref"}   # quiet for a UUID or a short value; a long random one is a secret
-UUID = re.compile(r"(?i)^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")
+ID_KIND = {"id", "ref"}   # quiet for a UUID or a value under 20 chars; a longer random one is a secret
+UUID = re.compile(r"(?i)^[0-9a-f]{8}-?(?:[0-9a-f]{4}-?){3}[0-9a-f]{12}$")
 NOT_SECRET_KIND = {"file", "path", "endpoint", "url", "uri", "arn", "hash", "algorithm", "name", "header"}
 
 
@@ -56,7 +56,7 @@ def _generic_value(m):
     name = re.split(r"[=:]", m.group(0), 1)[0].strip(" \t\"'")
     last = re.split(r"[_.-]|(?<=[a-z])(?=[A-Z])", name)[-1].lower().rstrip("s")
     v = m.group(1) or m.group(2)
-    if last in ID_KIND and (UUID.match(v) or len(v) < 32):
+    if last in ID_KIND and (UUID.match(v) or len(v) < 20):
         return None
     return None if last in NOT_SECRET_KIND or re.match(r"(?i)(?:[a-z][a-z0-9+.-]*://|arn:)", v) or not _looks_secret(v) else v
 

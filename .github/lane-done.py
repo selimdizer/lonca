@@ -289,9 +289,12 @@ def main():
     result.write_text(f"pushed {head[:9]}\n")
     out = done()
     assert "Traceback" not in out and "secret scan" not in out and "WARN" in out, out
-    lane_json.write_text(json.dumps({**rec, "start_head": "0" * 40}))
+    lane_json.write_text(json.dumps({**rec, "start_head": "0" * 40}))   # unusable: falls back to origin/main...HEAD
     out = done()
-    assert "diff was not scanned" in out, out
+    assert "could not run" not in out and "could not count" not in out and "Traceback" not in out, out
+    lane_json.write_text(json.dumps({**rec, "start_head": "0" * 40, "base": "nobase"}))   # both fail: fail closed
+    out = done()
+    assert "FAIL" in out and "secret scan could not run" in out and "could not count" in out, out
     lane_json.write_text(json.dumps({**rec, "start_head": start}))
 
     # fix round 2: bare names and YAML hit again; paths and well-known placeholder credentials do not; a non-UTF-8 report warns
@@ -337,9 +340,10 @@ def main():
     assert (home / "mode.txt").stat().st_mode & 0o777 == 0o600
     # fix round 4: id/ref are quiet for a UUID or a short value; a long random one hits; the test file itself scans clean
     uuid, rnd = "123e4567-e89b-12d3-a456-426614174000", "Zq8x7Lm2Pw9Rt4Vb5Nc6X" + "d3Fg1Hj0Kl9Mn8Bq7Ws"
-    for l in (f'secret_id = "{uuid}"', f"TOKEN_REF={uuid}", f'token_id = "{V}"'):
+    r19, r22 = "Zq8x7Lm2Pw9Rt4Vb5Nc", "Zq8x7Lm2Pw9Rt4Vb5Nc6X"
+    for l in (f'secret_id = "{uuid}"', f"TOKEN_REF={uuid}", f'token_id = "{V}"', f'secret_id = "{uuid.replace("-", "")}"', f'secret_id = "{r19}"'):
         assert ls.scan_line(l) == [], l
-    for l in (f'secret_id = "{rnd}"', f"TOKEN_REF={rnd}"):
+    for l in (f'secret_id = "{rnd}"', f"TOKEN_REF={rnd}", f'secret_id = "{r22}"'):
         assert "generic-secret-assignment" in ls.scan_line(l), l
     own = Path(__file__).read_text()
     assert ls.scan_text(own, "lane-done.py") == [], ls.scan_text(own, "lane-done.py")

@@ -81,16 +81,18 @@ def check(rec):
         warns.append("uncommitted changes in the worktree")
     if state.get("round_head") == head:
         fails.append(f"fix round: no new commit since the round started ({len(state.get('round_items', []))} item(s))")
-    since = rec.get("start_head")   # the lane's own commits only; without it (older records) everything past the base
-    span = f"{since}..HEAD" if since else f"origin/{base}...HEAD"
-    diff = _git(wt, "diff", "-U0", span)   # once: the secret scan and the home-path check read it
-    if diff is None:
-        warns.append("the diff was not scanned for secrets or home paths (git did not answer)")
+    since = rec.get("start_head")   # the lane's own commits only; a missing or unusable one falls back to everything past the base
+    spans = ([f"{since}..HEAD"] if since else []) + [f"origin/{base}...HEAD"]
+    span, diff = next(((sp, d) for sp in spans if (d := _git(wt, "diff", "-U0", sp)) is not None), (spans[-1], None))   # once: the scan and the home-path check read it
+    if diff is None:   # fail closed: an unread diff is not a clean one
+        fails.append("secret scan could not run: git diff failed")
     hits += scan_diff(diff or "", lits)
     if hits:   # rule and place only; `lonca redact <file> <rule>` cleans a file
         fails.append(f"secret scan: {len(hits)} hit(s): " + ", ".join(hits[:5]))
-    ahead = _git(wt, "rev-list", "--count", f"{since}..HEAD" if since else f"origin/{base}..HEAD")
-    if ahead in (None, "0"):
+    ahead = next((n for sp in spans if (n := _git(wt, "rev-list", "--count", sp.replace("...", ".."))) is not None), None)
+    if ahead is None:
+        fails.append("could not count the lane's commits: the push and HEAD checks were not skipped")
+    elif ahead == "0":
         return fails, warns       # nothing committed: no push or PR expected
     # where the branch goes: its push remote (a fork flow), else its own remote, else origin
     to = _git(wt, "config", f"branch.{branch}.pushRemote") or _git(wt, "config", "remote.pushDefault") or _git(wt, "config", f"branch.{branch}.remote") or "origin"
