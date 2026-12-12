@@ -1,6 +1,6 @@
 #!/bin/sh
 # Command guard for agents started with full permissions (Codex bypass mode skips its own rules).
-# Symlinked as pkill, killall, lonca, docker in ~/lonca/shims; agent launches put that dir first in PATH.
+# Symlinked as pkill, killall, pgrep, lonca, docker in ~/lonca/shims; agent launches put that dir first in PATH.
 # What it still enforces: no pkill/killall, no lonca init/remove/migrate or questions answer/drop in a lane, docker
 # lane labels. The git rules (push to main, force-push, hook skips ...) are written rules in ~/lonca/AGENTS.md.
 name=$(basename "$0")
@@ -14,6 +14,68 @@ real_path=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx "$here" | grep -vx "$(d
 
 case $name in
   pkill|killall) deny "stop only processes you started, by PID" ;;
+  pgrep)
+    # `pgrep -f <pattern>` also matches the shell that runs it (its command line holds the pattern): this one leaves out
+    # the shim's own process, its parents and its forks, so `kill $(pgrep -f x)` cannot stop the caller. Otherwise it
+    # behaves like the real one: exit 1 for no match, the real exit code for an error (2, 127), -c, -d, -n, -o.
+    # The real pgrep lists everything (no -c, -d, -n, -o); those are applied here after the filter.
+    delim= pick= count= skipval= endopt=
+    n=$#
+    while [ $n -gt 0 ]; do
+      a=$1; shift; n=$((n - 1))
+      if [ -n "$skipval" ]; then delim=$a; skipval=; continue; fi
+      if [ -z "$endopt" ]; then
+        case $a in
+          --) endopt=1 ;;
+          --count) count=1; continue ;;
+          --newest) pick=n; continue ;;
+          --oldest) pick=o; continue ;;
+          --delimiter) skipval=1; continue ;;
+          --delimiter=*) delim=${a#*=}; continue ;;
+          --*) ;;
+          -?*)   # a cluster of short flags: drop c, n, o, d; the value-taking ones keep the rest of the cluster as their value
+            rest=${a#-}; new=-
+            while [ -n "$rest" ]; do
+              ch=${rest%"${rest#?}"}; rest=${rest#?}
+              case $ch in
+                c) count=1 ;;
+                n) pick=n ;;
+                o) pick=o ;;
+                d) if [ -n "$rest" ]; then delim=$rest; rest=; else skipval=1; fi ;;
+                F|g|G|J|P|s|t|T|u|U|m|M|r) new=$new$ch$rest; rest= ;;
+                *) new=$new$ch ;;
+              esac
+            done
+            [ "$new" = - ] || set -- "$@" "$new"
+            continue ;;
+        esac
+      fi
+      set -- "$@" "$a"
+    done
+    out=$(env PATH="$real_path" pgrep "$@"); rc=$?
+    [ $rc -ge 2 ] && { [ -z "$out" ] || printf '%s\n' "$out"; exit $rc; }
+    # one look at the process table: the shim's ancestors and children are the caller's own
+    kept=$({ ps -A -o pid= -o ppid= 2>/dev/null | sed 's/^/T /'; printf '%s\n' "$out" | sed 's/^/L /'; } | awk -v me=$$ -v caller=$PPID '
+      $1 == "T" { parent[$2] = $3; next }
+      !started { started = 1; parent[me] = caller; for (p = me; p > 1 && ++depth < 64; p = parent[p]) skip[p] = 1 }
+      NF < 2 { next }
+      ($2 in skip) || parent[$2] == me { dropped++; next }
+      { sub(/^L /, ""); print }
+      END { if (dropped) print "lonca guard: pgrep left out " dropped " process(es) of your own shell" > "/dev/stderr" }')
+    [ -n "$kept" ] || { [ -z "$count" ] || echo 0; exit 1; }
+    if [ -n "$pick" ]; then   # newest or oldest of what is left (by elapsed time; the higher pid breaks a tie for newest)
+      best=$(ps -o pid= -o etime= -p "$(printf '%s\n' "$kept" | awk '{ print $1 }' | paste -sd, -)" 2>/dev/null | awk -v pick=$pick '
+        { n = split($2, d, "-"); days = (n == 2 ? d[1] : 0); k = split(d[n], h, ":"); t = 0
+          for (i = 1; i <= k; i++) t = t * 60 + h[i]
+          t += days * 86400
+          if (best == "" || (pick == "n" ? (t < bt || (t == bt && $1 > best)) : (t > bt || (t == bt && $1 < best)))) { best = $1; bt = t } }
+        END { print best }')
+      [ -n "$best" ] && kept=$(printf '%s\n' "$kept" | awk -v b="$best" '$1 == b') || exit 1
+    fi
+    if [ -n "$count" ]; then printf '%s\n' "$kept" | wc -l | tr -d ' '
+    elif [ -n "$delim" ]; then printf '%s\n' "$kept" | awk -v d="$delim" 'NR > 1 { printf "%s", d } { printf "%s", $0 } END { print "" }'
+    else printf '%s\n' "$kept"; fi
+    exit 0 ;;
   docker)
     # In a lane (LONCA_LANE carries its name; 1 = a lane started before names), its containers carry the lane's label
     # so closing the lane removes them. shortcut: knows the global flags that take a value, not every plugin's.
