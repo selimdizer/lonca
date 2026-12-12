@@ -8,7 +8,7 @@ worktree. Prints its path, the agent name the role resolves to there, and the co
 """
 import json, os, secrets, shlex, subprocess, sys, tempfile
 from pathlib import Path
-from lonca_registry import HOME, in_lane, records, registered
+from lonca_registry import HOME, in_lane, records, registered, worktree_removal_reason
 
 ROLES = ("verifier", "reviewer", "security-auditor")
 BIN = os.path.dirname(os.path.realpath(__file__))
@@ -52,7 +52,7 @@ named = run(os.path.join(BIN, "lonca-project"), repo).stdout.split("\t")[0]
 caller = run(os.path.join(BIN, "lonca-project"), os.getcwd()).stdout.split("\t")[0]
 if caller and caller != named:
     die(f"{rec['name']} belongs to another project than {caller}")
-fetched = run("git", "fetch", "-q", "origin", cwd=repo)
+fetched = run("git", "-c", "gc.worktreePruneExpire=never", "fetch", "-q", "origin", cwd=repo)
 if fetched.returncode:
     die(f"cannot fetch origin: {fetched.stderr.strip()}")
 sha = pr_head or run("git", "rev-parse", "-q", "--verify", f"origin/{rec['branch']}^{{commit}}", cwd=repo).stdout.strip()
@@ -61,7 +61,7 @@ if not sha or run("git", "cat-file", "-e", sha + "^{commit}", cwd=repo).returnco
 
 tag = secrets.token_hex(3)
 wt = HOME / ".herdr/worktrees" / f"{Path(repo).parent.name}-{Path(repo).name}" / f"read-check-{rec['branch'].replace('/', '-')}-{role}-{tag}"
-add = run("git", "worktree", "add", "-q", "--detach", str(wt), sha, cwd=repo)
+add = run("git", "-c", "gc.worktreePruneExpire=never", "worktree", "add", "-q", "--detach", str(wt), sha, cwd=repo)
 if add.returncode:
     die(add.stderr.strip())
 # the record needs its own temp folder (the lane's is already owned); it goes with the copy
@@ -69,7 +69,10 @@ temp = tempfile.mkdtemp(prefix="lane-check-", dir=Path(rec["temp"]).parent)
 done = run(sys.executable, os.path.join(BIN, "lane-record"), f"{rec['name']}-check-{role}-{tag}", str(wt), "", f"claude:{role}", "-",
            f"{rec['result']}.check-{role}-{tag}", "", "", repo, rec["project"], temp, rec["name"])
 if done.returncode:
-    run("git", "worktree", "remove", "--force", str(wt), cwd=repo)
+    if reason := worktree_removal_reason(wt, scratch=True):
+        print(f"lane --check: kept {wt}: {reason}", file=sys.stderr)
+    else:
+        run("git", "worktree", "remove", "--force", "--", str(wt), cwd=repo)
     os.rmdir(temp)
     die(f"could not record the copy: {done.stderr.strip()}")
 print(wt)

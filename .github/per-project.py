@@ -821,6 +821,11 @@ if sys.argv[1] == "get":
     refused = subprocess.run([SRC / "bin/lane", repo, "feat/pi", "pi:x/y", brief, result, main], capture_output=True, text=True)
     assert refused.returncode and "lonca init --agents pi" in refused.stderr, refused.stderr
     run(script, "init", "--agents", "opencode,pi,grok,agy", repo)
+    unavailable = base / "unavailable-worktree"
+    git(repo, "worktree", "add", "-q", "--detach", unavailable)
+    unavailable_gitdir = Path(git(unavailable, "rev-parse", "--absolute-git-dir"))
+    unavailable.rename(base / "moved-worktree")
+    git(repo, "config", "gc.worktreePruneExpire", "now")
     for agent, copied in (("pi:x/y", ".pi/mcp.json"), ("grok:g", ".grok/config.toml"), ("agy:a", ".agents/rules/lonca.md"),
                           ("copilot:c", None), ("opencode:o/p", ".opencode/opencode.json")):
         kind = agent.split(":")[0]
@@ -830,10 +835,15 @@ if sys.argv[1] == "get":
         wt = Path(json.loads(Path(str(result) + ".lane.json").read_bytes())["worktree"])
         if copied:
             assert (wt / copied).read_bytes() == (repo / copied).read_bytes() and not git(wt, "status", "--porcelain")
+            check = ("import sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import worktree_removal_reason; "
+                     "assert worktree_removal_reason(sys.argv[2]) is None")
+            run(sys.executable, "-c", check, SRC / "bin", wt)
         policy = next(arg.split("=", 1)[1] for arg in argv if arg.startswith("DEJA_POLICY_FILE="))
         assert ("--additional-mcp-config" in argv[-1] and policy in argv[-1]) == (kind == "copilot")
         assert ("--approve" in argv[-1]) == (kind == "pi")
         assert any(arg.startswith("OPENCODE_CONFIG_DIR=") for arg in argv) == (kind == "opencode")
+    assert unavailable_gitdir.is_dir(), "starting a lane pruned another checkout's metadata"
+    git(repo, "config", "--unset", "gc.worktreePruneExpire")
     # A branch that tracks pi resources gets pi's own trust prompt, not --approve.
     git(sibling, "fetch", "-q", "origin")
     git(sibling, "checkout", "-q", "-b", "with-skills", "origin/" + main)
@@ -871,6 +881,10 @@ if sys.argv[1] == "get":
     run(SRC / "bin/lane", repo, "feat/fixture", "omp:example/small", brief, result, main)
     second = json.loads(Path(str(result) + ".lane.json").read_bytes())
     assert second["name"].startswith(first["name"] + "-") and second["worktree"] == first["worktree"], second
+    marker = Path(second["worktree"]) / ".lonca-lane-owner.json"
+    assert json.loads(marker.read_text())["name"] == second["name"]
+    assert second["branch_created"] is True
+    assert not git(second["worktree"], "status", "--porcelain")
     (live / second["name"]).write_text(second["worktree"])
     again = subprocess.run([SRC / "bin/lane", repo, "feat/fixture", "omp:example/small", brief, result, main],
                            capture_output=True, text=True)
@@ -887,6 +901,9 @@ if sys.argv[1] == "get":
         result = home / f".cache/ai-runs/fixture/run/read{code}.result"
         run(SRC / "bin/lane", "--read", repo, f"read{code}", "omp:example/small", brief, result,
             env=dict(os.environ, HC_TERMINAL_ID="lead-fixture"))
+        rec = json.loads(Path(str(result) + ".lane.json").read_bytes())
+        owner = json.loads((Path(rec["worktree"]) / ".lonca-lane-owner.json").read_bytes())
+        assert owner == {"name": rec["name"], "lead": "lead-fixture", "run_dir": str(result.parent)}
         lane_run = json.loads((home / "terminal.json").read_bytes())[-1]
         subprocess.run(["sh", "-c", lane_run], capture_output=True,
                        env=dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}"))
