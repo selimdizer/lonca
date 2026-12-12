@@ -2,6 +2,7 @@
 """SessionStart: print the marked project's memory index for the hook's cwd."""
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +24,28 @@ if project.returncode == 0:
     group, root = project.stdout.rstrip("\n").split("\t")
     if group not in ("owner", "setup", "personal"):
         index = home / "ai-memory" / group / "INDEX.md"
+        if not index.is_file():
+            # The marker's name need not be the memory group: one group can own several projects, as MEMORY.md says
+            # in lines like "- <n> notes; index `dhl/INDEX.md` (loaded automatically in ~/Work/DHL/** ...)".
+            rootp = Path(os.path.realpath(root))
+            best = None
+            try:
+                lines = (home / "ai-memory/MEMORY.md").read_text(errors="replace").splitlines()
+            except OSError:
+                lines = []
+            for line in lines:
+                named = re.search(r"`([^`/]+)/INDEX\.md`", line)
+                if not named:
+                    continue
+                for claim in re.findall(r"~(/[^ )`*]+)/\*\*", line):
+                    claimed = Path(os.path.realpath(home / claim.lstrip("/")))
+                    if rootp != claimed and claimed not in rootp.parents:
+                        continue
+                    candidate = home / "ai-memory" / named.group(1) / "INDEX.md"
+                    if candidate.is_file() and (best is None or len(str(claimed)) > len(str(best[0]))):
+                        best = (claimed, named.group(1), candidate)
+            if best:
+                group, index = best[1], best[2]
         if index.is_file():
             print(f"# Project memory index ({index}; notes are files next to it)")
             print(index.read_text(), end="")

@@ -47,6 +47,8 @@ if [ $ro = 0 ] && ! "$HOME/lonca/bin/lonca" status --lane --agent "${agent%%:*}"
 fi
 project=$("$HOME/lonca/bin/lonca-project" "$repo") || { echo "lane: no Lonca project marker for $repo" >&2; exit 1; }
 proot=${project#*	}
+# A project may cap its lanes lower (or higher) than 16G: a full web test run hit the shared cap and kept being killed.
+mmax=$("$HOME/lonca/bin/lonca-project" --memory-max "$repo") || exit 1
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
 export TMPDIR="$("$HOME/lonca/bin/lonca-config" tmpdir "$HOME/.cache/lonca/tmp")"; mkdir -p "$TMPDIR"; "$HOME/lonca/bin/tmpdir-marker"   # marks a new or empty folder: ai-cleanup sweeps only marked ones
 # A full disk stops every lane on the machine: refuse before anything is created. A fixed size, not a percentage:
@@ -261,7 +263,7 @@ PY
       . "$LONCA_LANE_ENV"
       # SHLVL: unset (dash sets none), a `bash -c` with a socket stdin takes itself for a remote shell and skips BASH_ENV
       export LONCA_USER_BASH_ENV="${BASH_ENV:-}" BASH_ENV="$TMPDIR/bash_env" SHLVL="${SHLVL:-1}"
-      c="systemd-run --user --scope --quiet --expand-environment=no -p MemoryMax=16G -p MemorySwapMax=4G -p OOMPolicy=continue --"; $c true 2>/dev/null || c=
+      c="systemd-run --user --scope --quiet --expand-environment=no -p MemoryMax='"${mmax:-16G}"' -p MemorySwapMax=4G -p OOMPolicy=continue --"; $c true 2>/dev/null || c=
       exec $c sh -c "$1"' sh "$run" >/dev/null ||   # hc passes no env: set it here
     { [ -z "${rcopy:-}" ] || git -C "$repo" worktree remove "$wt" 2>/dev/null
       echo "lane: hc could not start terminal $name; left for cleanup: $ltmp and $result.lane.json" >&2; exit 1; }

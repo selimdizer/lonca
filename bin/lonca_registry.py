@@ -277,12 +277,14 @@ def mount_points():
         return None
 
 
-def in_use_paths(proc=Path("/proc")):
+def in_use_paths(proc=Path("/proc"), skip_named=()):
     """Resolved paths open, mapped, used as cwd, or named by any process; None where /proc is missing (macOS): then
     nothing counts as free.
-    Also None when no process could be read at all."""
+    Also None when no process could be read at all. `skip_named` pids still count for their cwd, open files and maps,
+    but not for paths named in their environment or command line: the command that runs a remover names its target."""
     if not proc.is_dir():
         return None
+    skip_named = {str(p) for p in skip_named}
     used, read = set(), False
     for p in proc.iterdir():
         if not p.name.isdigit():
@@ -302,15 +304,16 @@ def in_use_paths(proc=Path("/proc")):
         except OSError:
             pass
         # a path only named in a process's env or args (a server's config dir) counts as in use too
-        for f in ("environ", "cmdline"):
-            try:
-                data = (p / f).read_bytes()
-                read = True
-                for part in data.decode(errors="ignore").replace("=", "\0").replace(":", "\0").split("\0"):
-                    if part.startswith("/"):
-                        used.add(part.rstrip("/"))
-            except OSError:
-                pass
+        if p.name not in skip_named:
+            for f in ("environ", "cmdline"):
+                try:
+                    data = (p / f).read_bytes()
+                    read = True
+                    for part in data.decode(errors="ignore").replace("=", "\0").replace(":", "\0").split("\0"):
+                        if part.startswith("/"):
+                            used.add(part.rstrip("/"))
+                except OSError:
+                    pass
     # symlinks resolved on every side of a compare: a process may name a path through a link
     return {os.path.realpath(u) for u in used if u.startswith("/")} if read else None
 

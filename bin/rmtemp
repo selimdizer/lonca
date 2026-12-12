@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""rmtemp <path>: remove one temporary directory (`mktemp -d` printed it) without the literal-path pitfalls.
+
+Refuses, with the reason, unless the path is a directory strictly inside a temp root (lonca_registry.temp_roots),
+owned by you, not a symlink or a mount point, and not used by any process (open, cwd, mapped or named in an env or
+command). It is not a general `rm`: give the literal path, no glob.
+"""
+import os
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from lonca_registry import in_use_paths, mount_points, path_in_use, temp_roots
+
+if len(sys.argv) != 2 or sys.argv[1] in ("-h", "--help"):
+    print(__doc__.strip(), file=sys.stderr if len(sys.argv) != 2 else sys.stdout)
+    sys.exit(2 if len(sys.argv) != 2 else 0)
+given = sys.argv[1]
+path = os.path.realpath(given)
+roots = temp_roots()
+inside = next((r for r in roots if path.startswith(r + os.sep)), None)
+
+
+def refuse(why):
+    sys.exit(f"rmtemp: refusing {given}: {why}")
+
+
+if not os.path.lexists(given):
+    refuse("it does not exist")
+if os.path.islink(given):
+    refuse("it is a symlink")
+if not os.path.isdir(path):
+    refuse("it is not a directory")
+if not inside:
+    refuse(f"it is not under a temp root ({', '.join(roots)})")
+st = os.lstat(path)
+if st.st_uid != os.getuid():
+    refuse("it is owned by another user")
+mounted = mount_points()
+if mounted is None:
+    refuse("the mount table is unreadable, so a mount point cannot be ruled out")
+if any(m == path or m.startswith(path + "/") for m in mounted):
+    refuse("it is or holds a mount point")
+
+
+def ancestors():
+    """Our pid and its parents: their command lines name the path we were asked to remove."""
+    pids, pid = set(), os.getpid()
+    while 2 < pid < 2 ** 22:
+        pids.add(pid)
+        try:
+            fields = open(f"/proc/{pid}/stat").read().rpartition(")")[2].split()
+            pid = int(fields[1])
+        except (OSError, IndexError, ValueError):
+            break
+    return pids
+
+
+if path_in_use(path, in_use_paths(skip_named=ancestors())):
+    refuse("a process uses it, or that cannot be told")
+try:
+    shutil.rmtree(path)
+except OSError as error:
+    sys.exit(f"rmtemp: could not remove {given}: {error}")
+print(f"rmtemp: removed {given}")
