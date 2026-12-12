@@ -13,8 +13,8 @@
 #   with LONCA_MERGED_TREE = a checkout of the PR merged onto that base, to read as data (plus LONCA_PR, LONCA_PR_HEAD,
 #   LONCA_BASE, LONCA_REPO; nothing else but PATH and HOME). A merge conflict or non-zero exit refuses; the output goes
 #   to <run-dir>/<lane>.pre_merge.log and the screen, the merge log gets one status line.
-# --wait <seconds>: first wait up to that long for the required checks (all checks, without required_checks and with
-#   wait_for_ci on) to finish (`gh pr checks --watch`, no polling here). On timeout: "still waiting, nothing merged" on
+# --wait <seconds>: first wait up to that long for the project's required_checks (by name; all checks when none are set
+#   and wait_for_ci is on) to finish, polled every 15 s. A push during the wait refuses. On timeout: "still waiting, nothing merged" on
 #   stdout, exit 75, no merge. Run it with a tool timeout longer than <seconds>: the merge itself comes only after the wait.
 # The lead runs it; a lane (LONCA_LANE set, or a Lonca lane worktree as the working folder) is refused.
 # The merge method follows the repo (merge commit, else squash, else rebase; `git config lonca.mergeMethod` overrides)
@@ -61,17 +61,39 @@ wait_ci=$(setting wait_for_ci)
 required=$(printf '%s' "$cfg" | python3 -I -c 'import json,sys; v=json.load(sys.stdin).get("required_checks") or []; v=[v] if isinstance(v, str) else v; sys.exit("required_checks must be a list of check names") if not isinstance(v, list) or not all(isinstance(x, str) for x in v) else print(json.dumps(v))' 2>&1) || no "$required"
 pre_merge=$(printf '%s' "$cfg" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("pre_merge_check") or "")')
 
-# --wait: let the checks finish first (before the lock, so a long wait blocks no other merge). A failed check ends the
-# watch early and the checks below refuse it; only running out of time is a different answer.
+# --wait: let the checks finish first (before the lock, so a long wait blocks no other merge). Polled in Python (no GNU
+# timeout, which macOS lacks) every 15 s (LONCA_WAIT_INTERVAL for tests). It waits for the project's required_checks by
+# name (a missing one counts as running), or for all checks when none are set. A check that failed ends the wait early:
+# the checks below refuse it. Exit 75 only when time ran out. A push during the wait refuses: the evidence is for the old head.
 if [ "$wait" -gt 0 ] && { [ "$required" != "[]" ] || [ "$wait_ci" != false ]; }; then
-  req=; [ "$required" = "[]" ] || req=--required
-  echo "$me: waiting up to ${wait}s for the checks of #$pr; nothing merges before they finish"
-  rc=0; (cd "$repo" && timeout "$wait" "$GH" pr checks "$pr" $req --watch --interval 15 >/dev/null 2>&1) || rc=$?
-  [ "$rc" != 124 ] || { echo "$me: still waiting, nothing merged (#$pr: checks not finished after ${wait}s)"; exit 75; }
-  # the PR may have moved while waiting: read it again
+  [ "$required" = "[]" ] && what="all checks" || what="required_checks $(printf '%s' "$required" | python3 -I -c 'import json,sys; print(", ".join(json.load(sys.stdin)))')"
+  echo "$me: waiting up to ${wait}s for $what of #$pr; nothing merges before they finish"
+  rc=0; (cd "$repo" && python3 -I -c '
+import json, os, subprocess, sys, time
+gh, pr, wait, req = sys.argv[1], sys.argv[2], float(sys.argv[3]), json.loads(sys.argv[4])
+end = time.monotonic() + wait; step = float(os.environ.get("LONCA_WAIT_INTERVAL", "15"))
+def name(c): return c.get("name") or c.get("context")
+def labels(c): return [name(c), str(c.get("workflowName")) + " / " + str(name(c))]
+def running(c): return c.get("status") not in (None, "COMPLETED") or c.get("state") in ("PENDING", "EXPECTED")
+while True:
+    left = end - time.monotonic()
+    try:
+        r = subprocess.run([gh, "pr", "view", pr, "--json", "statusCheckRollup"], capture_output=True, text=True, timeout=max(left, 1))
+        cs = json.loads(r.stdout)["statusCheckRollup"] if r.returncode == 0 else None
+    except (subprocess.TimeoutExpired, ValueError, KeyError):
+        cs = None
+    if cs is not None:
+        rel = [c for c in cs if not req or any(l in req for l in labels(c))]
+        missing = [x for x in req if not any(x in labels(c) for c in rel)]
+        if not (missing or any(running(c) for c in rel)): sys.exit(0)
+    if end - time.monotonic() <= 0: sys.exit(75)
+    time.sleep(min(step, max(end - time.monotonic(), 0)))
+' "$GH" "$pr" "$wait" "$required") || rc=$?
+  [ "$rc" != 75 ] || { echo "$me: still waiting, nothing merged (#$pr: $what not finished after ${wait}s)"; exit 75; }
+  [ "$rc" = 0 ] || no "the wait for the checks failed (exit $rc)"
   info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,statusCheckRollup,headRefOid,baseRefName,headRefName 2>/dev/null) || no "cannot read the PR"
-  head=$(printf '%s' "$info" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["headRefOid"])')
-  short=${head%"${head#???????}"}
+  now=$(printf '%s' "$info" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["headRefOid"])')
+  [ "$now" = "$head" ] || no "the PR head moved during the wait ($short -> ${now%"${now#???????}"}): check the new head and run again"
 fi
 
 # One merge at a time on this machine; a dry run takes no lock. fd 9 holds

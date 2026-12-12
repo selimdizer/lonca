@@ -36,9 +36,9 @@ PY
     ;;
   api*"repos/{owner}/{repo}/pulls/$pr/files"*)   # GitHub sends 100 files per page; later pages only with --paginate
     case " $* " in *" --paginate "*) cat "$HOME/files_$pr" ;; *) head -100 "$HOME/files_$pr" ;; esac ;;
-  "pr checks $pr "*)   # --watch: `checks_hang_<pr>` never finishes (the caller's timeout ends it); else done at once
-    [ ! -e "$HOME/checks_hang_$pr" ] || exec /bin/sleep 30
-    echo "$*" >> "$HOME/watched" ;;
+  "pr view $pr --json statusCheckRollup")   # the wait: seq_<pr> holds one rollup per line, each call takes the next (the last stays)
+    f="$HOME/seq_$pr"; head -1 "$f"; [ "$(wc -l < "$f")" -le 1 ] || sed -i 1d "$f"
+    [ ! -e "$HOME/move_head_$pr" ] || { echo moved0000000000000000000000000000000000000 > "$HOME/head_$pr"; rm "$HOME/move_head_$pr"; } ;;
   "pr view "*" --json headRefOid -q .headRefOid") cat "$HOME/head_${3#lane-}" ;;
   "pr merge $pr --merge --match-head-commit "*)
     [ ! -e "$HOME/fail_merge_$pr" ] || { echo "branch protection refused the merge" >&2; exit 1; }
@@ -221,18 +221,48 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     r = merge(8)
     assert r.returncode == 0 and merged()[-1] == "8", r.stdout + r.stderr
 
-    # --wait: checks that finish are waited for (required ones only when the project lists them); checks that do not
-    # finish in time: a clear "nothing merged" on stdout, exit 75, no merge
+    def base_config(text, **files):
+        (repo / ".lonca.toml").write_text(text)
+        for name, body in files.items():
+            (repo / name).write_text(body)
+            git("add", name, cwd=repo)
+        git("commit", "-q", "-am", "config", cwd=repo)
+        git("fetch", "-q", repo, "+main:main", cwd=home / "origin.git")   # into the bare origin, no push
+    # --wait: polls the project's required_checks by name (all checks when none are set); time running out is exit 75
+    # and "nothing merged"; a check that finishes red is refused by the normal checks; a push during the wait refuses
+    env["LONCA_WAIT_INTERVAL"] = "0.2"
+    run_ok = dict(name="build", __typename="CheckRun", status="COMPLETED", conclusion="SUCCESS")
+    run_busy = dict(name="build", __typename="CheckRun", status="IN_PROGRESS")
+    seq = lambda n, *rollups: (home / f"seq_{n}").write_text("".join(json.dumps(dict(statusCheckRollup=x)) + "\n" for x in rollups))
     pr(9, worktree=False)
-    (home / "checks_hang_9").write_text("")
-    r = merge(9, "--wait", "1")
-    assert r.returncode == 75 and "still waiting, nothing merged" in r.stdout and "9" not in merged(), r.stdout + r.stderr
-    (home / "checks_hang_9").unlink()
-    r = merge(9, "--wait", "60")
-    assert r.returncode == 0 and merged()[-1] == "9" and "waiting up to 60s" in r.stdout, r.stdout + r.stderr
-    assert "pr checks 9 --watch --interval 15" in (home / "watched").read_text()
+    update(9, statusCheckRollup=[run_ok, dict(name="slow", status="IN_PROGRESS")])
+    seq(9, [run_ok, dict(name="slow", status="IN_PROGRESS")])
+    r = merge(9, "--wait", "1")   # no required_checks: all checks are waited for, and they never finish
+    assert r.returncode == 75 and "still waiting, nothing merged" in r.stdout and "all checks" in r.stdout and "9" not in merged(), r.stdout + r.stderr
+    base_config('name = "fixture"\nauto_merge = "all"\nrequired_checks = ["build"]\n')
+    update(9, statusCheckRollup=[run_ok, dict(name="slow", status="IN_PROGRESS")])   # a slow non-required check is not waited for
+    seq(9, [run_busy], [run_busy], [run_ok])
+    r = merge(9, "--wait", "30")
+    assert r.returncode == 1 and "checks not green" in r.stderr and "slow" in r.stderr and "required_checks build" in r.stdout, r.stdout + r.stderr   # waited for build, then refused the red-or-running slow one
+    update(9, statusCheckRollup=[run_ok])
+    seq(9, [], [run_busy], [run_ok])   # a required check that has not appeared yet counts as running
+    r = merge(9, "--wait", "30")
+    assert r.returncode == 0 and merged()[-1] == "9", r.stdout + r.stderr
+    red = dict(name="build", __typename="CheckRun", status="COMPLETED", conclusion="FAILURE")
+    pr(11, worktree=False)
+    update(11, statusCheckRollup=[red])
+    seq(11, [run_busy], [red])   # a check that finishes red ends the wait; the normal checks refuse it
+    r = merge(11, "--wait", "30")
+    assert r.returncode == 1 and "checks not green" in r.stderr and "11" not in merged(), r.stdout + r.stderr
+    pr(12, worktree=False)
+    update(12, statusCheckRollup=[run_ok])
+    seq(12, [run_busy], [run_ok])
+    (home / "move_head_12").write_text("")   # a push while waiting
+    r = merge(12, "--wait", "30")
+    assert r.returncode == 1 and "head moved during the wait" in r.stderr and "12" not in merged(), r.stdout + r.stderr
     r = merge(9, "--wait", "x")
     assert r.returncode == 2 and "needs a number" in r.stderr, r.stderr
+    base_config('name = "fixture"\n')
 
     # merge-evidence <run> <lane> <kind>: verbatim text, result lines last, whichever end they were at
     ev = lambda lane, kind, text, *a: subprocess.run([SRC / "bin/merge-evidence", run, lane, kind, *a], input=text, env=env,
@@ -249,29 +279,54 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     ev("e1", "security", f"text\nSECURITY: FINDINGS (2), highest: LOW\nHEAD: {h}\n")
     chk = lambda tier="medium": subprocess.run([SRC / "bin/merge-evidence", run, "e1", h, tier], env=env, capture_output=True, text=True)
     assert chk().returncode == 0, chk().stderr
-    (home / "head_e1").write_text(f"{h[:10]}deadbeef")
     for text, why in (("VERDICT: PASS | NEEDS_WORK\nHEAD: " + h, "unknown value"), ("VERDICT: LGTM\nHEAD: " + h, "unknown value"),
-                      ("VERDICT: SHIP\n", "no HEAD"), ("nothing here\n", "no VERDICT: line")):
+                      ("VERDICT: SHIP\n", "no HEAD"), ("nothing here\n", "no bare VERDICT: line"),
+                      # a listed or fenced SHIP is no result
+                      (f"text\n```\nVERDICT: SHIP\nHEAD: {h}\n```\n", "no bare VERDICT: line"),
+                      (f"text\n- VERDICT: SHIP\n- HEAD: {h}\n", "no bare VERDICT: line"),
+                      # two different bare verdicts anywhere, or a start and an end block that disagree
+                      (f"VERDICT: SHIP\nHEAD: {h}\n\nmiddle\nVERDICT: NEEDS_WORK\nmore\n", "also bare"),
+                      (f"VERDICT: SHIP\nHEAD: {h}\n\nbody\n\nVERDICT: NEEDS_WORK\nHEAD: {h}\n", "disagree")):
         r = ev("e2", "review", text)
-        assert r.returncode and why in r.stderr and not (run / "e2.review.md").exists(), (text, r.stderr)
-    # HEAD against the PR head: the lane record names the branch; nothing is written for another commit
+        assert r.returncode and why in r.stderr and "Traceback" not in r.stderr and not (run / "e2.review.md").exists(), (text, r.stderr)
+    # a quoted SHIP inside a NEEDS_WORK review is ignored: the stored result is NEEDS_WORK
+    r = ev("e8", "review", f"VERDICT: NEEDS_WORK\nHEAD: {h}\n\nwhat SHIP looks like:\n> VERDICT: SHIP\n> HEAD: {h}\n")
+    assert r.returncode == 0 and (run / "e8.review.md").read_text().endswith(f"VERDICT: NEEDS_WORK\nHEAD: {h}\n"), r.stderr
+    # the same result at both ends is fine; a bare line with the same value in the middle too
+    r = ev("e2", "review", f"VERDICT: SHIP\nHEAD: {h}\n\nbody\nVERDICT: SHIP\n\nVERDICT: SHIP\nHEAD: {h}\n")
+    assert r.returncode == 0, r.stderr
+    # the gate reads the same way: a quoted PASS after a bare NEEDS_WORK is not a result
+    (run / "e4.verify.md").write_text(f"VERDICT: NEEDS_WORK\nHEAD: {h}\n\n> VERDICT: PASS\n> HEAD: {h}\n")
+    (run / "e4.review.md").write_text(f"VERDICT: SHIP\nHEAD: {h}\n")
+    (run / "e4.security.md").write_text(f"SECURITY: CLEAN\nHEAD: {h}\n")
+    r = subprocess.run([SRC / "bin/merge-evidence", run, "e4", h], env=env, capture_output=True, text=True)
+    assert r.returncode and "NEEDS_WORK" in r.stderr, r.stdout + r.stderr
+    # clean refusals, no traceback
+    r = ev("e5", "review", "", home / "no-such-file")
+    assert r.returncode and "cannot read" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    r = subprocess.run([SRC / "bin/merge-evidence", home / "no-such-run", "e5", "review", "-"], input=f"VERDICT: SHIP\nHEAD: {h}\n",
+                       env=env, capture_output=True, text=True)
+    assert r.returncode and "does not exist" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    # HEAD against the PR head. --pr without a lane record needs -R; with -R it is checked, and stored in full
     pr(10)
-    subprocess.run([sys.executable, SRC / "bin/lane-record", "e3", home, "", "fixture", "main", run / "e3.result.md",
-                    "", "lane-10", repo, repo, home], env=env, check=True)
     head10 = (home / "head_10").read_text()
-    r = ev("e3", "review", f"VERDICT: SHIP\nHEAD: {h}\n")
+    r = ev("e3", "review", f"VERDICT: SHIP\nHEAD: {head10[:12]}\n", "-", "--pr", "lane-10")
+    assert r.returncode and "needs the lane record" in r.stderr, r.stderr
+    r = ev("e3", "review", f"VERDICT: SHIP\nHEAD: {h}\n", "-", "--pr", "lane-10", "-R", str(repo))
     assert r.returncode and "the PR head is" in r.stderr and not (run / "e3.review.md").exists(), r.stderr
-    r = ev("e3", "review", f"VERDICT: SHIP\nHEAD: {head10[:12]}\n")
+    r = ev("e3", "review", f"VERDICT: SHIP\nHEAD: {head10[:12]}\n", "-", "--pr", "lane-10", "-R", str(repo))
+    assert r.returncode == 0 and "matches the PR head" in r.stdout and (run / "e3.review.md").read_text().endswith(f"HEAD: {head10}\n"), r.stdout + r.stderr
+    # ... or from the lane record (repo + branch)
+    subprocess.run([sys.executable, SRC / "bin/lane-record", "e6", home, "", "fixture", "main", run / "e6.result.md",
+                    "", "lane-10", repo, repo, home], env=env, check=True)
+    r = ev("e6", "review", f"VERDICT: SHIP\nHEAD: {h}\n")
+    assert r.returncode and "the PR head is" in r.stderr and not (run / "e6.review.md").exists(), r.stderr
+    r = ev("e6", "review", f"VERDICT: SHIP\nHEAD: {head10}\n")
     assert r.returncode == 0 and "matches the PR head" in r.stdout, r.stdout + r.stderr
+    r = ev("e7", "review", f"VERDICT: SHIP\nHEAD: {h}\n")   # no PR given or derivable: said so
+    assert r.returncode == 0 and "HEAD not checked" in r.stdout, r.stdout
 
     # required_checks and pre_merge_check, from the base's .lonca.toml (the copy fetched from origin counts)
-    def base_config(text, **files):
-        (repo / ".lonca.toml").write_text(text)
-        for name, body in files.items():
-            (repo / name).write_text(body)
-            git("add", name, cwd=repo)
-        git("commit", "-q", "-am", "config", cwd=repo)
-        git("fetch", "-q", repo, "+main:main", cwd=home / "origin.git")   # into the bare origin, no push
     base_config('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\nrequired_checks = ["build", "migrations"]\n')
     run_ = lambda name, **kw: dict(name=name, __typename="CheckRun", conclusion="SUCCESS", **kw)
     build, migrations = run_("build"), run_("migrations", workflowName="ci")

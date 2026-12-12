@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Two forms.
-  merge-evidence <run-dir> <lane> <verify|review|security> [file|-] [--pr <n>]   WRITE: store a checker's text, add its result lines
+  merge-evidence <run-dir> <lane> <verify|review|security> [file|-] [--pr <n>] [-R <repo-dir>]   WRITE: store a checker's text, add its result lines
   merge-evidence <run-dir> <lane> <pr-head-sha> [low|medium|high]                CHECK (merge-pr runs this)
 
 WRITE: appends the checker's text verbatim (a re-check appends: history stays, and the last verdict is the one that
-counts) plus the final lines merge-pr reads: VERDICT/SECURITY, HEAD, and for verify also PERF, HEAD. The verdict, PERF
-and HEAD lines may be at the start or the end of the text (a trailing `**` or `#`/`-` decoration is ignored); the last
-verdict line counts, its HEAD is the first HEAD: line after it, else the last one before it. A verdict word that is not
+counts) plus the final lines merge-pr reads: VERDICT/SECURITY, HEAD, and for verify also PERF, HEAD. Only bare result lines count (a whole line in ** is allowed; quoted, listed or fenced lines are ignored): the
+block of VERDICT/PERF/SECURITY/HEAD lines at the very start and/or the very end of the text, its HEAD the first HEAD: after
+the line in its block, else the nearest before. Refused: a start and an end block that disagree, another bare line of
+the same kind with a different value. A verdict word that is not
 one of the values below is refused, nothing written. With --pr <n>, or when <run-dir>/<lane>.result.md.lane.json names the
-lane's repo and branch, the HEAD must be that PR's head, else nothing is written.
+lane's repo and branch (--pr alone needs that record or -R <repo-dir>), the HEAD must be that PR's head, else nothing
+is written, and it is stored in full. Without either, HEAD is not checked (the output says so).
 
 CHECK: merge-evidence <run-dir> <lane> <pr-head-sha> [low|medium|high]: exit 0 when the lane's checks pass for exactly this
 head, as the tier asks (default medium): verify PASS, review SHIP and a security result with no HIGH finding always
@@ -33,39 +35,77 @@ KINDS = {  # kind -> [(line prefix, whole-line pattern)] ; the first is the verd
 }
 
 
-def norm(line):
-    """One evidence line without markdown decoration: '**VERDICT: PASS**' and '- HEAD: abc' read as written."""
-    return re.sub(r"[\s*`]+$", "", re.sub(r"^[\s>#*`-]+", "", line))
+RESULT = re.compile(r"(VERDICT|PERF|SECURITY|HEAD):")
 
 
-def result_lines(lines, kind):
-    """The lines to append: for each result kind present (last one counts), the line and its HEAD; [] when none."""
-    out = []
-    for prefix, good in KINDS[kind]:
-        idx = [i for i, line in enumerate(lines) if line.startswith(prefix)]
-        if not idx:
-            continue
-        i = idx[-1]
-        if not re.fullmatch(good, lines[i]):
-            sys.exit(f"merge-evidence: unknown value in '{lines[i]}' for {kind}: nothing written")
-        heads = [(j, l.split(":", 1)[1].strip()) for j, l in enumerate(lines) if l.startswith("HEAD:")]
-        h = next((x for j, x in heads if j > i), None) or next((x for j, x in reversed(heads) if j < i), "")
-        if not re.fullmatch(r"[0-9a-f]{7,40}", h):
-            sys.exit(f"merge-evidence: no HEAD: <sha> line for '{lines[i]}': nothing written")
-        out += [lines[i], f"HEAD: {h}"]
+def clean(raw):
+    """Lines as the parser sees them. Only a bare line counts: a whole line wrapped in ** is unwrapped, nothing else is
+    stripped, and a fenced line (```/~~~) becomes '~', so a quoted, listed or fenced 'VERDICT: SHIP' is never a result."""
+    out, fenced = [], False
+    for line in raw:
+        t = line.strip()
+        if t.startswith(("```", "~~~")):
+            fenced = not fenced
+            out.append("~")
+        elif fenced:
+            out.append("~")
+        else:
+            m = re.fullmatch(r"\*\*(.+)\*\*", t)
+            out.append(m.group(1).strip() if m else t)
     return out
 
 
-def pr_head(run, lane, pr):
+def result_lines(lines, kind):
+    """The lines to append, from the bare block of result lines at the very start and/or the very end of the text:
+    the line and its HEAD (the first HEAD: after it in its block, else the nearest before). [] when none. Refused: an
+    unknown value, a start and an end block that disagree, another bare line of the same kind with a different value."""
+    n = len(lines)
+    a = next((i for i, l in enumerate(lines) if l), n)
+    s = a
+    while s < n and RESULT.match(lines[s]):
+        s += 1
+    z = max((i + 1 for i, l in enumerate(lines) if l), default=0)
+    e = z
+    while e > 0 and RESULT.match(lines[e - 1]):
+        e -= 1
+    out = []
+    for prefix, good in KINDS[kind]:
+        found = set()
+        for lo, hi in {(a, s), (e, z)}:
+            blk = lines[lo:hi]
+            for i, l in enumerate(blk):
+                if l.startswith(prefix):
+                    heads = [x.split(":", 1)[1].strip() for x in blk[i + 1:] if x.startswith("HEAD:")] or \
+                            [x.split(":", 1)[1].strip() for x in reversed(blk[:i]) if x.startswith("HEAD:")]
+                    found.add((l, heads[0] if heads else ""))
+        if not found:
+            continue
+        if len(found) > 1:
+            sys.exit(f"merge-evidence: the start and the end of the text disagree ({sorted(found)}): nothing written")
+        line, h = found.pop()
+        if not re.fullmatch(good, line):
+            sys.exit(f"merge-evidence: unknown value in '{line}' for {kind}: nothing written")
+        if not re.fullmatch(r"[0-9a-f]{7,40}", h):
+            sys.exit(f"merge-evidence: no HEAD: <sha> line for '{line}': nothing written")
+        other = {l for l in lines if l.startswith(prefix) and l != line}
+        if other:
+            sys.exit(f"merge-evidence: '{line}' and also bare '{sorted(other)[0]}' in the text: nothing written")
+        out += [line, f"HEAD: {h}"]
+    return out
+
+
+def pr_head(run, lane, pr, repo):
     """The PR head, or None when no PR is named and the lane record has none (then HEAD is not checked)."""
-    repo = None
+    ref = pr
     try:
         rec = json.load(open(os.path.join(run, f"{lane}.result.md.lane.json")))
-        repo, ref = rec["repo"], pr or rec["branch"]
+        repo, ref = repo or rec["repo"], pr or rec["branch"]
     except (OSError, ValueError, KeyError):
-        ref = pr
+        pass
     if not ref:
         return None
+    if not repo:
+        sys.exit(f"merge-evidence: --pr {pr} needs the lane record ({lane}.result.md.lane.json in the run folder) or -R <repo-dir>")
     r = subprocess.run(["gh", "pr", "view", ref, "--json", "headRefOid", "-q", ".headRefOid"], cwd=repo,
                        capture_output=True, text=True)
     if r.returncode:
@@ -76,24 +116,32 @@ def pr_head(run, lane, pr):
 
 
 def write(argv):
-    pr = None
-    if "--pr" in argv:
-        i = argv.index("--pr")
-        pr = argv[i + 1] if i + 1 < len(argv) else sys.exit("merge-evidence: --pr needs a number")
-        argv = argv[:i] + argv[i + 2:]
+    opts = {}
+    for flag in ("--pr", "-R"):
+        if flag in argv:
+            i = argv.index(flag)
+            opts[flag] = argv[i + 1] if i + 1 < len(argv) else sys.exit(f"merge-evidence: {flag} needs a value")
+            argv = argv[:i] + argv[i + 2:]
     run, lane, kind = argv[:3]
     src = argv[3] if len(argv) > 3 else "-"
-    text = sys.stdin.read() if src == "-" else open(src).read()
-    new = result_lines([norm(l) for l in text.splitlines()], kind)
+    if not os.path.isdir(run):
+        sys.exit(f"merge-evidence: run folder {run} does not exist: nothing written")
+    try:
+        text = sys.stdin.read() if src == "-" else open(src).read()
+    except (OSError, UnicodeDecodeError) as e:
+        sys.exit(f"merge-evidence: cannot read {src}: {e.strerror or e}: nothing written")
+    new = result_lines(clean(text.splitlines()), kind)
     if not new:
-        sys.exit(f"merge-evidence: no {KINDS[kind][0][0].strip()} line in the text: nothing written")
-    pr_sha = pr_head(run, lane, pr)
-    for h in new[1::2]:
-        if pr_sha and not pr_sha.startswith(h[len("HEAD: "):]):
-            sys.exit(f"merge-evidence: the text judged {h[6:]}, the PR head is {pr_sha[:12]}: nothing written, re-check")
+        sys.exit(f"merge-evidence: no bare {KINDS[kind][0][0].strip()} line at the start or the end of the text: nothing written")
+    pr_sha = pr_head(run, lane, opts.get("--pr"), opts.get("-R"))
+    if pr_sha:
+        for h in new[1::2]:
+            if not pr_sha.startswith(h[len("HEAD: "):]):
+                sys.exit(f"merge-evidence: the text judged {h[6:]}, the PR head is {pr_sha[:12]}: nothing written, re-check")
+        new = [f"HEAD: {pr_sha}" if l.startswith("HEAD:") else l for l in new]   # stored in full
     with open(os.path.join(run, f"{lane}.{kind}.md"), "a") as f:
         f.write(text.rstrip("\n") + "\n\n" + "\n".join(new) + "\n")
-    print(f"{lane}.{kind}.md: " + "; ".join(new[::2]) + (f" (HEAD matches the PR head)" if pr_sha else " (HEAD not checked against a PR)"))
+    print(f"{lane}.{kind}.md: " + "; ".join(new[::2]) + (" (HEAD matches the PR head)" if pr_sha else " (HEAD not checked: no PR given or derivable)"))
 
 
 if len(sys.argv) > 3 and sys.argv[3] in KINDS:
@@ -110,7 +158,7 @@ def read(kind):
     name = f"{lane}.{kind}.md"
     try:
         with open(os.path.join(run, name)) as evidence:
-            return [norm(line) for line in evidence]
+            return clean(evidence)
     except OSError:
         fail(f"missing {name}")
 
