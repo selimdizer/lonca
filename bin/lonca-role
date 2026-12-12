@@ -1,0 +1,12 @@
+#!/bin/sh
+# lonca-role <role> <brief-file> [claude args...]: run a checker role (verifier|reviewer|security-auditor) headless from the
+# current folder. The plugin that holds the roles is enabled per project, so the folder must be the project's repo or a
+# `lane --check` copy of it: from a scratch folder Claude cannot see `lonca:<role>` and the run is lost.
+set -eu
+[ $# -ge 2 ] || { echo "usage: lonca-role <verifier|reviewer|security-auditor> <brief-file> [claude args...]" >&2; exit 2; }
+role=$1 brief=$2; shift 2
+case $role in verifier|reviewer|security-auditor) ;; *) echo "lonca-role: unknown role $role" >&2; exit 2 ;; esac
+[ -f "$brief" ] || { echo "lonca-role: no brief file $brief" >&2; exit 2; }
+agent=$("$(dirname "$(realpath "$0")")/lonca-project" --claude-agent "$role" "$PWD") || agent=
+case $agent in lonca:*) ;; *) echo "lonca-role: agent not found: lonca:$role is only visible from a Lonca project folder where the plugin is enabled; run from the project's repo or a \`lane --check\` copy, not from $PWD" >&2; exit 1 ;; esac
+exec claude -p --agent "$agent" "$@" "Read the brief at $(realpath "$brief") and do it. Your final answer is the report."

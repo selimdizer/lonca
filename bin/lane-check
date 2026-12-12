@@ -4,9 +4,9 @@
 A detached worktree at the pushed head of the lane's branch (for a PR number: the PR's head, whose branch names the lane),
 under ~/.herdr/worktrees like a read copy, recorded as owned by the lane: `lane --close`, `merge-pr` and `ai-cleanup`
 remove it with the lane, each only while no process uses it. Several checkers can build at once, none in the lane's own
-worktree. Prints its path, then the agent name the role resolves to from there (lonca-project --claude-agent).
+worktree. Prints its path, the agent name the role resolves to there, and the command to run the checker from it (lonca-role).
 """
-import json, os, secrets, subprocess, sys, tempfile
+import json, os, secrets, shlex, subprocess, sys, tempfile
 from pathlib import Path
 from lonca_registry import HOME, in_lane, records, registered
 
@@ -34,10 +34,12 @@ pr_head = None
 if target.isdigit():   # a PR: its branch names the lane, its head is what the checker reads
     if not here_repo:
         die("run it inside the project's repo to name a PR")
-    p = run("gh", "pr", "view", target, "--json", "headRefName,headRefOid", cwd=here_repo)
+    p = run("gh", "pr", "view", target, "--json", "headRefName,headRefOid,isCrossRepository", cwd=here_repo)
     if p.returncode:
         die(f"cannot read PR {target}: {p.stderr.strip()}")
     info = json.loads(p.stdout)
+    if info["isCrossRepository"]:
+        die(f"PR {target} comes from a fork: no lane owns it and its head is not on origin; check it in a lane of your own")
     found = [r for r in lanes if r["branch"] == info["headRefName"] and r["repo"] == here_repo]
     pr_head = info["headRefOid"]
 else:
@@ -72,3 +74,4 @@ if done.returncode:
     die(f"could not record the copy: {done.stderr.strip()}")
 print(wt)
 print(run(os.path.join(BIN, "lonca-project"), "--claude-agent", role, str(wt)).stdout.strip())
+print(f"cd {shlex.quote(str(wt))} && {shlex.quote(os.path.join(BIN, 'lonca-role'))} {role} <brief-file>")

@@ -1061,8 +1061,22 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         assert checks[-1].is_dir() and checks[-1].parent == wt_base and checks[-1].name.startswith("read-check-") and checks[-1] != cwt, r.stdout
         assert run("git", "-C", path, "rev-parse", "HEAD").strip() == run("git", "-C", cwt, "rev-parse", "HEAD").strip()
         assert not run("git", "-C", path, "branch", "--show-current").strip(), "not detached"
-        # the role resolves from the checker's copy as from the lane's own worktree and the repo
-        assert agent == run(BIN / "lonca-project", "--claude-agent", role, cwt).strip() == run(BIN / "lonca-project", "--claude-agent", role, root).strip(), agent
+        assert r.stdout.split("\n")[2].startswith(f"cd {path} && ") and f"lonca-role {role} <brief-file>" in r.stdout, r.stdout
+    # lonca-role refuses from a scratch folder (no project: the plugin's roles are invisible there); from a copy it passes that check
+    scratch = home / "scratch-dir"; scratch.mkdir()
+    (home / "brief.md").write_text("x")
+    r = subprocess.run([BIN / "lonca-role", "verifier", home / "brief.md"], cwd=scratch, env=env, text=True, capture_output=True)
+    assert r.returncode == 1 and "agent not found" in r.stderr, r.stderr
+    # a check record is no lane to lane-watch: it keeps the copy and says nothing about it
+    out = run(BIN / "lane-watch")
+    assert all(c.is_dir() for c in checks) and "check-" not in out, out
+    # without /proc the busy scan asks lsof: output = in use, none = free, no lsof = cannot tell = in use
+    for body, want in (("echo 123", True), ("exit 1", False), ("exit 2", True)):
+        (stubs / "lsof").write_text("#!/bin/sh\n" + body + "\n"); (stubs / "lsof").chmod(0o755)
+        got = run("python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from lonca_registry import path_busy; print(path_busy(sys.argv[2], Path(sys.argv[3])))",
+                  str(BIN), str(home), str(home / "no-proc")).strip()
+        assert got == str(want), (body, got)
+    (stubs / "lsof").unlink()
     r = subprocess.run([BIN / "lane", "--check", "nope", "verifier"], cwd=home, env=env, text=True, capture_output=True)
     assert r.returncode != 0 and "no registered lane" in r.stderr, r.stderr
     r = subprocess.run([BIN / "lane", "--check", "close-chk", "lead"], cwd=home, env=env, text=True, capture_output=True)

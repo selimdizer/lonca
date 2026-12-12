@@ -7,7 +7,7 @@ description: Security pass for every finished lane - local scanners on the diff,
 
 Read-only. Never print secret values (name file:line only). Reports go to `$RUN/<lane>.security.md`, never into the repo. `<base>` below is the brief's `Base:` line, else the lane record's `base` (`<result>.lane.json`), else the remote's default branch.
 
-## 1. Scanners (always, on the lane's worktree)
+## 1. Scanners (always, on your own copy of the PR head: `lane --check <lane|pr> security-auditor`, else the lane's worktree)
 Scanners are optional tools: one that is not installed or fails to run is skipped and listed under "Not verified"; the review in step 3 still runs.
 - Secrets: `mise exec gitleaks@latest -- gitleaks git --no-banner --log-opts="origin/<base>..HEAD"` (only the lane's commits; plain `gitleaks` if installed).
 - Code patterns: `uvx --python 3.13 semgrep scan --config p/default --metrics off --quiet $(git diff --name-only origin/<base>...HEAD)` (metrics off keeps code local; plain `semgrep` if installed).

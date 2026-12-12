@@ -162,7 +162,7 @@ gone = {rec["name"] for _, rec in lanes if rec.get("base") != "-" and not Path(r
 for msg in remove_lane_containers(ended | (gone - live), DRY):
     say(msg)
 for lane in sorted(ended | (gone - live)):   # the checkers' copies end with their lane (kept while a process uses one)
-    for msg in remove_check_copies(lane, DRY):
+    for msg in remove_check_copies(lane, next(r["project"] for _, r in lanes if r["name"] == lane), DRY):
         say(msg)
 
 for root in projects:

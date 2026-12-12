@@ -321,6 +321,18 @@ def path_in_use(path, used):
     return used is None or any(u == s or u.startswith(s + "/") for u in used)
 
 
+def path_busy(path, proc=Path("/proc")):
+    """True when a process uses `path`, or that cannot be told. /proc where there is one; else (macOS) `lsof`, bounded;
+    no lsof, a timeout or any error of it is unknown, so busy."""
+    if proc.is_dir():
+        return path_in_use(path, in_use_paths(proc))
+    try:
+        r = subprocess.run(["lsof", "-t", "+D", str(path)], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return bool(r.stdout.strip()) or r.returncode not in (0, 1)   # 1 with no output: nothing open there
+
+
 def release_temp(rec, dry=False):
     """Remove an ended lane's own temp folder: only the recorded one (identity and owner token), never across a mount, and only when
     no process of any kind uses it (unknown counts as used). Returns log lines."""
@@ -359,19 +371,19 @@ def remove_pushed_worktree(rec, dry=False):
     return done.returncode == 0, f"removed worktree {wt}" if done.returncode == 0 else f"kept worktree {wt}: {done.stderr.strip()}"
 
 
-def remove_check_copies(lane, dry=False):
+def remove_check_copies(lane, project, dry=False):
     """Remove the checkers' detached worktrees (`lane --check`) of a lane that ends, each only while no process uses it
-    (unknown counts as used), with the temp folder of its record. Returns log lines."""
+    (unknown counts as used), of that lane of that project, with the temp folder of its record. Returns log lines."""
     out = []
     for _, rec in records(registered()):
         wt, repo = Path(rec["worktree"]), Path(rec["repo"])
-        if rec.get("check_of") != lane or rec.get("base") != "-" or not wt.is_dir():
+        if rec.get("check_of") != lane or rec["project"] != project or rec.get("base") != "-" or not wt.is_dir():
             continue
         if (wt.resolve() != wt or wt.parent != HOME / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}"
                 or not wt.name.startswith("read-check-") or identity(wt) != rec.get("worktree_id")):
             continue
-        if path_in_use(wt, in_use_paths()):
-            out.append(f"kept check copy {wt}: a process uses it, or cannot tell (no /proc)")
+        if path_busy(wt):
+            out.append(f"kept check copy {wt}: a process uses it, or cannot tell (no /proc and no usable lsof)")
         elif dry:
             out.append(f"would remove check copy {wt}")
         else:

@@ -18,7 +18,7 @@
 #   lane --check <lane|pr-number> <verifier|reviewer|security-auditor>
 #     the lead's own detached worktree at the PR's pushed head for one checker (two checkers building at once no longer
 #     collide); prints its path for the checker's brief. It belongs to the lane: removed with it (lane --close, merge-pr,
-#     ai-cleanup), each only while no process uses it. From it the lonca:<role> agent resolves like from the lane's own
+#     ai-cleanup), each only while no process uses it. It also prints the command that runs the checker from there (`lonca-role`, which refuses outside a Lonca project folder).
 # The agent writes its final report to <result-file>; the lead waits for that file, not for herdr state.
 # The branch starts from a fresh origin/<base> (default: the remote's default branch); an existing branch, local or on
 # origin (a Dependabot or teammate PR head), is reused as it is.
