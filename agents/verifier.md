@@ -20,3 +20,5 @@ Output, at most 30 lines:
 one verdict line, either `VERDICT: PASS` or `VERDICT: NEEDS_WORK`; one perf line, one of `PERF: OK`, `PERF: REGRESSION` or `PERF: RISK`; and `HEAD: <git rev-parse HEAD of the worktree you checked>`
 Per check: command → result (key output lines).
 Not verified: list, with why.
+
+Never print a secret file or the value of a secret-looking env name (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*PASSWORD*`): reference it by name. It would land in your transcript and report.

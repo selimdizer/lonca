@@ -73,6 +73,7 @@ psk="$proot/.claude/skills"
 card=$(sed -n 's/^Card:[[:space:]]*\([A-Za-z0-9_-]*#[0-9][0-9]*\).*/\1/p' "$brief" | head -1)
 [ -n "$card" ] && prompt="$prompt Your Kanzo card is $card (kanzo MCP tools; in Claude load them with ToolSearch first): set it to doing now, add a short comment on what you did at each milestone, set its url to your PR when you open it, and move it to review when you finish or get stuck."
 [ $ro = 1 ] || prompt="$prompt Right after you have read the brief, run: ~/lonca/bin/lane-done --ack '$result' (the lead's lane start waits for it)."
+prompt="$prompt Never print secret files or the values of secret-looking env names (*_KEY, *_SECRET, *_TOKEN, *PASSWORD*) in a command or the report: name them instead."
 prompt="$prompt Stay inside this project: no other project's Kanzo cards (never project \"all\" or another slug) and no other project's files or past sessions."
 prompt="$prompt Your shell calls do not share variables: to keep one for later calls, append an export line to the file \$LONCA_LANE_ENV (e.g. your own test database URL; never real credentials). If a later call does not see it, start that call with: . \"\$LONCA_LANE_ENV\""
 

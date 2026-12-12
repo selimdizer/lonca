@@ -213,6 +213,40 @@ def main():
     assert "could not reach slow" in out and "FAIL" not in out and "DONE: slow remote" in calls.read_text(), out
     del env["GIT_SSH_COMMAND"], env["LONCA_GIT_TIMEOUT"]
 
+    # lonca#1554: secrets stay out of the report and the lane's new commits; a hit names rule and place, never the value
+    run("git", "-C", wt, "config", "--unset", "branch.lane.pushRemote")
+    tok = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"        # fake, built here so this file holds no token
+    pw = "Sandbox" + "-Pw-" + "7731x"                                # fake, only ever in the environment
+    (home / "proj").mkdir()
+    (home / "proj/.lonca.toml").write_text('secrets = [\n  "FAKE_SANDBOX_PW",  # declared\n]\n')
+    env["FAKE_SANDBOX_PW"] = pw
+    lane_json.write_text(json.dumps({**rec, "start_head": start}))
+    calls.unlink(missing_ok=True)
+    result.write_text(f"pushed {head[:9]}\nthe token is {tok}\n")
+    out = done()
+    assert "secret scan:" in out and f"{result.name}:2 github-token" in out and tok not in out, out
+    result.write_text(f"pushed {head[:9]}\nlogin with {pw} please\n")
+    out = done()
+    assert f"{result.name}:2 project-secret:FAKE_SANDBOX_PW" in out and pw not in out, out
+    result.write_text(f"pushed {head[:9]}\nDB_PASSWORD=hunter2-not-real $KEY_FILE token = args.token\n{tok} lonca:allow-secret\n")
+    out = done()
+    assert "generic-secret-assignment" in out and "args.token" not in out and ":3 " not in out, out
+    result.write_text(f"pushed {head[:9]}\nclean\n")
+    assert "secret scan" not in done()
+    (wt / "conf.env").write_text(f"x=1\nAPI_TOKEN={tok[:20]}0a9B8c7D6e5F4g3H2i1J0k9\n")
+    run("git", "-C", wt, "add", "-A")
+    run("git", "-C", wt, "commit", "-qm", "oops")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    result.write_text(f"pushed {head[:9]}\n")
+    out = done()
+    assert "conf.env:2 " in out and "FAIL" in out and "0a9B8c7D6e5F4g3H2i1J0k9" not in out, out
+    # lonca redact: the lead cleans a file by rule name
+    (home / "t.txt").write_text(f"a {tok} b\nok\n")
+    assert run(BIN / "lonca", "redact", home / "t.txt", "github-token").strip() == "1 line(s) changed"
+    assert (home / "t.txt").read_text() == "a [REDACTED:github-token] b\nok\n"
+    del env["FAKE_SANDBOX_PW"]
+
     # ack: `lane` waits for this file
     run(BIN / "lane-done", "--ack", result)
     assert Path(str(result) + ".ack").exists()

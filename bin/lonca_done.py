@@ -2,6 +2,7 @@
 (the lane runs it before it reports) and by lane-watch (once the result file is 10 min old and nobody ran it)."""
 import fnmatch, json, os, re, subprocess
 from pathlib import Path
+from lonca_secrets import declared, scan_diff, scan_text
 from lonca_registry import STATE, key, read_state, save, state_lock
 
 
@@ -76,6 +77,10 @@ def check(rec):
         fails.append(f"fix round: no new commit since the round started ({len(state.get('round_items', []))} item(s))")
     since = rec.get("start_head")   # the lane's own commits only; without it (older records) everything past the base
     span = f"{since}..HEAD" if since else f"origin/{base}...HEAD"
+    lits = declared(rec.get("project"))   # the project's declared secrets, read now and never printed
+    hits = scan_text(text, Path(rec["result"]).name, lits) + scan_diff(_git(wt, "diff", "-U0", span) or "", lits)
+    if hits:   # rule and place only; `lonca redact <file> <rule>` cleans a file
+        fails.append(f"secret scan: {len(hits)} hit(s): " + ", ".join(hits[:5]))
     ahead = _git(wt, "rev-list", "--count", f"{since}..HEAD" if since else f"origin/{base}..HEAD")
     if ahead in (None, "0"):
         return fails, warns       # nothing committed: no push or PR expected
