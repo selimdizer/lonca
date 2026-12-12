@@ -194,6 +194,57 @@ def main():
             os.chmod(nd, 0o755)
         assert r.returncode == 0 and r.stdout == "" and r2.returncode == 0 and "Traceback" not in r2.stderr, (r, r2)
         shutil.rmtree(nd.parent / "notices-file", ignore_errors=True)
+        # one terminal id moving between projects: the mark is per project; SessionStart always looks
+        run("--notice", "for dhl only", "--affects", "dhl", "--id", "mv1", me="t9")
+        hook_in = lambda folder, *a: subprocess.run(["sh", str(hook), *a], capture_output=True, text=True, env={**henv, "HC_TERMINAL_ID": "t20"}, cwd=folder)
+        assert "NOTICES for ganbitera" in hook_in(proj).stdout
+        for _ in range(12):
+            if not hook_in(proj).stdout:
+                break
+        assert "for dhl only" in hook_in(W / "dhl").stdout            # the other project was never looked at: news there
+        for _ in range(12):
+            if not hook_in(W / "dhl").stdout:
+                break
+        assert hook_in(W / "dhl").stdout == "" and hook_in(proj).stdout == ""
+        run("--notice", "dhl again", "--affects", "dhl", "--id", "mv2", me="t9")
+        assert hook_in(proj).stdout == "" and "dhl again" in hook_in(W / "dhl").stdout   # news for dhl does not wake ganbitera
+        for _ in range(12):
+            if not hook_in(W / "dhl").stdout:
+                break
+        (nd / ".seen" / "t20" / "ganbitera.log").unlink()
+        assert "NOTICES for ganbitera" not in hook_in(proj, "start").stdout   # start looks at once; everything there was seen
+        # a notice appended between the read and the rewrite shows next time (the mark is the read time)
+        src = (BIN / "leads").read_text()
+        needle = "    entries = notice_load(notice_file(project)) if project else []\n"
+        assert needle in src
+        inject = needle + (
+            "    if project == 'inline' and not os.path.exists(os.environ['RACE']):\n"
+            "        open(os.environ['RACE'], 'w').close()\n"
+            "        open(notice_file(project), 'a').write(json.dumps({'id': 'racer', 'at': time.time(), 'from': 'x', 'sender': 'x', 'text': 'raced in', 'state': 'open', 'seen': []}) + '\\n')\n")
+        (d / "bin" / "leads-race").write_text(src.replace(needle, inject))
+        (d / "bin" / "leads-race").chmod(0o755)
+        run("--notice", "pre-race", "--affects", "inline", "--id", "pre")
+        rd = subprocess.run([d / "bin" / "leads-race", "--notices", "--new"], capture_output=True, text=True,
+                            env={**env, "HC_TERMINAL_ID": "t21", "RACE": str(d / "raced")}, cwd=W / "inline")
+        assert "pre-race" in rd.stdout and "raced in" not in rd.stdout and (d / "raced").exists(), rd
+        later = subprocess.run(["sh", str(hook)], capture_output=True, text=True, env={**henv, "HC_TERMINAL_ID": "t21"}, cwd=W / "inline").stdout
+        assert "raced in" in later, later
+        # state is whitelisted and control characters are stripped from every printed field
+        slog.write_text(json.dumps({"id": "c\x1b[2Jid", "at": time.time(), "from": "f\x07rom\r", "text": "line\x1b[31m red\x00", "state": "<hc>x\x1b[0m", "seen": []}) + "\n")
+        o = subprocess.run([d / "bin" / "leads", "--notices"], capture_output=True, text=True, env=env, cwd=proj).stdout
+        assert "\x1b" not in o and "\x07" not in o and "\x00" not in o and "\r" not in o and "[open]" in o and "<hc" not in o, repr(o)
+        slog.write_text(good)
+        # --done rewrites only the logs of the notice's projects; old marks are pruned
+        before = {f.name: f.stat().st_mtime_ns for f in nd.glob("*.log")}
+        run("--notice", "scoped", "--affects", "dhl", "--id", "sc")
+        before = {f.name: f.stat().st_mtime_ns for f in nd.glob("*.log") if f.name != "dhl.log"}
+        run("--done", "sc")
+        assert before == {f.name: f.stat().st_mtime_ns for f in nd.glob("*.log") if f.name != "dhl.log"}
+        stale = nd / ".seen" / "t20" / "old"
+        stale.write_text("")
+        os.utime(stale, (1, 1))
+        run("--notice", "prune", "--affects", "dhl", "--id", "pr")
+        assert not stale.exists()
         # Python 3.9 without tomllib: a resources form it cannot read is refused, not silently missed
         proj_dir = W / "ganbitera"
         code = "import sys; sys.modules['tomllib'] = None; sys.argv = ['lonca-project', '--resources', sys.argv[1]]; exec(open(sys.argv[0] if False else '%s').read())" % (d / "bin" / "lonca-project")

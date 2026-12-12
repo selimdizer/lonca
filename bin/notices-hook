@@ -1,13 +1,19 @@
 #!/bin/sh
-# SessionStart and every prompt: show the notices this terminal has not seen (`leads --notices --new`). It must never slow or
-# fail a prompt: lanes and terminals without an id exit at once; while no notices log is newer than this terminal's mark
-# (written by the last look) nothing is started but `find`; every error ends in exit 0 without output.
+# SessionStart (`notices-hook start`) and every prompt: show the notices this terminal has not seen (`leads --notices --new`).
+# It must never slow or fail a prompt: lanes and terminals without an id exit at once; on a prompt, while the log of the
+# project of this folder is no newer than this terminal's mark for it (set by the last look, which also remembers the folder's
+# log) nothing is started; SessionStart always looks. Every error ends in exit 0 without output.
 [ -z "$LONCA_LANE" ] && [ -n "$HC_TERMINAL_ID" ] || exit 0
 case "$HC_TERMINAL_ID" in *[!A-Za-z0-9._-]* | .*) exit 0 ;; esac
 d="$HOME/.local/state/lonca/notices"
 [ -d "$d" ] || exit 0
-if [ -e "$d/.seen/$HC_TERMINAL_ID" ] && [ -z "$(find "$d" -maxdepth 1 -name '*.log' -newer "$d/.seen/$HC_TERMINAL_ID" 2>/dev/null)" ]; then
-    exit 0
+t="$d/.seen/$HC_TERMINAL_ID"
+if [ "$1" != start ] && [ -r "$t/.cwd" ]; then
+    IFS='	' read -r cwd log < "$t/.cwd"
+    if [ "$cwd" = "$PWD" ]; then
+        { [ -z "$log" ] || [ ! -e "$d/$log" ]; } && exit 0
+        [ -e "$t/$log" ] && [ ! "$d/$log" -nt "$t/$log" ] && exit 0
+    fi
 fi
-"${0%/*}/leads" --notices --new 2>/dev/null
+LONCA_PWD="$PWD" "${0%/*}/leads" --notices --new 2>/dev/null
 exit 0

@@ -68,15 +68,28 @@ def notice_edit(project, change):
         with os.fdopen(fd, "w") as f:
             f.write("".join(json.dumps(e) + "\n" for e in entries))
         os.replace(tmp, path)
+        seen = os.path.join(NOTICES, ".seen")   # a mark older than a notice can live is of no use
+        for t in os.listdir(seen) if os.path.isdir(seen) else []:
+            for f in os.listdir(os.path.join(seen, t)):
+                try:
+                    if time.time() - os.stat(os.path.join(seen, t, f)).st_mtime > WEEK:
+                        os.unlink(os.path.join(seen, t, f))
+                except OSError:
+                    pass
+
+
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")   # keeps \n and \t; escape sequences and \r cannot act on a terminal
 
 
 def defang(t):
     """Notices are written by any session: shown as quoted data, hc's own framing tags defanged."""
-    return "\n".join("> " + l for l in re.sub(r"<(/?)hc", r"<\1 hc", t).splitlines())
+    return "\n".join("> " + l for l in re.sub(r"<(/?)hc", r"<\1 hc", CONTROL.sub("", t)).splitlines())
+
+
 
 
 def inline(t, n=120):
-    return re.sub(r"<(/?)hc", r"<\1 hc", re.sub(r"\s+", " ", str(t)))[:n]
+    return re.sub(r"<(/?)hc", r"<\1 hc", re.sub(r"\s+", " ", CONTROL.sub("", str(t))))[:n]
 
 
 def terminal_id():
@@ -89,17 +102,23 @@ def show_notices():
     new, viewer = "--new" in cli, terminal_id()
     if in_lane() or (new and not viewer):
         return
-    if new:   # the mark is the time of this look: bin/notices-hook skips the look while no log is newer
-        os.makedirs(os.path.join(NOTICES, ".seen"), exist_ok=True)
-        open(os.path.join(NOTICES, ".seen", viewer), "a").close()
-        os.utime(os.path.join(NOTICES, ".seen", viewer))
     p = subprocess.run([os.path.join(HERE, "lonca-project"), os.getcwd()], capture_output=True, text=True)
     project = p.stdout.split("\t")[0] if p.returncode == 0 else ""
+    log = os.path.basename(notice_file(project)) if project else ""
+    mark = os.path.join(NOTICES, ".seen", viewer, log) if log else ""
+    if new:   # bin/notices-hook skips a look while this project's log is no newer than this terminal's mark for it
+        os.makedirs(os.path.join(NOTICES, ".seen", viewer), exist_ok=True)
+        with open(os.path.join(NOTICES, ".seen", viewer, ".cwd"), "w") as f:
+            f.write(f"{os.environ.get('LONCA_PWD') or os.getcwd()}\t{log}\n")
+    try:   # the mark is the file time of the log as we read it: whatever is written after that is newer
+        t0 = os.stat(notice_file(project)).st_mtime_ns
+    except OSError:
+        t0 = time.time_ns() - 50_000_000   # no log yet: a margin for coarse file times
     entries = notice_load(notice_file(project)) if project else []
     todo = [e for e in entries if time.time() - e["at"] < WEEK and not (new and viewer in e.get("seen", []))]
     out, shown, used = [], [], 0
     for e in todo:
-        head = f"[{e['state']}] {inline(e['id'], 60)} from {inline(e['from'])}, {time.strftime('%d %b %H:%M', time.localtime(e['at']))}"
+        head = f"[{'done' if e['state'] == 'done' else 'open'}] {inline(e['id'], 60)} from {inline(e['from'])}, {time.strftime('%d %b %H:%M', time.localtime(e['at']))}"
         block = head + "\n" + defang(str(e["text"])[:NOTICE_MAX])
         if new and used + len(block) > BLOCK_MAX and shown:
             break
@@ -111,13 +130,13 @@ def show_notices():
             print(f"{len(todo) - len(out)} more: leads --notices")
     if new and shown:
         notice_edit(project, lambda es: [dict(e, seen=e.get("seen", []) + [viewer]) if (e["id"], e.get("sender"), e["at"]) in shown and viewer not in e.get("seen", []) else e for e in es])
-        # our own rewrite must not look like news to the hook's `find -newer`
-        st = os.stat(notice_file(project))
-        mark = os.path.join(NOTICES, ".seen", viewer)
+    if new and mark:   # the read time, not the file's: an entry appended while we looked is newer than this and shows next time
+        if not os.path.exists(mark):
+            open(mark, "a").close()
         if len(todo) > len(out):   # the cap left some unseen: the next prompt must look again
             os.utime(mark, (1, 1))
         else:
-            os.utime(mark, ns=(st.st_mtime_ns, st.st_mtime_ns))
+            os.utime(mark, ns=(t0, t0))
     return
 
 
@@ -201,10 +220,10 @@ if "--notice" in args or "--done" in args:
     me_row = next((r for r in rows if r[1] == me + " (you)"), None)
     who = "the owner's setup session" if not me_row or me_row[0] == "-" else f"the {me_row[0]} " + ("lead" if me_row[3] == "lead" else "session")
     if done is not None:   # the end of an operation: the same entry, not a second message
-        mine = []
+        mine = []   # read only: the logs of the notice's own projects are the only ones rewritten below
         for f in os.listdir(NOTICES) if os.path.isdir(NOTICES) else []:
             if f.endswith(".log"):
-                notice_edit(f[:-4], lambda es: mine.extend(e for e in es if e["id"] == done) or es)
+                mine.extend(e for e in notice_load(os.path.join(NOTICES, f)) if e["id"] == done)
         if not mine:
             sys.exit(f"leads: no notice {done}")
         orig = max(mine, key=lambda e: e["at"])   # the newest one with that id: close it in its own projects only
