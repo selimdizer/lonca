@@ -111,6 +111,9 @@ was removed, and `lanes --mine --all` shows them. `lane-watch` sends one STALLED
 closes dead read-only omp and Codex lanes on a later run once it can verify that their work has stopped.
 A finished read lane that wrote a report can close its terminal even where process scanning is
 unavailable. Its checkout and temp folder are kept in that case.
+`lane-watch` also tells the lead once per episode (`STUCK:`) when a live lane shows a permission prompt (with the command), another dialog or
+a quota/limit message (with the model and whether the harness retries itself), when its PR stays CONFLICTING or has no checks for 5+ minutes, and
+when a third round ends in NEEDS_WORK (repeated finding: change approach).
 
 With `--timers`, `ai-memory-commit` commits changes in
 `~/ai-memory` hourly. If deja is available, `deja-index` indexes machine-wide session history every
