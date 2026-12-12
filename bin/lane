@@ -148,7 +148,7 @@ git -C "$repo" fetch -q origin
 if [ -d "$wt" ] && git -C "$wt" rev-parse -q --verify HEAD >/dev/null 2>&1; then
   [ "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" = "$repo/.git" ] &&
     [ "$(git -C "$wt" branch --show-current)" = "$branch" ] ||
-    { echo "lane: existing worktree $wt does not match $repo and $branch; if it holds nothing you need: git -C $repo worktree remove $wt (git refuses when it has changes), then start the lane again" >&2; exit 1; }
+    { echo "lane: existing worktree does not match $repo and $branch ($wt); if it holds nothing you need: git -C \"$repo\" worktree remove \"$wt\" (git refuses when it has changes), then start the lane again" >&2; exit 1; }
   :                                                         # worktree of an earlier run of this lane: reuse it
 elif git -C "$repo" show-ref -q --verify "refs/heads/$branch"; then
   # the branch is still checked out in a leftover worktree of an earlier lane: reuse it when it is clean, else say what to do
