@@ -123,12 +123,20 @@ def main():
     (home / "tmp/q.log").write_text("q")
     (run_dir / "gone.log").write_text("g")
     assert done().startswith("check: OK"), done()
+    # path parsing: a leading ./ , a plain relative dir, a URL; a branch named feat/lane on origin is not `lane`
+    result.write_text(f"pushed {head[:9]}; ./run/x.log, run/x.log, https://ci.example/a/build.log, (run/x.log).")
+    assert done().startswith("check: OK"), done()
+    result.write_text(f"pushed {head[:9]}; logs/pw.log")
+    assert "logs/pw.log" in done() and "/pw.log," not in done()
+    result.write_text(f"pushed {head[:9]}")
     # 7+ hex in any case
     result.write_text(f"pushed {head[:9].upper()}")
     assert done().startswith("check: OK")
     # a lane that must not push (the brief says so) and has no remote branch
     run("git", "-C", wt, "push", "-q", "origin", ":refs/heads/lane")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/feat/lane")
     assert "branch lane is not on origin" in done()
+    run("git", "-C", wt, "push", "-q", "origin", ":refs/heads/feat/lane")
     brief.write_text("# Lane\nPush: no\nPaths: other.txt\n")
     assert done().startswith("check: OK")
     brief.write_text("# Lane\nPaths: other.txt\n")

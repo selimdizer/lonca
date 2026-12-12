@@ -50,8 +50,9 @@ def check(rec):
     state = read_state(state_path(rec))
     temp = rec.get("temp") or os.environ.get("TMPDIR", "")   # the lane's own TMPDIR is its record's temp folder
     ours = [p for p in (wt, temp, str(Path(rec["result"]).parent)) if p]
-    cited = re.findall(r"(?<![\w/.~$-])((?:~|/)?[\w.@+$-]+(?:/[\w.@+$-]+)*\.log)\b",
-                       text.replace("${TMPDIR}", temp).replace("$TMPDIR", temp))
+    words = text.replace("${TMPDIR}", temp).replace("$TMPDIR", temp)
+    cited = [w.strip("`'\"()[]<>,;:.") for w in re.split(r"[\s`'\"()\[\]<>,;]+", words) if "://" not in w]   # a URL is not a file
+    cited = [w for w in cited if w.endswith(".log") and len(w) > 4]
     missing = []
     for p in dict.fromkeys(cited):
         full = os.path.normpath(os.path.join(wt, os.path.expanduser(p)))   # a relative path is the worktree's
@@ -71,7 +72,9 @@ def check(rec):
         return fails, warns       # nothing committed: no push or PR expected
     # where the branch goes: its push remote (a fork flow), else its own remote, else origin
     to = _git(wt, "config", f"branch.{branch}.pushRemote") or _git(wt, "config", "remote.pushDefault") or _git(wt, "config", f"branch.{branch}.remote") or "origin"
-    remote = (_git(wt, "ls-remote", "--heads", to, branch) or "").split()
+    # the exact ref: ls-remote matches by tail, so `lane` would also find refs/heads/feat/lane
+    remote = next((l.split() for l in (_git(wt, "ls-remote", "--heads", to, f"refs/heads/{branch}") or "").splitlines()
+                   if l.split()[-1:] == [f"refs/heads/{branch}"]), [])
     if not remote:
         if not no_push(rec.get("brief", "")):
             fails.append(f"branch {branch} is not on {to}")
