@@ -5,7 +5,7 @@ Reads the <result>.lane.json records `lane` writes. A lane with an empty/missing
 its hc terminal is gone or finished, or when it is not working and its worktree has not changed for IDLE_MIN.
 The lead gets one `STALLED: <lane> — <why>` per lane and reason (hc send): the recorded lead terminal while it runs a
 session of the lane's project, else that project's one live lead; with no such lead the line waits for one.
-A finished read lane's terminal is removed 10 min after its report, or after its STALLED notice if it died without a report.
+A finished read lane's terminal is removed 10 min after its report, or on a later run after its STALLED notice if it died without a report.
 A lane that wrote its report 10+ min ago, is not working, and left nothing behind (no commits on its branch, no changed
 files: a review, council or test lane) is closed, and its worktree and never-pushed branch are removed. Lanes with
 commits stay until their PR is merged (ai-cleanup closes those).
@@ -19,7 +19,7 @@ import json, os, shlex, subprocess, sys, time
 from pathlib import Path
 from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use, name_has_worktree,
-                            lane_work, identity, hc_call, hc_term, hc_terminals, stale_shells)
+                            lane_work, identity, hc_call, hc_term, hc_terminals, stale_shells, worktree_removal_reason)
 
 DRY = "--dry-run" in sys.argv
 IDLE_MIN = 30
@@ -70,7 +70,11 @@ def close_dead_read(rec):
     if wt != rec["repo"] and os.path.isdir(wt) and not path_in_use(wt, in_use_paths()):
         unpushed = git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes")
         if unpushed.returncode == 0 and unpushed.stdout.strip() == "0":
-            remove_read_copy(rec)
+            reason = worktree_removal_reason(wt)
+            if reason:
+                log([f"kept worktree {wt}: {reason}"])
+            else:
+                remove_read_copy(rec)
     lines = [f"closed read lane {rec['name']}: its terminal ended without a report", *release_temp(rec)]
     for line in lines:
         print(line)
@@ -192,7 +196,7 @@ def close_if_empty(rec):
     wt, name = rec.get("worktree", ""), rec["name"]
     if rec.get("base") == "-":          # read lane: no worktree; remove its finished terminal 10 min after the report
         term, known = hc_term(name)
-        if not known:
+        if not known or work_of(term, rec) != []:
             return False                 # hc did not answer: not proof the terminal is gone; look again next run
         if not term:
             remove_read_copy(rec)
@@ -337,7 +341,12 @@ for _, rec in lanes:
         lead = lead_of(rec) if cause and cause not in notified else None
         delivery = None
         if lead:
-            msg = f"STALLED: {rec['name']} — {why}. Check: hc read {rec['name']} --lines 40; worktree {rec['worktree']}"
+            check = f"worktree {rec['worktree']}"
+            if cause != "terminal-gone":
+                check = f"hc read {rec['name']} --lines 40; {check}"
+            elif rec.get("base") == "-" and os.path.isfile(rec["result"] + ".part"):
+                check = f"partial output {rec['result']}.part; {check}"
+            msg = f"STALLED: {rec['name']} — {why}. Check: {check}"
             print(msg)
             if not DRY and hc("send", lead, msg)[0] == 0:   # not delivered: try again next run
                 notified.add(cause)
@@ -348,9 +357,9 @@ for _, rec in lanes:
             save(state_path, {**current, **state})
         if delivery:
             log([delivery])
-        if (not DRY and cause in ("terminal-gone", "terminal-finished") and cause in notified
+        if (not DRY and cause in ("terminal-gone", "terminal-finished") and cause in notified_causes(previous)
                 and rec.get("base") == "-" and str(rec.get("agent", "")).startswith(("omp:", "codex:"))
-                and not running and close_dead_read(rec)):
+                and running == [] and close_dead_read(rec)):
             closed = {"closed": True, "closed_by": "lane-watch", "closed_at": time.time()}
             rec.update(closed)
             save(state_path, {**current, **state, **closed})

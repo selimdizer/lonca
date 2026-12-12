@@ -86,18 +86,25 @@ open the folder from Herdr to see the setup hint when the session starts.
   `claude plugin install move-lsp@lonca --scope local` to use the language server from the same marketplace.
 
 Run `ai-cleanup --dry-run` to preview linked worktree cleanup for registered repositories, including
-worktrees created outside `lane`. It keeps primary, dirty, locked, recently changed and in-use worktrees.
+worktrees created outside `lane`. Worktree discovery requires Git 2.36 or newer. It keeps primary,
+dirty, locked, recently changed and in-use worktrees, and skips repositories whose primary checkout
+cannot be verified.
 `worktree_age_hours` in the Lonca config sets the minimum idle age (24 hours by default). A clean
 checkout is eligible when its commit is included in a merged PR confirmed by `gh`, is merged into
 the remote base by ancestry when there is no PR state, matches its remote branch tip, or is detached
-at a commit contained in a remote branch. A confirmed merged PR can also retire a local branch
-created by the recorded lane. When the process scan is unavailable (including on macOS), cleanup
-keeps the worktree and reports why. Git prunes stale worktree metadata after the sweeps.
+at a commit contained in a remote branch. An open PR is eligible when its branch matches the
+remote tip and the checkout passes the same local-data check. Cleanup keeps ignored `.env*`,
+`*.db`, `*.sqlite*`, `*.pem` and `*.key` paths anywhere, and other ignored files outside
+`node_modules`, `dist`, `build`, `.next`, `target`, `__pycache__`, `.venv`, `coverage`, `.cache`
+and `.turbo`. The lane ownership record is safe to discard with the checkout.
+A confirmed merged PR can also retire a local branch created by the recorded lane. When the
+process scan is unavailable (including on macOS), cleanup keeps the worktree and reports why.
+Git removes each deleted worktree's metadata and preserves the records of missing checkouts.
 
 `lane` writes an ignored `.lonca-lane-owner.json` with the lane name, lead terminal and run directory.
 Cleanup identifies worktrees missing this file in its log. `lanes --mine` hides gone lanes whose checkout
 was removed, and `lanes --mine --all` shows them. `lane-watch` sends one STALLED notice per cause and
-closes dead read-only omp and Codex lanes after notifying the lead.
+closes dead read-only omp and Codex lanes on a later run once it can verify that their work has stopped.
 
 With `--timers`, `ai-memory-commit` commits changes in
 `~/ai-memory` hourly. If deja is available, `deja-index` indexes machine-wide session history every

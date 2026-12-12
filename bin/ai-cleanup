@@ -7,7 +7,7 @@ import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 from pathlib import Path
 from urllib.parse import urlsplit
 from lonca_legacy import Legacy
-from lonca_registry import WORKTREE_OWNER, registered, records, resources, identity, names, forget_resource, read_state
+from lonca_registry import registered, records, resources, identity, names, forget_resource, read_worktree_owner, worktree_removal_reason
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
 
 DRY = "--dry-run" in sys.argv
@@ -59,11 +59,11 @@ def busy(path):
         USED = in_use_paths()
     return path_in_use(path, USED)
 
-def touched_within(path, hours):
+def touched_within(path, hours, *, keep_linked=False):
     """Any change under path (the dir itself included) in the last `hours`: mtime OR ctime, since mv/tar/cp -a keep
     old mtimes but set a fresh ctime. A mount point, another device or an unreadable subtree counts as touched:
-    we cannot judge it, and must never delete across it."""
-    limit = now - hours * 3600
+    we cannot judge it, and must never delete across it. A sweep can also protect linked Git checkouts."""
+    limit = now - hours * 3600 if hours is not None else float("inf")
     real = os.path.realpath(path)
     if mounts() is None or any(m == real or m.startswith(real.rstrip("/") + "/") for m in mounts()):
         return True   # it is or holds a mount point (or the table is unknown): never judge or delete across it
@@ -76,7 +76,7 @@ def touched_within(path, hours):
     unreadable = []
     dev = None
     for root, dirs, files in os.walk(path, onerror=unreadable.append):
-        if unreadable:
+        if unreadable or keep_linked and ".git" in files:
             return True
         for n in [""] + dirs + files:
             try:
@@ -111,15 +111,18 @@ def registered_repos():
                     continue
                 if identity(common) != entry["identity"]:
                     continue
+                check = run("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=repo)
             except OSError:
                 continue
-            check = run("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=repo)
             if check.returncode == 0 and Path(check.stdout.rstrip("\n")).resolve() == common:
                 yield repo
 
 
 def worktrees(repo):
-    listing = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], cwd=repo, capture_output=True)
+    try:
+        listing = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], cwd=repo, capture_output=True)
+    except OSError:
+        return None
     if listing.returncode:
         return None
     entries = []
@@ -130,6 +133,10 @@ def worktrees(repo):
         elif key and entries:
             entries[-1][key] = value
     return entries
+
+
+def primary_matches(repo, entries):
+    return bool(entries) and Path(entries[0]["worktree"]).resolve() == repo
 
 
 def remote_branches(repo):
@@ -212,7 +219,7 @@ def current_worktree(repo, wt, entry, worktree_id):
     except OSError:
         return False
     current = worktrees(repo)
-    return current is not None and entry in current
+    return primary_matches(repo, current) and entry in current[1:]
 
 
 lanes = list(records(projects))
@@ -233,15 +240,21 @@ except ValueError:
 git_missing = not shutil.which("git")
 inventories = {} if git_missing else {repo: worktrees(repo) for repo in registered_repos()}
 if git_missing:
-    say("Git is unavailable; linked worktrees and temp directories kept")
+    say("Git is unavailable; linked worktree cleanup skipped")
 # The generic temp sweep must never bypass Git's checks, even for a worktree nested in a temp entry.
-protected = {Path(entry["worktree"]).resolve() for entries in inventories.values() if entries is not None for entry in entries}
-inventory_unknown = git_missing or any(entries is None for entries in inventories.values())
+protected = {Path(repo).resolve() for project in projects.values() for repo in project["repos"]}
+protected.update(Path(entry["worktree"]).resolve() for repo, entries in inventories.items()
+                 if primary_matches(repo, entries) for entry in entries)
 
 
-def protects_worktree(path):
-    path = Path(path).resolve()
-    return inventory_unknown or any(path == wt or path in wt.parents or wt in path.parents for wt in protected)
+def safe_to_sweep(path, hours):
+    real = Path(path).resolve()
+    if any(real == wt or real in wt.parents or wt in real.parents for wt in protected):
+        return False
+    # A linked checkout has a .git file even when its repository could not be listed.
+    if any((parent / ".git").is_file() for parent in real.parents):
+        return False
+    return not busy(path) and not touched_within(path, hours, keep_linked=True)
 
 
 ended = set()   # dry run: lanes this run would close
@@ -249,15 +262,16 @@ for repo, entries in inventories.items():
     if not entries:
         say(f"could not list worktrees of {repo}")
         continue
+    if not primary_matches(repo, entries):
+        say(f"skipped worktrees of {repo}: primary checkout does not match")
+        continue
     say(f"kept worktree {entries[0]['worktree']}: primary checkout")
     prs = remotes = None
     terminal_paths = None
     for entry in entries[1:]:   # Git lists the primary checkout first.
         wt = Path(entry["worktree"])
-        marker = wt / WORKTREE_OWNER
-        owner = read_state(marker) if marker.is_file() and not marker.is_symlink() else {}
-        has_owner = isinstance(owner, dict) and all(isinstance(owner.get(k), str) for k in ("name", "lead", "run_dir"))
-        unowned = "" if has_owner else "; owner record missing"
+        owner = read_worktree_owner(wt)
+        unowned = "" if owner else "; owner record missing"
         lane = lanes_by_tree.get((str(repo), str(wt)))
         reason = None
         if "locked" in entry:
@@ -277,10 +291,6 @@ for repo, entries in inventories.items():
             except OSError:
                 reason = "worktree identity cannot be verified"
         if reason is None:
-            status = run("git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", cwd=wt)
-            if status.returncode or status.stdout:
-                reason = "dirty or Git status unavailable"
-        if reason is None:
             if terminal_paths is None:
                 terminals, _ = hc_terminals()
                 terminal_paths = {os.path.realpath(t["cwd"]) for t in terminals if t.get("state") == "live" and t.get("cwd")}
@@ -296,6 +306,8 @@ for repo, entries in inventories.items():
                 reason = "no merged PR, remote base containing the commit, or matching remote branch"
         if not DRY and reason is None and (path_in_use(wt, in_use_paths()) or not current_worktree(repo, wt, entry, worktree_id)):
             reason = "worktree changed or became busy during cleanup"
+        if reason is None:
+            reason = worktree_removal_reason(wt)
         if not DRY and reason is None:
             removed = run("git", "worktree", "remove", "--", str(wt), cwd=repo)
             if removed.returncode:
@@ -307,7 +319,7 @@ for repo, entries in inventories.items():
         ref = entry.get("branch")
         same_lane = lane and lane.get("worktree_id") == worktree_id
         own_branch = (same_lane and lane.get("branch_created") is True
-                    and ref == "refs/heads/" + lane["branch"] and has_owner
+                    and ref == "refs/heads/" + lane["branch"] and owner
                     and owner.get("name") == lane["name"] and owner.get("run_dir") == str(Path(lane["result"]).parent))
         if DRY:
             if same_lane:
@@ -327,7 +339,7 @@ for repo, entries in inventories.items():
                     say(f"kept branch {ref}: the ref changed or Git refused removal")
                 else:
                     say(f"deleted lane branch {ref.removeprefix('refs/heads/')}")
-        if same_lane and not protects_worktree(lane["temp"]):
+        if same_lane and safe_to_sweep(lane["temp"], None):
             for line in release_temp(lane):
                 say(line)
 
@@ -341,7 +353,7 @@ for msg in remove_lane_containers(ended | (gone - live), DRY):
 for root in projects:
     for folder in resources(root, "temp"):
         if (folder.name.startswith(("lane-", "session-")) and folder.is_dir() and folder.stat().st_uid == UID
-                and not protects_worktree(folder) and not busy(folder) and not touched_within(folder, AGE_H)):
+                and safe_to_sweep(folder, AGE_H)):
             if remove(folder, f"recorded temp, unused for {AGE_H:g}h") and not DRY:
                 forget_resource(root, "temp", folder)
 
@@ -379,7 +391,7 @@ for entry in entries:
     except OSError:
         continue
     if (owned and entry.name not in (f"claude-{UID}", ".lonca-tmpdir") and str(entry) not in keep
-            and not protects_worktree(entry) and not busy(entry) and not touched_within(entry, AGE_H)):
+            and safe_to_sweep(entry, AGE_H)):
         remove(entry, f"unused for {AGE_H:g}h in the temp dir")
 
 base = HOME / ".cache/ai-runs"
@@ -389,16 +401,11 @@ for folder, members in runs.items():
             or any(rec["run_id"] != identity(folder) or rec.get("base") != "-" and Path(rec["worktree"]).exists() for rec in members)
             or set(folder.glob("*.lane.json")) != {Path(rec["result"] + ".lane.json") for rec in members}):
         continue
-    if not protects_worktree(folder) and not busy(folder) and not touched_within(folder, 30 * 24):
+    if safe_to_sweep(folder, 30 * 24):
         if remove(folder, "recorded run unused for 30 days") and not DRY:
             for rec in members:
                 forget_resource(rec["project"], "lane", rec["result"] + ".lane.json")
                 forget_resource(rec["project"], "watch", rec["temp"])
-
-if not DRY:
-    for repo, entries in inventories.items():
-        if entries and run("git", "worktree", "prune", cwd=repo).returncode:
-            say(f"could not prune worktree metadata in {repo}")
 
 # Go's build cache has no size limit (it drops only entries unused for 5 days), so parallel lanes can fill the disk.
 # Trim it to a cap: remove only cache entries (<hex>-a / <hex>-d in the 256 two-hex subdirs, the files Go's own trim

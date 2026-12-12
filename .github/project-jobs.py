@@ -497,28 +497,79 @@ with patch("shutil.rmtree", remove):
     run("git", "-C", root, "remote", "add", "cleanup", str(remote))
     run("git", "-C", root, "push", "cleanup", "main")
     old_head = run("git", "-C", personal, "rev-parse", "HEAD").strip()
-    copies = {n: temp / n for n in ("detached copy", "pushed", "dirty", "locked", "stale", "removed")}
+    copies = {n: temp / n for n in ("detached copy", "detached local", "pushed", "dirty", "locked", "stale",
+                                   "removed", "ignored-env", "ignored-local", "ignored-build", "open-clean")}
     for name, path in copies.items():
         run("git", "-C", root, "worktree", "add", "-q",
-            *(["--detach"] if name == "detached copy" else ["-b", name]), path, old_head)
+            *(["--detach"] if name.startswith("detached ") else ["-b", name]), path, old_head)
+    (common / "info/exclude").write_text(".env*\n/local-settings/\n/node_modules/\n")
+    for worktree, file in (("ignored-env", "node_modules/package/.env.local"),
+                           ("ignored-local", "local-settings/preferences"),
+                           ("ignored-build", "node_modules/package/index.js")):
+        ignored = copies[worktree] / file
+        ignored.parent.mkdir(parents=True)
+        ignored.touch()
+        assert not run("git", "-C", copies[worktree], "status", "--porcelain")
+    run("git", "-C", copies["detached local"], "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "--allow-empty", "-m", "Local-only detached work")
     run("git", "-C", copies["stale"], "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
         "commit", "--allow-empty", "-m", "Work absent from server")
     stale_head = run("git", "-C", copies["stale"], "rev-parse", "HEAD").strip()
-    run("git", "-C", root, "push", "cleanup", "pushed", "dirty", "locked", "stale")
+    run("git", "-C", root, "push", "cleanup", "pushed", "dirty", "locked", "stale",
+        "ignored-env", "ignored-local", "ignored-build", "open-clean")
     run("git", "-C", root, "fetch", "cleanup")
     run("git", "-C", root, "push", "cleanup", "--delete", "stale")
     run("git", "-C", root, "update-ref", "refs/remotes/cleanup/stale", stale_head)
     (copies["dirty"] / "untracked").touch()
     run("git", "-C", root, "worktree", "lock", copies["locked"])
+    missing_admin = Path(run("git", "-C", copies["removed"], "rev-parse", "--absolute-git-dir").strip())
     copies["removed"].rename(home / "moved-cleanup-fixture")
     run("git", "-C", root, "config", "gc.worktreePruneExpire", "now")
     (home / ".config/lonca/config.toml").write_text("worktree_age_hours = 0\n")
-    # Hide the merged PR after the dry run, so the lane fixture can still be used by the watch tests.
-    gh.write_text("#!/bin/sh\nexit 1\n")
+    open_prs = [{**prs[0], "headRefName": name, "headRefOid": old_head, "state": "OPEN"}
+                for name in ("ignored-env", "open-clean")]
+    gh.write_text("#!/bin/sh\necho '" + json.dumps(open_prs) + "'\n")
+    out = run(BIN / "ai-cleanup", "--dry-run")
+    assert f"kept worktree {copies['ignored-env']}: ignored local data" in out, out
+    assert f"kept worktree {copies['ignored-local']}: ignored local data" in out, out
+    assert f"would remove worktree {copies['open-clean']}" in out, out
+
+    unknown = home / "unknown"
+    run("git", "-C", home, "init", "-q", unknown)
+    (unknown / ".lonca.toml").touch()
+    run("git", "-C", unknown, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "--allow-empty", "-m", "Fixture")
+    unknown_tree = temp / "nested" / "unknown-worktree"
+    unknown_tree.parent.mkdir()
+    run("git", "-C", unknown, "worktree", "add", "-qb", "panel", unknown_tree)
+    unknown_common = unknown / ".git"
+    unknown_stat = unknown_common.stat()
+    unknown_receipt = registry / (hashlib.sha256(os.fsencode(unknown)).hexdigest() + ".json")
+    unknown_receipt.write_text(json.dumps({"root": str(unknown), "repos": {str(unknown): {
+        "ready": True, "common": str(unknown_common), "identity": [unknown_stat.st_dev, unknown_stat.st_ino]}}}))
+    git_stub = stubs / "git"
+    git_stub.write_text('#!/bin/sh\nif [ "$PWD" = "$HOME/unknown" ] && [ "$1 $2" = "worktree list" ]; then\n'
+                        '  if [ -f "$HOME/wrong-primary" ]; then\n'
+                        '    printf "worktree %s\\000\\000" "$HOME/not-the-primary"; exit 0\n'
+                        '  fi\n'
+                        '  exit 1\nfi\n'
+                        f'exec "{shutil.which("git", path=env["PATH"])}" "$@"\n')
+    git_stub.chmod(0o755)
+    disposable = temp / "disposable"
+    disposable.mkdir()
+    # A rate limit removes PR evidence. Independently backed-up clean trees remain eligible.
+    gh.write_text("#!/bin/sh\necho 'HTTP 403: API rate limit exceeded' >&2\nexit 1\n")
     out = run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
-    assert not copies["detached copy"].exists() and not copies["pushed"].exists(), out
-    assert all(copies[n].exists() for n in ("dirty", "locked", "stale")) and wt.exists(), out
-    assert "removed" not in run("git", "-C", root, "worktree", "list", "--porcelain"), out
+    assert all(not copies[n].exists() for n in ("detached copy", "pushed", "ignored-build", "open-clean")), out
+    assert all(copies[n].exists() for n in ("dirty", "locked", "stale", "detached local", "ignored-env", "ignored-local")), out
+    assert f"kept worktree {wt}: no merged PR" in out and wt.exists(), out
+    assert missing_admin.is_dir(), out
+    assert f"could not list worktrees of {unknown}" in out and unknown_tree.is_dir() and not disposable.exists(), out
+    (home / "wrong-primary").touch()
+    out = run(BIN / "ai-cleanup", "--dry-run")
+    assert f"skipped worktrees of {unknown}: primary checkout does not match" in out, out
+    git_stub.unlink()
+    unknown_receipt.unlink()
     assert "refs/heads/pushed" in run("git", "-C", root, "show-ref"), out
     assert "refs/heads/feat/demo" in run("git", "-C", root, "show-ref"), out
     assert not personal.exists() and "refs/heads/personal" in run("git", "-C", root, "show-ref"), out
@@ -637,6 +688,20 @@ elif sys.argv[1] == "get":
     assert "STALLED: dead-read" in run(BIN / "lane-watch")
     dead_state = (home / ".local/state/lonca/activity" / digest / "watch" /
                   (hashlib.sha256(os.fsencode(dead_temp)).hexdigest() + ".json"))
+    assert not json.loads(dead_state.read_text()).get("closed")
+    assert "rm t-dead" not in calls.read_text().splitlines()
+    no_proc = """import runpy, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
+import lonca_registry
+lonca_registry.lane_work = lambda *a, **kw: None
+is_dir = Path.is_dir
+Path.is_dir = lambda path: path != Path("/proc") and is_dir(path)
+runpy.run_path(sys.argv[1], run_name="__main__")
+"""
+    run("python3", "-c", no_proc, BIN / "lane-watch")
+    assert not json.loads(dead_state.read_text()).get("closed")
+    assert "STALLED: dead-read" not in run(BIN / "lane-watch")
     assert json.loads(dead_state.read_text())["closed_by"] == "lane-watch"
     assert "rm t-dead" in calls.read_text().splitlines()
     terms.write_text(json.dumps({"lead-cwd": str(root), "lane-demo": working}))

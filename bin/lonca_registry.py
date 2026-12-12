@@ -19,6 +19,9 @@ REGISTRY = STATE / "projects"
 BIN = Path(__file__).resolve().parent
 CGROUP = Path("/sys/fs/cgroup")
 WORKTREE_OWNER = ".lonca-lane-owner.json"
+REGENERABLE_DIRS = {"node_modules", "dist", "build", ".next", "target", "__pycache__",
+                    ".venv", "coverage", ".cache", ".turbo"}
+LOCAL_DATA = re.compile(r"^\.env|\.db$|\.sqlite|\.pem$|\.key$", re.IGNORECASE)
 
 
 def lane_ancestor(proc=Path("/proc"), pid=None):
@@ -320,6 +323,36 @@ def path_in_use(path, used):
     """True when something at or below `path` is in `used` (from in_use_paths), or that cannot be told."""
     s = os.path.realpath(path)
     return used is None or any(u == s or u.startswith(s + "/") for u in used)
+
+
+def read_worktree_owner(worktree):
+    marker = Path(worktree) / WORKTREE_OWNER
+    data = read_state(marker) if marker.is_file() and not marker.is_symlink() else {}
+    return data if (isinstance(data, dict) and set(data) == {"name", "lead", "run_dir"}
+                    and all(isinstance(value, str) for value in data.values())) else {}
+
+
+def worktree_removal_reason(worktree):
+    """Why a checkout must be kept, including ignored files Git itself would discard."""
+    try:
+        status = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain", "-z", "--ignored",
+                                 "--untracked-files=all", "--ignore-submodules=none"], cwd=worktree, capture_output=True)
+    except OSError:
+        return "Git status unavailable"
+    if status.returncode:
+        return "Git status unavailable"
+    for entry in os.fsdecode(status.stdout).split("\0"):
+        if not entry:
+            continue
+        if not entry.startswith("!! "):
+            return "dirty worktree"
+        path = entry[3:]
+        if path == WORKTREE_OWNER and read_worktree_owner(worktree):
+            continue
+        parts = Path(path).parts
+        if any(LOCAL_DATA.search(part) for part in parts) or REGENERABLE_DIRS.isdisjoint(parts[:-1]):
+            return "ignored local data"
+    return None
 
 
 def release_temp(rec, dry=False):
