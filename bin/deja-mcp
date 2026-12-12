@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+"""deja-mcp: the Lonca plugin's deja MCP server, limited to the project of its working directory.
+
+The policy comes from the project (`deja-scope <cwd>`), not from a DEJA_POLICY_FILE the session may have been
+started without. Inside a project it never runs without one: if the policy can't be made, it exits with the reason.
+Outside a project (a plain git repo too) it runs as before, with the environment's policy if there is one.
+"""
+import os, shutil, subprocess, sys
+
+here = os.path.dirname(os.path.realpath(__file__))
+env = dict(os.environ)
+if env.get("LONCA") != "0":
+    run = lambda tool: subprocess.run([os.path.join(here, tool), os.getcwd()], capture_output=True, text=True)
+    p = run("lonca-project")
+    # lonca-project: exit 3 = not a project; anything else (2 = a project it can't read, a crash) refuses
+    in_project = p.returncode != 3
+    if in_project:
+        r = run("deja-scope") if p.returncode == 0 else p
+        if r.returncode or not r.stdout.strip():
+            sys.exit(f"deja-mcp: not starting deja without a project policy: {(r.stderr.strip().splitlines() or ['deja-scope failed'])[-1]}")
+        env["DEJA_POLICY_FILE"] = r.stdout.strip()
+if env.get("DEJA_POLICY_FILE", "").startswith("${"):   # Claude left its placeholder unexpanded
+    del env["DEJA_POLICY_FILE"]
+if not shutil.which("deja", path=env.get("PATH")):
+    sys.exit("deja-mcp: the deja command is not installed")
+os.execvpe("deja", ["deja", "mcp", *sys.argv[1:]], env)
