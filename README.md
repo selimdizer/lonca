@@ -44,11 +44,11 @@ Lanes run with full permissions as your user.
 
 ## What it does
 
-- 🧵 **Lanes you can see.** `lane` starts an agent in its own worktree as a [Herdr](https://herdr.dev) terminal. It reports back with `DONE: <outcome>` or asks `QUESTION: …` through `tell` (never `hc send --force`: a lead in a dialog is waited for, then the message is queued and `lane-watch` delivers it; `tell --list` shows what waits or could not be delivered), and `lane-watch` tells the lead when one goes quiet (it never closes an idle lane that still runs a process, container or terminal of its own; jobs started with `systemd-run --user` are not seen). The lead ends a lane on purpose with `lane --close <name> [reason]`: it is never reported as stalled, its terminal and work stop, and its worktree is removed unless it holds uncommitted changes or unpushed commits. The same cleanup follows a merge (`merge-pr`) and a lane whose terminal ended by itself (`lane-watch`; without a report, only a run after it told the lead). The temp folder goes when no process uses it. Containers and volumes go only once the worktree is gone: a kept worktree keeps them. Removing a worktree also drops its ignored files (`.env`, build output). On macOS what still uses a folder cannot be told, so `lane --close` and `merge-pr` keep the temp folder there and `lane-watch` cleans nothing. Compose stacks a lane starts get the project name `lonca-lane-<name>` and are removed with their volumes; a volume is matched only by that project label, so one with an explicit `name:` that the lane's stack created goes too, even if you use it elsewhere. Plain `docker run` containers started in the lane are labelled and removed, but their named volumes stay; anything started without Lonca's `docker` shim, or under your own compose project name, is not tracked. `lane` refuses to start with less than `min_free_gb` (default 20) of free disk. A read lane that fails says so in its DONE; the brief may set a report length other than 30 lines. An idle lane costs memory (a Claude lane is ~450 MB in 5 processes), so `lane-watch` pauses a lane that wrote its report and sat idle for `pause_idle_min` (config.toml, default 15; 0 = off): `lane --pause <name>` (also by hand) stops its agent but keeps the worktree, branch, temp folder and record and stores the session id (Claude: set at start; Codex and omp: found by the worktree). It is not reported as stalled, and `ai-cleanup` frees its worktree only after its PR is merged; `lanes` shows it as `paused`. It is never paused while it runs a process, container or terminal of its own. `lane --resume <name> [<fix-file>]` starts the same session again in the same worktree as a new terminal with the same name and types the fix request; an agent that cannot resume (or whose session was not found) starts a new session with the brief, the last report and the commits as context, and says so. A `lane --browser` lane is resumed without its browser. Start it only with `lane`: under `nohup`, `&` or `setsid` it leaves Herdr, the owner cannot watch it, and nothing tracks its terminal.
+- 🧵 **Lanes you can see.** `lane` starts an agent in its own worktree as a [Herdr](https://herdr.dev) terminal. It reports back with `DONE: <outcome>` or asks `QUESTION: …` through `tell` (never `hc send --force`: a lead in a dialog is waited for, then the message is queued and `lane-watch` delivers it; `tell --list` shows what waits or could not be delivered), and `lane-watch` tells the lead when one goes quiet (it never closes an idle lane that still runs a process, container or terminal of its own; jobs started with `systemd-run --user` are not seen). The lead ends a lane on purpose with `lane --close <name> [reason]`: it is never reported as stalled, its terminal and work stop, and its worktree is removed unless it holds uncommitted changes or unpushed commits. `lane --check <lane|pr> <verifier|reviewer|security-auditor>` gives a checker its own detached worktree at the PR's pushed head, owned by the lane (removed with it, and only while no process uses it), so checkers never share the lane's worktree; it also prints the command (`lonca-role <role> <brief-file>`) that runs a headless checker from there: the plugin's roles are visible only from the project's folders, so `lonca-role` refuses from a scratch folder. Without `/proc` (macOS) the busy check uses `lsof`, and keeps the folder when that is missing. `merge-pr` keeps a merged lane's worktree while a process still uses it (reported; `ai-cleanup` removes it later). The same cleanup follows a merge (`merge-pr`) and a lane whose terminal ended by itself (`lane-watch`; without a report, only a run after it told the lead). The temp folder goes when no process uses it. Containers and volumes go only once the worktree is gone: a kept worktree keeps them. All worktree removal paths check for ignored local data before discarding a checkout. When process scanning is unavailable, `lane --close`, `merge-pr`, and `lane-watch` keep the temp folder. `lane-watch` can remove the finished terminal of a read lane that reported. Compose stacks a lane starts get the project name `lonca-lane-<name>` and are removed with their volumes; a volume is matched only by that project label, so one with an explicit `name:` that the lane's stack created goes too, even if you use it elsewhere. Plain `docker run` containers started in the lane are labelled and removed, but their named volumes stay; anything started without Lonca's `docker` shim, or under your own compose project name, is not tracked. `lane` refuses to start with less than `min_free_gb` (default 20) of free disk. A read lane that fails says so in its DONE; the brief may set a report length other than 30 lines. An idle lane costs memory (a Claude lane is ~450 MB in 5 processes), so `lane-watch` pauses a lane that wrote its report and sat idle for `pause_idle_min` (config.toml, default 15; 0 = off): `lane --pause <name>` (also by hand) stops its agent but keeps the worktree, branch, temp folder and record and stores the session id (Claude: set at start; Codex and omp: found by the worktree). It is not reported as stalled, and `ai-cleanup` frees its worktree only after its PR is merged; `lanes` shows it as `paused`. It is never paused while it runs a process, container or terminal of its own. `lane --resume <name> [<fix-file>]` starts the same session again in the same worktree as a new terminal with the same name and types the fix request; an agent that cannot resume (or whose session was not found) starts a new session with the brief, the last report and the commits as context, and says so. A `lane --browser` lane is resumed without its browser. Start it only with `lane`: under `nohup`, `&` or `setsid` it leaves Herdr, the owner cannot watch it, and nothing tracks its terminal.
 - 🔏 **A merge command that checks first, sized to the risk.** `merge-evidence <run-dir> <lane> verify|review|security [file|-]` stores a checker's result (only a bare verdict block at the very start or end of its text counts, quoted or fenced lines never; unknown or conflicting verdicts refused; the HEAD is checked against the PR's head only when a PR is given with `--pr` or derivable from the lane record, otherwise the output says it was not checked). `merge-pr` checks CI and that evidence for the PR's exact head commit; `--wait <seconds>` waits for the project's `required_checks` (all checks when none are set), refuses if the PR is pushed meanwhile, and says "still waiting, nothing merged" (exit 75) if they do not finish; a high tier names the first files that made it high. A script reads the diff and sets the risk tier (docs/tests = low, auth/payments/migrations/CI/dependencies = high, the rest medium). Low needs fewer checks, and you choose per project which tiers merge themselves (none, low, medium or all). Other PRs wait for your approval in chat; the lead runs `merge-pr` only after it.
 - 🧠 **Memory you only fill once.** `~/ai-memory` is plain Markdown that every agent loads at start, with one group per project. Agents save decisions as they go; an optional background review catches the ones they missed. A group can own several folders: a `MEMORY.md` line ``- <n> notes; index `group/INDEX.md` (loaded automatically in `~/Work/X/**` sessions)`` makes the SessionStart hook load that group for any project root under `~/Work/X`; the deepest `~/…/**` claim wins, and a folder claimed by two groups prints a warning naming both. The memory root is `~/ai-memory`, the documented default Lonca installs (`LONCA=0` silences the hook).
 - 📋 **A board that keeps itself current.** With [Kanzo](https://github.com/emanuele-em/kanzo), cards move by themselves: *doing* when a lane starts, *review* when its PR opens, *done* when it merges. Issues and PRs your account opens in a project's linked repos get a card too.
-- 🧯 **Machine load.** Containers a lane starts carry its name (`docker` shim: label `lonca.lane`, compose project) and go when the lane closes; heavy suites wait for one of N machine-wide slots (`~/lonca/bin/test-slot -- <cmd>`), about `--max-wait` seconds (default 1800), then exit 75 without running and print `NOT RUN` on stdout (waiters print their queue position); checkers (verifier, reviewer, security-auditor) start only commands that end on their own and report only once they have; `lane --browser` gives only the Claude lane that needs one a chrome-devtools browser.
+- 🧯 **Machine load.** Heavy suites wait for a free slot and enough CPU and memory headroom. Shared resources such as a test deployment can use a named lock. Waiters see the queue position, load, available memory and who holds the lock. See [Test slots and shared resources](#test-slots-and-shared-resources). Containers started in a lane carry its name and go when it closes. Checkers start commands that end on their own and report after they finish. `lane --browser` gives the Claude lane that needs one a chrome-devtools browser.
 - 🛡️ **Few guards, written rules.** Pushing to the default branch, force-pushes, branch deletes, skipped hooks, merging without your approval and AI traces (no AI tool or model names, co-author lines or "Generated with" lines in PRs, issues, comments or commits) are rules in `AGENTS.md` that agents follow, not enforced. Still enforced: no `pkill`/`killall` (in lanes `pgrep` never lists your own shell), on Linux a note in your session when a background shell of it has run for over 24 h (label `lonca.keep-shells` silences it), no `lonca init/remove/migrate` inside a lane, lane labels on containers.
 
 ## Requirements
@@ -85,8 +85,33 @@ open the folder from Herdr to see the setup hint when the session starts.
 - `--sui` installs the Sui version selector and Move LSP launcher. In an initialized project, run
   `claude plugin install move-lsp@lonca --scope local` to use the language server from the same marketplace.
 
-Cleanup checks Lonca's record of each worktree, terminal, run and temporary directory. Older lanes
-without ownership records stay in place. With `--timers`, `ai-memory-commit` commits changes in
+Run `ai-cleanup --dry-run` to preview linked worktree cleanup for registered repositories, including
+worktrees created outside `lane`. Worktree discovery requires Git 2.36 or newer. It keeps primary,
+dirty, locked, recently changed and in-use worktrees, and skips repositories whose primary checkout
+cannot be verified.
+`worktree_age_hours` in the Lonca config sets the minimum idle age (24 hours by default). A clean
+checkout is eligible when its commit is included in a merged PR confirmed by `gh`, is merged into
+the remote base by ancestry when there is no PR state, matches its remote branch tip, or is detached
+at a commit contained in a remote branch. An open PR is eligible when its branch matches the
+remote tip and the checkout passes the same local-data check. Cleanup keeps ignored `.env*`,
+`*.db`, `*.sqlite*`, `*.pem` and `*.key` paths anywhere, and other ignored files outside
+`node_modules`, `dist`, `build`, `.next`, `target`, `__pycache__`, `.venv`, `coverage`, `.cache`
+and `.turbo`. The shared check also allows Lonca's worktree owner record, the exact configuration
+paths provisioned by `lonca init` or copied by `lane`, and cache directories under `.codex` and `.omp`.
+It still protects local data inside those caches.
+A confirmed merged PR can also retire a local branch created by the recorded lane. When the
+process scan is unavailable (including on macOS), cleanup keeps the worktree and reports why.
+Git removes each deleted worktree's metadata. Cleanup preserves the records of missing checkouts
+and logs prunable entries once.
+
+`lane` writes an ignored `.lonca-lane-owner.json` with the lane name, lead terminal and run directory.
+Cleanup identifies worktrees missing this file in its log. `lanes --mine` hides gone lanes whose checkout
+was removed, and `lanes --mine --all` shows them. `lane-watch` sends one STALLED notice per cause and
+closes dead read-only omp and Codex lanes on a later run once it can verify that their work has stopped.
+A finished read lane that wrote a report can close its terminal even where process scanning is
+unavailable. Its checkout and temp folder are kept in that case.
+
+With `--timers`, `ai-memory-commit` commits changes in
 `~/ai-memory` hourly. If deja is available, `deja-index` indexes machine-wide session history every
 30 minutes. Project policy limits which sessions an agent can recall at read time.
 
@@ -259,7 +284,7 @@ skills go in `<project root>/.claude/skills/`, next to the repos rather than ins
 | Run folders (briefs, reports, evidence) | `~/.cache/ai-runs/<project>/` |
 | Merge log | `~/.local/state/lonca/merge.log` |
 | Per-project deja scope | `~/.local/state/lonca/deja/<project>.json` |
-| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `auto_merge`, `test_slots`, `test_slot_max_wait`, `min_free_gb`, `go_cache_max_gb`, `gocache` (see `lonca-config --help`) |
+| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `auto_merge`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `go_cache_max_gb`, `gocache` (see `lonca-config --help`) |
 
 **Environment variables:**
 
@@ -296,6 +321,60 @@ accidents, not a hostile agent: lanes have full permissions and can read any fil
 **Lane agents:** `claude:<role>[:<model>]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, `opencode:<provider/model>`,
 `copilot:<model>`, `agy:<model>` (Antigravity), `pi:<provider/model>`, `grok:<model>`.
 Crush and Amp take no starting prompt, so they get the rules and skills but don't run lanes.
+
+## Test slots and shared resources
+
+Run heavy suites with `~/lonca/bin/test-slot -- <command>`. The default is two concurrent suites
+(`test_slots` or `-n`). The 1-minute load must be at most `test_slot_max_load_per_core` (default `1.5`
+per logical CPU, allowing bursts while deferring work during sustained saturation). Available memory
+must be at least `test_slot_min_available_mib` (default `1024`, leaving 1 GiB for other system activity).
+Set either threshold to `0` to disable it. Linux uses `/proc/loadavg` and `MemAvailable` in `/proc/meminfo`.
+macOS uses `sysctl vm.loadavg` and estimates available memory from free and speculative pages in
+`vm_stat`. This conservative estimate leaves inactive pages out because reclaiming them can require
+work under pressure. An unreadable measurement holds a heavy suite in the queue while its limit is enabled.
+
+Use `~/lonca/bin/test-slot --resource <name> -- <command>` for exclusive use of a shared resource.
+Each name has its own lock across projects running under the same account on the machine. Named locks
+operate independently of heavy slots and their pressure limits. Both modes use `--max-wait` or
+`test_slot_max_wait` (default 1800 seconds). If admission times out, the command never starts, stdout
+contains a `NOT RUN` line and the exit code is 75. The wait message includes each holder's project, lane,
+command and UTC start time. Pass credentials over stdin so they stay out of the displayed command.
+A nested call for the same resource reuses its live lock.
+
+Declare the command prefixes a project uses for a resource in its `.lonca.toml`:
+
+```toml
+[resources.example-test-deploy]
+commands = ["gh workflow run deploy-test.yml"]
+```
+
+Use letters, digits, dashes or underscores for the resource name, and start it with a letter or digit.
+Each command string starts with an executable name or path. Quotes can group arguments with spaces.
+New lanes install PATH shims by executable basename. The shims match leading positional arguments
+after skipping options and their known values. For `gh workflow run` those include repo, ref and field
+options. An unknown option makes the shim require the lock if the declared words appear in order.
+The shim checks configured `gh` aliases too. Shell aliases and other opaque expansions require the
+locks declared for `gh`. Leads should name the resource and include its wrapper in the brief.
+
+These shims are guardrails for lane commands resolved through PATH. Calling the real executable
+directly by absolute path, using another binary or calling the API directly falls outside their
+coverage. Unsetting `LONCA_LANE` does not remove a resource shim already on PATH.
+
+For a deploy, keep the lock through dispatch, the exact workflow run and any checks against its deployment.
+For example, put the dispatch below, tracking that run to completion and exercising the deployment, in
+`./scripts/deploy-and-check`. Then run the script under the resource lock:
+
+```sh
+# In scripts/deploy-and-check
+gh workflow run deploy-test.yml --ref "$1"
+
+# In the lane
+~/lonca/bin/test-slot --resource example-test-deploy -- ./scripts/deploy-and-check fix/example
+```
+
+Use the run URL when `gh workflow run` returns one, or correlate the run using a unique input such as a
+request ID, then wait with `gh run watch --exit-status <run-id>`.
+[GitHub CLI workflow dispatch](https://cli.github.com/manual/gh_workflow_run)
 
 ## Lane environment
 

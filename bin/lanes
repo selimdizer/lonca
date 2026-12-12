@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """lanes [--all] [--mine]: the lanes `lane` started, newest first: name, agent, state, card, report. Open ones only
-unless --all; --mine: only the lanes this terminal (the lead calling it) started.
+unless --all; --mine: only the lanes this terminal (the lead calling it) started, hiding gone lanes without worktrees.
 
 Reads ~/.cache/ai-runs/**/*.lane.json (written by `lane`) and one `hc ls` for the terminals' state.
 """
@@ -18,6 +18,8 @@ for f in glob.glob(os.path.expanduser("~/.cache/ai-runs/**/*.lane.json"), recurs
         r = json.load(open(f))
     except (OSError, ValueError):
         continue
+    if not isinstance(r, dict) or not isinstance(r.get("name"), str):
+        continue
     if MINE is not None and r.get("lead") != MINE:
         continue
     done = os.path.exists(r.get("result", "")) and os.path.getsize(r["result"]) > 0
@@ -29,6 +31,8 @@ for f in glob.glob(os.path.expanduser("~/.cache/ai-runs/**/*.lane.json"), recurs
     if watch.get("paused") and not watch.get("closed"):
         state, term = "paused", {"state": "paused"}   # its terminal is gone on purpose; `lane --resume <name>` continues it
     if not ALL and (not term or term.get("state") == "finished") and done:
+        continue
+    if not ALL and MINE is not None and state == "gone" and not os.path.exists(r.get("worktree", "")):
         continue
     age = int((time.time() - r.get("started", time.time())) / 60)
     rows.append((r.get("started", 0), r["name"], r.get("agent", ""), state, r.get("card") or "-",

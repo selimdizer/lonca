@@ -18,6 +18,17 @@ STATE = HOME / ".local/state/lonca"
 REGISTRY = STATE / "projects"
 BIN = Path(__file__).resolve().parent
 CGROUP = Path("/sys/fs/cgroup")
+WORKTREE_OWNER = ".lonca-lane-owner.json"
+REGENERABLE_DIRS = {"node_modules", "dist", "build", ".next", "target", "__pycache__",
+                    ".venv", "coverage", ".cache", ".turbo"}
+# Exact checkout configuration paths provisioned by lonca init or copied by lane.
+GENERATED_CONFIG = {".claude/settings.local.json", "CLAUDE.local.md", ".codex/config.toml",
+                    ".codex/hooks.json", ".codex/rules/lonca.rules", ".opencode/opencode.json",
+                    ".github/mcp.json", ".github/instructions/lonca.instructions.md", ".pi/mcp.json",
+                    ".pi/APPEND_SYSTEM.md", ".grok/config.toml", ".grok/rules/lonca.md",
+                    ".agents/mcp_config.json", ".agents/rules/lonca.md"}
+HARNESS_CACHE = {(".codex", "cache"), (".omp", "cache"), (".omp", "agent", "cache")}
+LOCAL_DATA = re.compile(r"^\.env|\.db$|\.sqlite|\.pem$|\.key$", re.IGNORECASE)
 
 
 def lane_ancestor(proc=Path("/proc"), pid=None):
@@ -335,14 +346,79 @@ def path_in_use(path, used):
     return used is None or any(u == s or u.startswith(s + "/") for u in used)
 
 
+def read_worktree_owner(worktree):
+    marker = Path(worktree) / WORKTREE_OWNER
+    data = read_state(marker) if marker.is_file() and not marker.is_symlink() else {}
+    return data if (isinstance(data, dict) and set(data) == {"name", "lead", "run_dir"}
+                    and all(isinstance(value, str) for value in data.values())) else {}
+
+
+def worktree_removal_reason(worktree, *, scratch=False):
+    """Why a checkout must be kept, including ignored files Git itself would discard.
+
+    The temporary checkouts created for a pre-merge check can have disposable merge conflicts.
+    """
+    try:
+        status = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain", "-z", "--ignored",
+                                 "--no-renames", "--untracked-files=all", "--ignore-submodules=none"],
+                                cwd=worktree, capture_output=True)
+    except OSError:
+        return "Git status unavailable"
+    if status.returncode:
+        return "Git status unavailable"
+    for entry in os.fsdecode(status.stdout).split("\0"):
+        if not entry:
+            continue
+        if not entry.startswith("!! "):
+            if scratch:
+                continue
+            return "dirty worktree"
+        path = entry[3:]
+        if path == WORKTREE_OWNER and read_worktree_owner(worktree):
+            continue
+        parts = Path(path).parts
+        if any(LOCAL_DATA.search(part) for part in parts):
+            return "ignored local data"
+        if path in GENERATED_CONFIG and not (Path(worktree) / path).is_symlink():
+            continue
+        parents = parts[:-1]
+        if REGENERABLE_DIRS.isdisjoint(parents) and not any(parents[:len(cache)] == cache for cache in HARNESS_CACHE):
+            return "ignored local data"
+    return None
+
+
+def busy_reason(path, proc=Path("/proc")):
+    """Why `path` cannot be called free: "a process uses it", or why that cannot be told; None when no process uses it.
+    /proc where there is one; else (macOS) one bounded `lsof` call. lsof exiting 1 with output only about a missing path
+    is "nothing open"; any other stderr, another exit code, a timeout or no lsof is unknown, so busy."""
+    if proc.is_dir():
+        return "a process uses it, or cannot tell" if path_in_use(path, in_use_paths() if proc == Path("/proc") else in_use_paths(proc)) else None
+    try:
+        r = subprocess.run(["lsof", "-t", "+D", str(path)], capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return "the process scan (lsof) timed out"
+    except OSError:
+        return "cannot tell: no /proc and no lsof"
+    if r.stdout.strip():
+        return "a process uses it"
+    errors = [l for l in r.stderr.splitlines() if l.strip()]
+    if r.returncode == 0 or (r.returncode == 1 and all("no such file" in l.lower() for l in errors)):
+        return None
+    return f"cannot tell: lsof failed ({r.returncode}: {r.stderr.strip()[:80]})"
+
+
+def path_busy(path, proc=Path("/proc")):
+    return busy_reason(path, proc) is not None
+
+
 def release_temp(rec, dry=False):
     """Remove an ended lane's own temp folder: only the recorded one (identity and owner token), never across a mount, and only when
     no process of any kind uses it (unknown counts as used). Returns log lines."""
     root, temp = Path(rec["project"]), Path(rec["temp"])
     if not temp.name.startswith("lane-") or temp not in resources(root, "temp"):
         return []
-    if path_in_use(temp, in_use_paths()):
-        return [f"kept temp {temp}: a process uses it, or cannot tell (no /proc)"]
+    if reason := busy_reason(temp):
+        return [f"kept temp {temp}: {reason}"]
     mounted = mount_points()
     if mounted is None or any(m == str(temp) or m.startswith(f"{temp}/") for m in mounted):
         return [f"kept temp {temp}: it is or holds a mount point, or the mount table is unreadable"]
@@ -363,13 +439,15 @@ def remove_pushed_worktree(rec, dry=False):
         return False, None
     wt = rec["worktree"]
     git = lambda at, *a: subprocess.run(["git", "-C", at, *a], capture_output=True, text=True)
-    dirty = git(wt, "status", "--porcelain")
     unpushed = git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes")   # commits no remote branch has
-    if dirty.returncode or unpushed.returncode or dirty.stdout or unpushed.stdout.strip() != "0":
-        return False, f"kept worktree {wt}: it has uncommitted changes or commits that are not pushed"
+    if unpushed.returncode or unpushed.stdout.strip() != "0":
+        return False, f"kept worktree {wt}: it has commits that are not pushed, or Git could not verify them"
+    reason = worktree_removal_reason(wt)
+    if reason:
+        return False, f"kept worktree {wt}: {reason}"
     if dry:
         return True, f"would remove worktree {wt}"
-    done = git(rec["repo"], "worktree", "remove", wt)
+    done = git(rec["repo"], "worktree", "remove", "--", wt)
     return done.returncode == 0, f"removed worktree {wt}" if done.returncode == 0 else f"kept worktree {wt}: {done.stderr.strip()}"
 
 
@@ -429,6 +507,29 @@ def stop_lane_terminal(name, rec, wait_s):
             elif seen and hc("rm", name):
                 bad.append(f"could not remove terminal {name}")
     return bad
+
+
+def remove_check_copies(lane, project, dry=False):
+    """Remove the checkers' detached worktrees (`lane --check`) of a lane that ends, each only while no process uses it
+    (unknown counts as used), of that lane of that project, with the temp folder of its record. Returns log lines."""
+    out = []
+    for _, rec in records(registered()):
+        wt, repo = Path(rec["worktree"]), Path(rec["repo"])
+        if rec.get("check_of") != lane or rec["project"] != project or rec.get("base") != "-" or not wt.is_dir():
+            continue
+        if (wt.resolve() != wt or wt.parent != HOME / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}"
+                or not wt.name.startswith("read-check-") or identity(wt) != rec.get("worktree_id")):
+            continue
+        if reason := busy_reason(wt) or worktree_removal_reason(wt, scratch=True):
+            out.append(f"kept check copy {wt}: {reason}")
+        elif dry:
+            out.append(f"would remove check copy {wt}")
+        else:
+            done = subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True, text=True)
+            out.append(f"removed check copy {wt}" if done.returncode == 0 else f"kept check copy {wt}: {done.stderr.strip()}")
+            if done.returncode == 0:
+                out += release_temp(rec)
+    return out
 
 
 def docker_sockets():
@@ -648,3 +749,15 @@ def lane_containers(name):
         return ["docker ps failed: containers unknown"]   # not "nothing runs": the caller must not close on it
     rows = [(row.split("\t") + ["", ""])[:3] for row in ps.stdout.splitlines()]
     return [f"container {n}" for n, label, project in rows if name in (label, project[len("lonca-lane-"):] if project.startswith("lonca-lane-") else None)]
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Check whether Git can safely remove a checkout")
+    parser.add_argument("worktree")
+    parser.add_argument("--scratch", action="store_true")
+    args = parser.parse_args()
+    reason = worktree_removal_reason(args.worktree, scratch=args.scratch)
+    if reason:
+        print(reason)
+        sys.exit(1)

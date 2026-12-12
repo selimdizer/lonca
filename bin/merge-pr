@@ -150,15 +150,24 @@ LEVEL=$level TIER=$tier python3 -I -c 'import os,sys; r={"low":0,"medium":1,"hig
 if [ $dry = 1 ]; then echo "$me: dry run OK for $nwo#$pr -> $base, tier $tier ($why), covered by auto_merge: $auto"; exit 0; fi
 if [ -n "$pre_merge" ]; then   # right before the merge, under the merge lock; the lock keeps merge-pr's own merges from moving the base
   pm=$(mktemp -d) pmc=0; mkdir -p "$run"; pmlog=$run/$lane.pre_merge.log
-  g() { "$GIT" -C "$repo" -c core.hooksPath=/dev/null "$@"; }   # the repo's hooks never run here
+  # Adding a Git worktree can also prune missing checkouts. Keep their metadata while making our scratch copies.
+  g() { "$GIT" -C "$repo" -c core.hooksPath=/dev/null -c gc.worktreePruneExpire=never "$@"; }
   { g fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" "$head" &&
     g worktree add -q --detach "$pm/base" "origin/$base" && g worktree add -q --detach "$pm/merged" "origin/$base" &&
-    "$GIT" -C "$pm/merged" -c core.hooksPath=/dev/null -c user.name=lonca -c user.email=lonca@localhost merge -q --no-edit --no-ff "$head"; } >"$pmlog" 2>&1 || pmc=1
+    "$GIT" -C "$pm/merged" -c core.hooksPath=/dev/null -c gc.worktreePruneExpire=never \
+      -c user.name=lonca -c user.email=lonca@localhost merge -q --no-edit --no-ff "$head"; } >"$pmlog" 2>&1 || pmc=1
   # the command and its scripts come from the base: a PR cannot change the check that gates it; it reads its files as data
   [ "$pmc" = 1 ] || (cd "$pm/base" && env -i HOME="$HOME" PATH="$PATH" LONCA_PR="$pr" LONCA_PR_HEAD="$head" LONCA_BASE="$base" \
     LONCA_REPO="$repo" LONCA_MERGED_TREE="$pm/merged" sh -c "$pre_merge") >"$pmlog" 2>&1 || pmc=1
-  g worktree remove --force "$pm/base" >/dev/null 2>&1 || true; g worktree remove --force "$pm/merged" >/dev/null 2>&1 || true
-  rm -rf "$pm"; g worktree prune >/dev/null 2>&1 || true   # cleanup never decides the outcome: a failed setup still refuses below, with its reason
+  for wt in "$pm/base" "$pm/merged"; do
+    [ -d "$wt" ] || continue
+    if reason=$(python3 "$L/lonca_registry.py" --scratch "$wt"); then
+      g worktree remove --force -- "$wt" >/dev/null 2>&1 || echo "$me: kept $wt (Git refused removal)"
+    else
+      echo "$me: kept $wt (${reason:-worktree safety check failed})"
+    fi
+  done
+  rmdir "$pm" 2>/dev/null || true   # keep scratch the check left behind if Git did not remove it
   if [ "$pmc" = 0 ]; then echo "$(date -Iseconds) pre_merge_check passed $repo #$pr" >> "$LOG"
   else echo "$(date -Iseconds) pre_merge_check failed $repo #$pr" >> "$LOG"; tail -n 20 "$pmlog" >&2
     no "pre_merge_check failed for #$pr on $base (output above, all of it in $pmlog)"; fi
@@ -173,25 +182,34 @@ exec 9>&-   # release the merge lock
 "$L/kanzo-sync" >/dev/null 2>&1 || true   # its card -> done now, not at the next timer run
 # the lane that built it is done: close its terminal, remove its worktree and local branch now 
 branch=$(printf '%s' "$info" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["headRefName"])')
+removal_safe() {
+  [ "$(git -C "$1" rev-parse HEAD 2>/dev/null)" = "$head" ] || { echo "$me: left $1 (its HEAD is not the merged head $short: unpushed commits?)"; return 1; }
+  reason=$(python3 "$L/lonca_registry.py" "$1") && return 0
+  echo "$me: left $1 (${reason:-worktree safety check failed}); ai-cleanup takes it once clean"
+  return 1
+}
 git -C "$repo" worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0=="branch "b{print w}' |
 while read -r wt; do
   case $wt in "$HOME"/.herdr/worktrees/*) ;; *) continue ;; esac   # only Lonca's lane worktrees
-  [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$head" ] || { echo "$me: left $wt (its HEAD is not the merged head $short: unpushed commits?)"; continue; }
-  if git -C "$repo" worktree remove "$wt" 2>/dev/null; then git -C "$repo" update-ref -d "refs/heads/$branch" "$head" 2>/dev/null
-    # only now close its terminals: those in the worktree or below it, not in a sibling whose name starts the same
-    env -u CLAUDECODE hc ls --json 2>/dev/null | python3 -I -c 'import json,sys
+  removal_safe "$wt" || continue
+  # close its terminals first: those in the worktree or below it, not in a sibling whose name starts the same
+  env -u CLAUDECODE hc ls --json 2>/dev/null | python3 -I -c 'import json,sys
 for t in json.load(sys.stdin).get("terminals", []):
     c = t.get("cwd", "")
     if c == sys.argv[1] or c.startswith(sys.argv[1] + "/"): print(t["address"], "".join(ch if ch.isalnum() or ch in "-_." else "?" for ch in t.get("name") or t["address"]))' "$wt" | while read -r t n; do
-      # hc types its own "exited (signal ...)" note into the lead for this kill: say here what it is
-      if env -u CLAUDECODE hc kill "$t" >/dev/null 2>&1; then
-        echo "$me: closed $n after PR #$pr merged (an 'exited' note from hc for it is expected, not a failure)"
-        echo "$(date -Iseconds) merge-pr closed terminal $t ($n) after merging $repo #$pr" >> "$LOG"
-      else echo "$me: could not close terminal $t ($n) after PR #$pr merged"; fi
-    done
+    # hc types its own "exited (signal ...)" note into the lead for this kill: say here what it is
+    if env -u CLAUDECODE hc kill "$t" >/dev/null 2>&1; then
+      echo "$me: closed $n after PR #$pr merged (an 'exited' note from hc for it is expected, not a failure)"
+      echo "$(date -Iseconds) merge-pr closed terminal $t ($n) after merging $repo #$pr" >> "$LOG"
+    else echo "$me: could not close terminal $t ($n) after PR #$pr merged"; fi
+  done
+  # a worktree some process still uses (a checker reading it) stays: the registry's busy scan, as in ai-cleanup, which removes it later
+  why=$(printf '%s\n' "$wt" | python3 "$L/lane-close" --free 2>&1) || { echo "$me: left $wt ($why); ai-cleanup takes it later"; continue; }
+  removal_safe "$wt" || continue
+  if git -C "$repo" worktree remove -- "$wt" 2>/dev/null; then git -C "$repo" update-ref -d "refs/heads/$branch" "$head" 2>/dev/null
     echo "$me: removed $wt"
     echo "$(date -Iseconds) removed worktree $wt + branch $branch after merging $repo #$pr" >> "$LOG"
     python3 "$L/lane-close" --merged "$wt" || echo "$me: could not clean up the lane of $wt; ai-cleanup takes it later"
-  else echo "$me: left $wt (uncommitted changes); ai-cleanup takes it once clean"; fi
+  else echo "$me: left $wt (could not remove it); ai-cleanup takes it later"; fi
 done
 echo "$me: merged $nwo#$pr into $base ($method, tier $tier)"

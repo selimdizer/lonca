@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Remove idle temporary directories (recorded ones, and anything else in Lonca's temp dir), finished worktrees and old runs recorded by registered projects,
+"""Remove idle temporary directories, backed-up linked worktrees of registered projects and old recorded runs,
 and trims Go's build cache (`go env GOCACHE`) to `go_cache_max_gb`.
 Use --dry-run to preview, or --tmp-age-hours N to change the default 48-hour temp age.
 """
 import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 from pathlib import Path
+from urllib.parse import urlsplit
 from lonca_legacy import Legacy
-from lonca_registry import registered, records, lane_worktree, lane_paused, resources, identity, names, forget_resource
-from lonca_registry import remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep, mount_points, release_temp, in_use_paths, path_in_use
+from lonca_registry import STATE, registered, records, resources, identity, names, forget_resource
+from lonca_registry import read_state, save, read_worktree_owner, worktree_removal_reason, lane_paused
+from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
+from lonca_registry import remove_check_copies, path_busy
 
 DRY = "--dry-run" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
@@ -15,6 +18,9 @@ HOME, UID = Path.home(), os.getuid()
 # never hand an agent session's variables to hc (it could start the core with them)
 for k in [k for k in os.environ if k == "CLAUDECODE" or k.startswith(("CLAUDE_", "CODEX_COMPANION_", "IMPECCABLE_"))]:
     del os.environ[k]
+os.environ["GIT_TERMINAL_PROMPT"] = "0"
+os.environ["GH_PROMPT_DISABLED"] = "1"
+os.environ.pop("GH_REPO", None)   # each PR lookup belongs to the repository being scanned
 LOG = HOME / ".cache/ai-runs/setup/cleanup.log"
 if not DRY:
     # one run at a time (timer and a manual run); the kernel drops the lock when we exit
@@ -36,7 +42,13 @@ def run(*a, cwd=None):
 
 Legacy(DRY).prune()
 projects = registered()
+prunable_state = STATE / "cleanup-prunable.json"
+previous_prunable = read_state(prunable_state)
+if not isinstance(previous_prunable, dict):
+    previous_prunable = {}
 if not projects:
+    if not DRY and previous_prunable:
+        save(prunable_state, {})
     sys.exit(0)
 UNREAD = object()
 USED = UNREAD
@@ -50,16 +62,18 @@ def mounts():
     return MOUNTS
 
 def busy(path):
+    if not Path("/proc").is_dir():
+        return path_busy(path)   # macOS: lsof per path
     global USED
     if USED is UNREAD:
         USED = in_use_paths()
     return path_in_use(path, USED)
 
-def touched_within(path, hours):
+def touched_within(path, hours, *, keep_linked=False):
     """Any change under path (the dir itself included) in the last `hours`: mtime OR ctime, since mv/tar/cp -a keep
     old mtimes but set a fresh ctime. A mount point, another device or an unreadable subtree counts as touched:
-    we cannot judge it, and must never delete across it."""
-    limit = now - hours * 3600
+    we cannot judge it, and must never delete across it. A sweep can also protect linked Git checkouts."""
+    limit = now - hours * 3600 if hours is not None else float("inf")
     real = os.path.realpath(path)
     if mounts() is None or any(m == real or m.startswith(real.rstrip("/") + "/") for m in mounts()):
         return True   # it is or holds a mount point (or the table is unknown): never judge or delete across it
@@ -72,13 +86,13 @@ def touched_within(path, hours):
     unreadable = []
     dev = None
     for root, dirs, files in os.walk(path, onerror=unreadable.append):
-        if unreadable:
+        if unreadable or keep_linked and ".git" in files:
             return True
         for n in [""] + dirs + files:
             try:
                 st = os.lstat(os.path.join(root, n) if n else root)
             except OSError:
-                continue
+                return True
             dev = st.st_dev if dev is None else dev
             if max(st.st_mtime, st.st_ctime) > limit or st.st_dev != dev:
                 return True
@@ -97,65 +111,262 @@ def remove(path, why):
     say(f"{'would remove' if DRY else 'removed'} {path} ({why})")
     return True
 
-# Paths and identities come from receipts written when the resources were created.
+def registered_repos():
+    """Use only repositories still matching the registered Git directory."""
+    for project in projects.values():
+        for path, entry in project["repos"].items():
+            repo, common = Path(path), Path(entry["common"])
+            try:
+                if not entry.get("ready") or not repo.is_dir() or repo.resolve() != repo or common.resolve() != common:
+                    continue
+                if identity(common) != entry["identity"]:
+                    continue
+                check = run("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=repo)
+            except OSError:
+                continue
+            if check.returncode == 0 and Path(check.stdout.rstrip("\n")).resolve() == common:
+                yield repo
+
+
+def worktrees(repo):
+    try:
+        listing = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], cwd=repo, capture_output=True)
+    except OSError:
+        return None
+    if listing.returncode:
+        return None
+    entries = []
+    for item in os.fsdecode(listing.stdout).split("\0"):
+        key, _, value = item.partition(" ")
+        if key == "worktree":
+            entries.append({key: value})
+        elif key and entries:
+            entries[-1][key] = value
+    return entries
+
+
+def primary_matches(repo, entries):
+    return bool(entries) and Path(entries[0]["worktree"]).resolve() == repo
+
+
+def remote_branches(repo):
+    """Use advertised tips. A stale remote-tracking ref is not proof that the branch still exists."""
+    remotes = run("git", "remote", cwd=repo)
+    for remote in remotes.stdout.splitlines():
+        result = run("git", "ls-remote", "--symref", "--", remote, "HEAD", "refs/heads/*", cwd=repo)
+        if result.returncode:
+            continue
+        refs, default = {}, None
+        for line in result.stdout.splitlines():
+            value, _, ref = line.partition("\t")
+            if ref == "HEAD" and value.startswith("ref: "):
+                default = value[5:]
+            elif ref.startswith("refs/heads/"):
+                refs[ref] = value
+        yield remote, refs, default
+
+
+def prs_for_repo(repo):
+    if not shutil.which("gh"):
+        return []
+    result = run("gh", "pr", "list", "--state", "all", "--limit", "3000",
+                 "--json", "headRefName,headRefOid,baseRefName,number,state,isCrossRepository,url", cwd=repo)
+    try:
+        return [p for p in json.loads(result.stdout) if p.get("isCrossRepository") is False] if result.returncode == 0 else []
+    except (ValueError, TypeError, AttributeError):
+        return []
+
+
+def ancestor(repo, head, tip):
+    return bool(tip) and (head == tip or run("git", "merge-base", "--is-ancestor", head, tip, cwd=repo).returncode == 0)
+
+
+def merged_pr_contains(repo, head, pr):
+    tip = pr.get("headRefOid", "")
+    if not tip:
+        return False
+    if head == tip:
+        return True
+    local = run("git", "merge-base", "--is-ancestor", head, tip, cwd=repo)
+    if local.returncode in (0, 1):
+        return local.returncode == 0
+    # The final PR head may never have been fetched by this checkout.
+    url = urlsplit(pr.get("url", ""))
+    match = re.fullmatch(r"/([\w.-]+/[\w.-]+)/pull/\d+", url.path)
+    if not (url.hostname and match and re.fullmatch(r"[0-9a-f]{40,64}", tip)):
+        return False
+    comparison = run("gh", "api", "--hostname", url.hostname,
+                     f"repos/{match[1]}/compare/{head}...{tip}", "--jq", ".merge_base_commit.sha", cwd=repo)
+    return comparison.returncode == 0 and comparison.stdout.strip() == head
+
+
+def backed_up(repo, entry, lane, prs, remotes):
+    head, ref = entry.get("HEAD", ""), entry.get("branch", "")
+    if "detached" in entry:
+        if any(ancestor(repo, head, tip) for _, refs, _ in remotes for tip in set(refs.values())):
+            return "detached commit on a remote branch", False
+        return "", False
+    branch = ref.removeprefix("refs/heads/")
+    matching = [pr for pr in prs if pr.get("headRefName") == branch]
+    for pr in matching:
+        if pr.get("state") == "MERGED" and merged_pr_contains(repo, head, pr):
+            return f"merged PR #{pr['number']}", not any(p.get("state") == "OPEN" for p in matching)
+    upstream = run("git", "for-each-ref", "--format=%(upstream:remotename)%09%(upstream:remoteref)", ref, cwd=repo)
+    upstream_remote, _, upstream_ref = upstream.stdout.rstrip("\n").partition("\t")
+    for remote, refs, default in remotes:
+        if head == refs.get(ref) or remote == upstream_remote and head == refs.get(upstream_ref):
+            return "pushed branch matches the remote", False
+        base = "refs/heads/" + lane["base"] if lane and lane.get("base") not in (None, "-") and remote == "origin" else default
+        if not matching and base != ref and ancestor(repo, head, refs.get(base)):
+            return "commit merged into a remote base", False
+    return "", False
+
+
+def current_worktree(repo, wt, entry, worktree_id):
+    try:
+        if wt.resolve() != wt or identity(wt) != worktree_id:
+            return False
+    except OSError:
+        return False
+    current = worktrees(repo)
+    return primary_matches(repo, current) and entry in current[1:]
+
+
 lanes = list(records(projects))
-pr_cache = {}
-runs = {}
+runs, lanes_by_tree = {}, {}
+for file, rec in sorted(lanes, key=lambda pair: pair[1].get("started", 0)):
+    runs.setdefault(file.parent, []).append(rec)
+    lanes_by_tree[rec["repo"], rec["worktree"]] = rec
+
+bin_dir = Path(__file__).resolve().parent
+raw_age = run(str(bin_dir / "lonca-config"), "worktree_age_hours", "24")
+try:
+    worktree_age = float(raw_age.stdout)
+    if raw_age.returncode or not 0 <= worktree_age < float("inf"):
+        raise ValueError
+except ValueError:
+    worktree_age = None
+
+git_missing = not shutil.which("git")
+inventories = {} if git_missing else {repo: worktrees(repo) for repo in registered_repos()}
+if git_missing:
+    say("Git is unavailable; linked worktree cleanup skipped")
+# The generic temp sweep must never bypass Git's checks, even for a worktree nested in a temp entry.
+registered_paths = {repo for project in projects.values() for repo in project["repos"]}
+protected = {Path(repo).resolve() for repo in registered_paths}
+protected.update(Path(entry["worktree"]).resolve() for repo, entries in inventories.items()
+                 if primary_matches(repo, entries) for entry in entries)
+
+
+def safe_to_sweep(path, hours):
+    real = Path(path).resolve()
+    if any(real == wt or real in wt.parents or wt in real.parents for wt in protected):
+        return False
+    # A linked checkout has a .git file even when its repository could not be listed.
+    if any((parent / ".git").is_file() for parent in real.parents):
+        return False
+    return not touched_within(path, hours, keep_linked=True) and not busy(path)
+
+
+seen_prunable = {repo: paths for repo, paths in previous_prunable.items() if repo in registered_paths}
 ended = set()   # dry run: lanes this run would close
-for file, rec in lanes:
-    repo, wt = Path(rec["repo"]), Path(rec["worktree"])
-    folder = file.parent
-    runs.setdefault(folder, []).append(rec)
-    if not lane_worktree(rec):
+for repo, entries in inventories.items():
+    if not entries:
+        say(f"could not list worktrees of {repo}")
         continue
-    listing = run("git", "worktree", "list", "--porcelain", cwd=repo)
-    entries = [block.splitlines() for block in listing.stdout.split("\n\n")]
-    if not any(lines and lines[0] == f"worktree {wt}" and not any(x.startswith("locked") for x in lines)
-               for lines in entries):
+    if not primary_matches(repo, entries):
+        say(f"skipped worktrees of {repo}: primary checkout does not match")
         continue
-    status = run("git", "status", "--porcelain", cwd=wt)
-    head = run("git", "rev-parse", "HEAD", cwd=wt)
-    if status.returncode or status.stdout or head.returncode:
-        continue
-    if repo not in pr_cache:
-        result = run("gh", "pr", "list", "--state", "all", "--limit", "3000",
-                     "--json", "headRefName,headRefOid,number,state", cwd=repo)
-        pr_cache[repo] = json.loads(result.stdout) if result.returncode == 0 else None
-    if pr_cache[repo] is None:
-        continue
-    branch = rec["branch"]
-    prs = [p for p in pr_cache[repo] if p["headRefName"] == branch]
-    eligible = any(p["state"] in ("CLOSED", "MERGED") and (p["headRefOid"] == head.stdout.strip() or
-                   p["state"] == "MERGED" and run("git", "merge-base", "--is-ancestor", head.stdout.strip(),
-                                                  p["headRefOid"], cwd=repo).returncode == 0) for p in prs)
-    if not prs:
-        default = run("git", "symbolic-ref", "-q", "refs/remotes/origin/HEAD", cwd=repo)
-        eligible = default.returncode == 0 and run("git", "merge-base", "--is-ancestor", head.stdout.strip(),
-                                                   default.stdout.strip(), cwd=repo).returncode == 0
-    if not eligible or any(p["state"] == "OPEN" for p in prs):
-        continue
-    if lane_paused(rec) and not any(p["state"] == "MERGED" for p in prs):
-        continue   # a paused lane's worktree is its lead's to resume or close: only a merged PR frees it
-    if busy(wt) and prs:
-        term, known = hc_term(rec["name"])   # unknown (hc missing or silent) closes nothing
-        if not known:
-            say(f"ai-cleanup: lane {rec['name']} not closed: hc is missing or did not answer, so its terminal is unknown")
-        if term.get("cwd") == str(wt) and term.get("labels", {}).get("lonca.run") == rec["temp"]:
-            say(f"ai-cleanup: closed lane {rec['name']}: its branch is merged or its PR closed (terminal {term['address']} in {wt})")
-            if not DRY:
-                hc_call("kill", term["address"])
-                time.sleep(3)
-                USED = in_use_paths()
-    if not busy(wt) and lane_worktree(rec):
-        say(f"remove finished worktree {wt} and branch {branch}")
+    say(f"kept worktree {entries[0]['worktree']}: primary checkout")
+    # Keep Git metadata for missing checkouts and remember which ones have already been reported.
+    already_seen = previous_prunable.get(str(repo), [])
+    missing = sorted(entry["worktree"] for entry in entries[1:] if "prunable" in entry)
+    if missing:
+        seen_prunable[str(repo)] = missing
+    else:
+        seen_prunable.pop(str(repo), None)
+    prs = remotes = None
+    terminal_paths = None
+    for entry in entries[1:]:   # Git lists the primary checkout first.
+        if not DRY and "prunable" in entry and entry["worktree"] in already_seen:
+            continue
+        wt = Path(entry["worktree"])
+        owner = read_worktree_owner(wt)
+        unowned = "" if owner else "; owner record missing"
+        lane = lanes_by_tree.get((str(repo), str(wt)))
+        reason = None
+        if lane and lane.get("check_of"):
+            reason = "checker copy is cleaned up with its lane"
+        elif "locked" in entry:
+            reason = "Git worktree is locked"
+        elif "prunable" in entry or not entry.get("HEAD") or not wt.is_dir() or wt.resolve() != wt:
+            reason = "missing or unverified worktree directory"
+        elif worktree_age is None:
+            reason = "invalid worktree_age_hours"
+        else:
+            try:
+                worktree_id = identity(wt)
+                git_dir = run("git", "rev-parse", "--absolute-git-dir", cwd=wt)
+                if git_dir.returncode or touched_within(wt, worktree_age) or touched_within(git_dir.stdout.rstrip("\n"), worktree_age):
+                    reason = f"activity within {worktree_age:g}h, mounted, or age cannot be verified"
+            except OSError:
+                reason = "worktree identity cannot be verified"
+        if reason is None and busy(wt):
+            reason = "a process uses it, or process use is unknown"
+        if reason is None:
+            if terminal_paths is None:
+                terminals, _ = hc_terminals()
+                terminal_paths = {os.path.realpath(t["cwd"]) for t in terminals if t.get("state") == "live" and t.get("cwd")}
+            if path_in_use(wt, terminal_paths):
+                reason = "a live terminal uses it"
+        if reason is None:
+            if prs is None:
+                prs = prs_for_repo(repo) if any("branch" in e for e in entries[1:]) else []
+            if remotes is None:
+                remotes = list(remote_branches(repo))
+            backup, merged = backed_up(repo, entry, lane, prs, remotes)
+            if not backup:
+                reason = "no merged PR, remote base containing the commit, or matching remote branch"
+            elif lane and lane_paused(lane) and not merged:
+                reason = "paused lane: kept until its PR is merged (lane --resume or lane --close it)"
+        if not DRY and reason is None and (path_busy(wt) or not current_worktree(repo, wt, entry, worktree_id)):
+            reason = "worktree changed or became busy during cleanup"
+        if reason is None:
+            reason = worktree_removal_reason(wt)
+        if not DRY and reason is None:
+            removed = run("git", "worktree", "remove", "--", str(wt), cwd=repo)
+            if removed.returncode:
+                reason = "Git refused removal: " + " ".join(removed.stderr.splitlines())
+        if reason:
+            say(f"kept worktree {wt}: {reason}{unowned}")
+            continue
+        say(f"{'would remove' if DRY else 'removed'} worktree {wt} ({backup}{unowned})")
+        ref = entry.get("branch")
+        same_lane = lane and lane.get("worktree_id") == worktree_id
+        own_branch = (same_lane and lane.get("branch_created") is True
+                    and ref == "refs/heads/" + lane["branch"] and owner
+                    and owner.get("name") == lane["name"] and owner.get("run_dir") == str(Path(lane["result"]).parent))
         if DRY:
-            ended.add(rec["name"])   # removes nothing: preview its containers too
-        if not DRY and run("git", "worktree", "remove", str(wt), cwd=repo).returncode == 0:
-            # Compare-and-delete: leave a branch advanced concurrently alone.
-            run("git", "update-ref", "-d", "refs/heads/" + branch, head.stdout.strip(), cwd=repo)
-            if not busy(rec["temp"]):
-                for msg in release_temp(rec):
-                    say(msg)
+            if same_lane:
+                ended.add(lane["name"])
+            continue
+        protected.discard(wt)
+        defaults = {default for _, _, default in remotes if default}
+        bases = set(defaults)
+        bases.update("refs/heads/" + rec["base"] for _, rec in lanes if rec["repo"] == str(repo) and rec.get("base"))
+        bases.update("refs/heads/" + p["baseRefName"] for p in prs if p.get("baseRefName"))
+        if merged and own_branch and defaults and ref not in bases:
+            current = worktrees(repo)
+            if current is not None and all(e.get("branch") != ref for e in current):
+                # Compare-and-delete: leave a branch advanced concurrently alone.
+                deleted = run("git", "update-ref", "-d", ref, entry["HEAD"], cwd=repo)
+                if deleted.returncode:
+                    say(f"kept branch {ref}: the ref changed or Git refused removal")
+                else:
+                    say(f"deleted lane branch {ref.removeprefix('refs/heads/')}")
+        if same_lane and safe_to_sweep(lane["temp"], None):
+            for line in release_temp(lane):
+                say(line)
 
 # A lane is closed once its worktree is gone (removed above, by merge-pr after its merge, or by lane-watch):
 # its containers go too. A name reused by a lane that still has its worktree is not closed.
@@ -163,11 +374,14 @@ live = {rec["name"] for _, rec in lanes if Path(rec["worktree"]).exists()}
 gone = {rec["name"] for _, rec in lanes if rec.get("base") != "-" and not Path(rec["worktree"]).exists()}
 for msg in remove_lane_containers(ended | (gone - live), DRY):
     say(msg)
+for lane in sorted(ended | (gone - live)):   # the checkers' copies end with their lane (kept while a process uses one)
+    for msg in remove_check_copies(lane, next(r["project"] for _, r in lanes if r["name"] == lane), DRY):
+        say(msg)
 
 for root in projects:
     for folder in resources(root, "temp"):
         if (folder.name.startswith(("lane-", "session-")) and folder.is_dir() and folder.stat().st_uid == UID
-                and not busy(folder) and not touched_within(folder, AGE_H)):
+                and safe_to_sweep(folder, AGE_H)):
             if remove(folder, f"recorded temp, unused for {AGE_H:g}h") and not DRY:
                 forget_resource(root, "temp", folder)
 
@@ -205,7 +419,7 @@ for entry in entries:
     except OSError:
         continue
     if (owned and entry.name not in (f"claude-{UID}", ".lonca-tmpdir") and str(entry) not in keep
-            and not busy(entry) and not touched_within(entry, AGE_H)):
+            and safe_to_sweep(entry, AGE_H)):
         remove(entry, f"unused for {AGE_H:g}h in the temp dir")
 
 base = HOME / ".cache/ai-runs"
@@ -215,7 +429,7 @@ for folder, members in runs.items():
             or any(rec["run_id"] != identity(folder) or rec.get("base") != "-" and Path(rec["worktree"]).exists() for rec in members)
             or set(folder.glob("*.lane.json")) != {Path(rec["result"] + ".lane.json") for rec in members}):
         continue
-    if not busy(folder) and not touched_within(folder, 30 * 24):
+    if safe_to_sweep(folder, 30 * 24):
         if remove(folder, "recorded run unused for 30 days") and not DRY:
             for rec in members:
                 forget_resource(rec["project"], "lane", rec["result"] + ".lane.json")
@@ -340,3 +554,5 @@ if not DRY and out:
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with open(LOG, "a") as f:
         f.write(f"# {time.strftime('%Y-%m-%d %H:%M')}\n" + "\n".join(out) + "\n")
+if not DRY and seen_prunable != previous_prunable:
+    save(prunable_state, seen_prunable)
