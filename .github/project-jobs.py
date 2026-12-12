@@ -564,6 +564,8 @@ with patch("shutil.rmtree", remove):
     assert all(copies[n].exists() for n in ("dirty", "locked", "stale", "detached local", "ignored-env", "ignored-local")), out
     assert f"kept worktree {wt}: no merged PR" in out and wt.exists(), out
     assert missing_admin.is_dir(), out
+    assert f"kept worktree {copies['removed']}: missing or unverified worktree directory" in out, out
+    assert str(copies["removed"]) not in run(BIN / "ai-cleanup"), "missing checkout should be logged only once"
     assert f"could not list worktrees of {unknown}" in out and unknown_tree.is_dir() and not disposable.exists(), out
     (home / "wrong-primary").touch()
     out = run(BIN / "ai-cleanup", "--dry-run")
@@ -706,6 +708,22 @@ runpy.run_path(sys.argv[1], run_name="__main__")
     assert "rm t-dead" in calls.read_text().splitlines()
     terms.write_text(json.dumps({"lead-cwd": str(root), "lane-demo": working}))
     assert "STALLED: dead-read" not in run(BIN / "lane-watch")
+
+    reported_copy = wt_base / "read-reported-mac"
+    run("git", "-C", root, "worktree", "add", "-q", "--detach", reported_copy)
+    reported = home / ".cache/ai-runs/test/reported-mac/result"
+    reported.parent.mkdir(parents=True)
+    reported.write_text("report")
+    os.utime(reported, (time.time() - 700, time.time() - 700))
+    reported_temp = temp / "lane-reported-mac"
+    reported_temp.mkdir()
+    run(BIN / "lane-record", "reported-mac", reported_copy, "lead-1", "omp:fixture", "-", reported,
+        "", "", root, root, reported_temp)
+    terms.write_text(json.dumps({"lead-cwd": str(root), "reported-mac": dict(dead_term, cwd=str(reported_copy)),
+                                 "lane-demo": working}))
+    out = run("python3", "-c", no_proc, BIN / "lane-watch")
+    assert "rm reported-mac" in calls.read_text().splitlines() and reported_copy.is_dir() and reported_temp.is_dir(), out
+    assert f"kept worktree {reported_copy}: process scan unavailable" in out, out
     # lane_work, by how a process was started: the agent starts its helpers (LSP, MCP servers) itself, work comes from the
     # shell it runs tool commands in. Helpers are the agent's direct non-shell children; the idle tool shell is not work.
     probe = """import json, os, subprocess, sys, time
@@ -876,6 +894,11 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
         assert stat(state_of(ctemp))["closed_by"] == "lead"
         out = run(BIN / "lane-watch")   # its terminal finished (killed), no report: still never STALLED
         assert f"STALLED: close-{tag}" not in out, out
+    cwt, ctemp = new_lane("ignored")
+    (cwt / ".env.local").touch()
+    assert not run("git", "-C", cwt, "status", "--porcelain")
+    r = closing("ignored", ctemp=ctemp)
+    assert r.returncode == 0 and (cwt / ".env.local").is_file() and "ignored local data" in r.stdout, r.stdout + r.stderr
     # a lane whose terminal ended by itself: temp folder, pushed worktree and compose volumes go; unsaved work, a fresh
     # start, a shell or process someone has in there and a same-named lane keep them; a report-less lane waits one run
     docker_stub = stubs / "docker"
@@ -1190,6 +1213,10 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     rtemp = temp / "lane-close-read"
     rtemp.mkdir()
     run(BIN / "lane-record", "close-read", rcopy, "", "omp:fixture", "-", rres, "", "", root, root, rtemp)
+    (rcopy / ".env.local").touch()
+    r = closing("read", ctemp=rtemp)
+    assert r.returncode == 0 and (rcopy / ".env.local").is_file() and "ignored local data" in r.stdout, r.stdout + r.stderr
+    (rcopy / ".env.local").unlink()
     r = closing("read", ctemp=rtemp)
     assert r.returncode == 0 and not rcopy.exists(), r.stdout + r.stderr
     # the race: the lead closes between lane-watch's read of the state and its send

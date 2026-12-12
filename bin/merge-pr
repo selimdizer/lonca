@@ -157,8 +157,15 @@ if [ -n "$pre_merge" ]; then   # right before the merge, under the merge lock; t
   # the command and its scripts come from the base: a PR cannot change the check that gates it; it reads its files as data
   [ "$pmc" = 1 ] || (cd "$pm/base" && env -i HOME="$HOME" PATH="$PATH" LONCA_PR="$pr" LONCA_PR_HEAD="$head" LONCA_BASE="$base" \
     LONCA_REPO="$repo" LONCA_MERGED_TREE="$pm/merged" sh -c "$pre_merge") >"$pmlog" 2>&1 || pmc=1
-  g worktree remove --force "$pm/base" >/dev/null 2>&1 || true; g worktree remove --force "$pm/merged" >/dev/null 2>&1 || true
-  rm -rf "$pm"; g worktree prune >/dev/null 2>&1 || true   # cleanup never decides the outcome: a failed setup still refuses below, with its reason
+  for wt in "$pm/base" "$pm/merged"; do
+    [ -d "$wt" ] || continue
+    if reason=$(python3 "$L/lonca_registry.py" --scratch "$wt"); then
+      g worktree remove --force -- "$wt" >/dev/null 2>&1 || echo "$me: kept $wt (Git refused removal)"
+    else
+      echo "$me: kept $wt (${reason:-worktree safety check failed})"
+    fi
+  done
+  rmdir "$pm" 2>/dev/null || true   # keep scratch the check left behind if Git did not remove it
   if [ "$pmc" = 0 ]; then echo "$(date -Iseconds) pre_merge_check passed $repo #$pr" >> "$LOG"
   else echo "$(date -Iseconds) pre_merge_check failed $repo #$pr" >> "$LOG"; tail -n 20 "$pmlog" >&2
     no "pre_merge_check failed for #$pr on $base (output above, all of it in $pmlog)"; fi
@@ -177,6 +184,10 @@ git -C "$repo" worktree list --porcelain | awk -v b="refs/heads/$branch" '/^work
 while read -r wt; do
   case $wt in "$HOME"/.herdr/worktrees/*) ;; *) continue ;; esac   # only Lonca's lane worktrees
   [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$head" ] || { echo "$me: left $wt (its HEAD is not the merged head $short: unpushed commits?)"; continue; }
+  if ! reason=$(python3 "$L/lonca_registry.py" "$wt"); then
+    echo "$me: left $wt (${reason:-worktree safety check failed}); ai-cleanup takes it once clean"
+    continue
+  fi
   if git -C "$repo" worktree remove "$wt" 2>/dev/null; then git -C "$repo" update-ref -d "refs/heads/$branch" "$head" 2>/dev/null
     # only now close its terminals: those in the worktree or below it, not in a sibling whose name starts the same
     env -u CLAUDECODE hc ls --json 2>/dev/null | python3 -I -c 'import json,sys

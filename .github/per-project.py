@@ -703,6 +703,9 @@ if sys.argv[1] == "get":
         wt = Path(json.loads(Path(str(result) + ".lane.json").read_bytes())["worktree"])
         if copied:
             assert (wt / copied).read_bytes() == (repo / copied).read_bytes() and not git(wt, "status", "--porcelain")
+            check = ("import sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import worktree_removal_reason; "
+                     "assert worktree_removal_reason(sys.argv[2]) is None")
+            run(sys.executable, "-c", check, SRC / "bin", wt)
         policy = next(arg.split("=", 1)[1] for arg in argv if arg.startswith("DEJA_POLICY_FILE="))
         assert ("--additional-mcp-config" in argv[-1] and policy in argv[-1]) == (kind == "copilot")
         assert ("--approve" in argv[-1]) == (kind == "pi")

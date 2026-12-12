@@ -264,7 +264,9 @@ PY
       export LONCA_USER_BASH_ENV="${BASH_ENV:-}" BASH_ENV="$TMPDIR/bash_env" SHLVL="${SHLVL:-1}"
       c="systemd-run --user --scope --quiet --expand-environment=no -p MemoryMax=16G -p MemorySwapMax=4G -p OOMPolicy=continue --"; $c true 2>/dev/null || c=
       exec $c sh -c "$1"' sh "$run" >/dev/null ||   # hc passes no env: set it here
-    { [ -z "${rcopy:-}" ] || git -C "$repo" worktree remove "$wt" 2>/dev/null
+    { if [ -n "${rcopy:-}" ] && python3 "$HOME/lonca/bin/lonca_registry.py" "$wt"; then
+        git -C "$repo" worktree remove -- "$wt" 2>/dev/null || true
+      fi
       echo "lane: hc could not start terminal $name; left for cleanup: $ltmp and $result.lane.json" >&2; exit 1; }
   # An agent reads what hc types into it only once it runs: wait for its first status report (a lead's first send was lost).
   # An agent hc does not recognise never reports one: after 15 s it is not waited for.

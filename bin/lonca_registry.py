@@ -21,6 +21,13 @@ CGROUP = Path("/sys/fs/cgroup")
 WORKTREE_OWNER = ".lonca-lane-owner.json"
 REGENERABLE_DIRS = {"node_modules", "dist", "build", ".next", "target", "__pycache__",
                     ".venv", "coverage", ".cache", ".turbo"}
+# Exact checkout configuration paths provisioned by lonca init or copied by lane.
+GENERATED_CONFIG = {".claude/settings.local.json", "CLAUDE.local.md", ".codex/config.toml",
+                    ".codex/hooks.json", ".codex/rules/lonca.rules", ".opencode/opencode.json",
+                    ".github/mcp.json", ".github/instructions/lonca.instructions.md", ".pi/mcp.json",
+                    ".pi/APPEND_SYSTEM.md", ".grok/config.toml", ".grok/rules/lonca.md",
+                    ".agents/mcp_config.json", ".agents/rules/lonca.md"}
+HARNESS_CACHE = {(".codex", "cache"), (".omp", "cache"), (".omp", "agent", "cache")}
 LOCAL_DATA = re.compile(r"^\.env|\.db$|\.sqlite|\.pem$|\.key$", re.IGNORECASE)
 
 
@@ -332,11 +339,15 @@ def read_worktree_owner(worktree):
                     and all(isinstance(value, str) for value in data.values())) else {}
 
 
-def worktree_removal_reason(worktree):
-    """Why a checkout must be kept, including ignored files Git itself would discard."""
+def worktree_removal_reason(worktree, *, scratch=False):
+    """Why a checkout must be kept, including ignored files Git itself would discard.
+
+    The temporary checkouts created for a pre-merge check can have disposable merge conflicts.
+    """
     try:
         status = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain", "-z", "--ignored",
-                                 "--untracked-files=all", "--ignore-submodules=none"], cwd=worktree, capture_output=True)
+                                 "--no-renames", "--untracked-files=all", "--ignore-submodules=none"],
+                                cwd=worktree, capture_output=True)
     except OSError:
         return "Git status unavailable"
     if status.returncode:
@@ -345,12 +356,19 @@ def worktree_removal_reason(worktree):
         if not entry:
             continue
         if not entry.startswith("!! "):
+            if scratch:
+                continue
             return "dirty worktree"
         path = entry[3:]
         if path == WORKTREE_OWNER and read_worktree_owner(worktree):
             continue
         parts = Path(path).parts
-        if any(LOCAL_DATA.search(part) for part in parts) or REGENERABLE_DIRS.isdisjoint(parts[:-1]):
+        if any(LOCAL_DATA.search(part) for part in parts):
+            return "ignored local data"
+        if path in GENERATED_CONFIG and not (Path(worktree) / path).is_symlink():
+            continue
+        parents = parts[:-1]
+        if REGENERABLE_DIRS.isdisjoint(parents) and not any(parents[:len(cache)] == cache for cache in HARNESS_CACHE):
             return "ignored local data"
     return None
 
@@ -383,13 +401,15 @@ def remove_pushed_worktree(rec, dry=False):
         return False, None
     wt = rec["worktree"]
     git = lambda at, *a: subprocess.run(["git", "-C", at, *a], capture_output=True, text=True)
-    dirty = git(wt, "status", "--porcelain")
     unpushed = git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes")   # commits no remote branch has
-    if dirty.returncode or unpushed.returncode or dirty.stdout or unpushed.stdout.strip() != "0":
-        return False, f"kept worktree {wt}: it has uncommitted changes or commits that are not pushed"
+    if unpushed.returncode or unpushed.stdout.strip() != "0":
+        return False, f"kept worktree {wt}: it has commits that are not pushed, or Git could not verify them"
+    reason = worktree_removal_reason(wt)
+    if reason:
+        return False, f"kept worktree {wt}: {reason}"
     if dry:
         return True, f"would remove worktree {wt}"
-    done = git(rec["repo"], "worktree", "remove", wt)
+    done = git(rec["repo"], "worktree", "remove", "--", wt)
     return done.returncode == 0, f"removed worktree {wt}" if done.returncode == 0 else f"kept worktree {wt}: {done.stderr.strip()}"
 
 
@@ -610,3 +630,15 @@ def lane_containers(name):
         return ["docker ps failed: containers unknown"]   # not "nothing runs": the caller must not close on it
     rows = [(row.split("\t") + ["", ""])[:3] for row in ps.stdout.splitlines()]
     return [f"container {n}" for n, label, project in rows if name in (label, project[len("lonca-lane-"):] if project.startswith("lonca-lane-") else None)]
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Check whether Git can safely remove a checkout")
+    parser.add_argument("worktree")
+    parser.add_argument("--scratch", action="store_true")
+    args = parser.parse_args()
+    reason = worktree_removal_reason(args.worktree, scratch=args.scratch)
+    if reason:
+        print(reason)
+        sys.exit(1)

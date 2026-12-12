@@ -7,7 +7,8 @@ import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 from pathlib import Path
 from urllib.parse import urlsplit
 from lonca_legacy import Legacy
-from lonca_registry import registered, records, resources, identity, names, forget_resource, read_worktree_owner, worktree_removal_reason
+from lonca_registry import STATE, registered, records, resources, identity, names, forget_resource
+from lonca_registry import read_state, save, read_worktree_owner, worktree_removal_reason
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
 
 DRY = "--dry-run" in sys.argv
@@ -257,6 +258,11 @@ def safe_to_sweep(path, hours):
     return not busy(path) and not touched_within(path, hours, keep_linked=True)
 
 
+prunable_state = STATE / "cleanup-prunable.json"
+previous_prunable = read_state(prunable_state)
+if not isinstance(previous_prunable, dict):
+    previous_prunable = {}
+seen_prunable = previous_prunable.copy()
 ended = set()   # dry run: lanes this run would close
 for repo, entries in inventories.items():
     if not entries:
@@ -266,9 +272,18 @@ for repo, entries in inventories.items():
         say(f"skipped worktrees of {repo}: primary checkout does not match")
         continue
     say(f"kept worktree {entries[0]['worktree']}: primary checkout")
+    # Keep Git metadata for missing checkouts and remember which ones have already been reported.
+    already_seen = previous_prunable.get(str(repo), [])
+    missing = sorted(entry["worktree"] for entry in entries[1:] if "prunable" in entry)
+    if missing:
+        seen_prunable[str(repo)] = missing
+    else:
+        seen_prunable.pop(str(repo), None)
     prs = remotes = None
     terminal_paths = None
     for entry in entries[1:]:   # Git lists the primary checkout first.
+        if not DRY and "prunable" in entry and entry["worktree"] in already_seen:
+            continue
         wt = Path(entry["worktree"])
         owner = read_worktree_owner(wt)
         unowned = "" if owner else "; owner record missing"
@@ -526,3 +541,5 @@ if not DRY and out:
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with open(LOG, "a") as f:
         f.write(f"# {time.strftime('%Y-%m-%d %H:%M')}\n" + "\n".join(out) + "\n")
+if not DRY and seen_prunable != previous_prunable:
+    save(prunable_state, seen_prunable)
