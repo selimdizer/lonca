@@ -551,7 +551,7 @@ elif sys.argv[1] == "get":
     gh_before = logs.read_text()
     out = run(BIN / "lane-watch")
     assert "STALLED: copy-ours" in out and "STALLED: copy-stranger" not in out
-    assert any(line.startswith("send lead-1 STALLED: copy-ours") for line in calls.read_text().splitlines())
+    assert any(line.startswith("send lead-1 [LONCA lane-watch") and " STALLED: copy-ours" in line for line in calls.read_text().splitlines())
     assert "copy-stranger" not in calls.read_text()
     for result in lanes.values():
         result.write_text("report")
@@ -618,7 +618,7 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
         terms.write_text(json.dumps({"lead-cwd": str(root), "sess-1": {"address": "sess-1", "foreground": {"pid": agent.pid}},
                                      "extra": [{"address": "sess-1", "agent": "claude", "state": "live", "cwd": str(home)}]}))
         try:
-            sent = lambda: [l for l in calls.read_text().splitlines() if l.startswith("send sess-1 STALE:")]
+            sent = lambda: [l for l in calls.read_text().splitlines() if l.startswith("send sess-1 [LONCA lane-watch") and " STALE:" in l]
             run(BIN / "lane-watch")
             assert not sent(), "a young shell was reported"
             lw_env = dict(env, LONCA_STALE_HOURS="0")

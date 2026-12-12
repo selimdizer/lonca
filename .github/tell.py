@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """`tell`: a message is never forced into a blocked terminal, never typed twice by two flushers, never silently lost (fake hc)."""
 import json
+import re
 import os
 import subprocess
 import tempfile
@@ -63,7 +64,8 @@ def main():
             (home / "state").write_text(s)
 
         def typed():
-            return (home / "typed").read_text().splitlines() if (home / "typed").exists() else []
+            # the sender line every message starts with is checked once (the lane case below), stripped here
+            return [re.sub(r"\[LONCA [^\]]*\] ", "", l) for l in (home / "typed").read_text().splitlines()] if (home / "typed").exists() else []
 
         queue = home / ".cache/ai-runs/setup/tell-queue"
 
@@ -73,6 +75,7 @@ def main():
         state("ok")
         assert tell("t1", "DONE: a").returncode == 0 and tell("t1", "-x starts with a dash").returncode == 0
         assert typed() == ["DONE: a", "-x starts with a dash"], typed()
+        assert (home / "typed").read_text().startswith("[LONCA "), (home / "typed").read_text()
         state("blocked")                      # a dialog is open: wait, then queue; never typed, never forced
         done = tell("t1", "DONE: b")
         assert done.returncode == 0 and "queued" in done.stdout and len(typed()) == 2, done
@@ -151,7 +154,7 @@ def main():
             (home / "flip").write_text(flip); state("blocked"); (home / "sends").unlink(missing_ok=True)
             flipped = subprocess.run([BIN / "tell", "t1", "DONE: j"], env=dict(env, LONCA_TELL_WAIT="3"), text=True, capture_output=True)
             (home / "flip").unlink(); (home / "ident").write_text("1"); (home / "nofields").unlink(missing_ok=True); state("ok")
-            assert flipped.returncode == 0 and "queued" in flipped.stdout and (home / "sends").read_text() == "DONE: j\n", (flip, flipped)
+            assert flipped.returncode == 0 and "queued" in flipped.stdout and (home / "sends").read_text().endswith("] DONE: j\n") and (home / "sends").read_text().count("\n") == 1, (flip, flipped)
             assert "DONE: j" not in typed()
             for f in queued():
                 f.unlink()

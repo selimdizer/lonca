@@ -16,7 +16,7 @@ It also delivers the messages `tell` queued for a blocked terminal, and refreshe
 """
 import json, os, shlex, subprocess, sys, time
 from pathlib import Path
-from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree, hc_terminals,
+from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree, hc_terminals,
                             in_use_paths, path_in_use, name_has_worktree,
                             lane_work, identity, hc_call, hc_term, hc_terminals, stale_shells)
 
@@ -147,7 +147,7 @@ def ready(rec):
            f"Run: {shlex.join(['merge-pr', repo, str(pr['number']), run_dir, lane])}")
     print(msg)
     if not DRY:
-        if hc("send", lead, msg)[0] != 0:
+        if hc("send", lead, framed("lane-watch", msg))[0] != 0:
             return  # not delivered: try again next run
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         with open(LOG, "a") as f:
@@ -303,7 +303,7 @@ for _, rec in lanes:
         if lead:
             msg = f"STALLED: {rec['name']} — {why}. Check: hc read {rec['name']} --lines 40; worktree {rec['worktree']}"
             print(msg)
-            if not DRY and hc("send", lead, msg)[0] == 0:   # not delivered: try again next run
+            if not DRY and hc("send", lead, framed("lane-watch", msg))[0] == 0:   # not delivered: try again next run
                 os.makedirs(os.path.dirname(LOG), exist_ok=True)
                 with open(LOG, "a") as f:
                     f.write(time.strftime("%Y-%m-%d %H:%M ") + msg + "\n")
@@ -351,7 +351,7 @@ def tell_stale_shells():
                f"Check with ps -o pid,etime,args -p <pid>; stop the ones you no longer need, by PID (kill <pid>). "
                f"If they should run (a dev server), silence this: hc label {address} lonca.keep-shells=1")
         print(f"{address}: {msg}")
-        if DRY or hc("send", address, msg)[0] != 0:
+        if DRY or hc("send", address, framed("lane-watch", msg))[0] != 0:
             now_told[address] = told.get(address, [])   # not delivered: try again next run
             if not now_told[address]:
                 del now_told[address]
