@@ -8,6 +8,9 @@ import time
 from collections import defaultdict
 from datetime import datetime, timezone
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))   # merge-pr runs this with python3 -I
+from lonca_eventwait import Waiter  # noqa: E402
+
 
 QUERY = """
 query($owner: String!, $repo: String!, $ref: String!, $endCursor: String) {
@@ -137,6 +140,17 @@ def required_red(gh, nwo, base, red):
     return "; ".join(detail)
 
 
+def events(gh, nwo):
+    """True when `gh event listen` can be used for this repo: github.com only, preview account only."""
+    if os.environ.get("GH_HOST") not in (None, "", "github.com", "ssh.github.com"):
+        return False
+    try:
+        probe = subprocess.run([gh, "event", "listen", "--help"], capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
+
+
 def main():
     gh, nwo, pr, head, base, required, wait_ci, wait = sys.argv[1:]
     required = set(json.loads(required))
@@ -150,20 +164,46 @@ def main():
     if int(wait):
         end = time.monotonic() + int(wait)
         step = float(os.environ.get("LONCA_WAIT_INTERVAL", "15"))
+        waiter = Waiter(step, "merge-checks") if events(gh, nwo) else None
+        listen = [gh, "event", "listen", "--resource", f"https://github.com/{nwo}/pull/{pr}",
+                  "--event", "com.github.pull_request.check_suite.status.changed.v1,"
+                             "com.github.pull_request.head.changed.v1"]
+
+        def judged(oid, checks):
+            if oid != head:
+                sys.exit(f"the PR head moved during the wait ({head[:7]} -> {oid[:7]}): check the new head and run again")
+            relevant = [c for c in checks if not required or is_required(c)]
+            if any(result(c) in RED for c in relevant):
+                return True
+            return not any(running(c) for c in relevant) and required <= {label for c in relevant for label in labels(c)}
+
         while time.monotonic() < end:
             try:
                 oid, checks = rollup(gh, nwo, ref, timeout=max(end - time.monotonic(), 1))
             except (KeyError, TypeError, ValueError, subprocess.TimeoutExpired):
                 pass
             else:
-                if oid != head:
-                    sys.exit(f"the PR head moved during the wait ({head[:7]} -> {oid[:7]}): check the new head and run again")
-                relevant = [c for c in checks if not required or is_required(c)]
-                if any(result(c) in RED for c in relevant):
+                if judged(oid, checks):
                     return
-                if not any(running(c) for c in relevant) and required <= {label for c in relevant for label in labels(c)}:
-                    return
-            time.sleep(min(step, max(end - time.monotonic(), 0)))
+            left = max(end - time.monotonic(), 0)
+            if left <= 0:
+                break
+            if waiter is not None and waiter.live:
+                # A completed check suite wakes us at once; the read above runs again after it. The timeout keeps a
+                # missed event (the stream is not replayed) from stalling the wait for longer than two minutes.
+                pause = waiter.pause(*waiter.listen(listen, min(left, 120)), min(left, 120))
+                if pause:
+                    time.sleep(min(pause, left))
+            else:
+                time.sleep(min(step, left))
+        # One last read: a check that finished in the last listen window (its event fell into the read->subscribe
+        # gap) would otherwise be reported as a timeout.
+        try:
+            oid, checks = rollup(gh, nwo, ref, timeout=30)
+            if judged(oid, checks):
+                return
+        except (KeyError, TypeError, ValueError, subprocess.TimeoutExpired):
+            pass
         sys.exit(75)
 
     try:

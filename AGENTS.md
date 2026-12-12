@@ -24,6 +24,7 @@
 
 ## How to work
 - Changelog entries go in a `changelog.d/<card number>.<added|changed|fixed|removed|security>.md` fragment, never in `CHANGELOG.md`.
+- Wait for CI with `gh pr checks <n> --watch` or `gh run watch --exit-status`, and for new comments on a PR or issue with `~/lonca/bin/gh-wait-comments <repo> <n> --timeout <seconds>` (conditional requests: a 304 does not count against the limit); never a sleep loop over `gh api` (5000 requests/h).
 - Smallest change that fully solves the task. No speculative options, wrappers or "for later" code.
 - "Done" needs evidence: the commands you ran and their output. Anything you could not run is "not verified", never "OK".
 - After two failed fix rounds, stop and report what you found with a recommendation.

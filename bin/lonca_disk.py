@@ -120,7 +120,9 @@ def btrfs_warning(tmpdir=None):
             return None
         if tmpdir is None:
             tmpdir = _config("tmpdir", Path.home() / ".cache/lonca/tmp")
-    except (OSError, ValueError, subprocess.CalledProcessError):
+    except ValueError as error:   # the same complaint check_lane refuses with
+        return str(error)
+    except (OSError, subprocess.CalledProcessError):
         return None
     messages = []
     for target in (Path(tmpdir), Path.home() / ".herdr/worktrees"):

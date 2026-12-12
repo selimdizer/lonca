@@ -388,6 +388,47 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     (run / "e9.security.md").write_text(f"SECURITY: clean (scanned)\nHEAD: {h}\n")
     e9 = lambda: subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, "high"], env=env, capture_output=True, text=True)
     assert e9().returncode == 0, e9().stderr
+    # tier high: CLEAN, or LOW with at least n distinct cards in the result line's note; MEDIUM needs the owner
+    two = "SECURITY: FINDINGS (2), highest: LOW"
+    for n, (text, tier, ok, why) in enumerate((
+            ("SECURITY: CLEAN", "high", True, ""),
+            (f"{two} (lonca#12, other#7)", "high", True, ""),
+            (f"{two} (lonca#12, lonca#13, other#7)", "high", True, ""),
+            (f"{two} (lonca#12)", "high", False, "2 findings, 1 distinct cards"),
+            (f"{two} (lonca#12, Lonca#12)", "high", False, "2 findings, 1 distinct cards"),
+            (f"{two} (straße#1, STRASSE#1)", "high", False, "2 findings, 1 distinct cards"),   # only casefold() joins these
+            (two, "high", False, "0 distinct cards"),
+            ("SECURITY: FINDINGS (0), highest: LOW", "high", False, "expected"),   # no findings is CLEAN
+            (f"Card: lonca#12, other#7\nlonca#1 lonca#2\n{two}", "high", False, "0 distinct cards"),
+            (f"> {two} (lonca#1, lonca#2)\n{two}", "high", False, "0 distinct cards"),
+            (f"{two} (lonca#12 is fixed, MEDIUM)", "high", False, "expected"),   # verdict words in a note: refused on WRITE
+            ("SECURITY: FINDINGS (1), highest: MEDIUM (lonca#12)", "high", False, "needs the owner's approval"),
+            ("SECURITY: FINDINGS (1), highest: MEDIUM", "medium", True, ""),
+            (f"{two}", "medium", True, ""))):
+        lane = f"hi{n}"
+        r = ev(lane, "security", f"{text}\nHEAD: {h}\n")
+        if not (run / f"{lane}.security.md").exists():
+            assert not ok and why in r.stderr, (text, r.stderr)
+            continue
+        (run / f"{lane}.verify.md").write_text(f"VERDICT: PASS\nHEAD: {h}\nPERF: OK\nHEAD: {h}\n")
+        (run / f"{lane}.review.md").write_text(f"VERDICT: SHIP\nHEAD: {h}\n")
+        r = subprocess.run([SRC / "bin/merge-evidence", run, lane, h, tier], env=env, capture_output=True, text=True)
+        assert (r.returncode == 0) == ok and why in r.stderr, (text, tier, r.stderr)
+    # an indented SECURITY line at the end is markdown code, never a result
+    r = ev("indent", "security", f"SECURITY: CLEAN\nHEAD: {h}\n\n    SECURITY: FINDINGS (1), highest: LOW\n    HEAD: {h}\n")
+    assert r.returncode == 0 and "CLEAN" in r.stdout and "LOW" not in r.stdout, r
+    r = ev("indent2", "security", f"intro\n    SECURITY: CLEAN\n    HEAD: {h}\n")
+    assert r.returncode and "no bare SECURITY" in r.stderr, r.stderr
+    # written directly in lower case: the normalized value decides
+    (run / "e9.security.md").write_text(f"SECURITY: findings (1), highest: medium\nHEAD: {h}\n")
+    r = subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, "high"], env=env, capture_output=True, text=True)
+    assert r.returncode and "owner's approval" in r.stderr, r.stderr
+    (run / "e9.security.md").write_text(f"SECURITY: findings (1), highest: low\nHEAD: {h}\n")
+    r = subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, "high"], env=env, capture_output=True, text=True)
+    assert r.returncode and "0 distinct cards" in r.stderr, r.stderr
+    (run / "e9.security.md").write_text(f"SECURITY: clean (scanned)\nHEAD: {h}\n")
+    e9 = lambda: subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, "high"], env=env, capture_output=True, text=True)
+    assert e9().returncode == 0, e9().stderr
     for kind, bad, expected in (("verify", "PERF: OK or REGRESSION", "PERF: OK"),
                                 ("verify", "PERF: OK (RiSk unresolved)", "PERF: OK"),
                                 ("security", "SECURITY: CLEAN or HIGH", "SECURITY: CLEAN"),
@@ -439,6 +480,16 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     r = subprocess.run([SRC / "bin/merge-evidence", home / "no-such-run", "e5", "review", "-"], input=f"VERDICT: SHIP\nHEAD: {h}\n",
                        env=env, capture_output=True, text=True)
     assert r.returncode and "does not exist" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    r = ev("e5", "review", f"VERDICT: SHIP\nHEAD: {h}\n", "--pr", "1", "-R", home / "no-such-repo")
+    assert r.returncode and "is not a folder" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    r = ev("e5", "review", f"VERDICT: SHIP\nHEAD: {h}\n", "-R", home / "no-such-repo")   # also without a PR ref
+    assert r.returncode and "is not a folder" in r.stderr, r.stderr
+    (run / "e5.result.md.lane.json").write_text(json.dumps({"repo": str(home / "gone-repo"), "branch": "b"}))
+    r = ev("e5", "review", f"VERDICT: SHIP\nHEAD: {h}\n")   # repo from the lane record, folder gone
+    assert r.returncode and "the lane record's repo" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    (run / "e5.result.md.lane.json").unlink()
+    r = ev("e5", "review", "", "--help")
+    assert r.returncode == 0 and "WRITE" in r.stdout, r
     # HEAD against the PR head. --pr without a lane record needs -R; with -R it is checked, and stored in full
     pr(10)
     head10 = (home / "head_10").read_text()

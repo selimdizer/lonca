@@ -4,7 +4,7 @@
 Refuses, with the reason, unless the path is a directory strictly inside a temp root, owned by you, no symlink on the
 way (the path itself included), not a mount point, not what ai-cleanup protects (run records, projects, worktrees,
 HOME) and not used by any process. The check uses /proc on Linux and lsof on macOS. Under a cache folder it accepts
-only a path inside Lonca's own tmpdir, the one ai-cleanup sweeps. It is not a general `rm`: give the literal path.
+only a path inside Lonca's own tmpdir, the one ai-cleanup sweeps; a path inside that tmpdir needs its .lonca-tmpdir marker. It is not a general `rm`: give the literal path.
 """
 import os
 import shutil
@@ -54,13 +54,16 @@ if os.lstat(stripped).st_uid != os.getuid():
 protected = refuse_sweep(Path(path))
 if protected:
     refuse(f"ai-cleanup would not sweep it ({protected})")
+tmpdir = subprocess.run([os.path.join(here, "lonca-config"), "tmpdir", os.path.expanduser("~/.cache/lonca/tmp")],
+                        capture_output=True, text=True).stdout.strip()
+tmpdir = os.path.realpath(tmpdir) if os.path.isabs(tmpdir) else ""
+ours = bool(tmpdir) and path.startswith(tmpdir + os.sep)
 cache = next((r for r in cache_roots() if path.startswith(r + os.sep)), None)
-if cache:
-    tmpdir = subprocess.run([os.path.join(here, "lonca-config"), "tmpdir", os.path.expanduser("~/.cache/lonca/tmp")],
-                            capture_output=True, text=True).stdout.strip()
-    tmpdir = os.path.realpath(tmpdir) if os.path.isabs(tmpdir) else ""
-    if not tmpdir or not path.startswith(tmpdir + os.sep):
-        refuse(f"it is in a cache folder ({cache}); only Lonca's tmpdir ({tmpdir or 'unset'}) is swept there")
+if cache and not ours:
+    refuse(f"it is in a cache folder ({cache}); only Lonca's tmpdir ({tmpdir or 'unset'}) is swept there")
+marker = os.path.join(tmpdir, ".lonca-tmpdir")
+if ours and (os.path.islink(marker) or not os.path.isfile(marker)):
+    refuse(f"{tmpdir} has no .lonca-tmpdir marker, so ai-cleanup does not sweep it; run `lonca init` to adopt it")
 mounted = mount_points()
 if mounted is None:
     refuse("the mount table is unreadable, so a mount point cannot be ruled out")
