@@ -1,0 +1,128 @@
+"""What a lane's DONE is checked against: git and the files it names, not its own text (lonca#1552). Used by `lane-done`
+(the lane runs it before it reports) and by lane-watch (once the result file is 10 min old and nobody ran it)."""
+import fnmatch, json, os, re, subprocess
+from pathlib import Path
+from lonca_registry import STATE, key, read_state, save, state_lock
+
+
+def state_path(rec):
+    return STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
+
+
+def update_state(rec, **fields):
+    path = state_path(rec)
+    with state_lock(path):
+        save(path, {**read_state(path), **fields})
+
+
+GIT_TIMEOUT = float(os.environ.get("LONCA_GIT_TIMEOUT", 20))   # seconds one git call may take
+
+
+def _git(wt, *a):
+    """stdout of a git call; None when it failed or did not answer in GIT_TIMEOUT."""
+    try:
+        r = subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def brief_paths(brief):
+    """The patterns of the brief's `Paths:` line; None when it has none."""
+    try:
+        for line in open(brief):
+            if line.lower().startswith("paths:"):
+                return [p for p in (t.strip("`,;. ") for t in line.split(":", 1)[1].split()) if p and p != "and"]
+    except OSError:
+        pass
+    return None
+
+
+def no_push(brief):
+    """True when the brief says the lane does not push (`Push: no`)."""
+    try:
+        return any(re.match(r"push:\s*no\b", l, re.I) for l in open(brief))
+    except OSError:
+        return False
+
+
+def check(rec):
+    """(failures, warnings) for the lane's current state; a failure is something the lead would otherwise find out later."""
+    fails, warns = [], []
+    wt, branch, base = rec.get("worktree", ""), rec.get("branch", ""), rec.get("base") or "main"
+    try:
+        text = Path(rec["result"]).read_text(errors="replace")
+    except OSError:
+        return ["no result file"], []
+    state = read_state(state_path(rec))
+    temp = rec.get("temp") or os.environ.get("TMPDIR", "")   # the lane's own TMPDIR is its record's temp folder
+    ours = [p for p in (wt, temp, str(Path(rec["result"]).parent)) if p]
+    words = text.replace("${TMPDIR}", temp).replace("$TMPDIR", temp)
+    cited = [w.strip("`'\"()[]<>,;:.") for w in re.split(r"[\s`'\"()\[\]<>,;]+", words) if "://" not in w]   # a URL is not a file
+    cited = [w for w in cited if w.endswith(".log") and "/" in w]   # a bare word is not a path
+    missing = []
+    for p in dict.fromkeys(cited):
+        full = os.path.normpath(os.path.join(wt, os.path.expanduser(p)))   # a relative path is the worktree's
+        if any(full.startswith(o.rstrip("/") + "/") for o in ours) and not os.path.exists(full):
+            missing.append(p)   # an absolute path elsewhere (/var/log/x.log in prose) is not the lane's own output
+    if missing:
+        fails.append("the result cites logs that do not exist: " + ", ".join(missing[:3]))
+    head = _git(wt, "rev-parse", "HEAD") if branch and os.path.isdir(wt) else None
+    if not head:
+        return fails, warns
+    if _git(wt, "status", "--porcelain"):
+        warns.append("uncommitted changes in the worktree")
+    if state.get("round_head") == head:
+        fails.append(f"fix round: no new commit since the round started ({len(state.get('round_items', []))} item(s))")
+    since = rec.get("start_head")   # the lane's own commits only; without it (older records) everything past the base
+    span = f"{since}..HEAD" if since else f"origin/{base}...HEAD"
+    ahead = _git(wt, "rev-list", "--count", f"{since}..HEAD" if since else f"origin/{base}..HEAD")
+    if ahead in (None, "0"):
+        return fails, warns       # nothing committed: no push or PR expected
+    # where the branch goes: its push remote (a fork flow), else its own remote, else origin
+    to = _git(wt, "config", f"branch.{branch}.pushRemote") or _git(wt, "config", "remote.pushDefault") or _git(wt, "config", f"branch.{branch}.remote") or "origin"
+    # the exact ref: ls-remote matches by tail, so `lane` would also find refs/heads/feat/lane
+    try:
+        ls = subprocess.run(["git", "-C", wt, "ls-remote", "--heads", to, f"refs/heads/{branch}"], capture_output=True, text=True, timeout=GIT_TIMEOUT)
+        reached = ls.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        reached = False
+    remote = next((l.split() for l in ls.stdout.splitlines() if l.split()[-1:] == [f"refs/heads/{branch}"]), []) if reached else []
+    if not reached:
+        warns.append(f"could not reach {to}: the push was not checked")
+    elif not remote:
+        if not no_push(rec.get("brief", "")):
+            fails.append(f"branch {branch} is not on {to}")
+    elif remote[0] != head:
+        (warns if no_push(rec.get("brief", "")) else fails).append(f"{to} has {remote[0][:9]}, local HEAD is {head[:9]}")
+    if not any(head.startswith(t) for t in re.findall(r"\b[0-9a-f]{7,40}\b", text.lower())):
+        fails.append(f"the result does not name HEAD {head[:9]}")
+    files = (_git(wt, "diff", "--name-only", span) or "").splitlines()
+    scratch = [f for f in files if re.search(r"(^|/)\.tmp[^/]*$|\.(bak|orig)$", f)]
+    if scratch:
+        fails.append("scratch files committed: " + ", ".join(scratch[:3]))
+    home = str(Path.home()) + "/"
+    added = [l for l in (_git(wt, "diff", "-U0", span) or "").splitlines() if l.startswith("+") and home in l]
+    if added:
+        fails.append(f"{len(added)} added line(s) hold the absolute home path {home}")
+    try:
+        pr = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "body"], cwd=wt,
+                            capture_output=True, text=True, timeout=float(os.environ.get("LONCA_GH_TIMEOUT", 20)))
+        bodies = json.loads(pr.stdout) if pr.returncode == 0 else None
+        if bodies is not None and any(home in (p.get("body") or "") for p in bodies):
+            fails.append(f"the PR body holds the absolute home path {home}")
+    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
+        bodies = None
+    if bodies is None:
+        warns.append("gh did not answer: the PR body was not checked")
+    allowed = brief_paths(rec.get("brief", ""))
+    if allowed:
+        outside = [f for f in files if not any(fnmatch.fnmatch(f, p) or f.startswith(p.rstrip("/") + "/") for p in allowed)]
+        if outside:
+            warns.append(f"{len(outside)} file(s) outside the brief's Paths: " + ", ".join(outside[:5]))
+    return fails, warns
+
+
+def line(rec):
+    fails, warns = check(rec)
+    return ("FAIL: " + "; ".join(fails) if fails else "OK") + ("; WARN: " + "; ".join(warns) if warns else "")
