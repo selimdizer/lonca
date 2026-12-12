@@ -102,12 +102,17 @@ def alive(term):
     return bool(term) and term.get("state") == "live"
 
 
-def unmark(path, paused_at=None):
+def unmark(path, paused_at=None, prior=None):
+    """Take the paused mark back. With `prior` (the state before the mark): the session it chose goes too, the earlier value returns."""
     with state_lock(path):
         cur = read_state(path)
         if paused_at is None or cur.get("paused_at") == paused_at:
             for k in ("paused", "paused_at", "resuming_at"):
                 cur.pop(k, None)
+            if prior is not None:
+                cur.pop("session", None)
+                if "session" in prior:
+                    cur["session"] = prior["session"]
             save(path, cur)
 
 
@@ -164,14 +169,14 @@ def pause(name, auto):
         save(path, {**read_state(path), "paused": True, "paused_at": paused_at, "session": sid})
     term2, known2 = hc_term(name)   # the agent may have started working since the first look: stop only an idle one
     if not known2 or not alive(term2) or status_of(term2) not in ("idle", "done"):
-        unmark(path, paused_at)
+        unmark(path, paused_at, prior)
         sys.exit(f"lane --pause: {name} changed while pausing ({status_of(term2) or 'no status'}): not paused")
     bad = stop_lane_terminal(name, rec, WAIT, term2)   # the terminal and pid of the second look: no lookup between check and stop
     left = lane_work(name, None, shell_tools=kind == "claude")
     if left:
         bad.append(f"still running for {name}: {', '.join(left[:5])}")
     if bad:   # the agent may still be alive: take the mark back
-        unmark(path, paused_at)
+        unmark(path, paused_at, prior)
         sys.exit(f"lane --pause: {name} not paused: " + "; ".join(bad))
     how = f"session {sid}" if sid else f"{kind} has no session to resume: lane --resume will start a new one with the brief and the last report"
     if len(ids) > 1:

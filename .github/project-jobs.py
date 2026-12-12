@@ -1548,7 +1548,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     assert r.returncode == 0 and f"session {sid}" in r.stdout, r.stdout + r.stderr
     run_line = calls.read_text()[calls.read_text().index("run --bg"):]   # the multi-line script is one logged call
     assert "--name close-auto" in run_line and f"--cwd {cwt}" in run_line and f"--resume '{sid}'" in run_line and "--session-id" not in run_line, run_line
-    assert any(l.startswith("send close-auto -- Your lead resumed you for a fix round. Read " + str(fix)) for l in calls.read_text().splitlines()), calls.read_text()
+    assert any(l.startswith("send close-auto -- ") and "Your lead resumed you for a fix round. Read " + str(fix) in l for l in calls.read_text().splitlines()), calls.read_text()
     assert "paused" not in stat(state_of(ctemp)) and ctemp.is_dir() and stat(state_of(ctemp))["session"] == sid
     r = resuming("auto")
     assert r.returncode == 1 and "is not paused" in r.stderr, r.stderr
@@ -1588,6 +1588,19 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     assert r.returncode == 1 and "2 sessions" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stderr
     r = pausing("two")
     assert r.returncode == 0 and "newest of 2" in r.stdout and stat(state_of(ctemp))["session"] == "two-2", r.stdout + r.stderr
+    # a refused pause leaves no chosen session behind: a later automatic pause still sees both candidates
+    cwt, ctemp, _ = paused_lane("two2", agent="codex:gpt", session="")
+    for n in (1, 2):
+        f = cx / f"rollout-two2-{n}.jsonl"
+        f.write_text(json.dumps({"type": "session_meta", "payload": {"id": f"two2-{n}", "cwd": str(cwt), "timestamp": iso(1700 - n)}}) + "\n")
+    flip = {"lead-cwd": str(root), "close-two2": at("two2", cwt, ctemp, status="working")}
+    put(**{"close-two2": at("two2", cwt, ctemp)})
+    (home / "hook.name").write_text("close-two2")
+    (home / "hook.py").write_text("(home / 'terms.json').write_text(json.dumps(%r))" % flip)
+    assert pausing("two2").returncode == 1 and "session" not in stat(state_of(ctemp)), stat(state_of(ctemp))
+    put(**{"close-two2": at("two2", cwt, ctemp)})
+    r = subprocess.run([BIN / "lane-pause", "pause", "--auto", "close-two2"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 1 and "2 sessions" in r.stderr, r.stderr
     # 3. ai-cleanup keeps a paused lane's temp folder (its env file) even when nothing else holds it
     cwt, ctemp, _ = paused_lane("keeptmp")
     put(**{"close-keeptmp": at("keeptmp", cwt, ctemp)})
