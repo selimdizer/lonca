@@ -655,9 +655,10 @@ home = Path(os.environ["HOME"])
 if sys.argv[1] == "run":
     (home / "terminal.json").write_text(json.dumps(sys.argv[1:]))
 if sys.argv[1] == "run" and os.environ.get("ACK_STUB"):   # the agent that read its brief: runs `lane-done --ack '<result>'` from its prompt
-    for a in sys.argv:
-        if "--ack '" in a:
-            Path(a.split("--ack '", 1)[1].split("'", 1)[0] + ".ack").touch()
+    import re
+    for a in sys.argv:   # the prompt sits inside the launcher's quoting: --ack '\\''<result>'\\''
+        for path in re.findall(r"--ack (?:'\\\\'')?([^'\\s]+)", a):
+            Path(path + ".ack").touch()
 if sys.argv[1] == "ls":   # the started lane reports ready at once, so `lane` does not wait 90 s for it
     run = json.loads((home / "terminal.json").read_bytes())
     print(json.dumps({"terminals": [{"name": run[run.index("--name") + 1], "status": "idle"}]}))
