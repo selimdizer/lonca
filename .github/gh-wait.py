@@ -4,6 +4,7 @@ state file, an issue (no reviews endpoint), an older gh without `event listen`, 
 through `gh event listen`. Stub gh, no network."""
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -214,6 +215,19 @@ def main(home):
     # the default timeout: a wait ends on its own without --timeout (the help states the value)
     r = subprocess.run([SRC / "bin/gh-wait-comments", "--help"], capture_output=True, text=True)
     assert r.returncode == 0 and "default 1800" in r.stdout, (r.stdout, r.stderr)
+
+    # Ctrl-C on a following watcher reports its own exit code (130), not a traceback
+    follow = home / "j"
+    follow.mkdir()
+    env, put, run = fixture(follow)
+    put("comments.json", [])
+    put("reviews.json", [])
+    watcher = subprocess.Popen([SRC / "bin/gh-wait-comments", "owner/repo", "7", "--follow", "--timeout", "30",
+                                "--interval", "0.2"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1.0)
+    watcher.send_signal(signal.SIGINT)
+    out, err = watcher.communicate(timeout=10)
+    assert watcher.returncode == 130 and "Traceback" not in err, (watcher.returncode, out, err)
 
 
 if __name__ == "__main__":
