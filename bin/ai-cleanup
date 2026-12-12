@@ -11,7 +11,7 @@ from lonca_legacy import Legacy
 from lonca_registry import STATE, registered, records, resources, identity, names, forget_resource
 from lonca_registry import read_state, save, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
-from lonca_registry import remove_check_copies, path_busy
+from lonca_registry import remove_check_copies, path_busy, legacy_lane_resources
 
 DRY = "--dry-run" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
@@ -361,7 +361,7 @@ for repo, entries in inventories.items():
                     and owner.get("name") == lane["name"] and owner.get("run_dir") == str(Path(lane["result"]).parent))
         if DRY:
             if same_lane:
-                ended.add(lane["name"])
+                ended.add(lane["temp"])
             continue
         protected.discard(wt)
         defaults = {default for _, _, default in remotes if default}
@@ -381,14 +381,14 @@ for repo, entries in inventories.items():
             for line in release_temp(lane):
                 say(line)
 
-# A lane is closed once its worktree is gone (removed above, by merge-pr after its merge, or by lane-watch):
-# its containers go too. A name reused by a lane that still has its worktree is not closed.
-live = {rec["name"] for _, rec in lanes if Path(rec["worktree"]).exists()}
-gone = {rec["name"] for _, rec in lanes if rec.get("base") != "-" and not Path(rec["worktree"]).exists()}
-for msg in remove_lane_containers(ended | (gone - live), DRY):
+# A run's containers go once its worktree is gone (or would be removed in this dry run).
+closed = [rec for _, rec in lanes if rec["temp"] in ended or rec.get("base") != "-" and not Path(rec["worktree"]).exists()]
+for msg in remove_lane_containers(closed, DRY) + legacy_lane_resources({rec["name"] for rec in closed}):
     say(msg)
-for lane in sorted(ended | (gone - live)):   # the checkers' copies end with their lane (kept while a process uses one)
-    for msg in remove_check_copies(lane, next(r["project"] for _, r in lanes if r["name"] == lane), DRY):
+# Checker receipts still refer to their parent by project and name. Keep them if that name has a current worktree.
+live = {(rec["name"], rec["project"]) for _, rec in lanes if rec["temp"] not in ended and Path(rec["worktree"]).exists()}
+for lane, project in sorted({(rec["name"], rec["project"]) for rec in closed} - live):
+    for msg in remove_check_copies(lane, project, DRY):
         say(msg)
 
 paused_temps = {os.path.realpath(rec["temp"]) for _, rec in lanes if lane_paused(rec)}   # a paused lane's env file is what its resume needs

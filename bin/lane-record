@@ -2,6 +2,7 @@
 """Record a lane before starting its terminal."""
 from pathlib import Path
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -55,7 +56,7 @@ if rec["worktree"] != rec["repo"] and rec["base"] != "-":
         rec["start_head"] = start.stdout.strip()   # where the lane began: `lane-done` judges only the commits after it
 root, temp = Path(rec["project"]), Path(rec["temp"])
 path = Path(rec["result"] + ".lane.json")
-rec.update(started=time.time(), worktree_id=identity(Path(rec["worktree"])), run_id=identity(path.parent))
+rec.update(lane_id=secrets.token_hex(16), started=time.time(), worktree_id=identity(Path(rec["worktree"])), run_id=identity(path.parent))
 projects = registered()
 if extra and rec["worktree"] != rec["repo"]:
     record_worktree(rec, projects, extra[0] == "1")
@@ -68,3 +69,4 @@ if rec["base"] == "-" and root not in projects:
         owner = match[0]
 remember(owner, "lane", path)
 remember(owner, "temp", temp)
+print(rec["lane_id"])

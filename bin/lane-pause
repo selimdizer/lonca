@@ -13,10 +13,10 @@ resumed agent runs; keep it paused; refuse a second lane on a paused lane's bran
 and after the mark), and only an idle agent is stopped, by the pid and terminal that second look saw (the residual is the few
 tens of milliseconds between that look and `hc kill`; `tell` queues what is sent to a blocked lane, a message to a paused one fails: `lane --resume`); a paused mark with a live agent (a crashed pause) is finished or taken back.
 """
-import datetime, json, os, shlex, subprocess, sys, time
+import datetime, json, os, secrets, shlex, subprocess, sys, time
 from pathlib import Path
-from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_work, in_lane, hc_term,
-                            hc_terminals, lane_worktree, stop_lane_terminal)
+from lonca_registry import (save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
+                            hc_terminals, lane_worktree, stop_lane_terminal, lane_watch_path as state_path)
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 WAIT = float(os.environ.get("LONCA_CLOSE_WAIT", 20))   # seconds a stop may take to land
@@ -84,10 +84,6 @@ def find(name):
     return rec
 
 
-def state_path(rec):
-    return STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
-
-
 def project_of(path):
     p = subprocess.run([os.path.join(BIN, "lonca-project"), path], capture_output=True, text=True)
     return p.stdout.split("\t")[0] if p.returncode == 0 else ""
@@ -147,7 +143,7 @@ def pause(name, auto):
             sys.exit(f"lane --pause: {name} runs again ({status_of(term) or 'no status'}): paused mark taken back")
         sys.exit(f"lane --pause: {name} is {status_of(term) or 'without a status'}, not idle: not pausing (work would be lost)")
     kind = str(rec.get("agent", "")).split(":")[0]
-    work = lane_work(name, (term.get("foreground") or {}).get("pid"), shell_tools=kind == "claude")
+    work = lane_work(rec, (term.get("foreground") or {}).get("pid"), shell_tools=kind == "claude")
     rows, ok = hc_terminals()
     if not ok:
         sys.exit(f"lane --pause: hc did not answer about its terminals: cannot tell whether {name} started any: not pausing")
@@ -172,7 +168,7 @@ def pause(name, auto):
         unmark(path, paused_at, prior)
         sys.exit(f"lane --pause: {name} changed while pausing ({status_of(term2) or 'no status'}): not paused")
     bad = stop_lane_terminal(name, rec, WAIT, term2)   # the terminal and pid of the second look: no lookup between check and stop
-    left = lane_work(name, None, shell_tools=kind == "claude")
+    left = lane_work(rec, None, shell_tools=kind == "claude")
     if left:
         bad.append(f"still running for {name}: {', '.join(left[:5])}")
     if bad:   # the agent may still be alive: take the mark back
@@ -187,18 +183,21 @@ def pause(name, auto):
 def info(name):
     rec = find(name)
     path = state_path(rec)
-    st = read_state(path)
-    if st.get("closed"):
-        sys.exit(f"lane --resume: {name} was closed")
-    if not st.get("paused"):
-        sys.exit(f"lane --resume: {name} is not paused")
     term, known = hc_term(name)
-    if not known or alive(term):
-        sys.exit(f"lane --resume: terminal {name} runs or hc did not answer: lane --pause {name} finishes a stopped-halfway pause")
     with state_lock(path):   # lane-watch leaves a lane being resumed alone for a while
-        save(path, {**read_state(path), "resuming_at": time.time()})
+        st = read_state(path)
+        if st.get("closed"):
+            sys.exit(f"lane --resume: {name} was closed")
+        if not st.get("paused"):
+            sys.exit(f"lane --resume: {name} is not paused")
+        if not known or alive(term):
+            sys.exit(f"lane --resume: terminal {name} runs or hc did not answer: lane --pause {name} finishes a stopped-halfway pause")
+        run_id = lane_id(rec)
+        if not run_id:
+            run_id = st["resumed_lane_id"] = secrets.token_hex(16)
+        save(path, {**st, "resuming_at": time.time()})
     fields = {"r_repo": rec["repo"], "r_branch": rec.get("branch", ""), "r_agent": rec.get("agent", ""), "r_brief": rec.get("brief", ""),
-              "r_result": rec["result"], "r_base": rec.get("base", ""), "r_name": name, "r_temp": rec["temp"],
+              "r_result": rec["result"], "r_base": rec.get("base", ""), "r_name": name, "r_temp": rec["temp"], "r_lane_id": run_id,
               "r_session": st.get("session") or "", "r_card": rec.get("card", ""), "r_worktree": rec["worktree"], "r_browser": "1" if rec.get("browser") else "0"}
     for k, v in fields.items():
         print(f"{k}={shlex.quote(str(v))}")

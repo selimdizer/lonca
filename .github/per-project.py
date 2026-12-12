@@ -234,7 +234,7 @@ commands = ["/usr/bin/gh workflow run deploy.yml", "deploy-cli create 'test env'
             out = run(*command, env=env, timeout=20)
             assert "ran workflow list" in out and out.splitlines().count("ran workflow run deploy.yml") == 1, out
             if label == "protected":
-                assert "ran create test env" in out and "ran run --label lonca.lane=" in out, out
+                assert "ran create test env" in out and "ran run --label lonca.lane.id=" in out, out
                 assert "ran workflow run deploy.yml --ref absolute" in out, out
     finally:
         marker.write_bytes(original)
@@ -1067,8 +1067,9 @@ def migration(base):
     claude_mcp.write_bytes(saved)
     argv = json.loads((home / "terminal.json").read_bytes())
     assert '--mcp-config "$HOME/lonca-local/mcp/chrome-devtools.json"' in argv[-1]
-    lane_name = json.loads(Path(str(result) + ".lane.json").read_bytes())["name"]
-    assert "LONCA_LANE=" + lane_name in argv and lane_name != "1"   # the docker shim labels containers with it
+    lane = json.loads(Path(str(result) + ".lane.json").read_bytes())
+    assert "LONCA_LANE=" + lane["name"] in argv and lane["name"] != "1"
+    assert "LONCA_LANE_ID=" + lane["lane_id"] in argv
     run(SRC / "bin/lane", "--browser", repo, "feat/x", "omp:a/b", brief, result, main, ok=False)
     guards = repo / ".codex/rules/lonca.rules"
     guards.write_text("")

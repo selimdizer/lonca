@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import re
+import secrets
+import select
 import shutil
 from pathlib import Path
 import subprocess
@@ -14,9 +16,7 @@ import time
 from lead_shell import lead_shell  # noqa: E402
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
-# Unique per run: lane-watch finds a lane's work by LONCA_LANE=<name>, so concurrent runs (or a failed run's leftover
-# process) sharing one name saw each other's work and reported no stall.
-LANE_N = os.getpid()
+LANE_N = secrets.token_hex(4)
 LANE = f"lane-demo-{LANE_N}"
 
 
@@ -531,7 +531,8 @@ with patch("shutil.rmtree", remove):
     result.parent.mkdir(parents=True)
     lane_temp = temp / "lane-demo-private"
     lane_temp.mkdir()
-    run(BIN / "lane-record", LANE, wt, "", "fixture", "main", result, "", "feat/demo", root, root, lane_temp)
+    demo_id = run(BIN / "lane-record", LANE, wt, "", "fixture", "main", result, "", "feat/demo", root, root, lane_temp).strip()
+    other_id = secrets.token_hex(16)
     oid = run("git", "-C", wt, "rev-parse", "HEAD").strip()
     # A merged PR can have a newer head than this checkout, with neither commit on main (e.g. a squash).
     run("git", "-C", root, "update-ref", "refs/heads/main", oid)
@@ -548,10 +549,11 @@ with patch("shutil.rmtree", remove):
                   f'test "$*" = "api --hostname github.example repos/own/repo/compare/{revisions[0]}...{"f" * 40} --jq .merge_base_commit.sha" '
                   f'&& {{ echo "{revisions[0]}"; exit 0; }}\n'
                   "echo '" + json.dumps(prs) + "'\n")
-    # docker ps rows: ID, name, lonca.lane label, compose project label
-    (stubs / "docker").write_text("#!/bin/sh\n" + f'case "$1" in ps) printf "1\\tc-lane\\t{LANE}\\t\\n'
-                                  f'2\\tc-other\\tlane-other\\t\\n3\\tc-compose\\t\\tlonca-lane-{LANE}\\n4\\tc-mine\\t\\t\\n'
-                                  f'5\\tc-owners\\t\\t{LANE}\\n" ;; esac\n')
+    # docker ps rows: container ID, name, lane ID label, Compose project label
+    (stubs / "docker").write_text("#!/bin/sh\n" + f'case "$1 $2 $3" in "ps -a --no-trunc") printf "1\\tc-lane\\t{demo_id}\\t\\n'
+                                  f'2\\tc-other\\t{other_id}\\t\\n3\\tc-compose\\t\\tlonca-run-{demo_id}\\n4\\tc-mine\\t\\t\\n'
+                                  f'5\\tc-legacy\\t\\tlonca-lane-{LANE}\\n6\\tc-other-compose\\t\\tlonca-run-{other_id}\\n" ;;\n'
+                                  f'"ps -a --format") printf "c-legacy\\t\\t\\tlonca-lane-{LANE}\\n" ;; esac\n')
     (stubs / "docker").chmod(0o755)
     cleanup_config = home / ".config/lonca/config.toml"
     dry = run(BIN / "ai-cleanup", "--dry-run")
@@ -562,6 +564,7 @@ with patch("shutil.rmtree", remove):
     assert "owner record missing" in dry and wt.exists(), dry
     gone = [line.split()[3] for line in dry.splitlines() if line.startswith("would remove container")]
     assert gone == ["c-lane", "c-compose"], dry   # only the closing lane's: its label or its reserved compose project
+    assert f"legacy resources of {LANE} left for manual cleanup: container c-legacy" in dry, dry
     # A worktree in use by a process is kept, regardless of PR state and hc availability.
     nohc_stubs = home / "stubs-nohc"   # every fake CLI (gh answers the closed PRs) except hc
     nohc_stubs.mkdir()
@@ -821,47 +824,93 @@ runpy.run_path(sys.argv[1], run_name="__main__")
     assert f"kept worktree {reported_copy}: process scan unavailable" in out, out
     # lane_work, by how a process was started: the agent starts its helpers (LSP, MCP servers) itself, work comes from the
     # shell it runs tool commands in. Helpers are the agent's direct non-shell children; the idle tool shell is not work.
-    probe = """import json, os, subprocess, sys, time
+    probe = """from collections import Counter
+import contextlib, json, os, secrets, subprocess, sys, time
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import lonca_registry
 lonca_registry.CGROUP = lonca_registry.Path("/nonexistent")   # the probe may itself run in a lane scope
 from lonca_registry import lane_work
-lane = "probe%d" % os.getpid()   # a detached job of an earlier probe must not count here
-agent = subprocess.Popen(["sh", "-c", sys.argv[2]], env={"LONCA_LANE": lane, "PATH": "/usr/bin:/bin"},
-                         stdout=subprocess.DEVNULL, start_new_session=True)
-time.sleep(1)
-print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))); os.killpg(agent.pid, 9)
+lane_id, other_id = secrets.token_hex(16), secrets.token_hex(16)
+test_env = {"LONCA_LANE": "probe-" + secrets.token_hex(4), "LONCA_LANE_ID": lane_id, "PATH": "/usr/bin:/bin"}
+rec = {"name": test_env["LONCA_LANE"], "lane_id": lane_id, "temp": "/probe-" + lane_id}
+def marked_processes(pid, marker):
+    entry = Path("/proc") / str(pid)
+    try:
+        variables = (entry / "environ").read_bytes().split(b"\\0")
+        program = (entry / "comm").read_text().strip()
+        children = (entry / "task" / str(pid) / "children").read_text().split()
+    except (FileNotFoundError, ProcessLookupError):
+        return
+    if marker in variables:
+        yield program
+    for child in children:
+        yield from marked_processes(child, marker)
+def wait_for(pid, marker, **expected):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        programs = Counter(marked_processes(pid, marker.encode()))
+        if programs and all(programs[program] >= count for program, count in expected.items()):
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"fixture processes did not start: {expected}")
+def start(stack, args, env):
+    p = subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, start_new_session=True)
+    stack.callback(p.wait)
+    stack.callback(os.killpg, p.pid, 9)
+    return p
+with contextlib.ExitStack() as stack:
+    agent = start(stack, ["sh", "-c", sys.argv[2]], test_env)
+    other = start(stack, ["sleep", "600"], dict(test_env, LONCA_LANE_ID=other_id))
+    bare = start(stack, ["sleep", "600"], {k: v for k, v in test_env.items() if k != "LONCA_LANE_ID"})
+    wait_for(other.pid, "LONCA_LANE_ID=" + other_id, sleep=1)
+    wait_for(bare.pid, "LONCA_LANE=" + test_env["LONCA_LANE"], sleep=1)
+    wait_for(agent.pid, "LONCA_LANE_ID=" + lane_id, **json.loads(sys.argv[4]))
+    if sys.argv[3] == "detached":
+        detached = start(stack, ["sleep", "600"], test_env)
+        wait_for(detached.pid, "LONCA_LANE_ID=" + lane_id, sleep=1)
+    if sys.argv[3] == "legacy":
+        rec.pop("lane_id")
+        path = rec["temp"] + "/lane.env"
+        legacy = start(stack, ["sleep", "600"], dict(test_env, LONCA_LANE_ID="", LONCA_LANE_ENV=path))
+        wait_for(legacy.pid, "LONCA_LANE_ENV=" + path, sleep=1)
+    print(json.dumps(lane_work(rec, agent.pid, shell_tools=sys.argv[3] != "direct")))
 """
-    helper = "tail -f /dev/null & sleep 500 mcp-server & "   # direct non-shell children, one with mcp in its words, one without
+    helper = "tail -f /dev/null & sleep 500 & "   # direct non-shell children
     tool = "sh -c 'tail -f /dev/null; true' mcp-server & "     # a tool shell's command, mentioning mcp-server
-    detached = "sh -c 'setsid timeout 20 sleep 19 </dev/null >/dev/null 2>&1 & true' & "   # setsid job from a tool shell
-    probed = lambda script, mode="shell": json.loads(run("python3", "-c", probe, str(BIN), script + "wait", mode))
-    assert probed(helper) == [], "a helper counted as work"
-    assert probed(helper + tool) == ["tail"], "tool command missed or helper counted"
+    def probed(script, mode="shell", **expected):
+        return json.loads(run("python3", "-c", probe, str(BIN), script + "wait", mode, json.dumps(expected)))
+    assert probed(helper, tail=1, sleep=1) == [], "a helper counted as work"
+    assert probed(helper + tool, tail=2, sleep=1) == ["tail"], "tool command missed or helper counted"
     # an agent that runs its tool commands as direct children (no shell) is judged by start-up time instead
-    assert probed("sleep 500 & ", "direct") == [], "start-up child counted"
-    assert "sleep" in probed(helper + detached), "a detached job missed"
+    assert probed("sleep 500 & ", "direct", sleep=1) == [], "start-up child counted"
+    assert probed(helper, "detached") == ["sleep"], "a detached job missed"
+    assert probed(helper, "legacy") == ["sleep"], "the legacy lane's private env path was missed"
     # stale_shells: a tool shell of the agent older than min_age (and what runs in it) is reported; helpers and young shells are not
-    stale_probe = """import json, subprocess, sys, time
+    stale_probe = """import json, os, subprocess, sys, time
 sys.path.insert(0, sys.argv[1])
 from lonca_registry import stale_shells
 agent = subprocess.Popen(["sh", "-c", sys.argv[2]], env={"PATH": "/usr/bin:/bin"}, stdout=subprocess.DEVNULL, start_new_session=True)
-time.sleep(1)
-got = stale_shells([agent.pid], float(sys.argv[3])).get(agent.pid, ([], []))
-print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
+try:
+    time.sleep(1)
+    got = stale_shells([agent.pid], float(sys.argv[3])).get(agent.pid, ([], []))
+    print(json.dumps(got[1]))
+finally:
+    os.killpg(agent.pid, 9)
+    agent.wait()
 """
     stale = lambda script, age: json.loads(run("python3", "-c", stale_probe, str(BIN), script + "wait", age))
     assert stale(helper + tool, "0") == ["sh", "tail"], "a forgotten tool shell and its job missed, or a helper counted"
     assert stale(helper + tool, "3600") == [] and stale(helper, "0") == [], "a young shell or a helper counted"
-    # A lane with running work is neither closed nor called stalled: a detached process carrying LONCA_LANE, a process
-    # without it that sits in the lane's scope is not simulated here, a container of the lane, an hc terminal it started.
+    # A detached process, a container, or a child terminal keeps its lane open.
     def lane_json(**fields):
         f = Path(str(demo) + ".lane.json"); d = json.loads(f.read_text()); d.update(fields); f.write_text(json.dumps(d))
     demo = home / ".cache/ai-runs/test/demo/result"
     secret = "--token=hunter2"
-    running = subprocess.Popen(["python3", "-c", "import time; time.sleep(600)", secret],
-                               env={**env, "LONCA_LANE": LANE}, start_new_session=True)
+    running = subprocess.Popen(["python3", "-c", "import time; print('ready', flush=True); time.sleep(600)", secret],
+                               env={**env, "LONCA_LANE": LANE, "LONCA_LANE_ID": demo_id}, stdout=subprocess.PIPE, text=True)
     try:
+        assert select.select([running.stdout], [], [], 10)[0] and running.stdout.readline() == "ready\n"
         bare = home / "origin.git"
         run("git", "init", "-q", "--bare", bare)
         run("git", "-C", root, "remote", "set-url", "origin", str(bare))
@@ -872,11 +921,11 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
         assert "hunter2" not in (home / ".cache/ai-runs/setup/lane-watch.log").read_text()
         # a session outside the lanes with a forgotten tool shell is told once, in its own input, without command lines
         agent = subprocess.Popen(["sh", "-c", "sh -c 'sleep 600; true # --token=hunter2' & wait"], start_new_session=True)
-        time.sleep(1)
-        before = terms.read_text()
-        terms.write_text(json.dumps({"lead-cwd": str(root), "sess-1": {"address": "sess-1", "foreground": {"pid": agent.pid}},
-                                     "extra": [{"address": "sess-1", "agent": "claude", "state": "live", "cwd": str(home)}]}))
         try:
+            time.sleep(1)
+            before = terms.read_text()
+            terms.write_text(json.dumps({"lead-cwd": str(root), "sess-1": {"address": "sess-1", "foreground": {"pid": agent.pid}},
+                                         "extra": [{"address": "sess-1", "agent": "claude", "state": "live", "cwd": str(home)}]}))
             sent = lambda: [l for l in calls.read_text().splitlines() if l.startswith("send sess-1 [LONCA lane-watch") and " STALE:" in l]
             run(BIN / "lane-watch")
             assert not sent(), "a young shell was reported"
@@ -916,7 +965,7 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
             assert len(sent()) == 2, "the label did not silence the session"
         finally:
             os.killpg(agent.pid, 9); agent.wait()
-            terms.write_text(before)
+        terms.write_text(before)
         # a live idle terminal, worktree untouched for an hour: stalled, unless work still runs
         old = time.time() - 3600
         for dirpath, _, names in os.walk(wt):
@@ -931,7 +980,7 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
         terms.write_text(json.dumps({"lead-cwd": str(root), LANE: live}))
         out = run(BIN / "lane-watch")
         assert f"STALLED: {LANE}" not in out, out   # work runs: waiting on it is not stalled
-        os.killpg(running.pid, 9); running.wait()
+        running.kill(); running.wait()
         out = run(BIN / "lane-watch")
         assert f"STALLED: {LANE} — idle, nothing changed" in out, out
         for dirpath, _, names in os.walk(wt):
@@ -941,8 +990,8 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
         # reports now; an old one; containers and hc terminals of the lane keep it open
         demo.write_text("report")
         os.utime(demo, (time.time() - 700, time.time() - 700))
-        (stubs / "docker").write_text("#!/bin/sh\n" + f'test -e "$HOME/containers" && case "$1" in ps) printf "c-lane\\t{LANE}\\t\\n'
-                                      f'c-other\\tlane-other\\t\\nc-compose\\t\\tlonca-lane-{LANE}\\n" ;; esac\nexit 0\n')
+        (stubs / "docker").write_text("#!/bin/sh\n" + f'test -e "$HOME/containers" && case "$1" in ps) printf "1\\tc-lane\\t{demo_id}\\t\\n'
+                                      f'2\\tc-other\\t{other_id}\\t\\n3\\tc-compose\\t\\tlonca-run-{demo_id}\\n" ;; esac\nexit 0\n')
         (stubs / "docker").chmod(0o755)
         (home / "containers").write_text("")
         # the backstop's false cases (lonca#1552 follow-up): an older record, a lane at work, last round's report, a closed lane
@@ -970,13 +1019,20 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
         out = run(BIN / "lane-watch")
         assert f"closed {LANE}" in out and not wt.exists() and f"rm {LANE}" in calls.read_text().splitlines(), out
     finally:
-        try: os.killpg(running.pid, 9)
-        except ProcessLookupError: pass
+        running.kill()
+        running.wait()
+        running.stdout.close()
     # `lane --close`: the lead ends a lane on purpose. lane-watch never calls it STALLED; nothing is lost.
     def state_of(temp_dir):
         return Path(run("python3", "-c", "import sys; sys.path.insert(0, sys.argv[3]); from lonca_registry import STATE, key; "
                         "print(STATE / 'activity' / key(sys.argv[1]) / 'watch' / (key(sys.argv[2]) + '.json'))",
                         str(root), str(temp_dir), str(BIN)).strip())
+    def close_record(tag):
+        return home / f".cache/ai-runs/test/close-{tag}/result.lane.json"
+
+    def close_id(tag):
+        return json.loads(close_record(tag).read_text())["lane_id"]
+
     def new_lane(tag, branch=True):
         cwt = wt_base / f"close-{tag}"
         run("git", "-C", root, "worktree", "add", "-qb", f"close/{tag}", cwt)
@@ -984,7 +1040,10 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
         cres.parent.mkdir(parents=True)
         ctemp = temp / f"lane-close-{tag}"
         ctemp.mkdir()
-        run(BIN / "lane-record", f"close-{tag}", cwt, "", "fixture", "main", cres, "", f"close/{tag}", root, root, ctemp)
+        run_id = run(BIN / "lane-record", f"close-{tag}", cwt, "", "fixture", "main", cres, "", f"close/{tag}", root, root, ctemp).strip()
+        if tag in ("gone", "gonedirty", "twin", "merged", "dirty2", "volfail"):
+            with (home / "docker.volumes").open("a") as volumes:
+                volumes.write(f"v-{tag}\tlonca-run-{run_id}\n")
         return cwt, ctemp
     def closing(tag, *, ctemp, extra=(), cwd=home, **env_more):
         term = {"state": "finished", "address": f"t-{tag}", "cwd": "x", "labels": {"lonca.run": str(ctemp)}, "exit_code": 129, "reason": "killed"}
@@ -1010,7 +1069,7 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
     r = closing("ignored", ctemp=ctemp)
     assert r.returncode == 0 and (cwt / ".env.local").is_file() and "ignored local data" in r.stdout, r.stdout + r.stderr
     # a lane whose terminal ended by itself: temp folder, pushed worktree and compose volumes go; unsaved work, a fresh
-    # start, a shell or process someone has in there and a same-named lane keep them; a report-less lane waits one run
+    # start and a shell or process using its files keep them; a report-less lane waits one run
     docker_stub = stubs / "docker"
     old_docker = docker_stub.read_text()
     docker_log = home / "docker.calls"
@@ -1018,11 +1077,11 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
 echo "$*" >> "$HOME/docker.calls"
 case "$1 $2" in
   "volume ls") [ ! -e "$HOME/volumes.fail" ] || exit 1
-    for n in gone gonedirty twin merged dirty volfail; do printf 'v-%s\\tlonca-lane-close-%s\\n' $n $n; done ;;
+    cat "$HOME/docker.volumes" ;;
 esac
 ''')
     def edit(tag, **fields):
-        f = home / f".cache/ai-runs/test/close-{tag}/result.lane.json"
+        f = close_record(tag)
         f.write_text(json.dumps(dict(json.loads(f.read_text()), **fields)))
     ended = {}
     for tag in ("gone", "gonedirty", "fresh", "visited", "cwd", "env", "twin", "merged"):
@@ -1030,23 +1089,26 @@ esac
         if tag not in ("fresh", "merged"):
             edit(tag, started=time.time() - 3600)
     (ended["gonedirty"][0] / "unsaved").write_text("x")
-    # another lane of twin's name still has its worktree
+    # another run of twin's name still has its worktree; its volume stays, and the ended run's volume goes
     other = temp / "lane-other-twin"
     other.mkdir()
     ores = home / ".cache/ai-runs/test/other-twin/result"
     ores.parent.mkdir(parents=True)
-    run(BIN / "lane-record", "close-twin", ended["gonedirty"][0], "", "fixture", "main", ores, "", "close/gonedirty", root, root, other)
+    twin_live_id = run(BIN / "lane-record", "close-twin", ended["gonedirty"][0], "", "fixture", "main", ores, "",
+                       "close/gonedirty", root, root, other).strip()
+    with (home / "docker.volumes").open("a") as volumes:
+        volumes.write(f"v-twin-live\tlonca-run-{twin_live_id}\nv-legacy\tlonca-lane-close-merged\n")
     f = Path(str(ores) + ".lane.json")
     f.write_text(json.dumps(dict(json.loads(f.read_text()), started=time.time() - 3600)))
-    outsiders = [   # no LONCA_LANE, not in the lane's scope: a shell cd'd into it, a server whose config is in its temp
-        subprocess.Popen(["sleep", "600"], cwd=ended["cwd"][0], env={"PATH": env["PATH"]}),
-        subprocess.Popen(["sleep", "600"], env={"PATH": env["PATH"], "CONFIG": str(ended["env"][1])})]
-    terms.write_text(json.dumps({"lead-cwd": str(root), "extra": [
-        {"address": "t-v", "state": "live", "cwd": str(ended["visited"][0])}]}))
+    outsiders = []
     state = lambda: {tag: (cwt.is_dir(), ctemp.is_dir()) for tag, (cwt, ctemp) in ended.items()}
     removed_volumes = lambda: sorted(l.split()[-1] for l in docker_log.read_text().splitlines() if l.startswith("volume rm"))
     try:
-        time.sleep(1)
+        # A shell cd'd into a worktree and a server with a config in the lane's temp folder.
+        outsiders.append(subprocess.Popen(["sleep", "600"], cwd=ended["cwd"][0], env={"PATH": env["PATH"]}))
+        outsiders.append(subprocess.Popen(["sleep", "600"], env={"PATH": env["PATH"], "CONFIG": str(ended["env"][1])}))
+        terms.write_text(json.dumps({"lead-cwd": str(root), "extra": [
+            {"address": "t-v", "state": "live", "cwd": str(ended["visited"][0])}]}))
         docker_log.write_text("")
         out = run(BIN / "lane-watch")
         assert "STALLED: close-gone" in out and all(state()["gone"]), (state(), out)   # the message's path still exists
@@ -1055,7 +1117,7 @@ esac
         assert state() == {"gone": (False, False), "gonedirty": (True, False), "fresh": (True, True),
                            "visited": (True, True), "cwd": (True, True), "env": (False, True),
                            "twin": (False, False), "merged": (True, True)}, state()
-        assert removed_volumes() == ["v-gone"], docker_log.read_text()   # not dirty's, not twin's
+        assert removed_volumes() == ["v-gone", "v-twin"], docker_log.read_text()
         cwt, ctemp = ended["merged"]
         run("git", "-C", root, "worktree", "remove", cwt)
         # cannot tell what runs (no /proc): nothing goes
@@ -1076,13 +1138,15 @@ runpy.run_path(sys.argv[0], run_name="__main__")
                    "if x['name'] == 'close-merged'])", str(BIN))
         assert ctemp.is_dir() and "cannot tell" in kept, kept
         holder = subprocess.Popen(["sleep", "600"], cwd=ctemp, env={"PATH": env["PATH"]})
-        outsiders.append(holder)
-        time.sleep(1)
-        subprocess.run([BIN / "lane-close", "--merged", cwt], env={**env, "LONCA_CLOSE_WAIT": "1"}, check=True, capture_output=True)
-        assert ctemp.is_dir()
-        holder.kill(); holder.wait()
+        try:
+            subprocess.run([BIN / "lane-close", "--merged", cwt], env={**env, "LONCA_CLOSE_WAIT": "1"}, check=True, capture_output=True)
+            assert ctemp.is_dir()
+        finally:
+            holder.kill()
+            holder.wait()
         docker_log.write_text("")
-        run(BIN / "lane-close", "--merged", cwt)
+        out = run(BIN / "lane-close", "--merged", cwt)
+        assert "legacy resources of close-merged left for manual cleanup: volume v-legacy" in out, out
         assert not ctemp.exists() and ended["fresh"][1].is_dir() and removed_volumes() == ["v-merged"]
     finally:
         for o in outsiders:
@@ -1096,7 +1160,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     (cwt / "unsaved").write_text("x")
     docker_log.write_text("")
     r = closing("dirty2", ctemp=ctemp)
-    assert r.returncode == 0 and "volume" not in docker_log.read_text(), r.stdout + docker_log.read_text()
+    assert r.returncode == 0 and "volume rm" not in docker_log.read_text(), r.stdout + docker_log.read_text()
     cwt, ctemp = new_lane("volfail")
     (home / "volumes.fail").write_text("")
     r = closing("volfail", ctemp=ctemp)
@@ -1119,7 +1183,8 @@ os.environ["PATH"] = sys.argv[2]
 r.docker_sockets = lambda: [sys.argv[3]]   # this machine may run docker
 if len(sys.argv) > 4:
     os.environ["DOCKER_HOST"] = sys.argv[4]
-print(r.lane_containers("x"), r.remove_lane_containers({"x"}))
+rec = {"name": "x", "lane_id": "a" * 32}
+print(r.lane_containers(rec), r.remove_lane_containers([rec]))
 """
     probed_docker = lambda path, sock, *host: run("python3", "-c", probe_docker, str(BIN), str(path), str(sock), *host).strip()
     nosock = home / "no.sock"
@@ -1160,31 +1225,30 @@ print(r.lane_containers("x"), r.remove_lane_containers({"x"}))
     r = subprocess.run([BIN / "lane", "--close", "close-foreign"], cwd=home, env=env, text=True, capture_output=True)
     assert r.returncode == 0 and "is not this lane's" in r.stdout and not any(l.startswith(("kill", "rm")) for l in calls.read_text().splitlines())
     cwt, ctemp = new_lane(f"busy{LANE_N}")
-    job = subprocess.Popen(["sh", "-c", "sleep 600; true"], env={**env, "LONCA_LANE": f"close-busy{LANE_N}"}, start_new_session=True)
+    job = subprocess.Popen(["sleep", "600"], env={**env, "LONCA_LANE_ID": close_id(f"busy{LANE_N}")})
     try:
-        time.sleep(1)
         r = closing(f"busy{LANE_N}", ctemp=ctemp)
         assert ctemp.is_dir(), "temp folder of a lane that still runs"
         assert r.returncode == 1 and "still running" in r.stderr and cwt.is_dir(), r.stdout + r.stderr
         assert "closed" not in stat(state_of(ctemp)), "the mark stayed on a lane that still runs"
     finally:
-        os.killpg(job.pid, 9)
+        job.kill()
+        job.wait()
     # a stop that lands late (`hc kill` is async): close waits for the lane's process to exit instead of reporting "still running"
     cwt, ctemp = new_lane(f"slow{LANE_N}")
-    linger = subprocess.Popen(["sh", "-c", "exec sleep 600"], env={**env, "LONCA_LANE": f"close-slow{LANE_N}"}, start_new_session=True)
-    (home / "killhook.py").write_text("import subprocess; subprocess.Popen(['sh', '-c', 'sleep 6; kill %d'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)" % linger.pid)
-    live = {"state": "live", "address": "t-slow", "cwd": "x", "labels": {"lonca.run": str(ctemp)}}
-    (home / "kill.delay").write_text("1.5")
-    terms.write_text(json.dumps({"lead-cwd": str(root), f"close-slow{LANE_N}": live, "extra": [
-        {"address": "t-slowkid", "name": "slowkid", "parent": "t-slow", "state": "live"}]}))
-    calls.write_text("")
+    linger = subprocess.Popen(["sleep", "600"], env={**env, "LONCA_LANE_ID": close_id(f"slow{LANE_N}")})
     try:
-        time.sleep(1)
+        (home / "killhook.py").write_text("import subprocess; subprocess.Popen(['sh', '-c', 'sleep 6; kill %d'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)" % linger.pid)
+        live = {"state": "live", "address": "t-slow", "cwd": "x", "labels": {"lonca.run": str(ctemp)}}
+        (home / "kill.delay").write_text("1.5")
+        terms.write_text(json.dumps({"lead-cwd": str(root), f"close-slow{LANE_N}": live, "extra": [
+            {"address": "t-slowkid", "name": "slowkid", "parent": "t-slow", "state": "live"}]}))
+        calls.write_text("")
         r = subprocess.run([BIN / "lane", "--close", f"close-slow{LANE_N}"], cwd=home, env={**env, "LONCA_CLOSE_WAIT": "15"}, text=True, capture_output=True)
         assert r.returncode == 0 and not cwt.exists() and f"rm close-slow{LANE_N}" in calls.read_text().splitlines(), r.stdout + r.stderr
     finally:
-        (home / "killhook.py").unlink(); (home / "kill.delay").unlink()
         linger.kill(); linger.wait()
+        (home / "killhook.py").unlink(missing_ok=True); (home / "kill.delay").unlink(missing_ok=True)
     # a terminal that never stops keeps the lane and takes the mark back
     cwt, ctemp = new_lane("stuck")
     live = {"state": "live", "address": "t-stuck", "cwd": "x", "labels": {"lonca.run": str(ctemp)}}
@@ -1195,16 +1259,16 @@ print(r.lane_containers("x"), r.remove_lane_containers({"x"}))
     (home / "kill.delay").unlink()
     # the undo takes back only this run's mark: a close lane-watch wrote meanwhile stays
     cwt, ctemp = new_lane(f"mark{LANE_N}")
-    job = subprocess.Popen(["sh", "-c", "sleep 600; true"], env={**env, "LONCA_LANE": f"close-mark{LANE_N}"}, start_new_session=True)
-    (home / "killhook.py").write_text("p = Path(%r); p.write_text(json.dumps({'closed': True, 'closed_by': 'lane-watch', 'closed_at': 1}))" % str(state_of(ctemp)))
-    (home / "statefile").write_text("")
+    job = subprocess.Popen(["sleep", "600"], env={**env, "LONCA_LANE_ID": close_id(f"mark{LANE_N}")})
     try:
-        time.sleep(1)
+        (home / "killhook.py").write_text("p = Path(%r); p.write_text(json.dumps({'closed': True, 'closed_by': 'lane-watch', 'closed_at': 1}))" % str(state_of(ctemp)))
+        (home / "statefile").write_text("")
         r = closing(f"mark{LANE_N}", ctemp=ctemp, extra=[{"address": "t-markkid", "name": "k", "parent": f"t-mark{LANE_N}", "state": "live"}], LONCA_CLOSE_WAIT="1")
         assert r.returncode == 1 and stat(state_of(ctemp)).get("closed_by") == "lane-watch", r.stderr + str(stat(state_of(ctemp)))
     finally:
-        os.killpg(job.pid, 9)
-        (home / "killhook.py").unlink(); (home / "statefile").unlink()
+        job.kill()
+        job.wait()
+        (home / "killhook.py").unlink(missing_ok=True); (home / "statefile").unlink(missing_ok=True)
     # a failed docker ps is a failed stop
     cwt, ctemp = new_lane("docker")
     (stubs / "docker").write_text("#!/bin/sh\nexit 1\n")
@@ -1291,8 +1355,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         r = closing("net", ctemp=ctemp)
         assert r.returncode == 0 and "could not list networks" in r.stdout and not cwt.exists(), r.stdout + r.stderr
         (stubs / "docker").write_text("#!/bin/sh\nexit 1\n")
-        assert json.loads(run("python3", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import lane_containers; "
-                              "print(json.dumps(lane_containers('x')))", str(BIN))) == ["docker ps failed: containers unknown"]
+        assert "docker ps failed" in probed_docker(stubs, nosock)
     finally:
         (stubs / "docker").unlink()
     # lane-watch closing a lane never overwrites the closed_at a `lane --close` wrote while it looked
@@ -1556,20 +1619,30 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     assert r.returncode == 0 and f"session {sid}" in r.stdout, r.stdout + r.stderr
     run_line = calls.read_text()[calls.read_text().index("run --bg"):]   # the multi-line script is one logged call
     assert "--name close-auto" in run_line and f"--cwd {cwt}" in run_line and f"--resume '{sid}'" in run_line and "--session-id" not in run_line, run_line
+    assert f"LONCA_LANE_ID={close_id('auto')}" in run_line
     assert any(l.startswith("send close-auto -- ") and "Your lead resumed you for a fix round. Read " + str(fix) in l for l in calls.read_text().splitlines()), calls.read_text()
     assert "paused" not in stat(state_of(ctemp)) and ctemp.is_dir() and stat(state_of(ctemp))["session"] == sid
     r = resuming("auto")
     assert r.returncode == 1 and "is not paused" in r.stderr, r.stderr
-    # an agent that cannot resume starts a new session with the brief, the report and the commits as context
+    # An older run gains a launch ID in its watch state. Its registered launch record stays intact.
     ctemp_ot = temp / "lane-close-ot"
     cwt = wt_base / "close-ot"
+    old_record = json.loads(close_record("ot").read_text())
+    old_record.pop("lane_id")
+    close_record("ot").write_text(json.dumps(old_record))
     calls.write_text("")
     arrive("ot", cwt, ctemp_ot)
     r = resuming("ot", str(fix))
     assert r.returncode == 0 and "NEW session" in r.stdout + r.stderr, r.stdout + r.stderr
     run_line = calls.read_text()[calls.read_text().index("run --bg"):]   # the multi-line script is one logged call
     assert "was paused and is resumed as a NEW session" in run_line and "--resume" not in run_line, run_line
-    assert "paused" not in stat(state_of(ctemp_ot))
+    resumed_state = stat(state_of(ctemp_ot))
+    upgraded_id = resumed_state["resumed_lane_id"]
+    assert re.fullmatch(r"[0-9a-f]{32}", upgraded_id) and f"LONCA_LANE_ID={upgraded_id}" in run_line
+    assert "paused" not in resumed_state and json.loads(close_record("ot").read_text()) == old_record
+    assert run("python3", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); "
+               "from lonca_registry import lane_id; print(lane_id(json.load(open(sys.argv[2]))))",
+               BIN, close_record("ot")).strip() == upgraded_id
     # fix round 1 (pausing must never lose work)
     # 1. the agent starts working between the look and the stop: nothing is stopped; a working lane is not paused at all
     cwt, ctemp, _ = paused_lane("race1")
