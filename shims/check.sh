@@ -66,6 +66,10 @@ d "$o1,$o2" sh -c "$S/pgrep -fd, zzm-other 2>/dev/null"
 d "2" sh -c "$S/pgrep -c -f zzm-other 2>/dev/null"
 d "$o2" sh -c "$S/pgrep -n -f zzm-other 2>/dev/null"                # the caller is the newest, but not a candidate
 d "$o1" sh -c "$S/pgrep -o -f zzm-other 2>/dev/null"
-case $(sh -c "$S/pgrep -f zzm-other 2>&1 >/dev/null") in *"left out"*) ;; *) echo "FAIL: pgrep says nothing about what it left out"; fail=1 ;; esac
+if [ "$(uname -s)" = Darwin ]; then
+  echo "SKIP pgrep omission message (BSD pgrep already excludes its ancestors)"
+else
+  case $(sh -c "$S/pgrep -f zzm-other 2>&1 >/dev/null") in *"left out"*) ;; *) echo "FAIL: pgrep says nothing about what it left out"; fail=1 ;; esac
+fi
 kill $o1 $o2
 [ $fail -eq 0 ] && echo "all shim cases pass"; exit $fail
