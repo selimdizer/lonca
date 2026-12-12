@@ -590,7 +590,8 @@ sys.path.insert(0, sys.argv[1])
 from lonca_registry import stale_shells
 agent = subprocess.Popen(["sh", "-c", sys.argv[2]], env={"PATH": "/usr/bin:/bin"}, stdout=subprocess.DEVNULL, start_new_session=True)
 time.sleep(1)
-print(json.dumps([n for _, n in stale_shells(agent.pid, float(sys.argv[3]))])); import os; os.killpg(agent.pid, 9)
+got = stale_shells([agent.pid], float(sys.argv[3])).get(agent.pid, ([], []))
+print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
 """
     stale = lambda script, age: json.loads(run("python3", "-c", stale_probe, str(BIN), script + "wait", age))
     assert stale(helper + tool, "0") == ["sh", "tail"], "a forgotten tool shell and its job missed, or a helper counted"
@@ -625,6 +626,35 @@ print(json.dumps([n for _, n in stale_shells(agent.pid, float(sys.argv[3]))])); 
             assert len(sent()) == 1 and "sleep" in sent()[0] and "hunter2" not in out + sent()[0], out
             subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True)
             assert len(sent()) == 1, "told again for the same shells"
+            # a loop starts a new child each round: the root shell is what identifies it, so no second message
+            os.killpg(agent.pid, 9); agent.wait()
+            agent = subprocess.Popen(["sh", "-c", "sh -c 'while :; do sleep 1; done' & wait"], start_new_session=True)
+            time.sleep(1)
+            terms.write_text(json.dumps({"lead-cwd": str(root), "sess-1": {"address": "sess-1", "foreground": {"pid": agent.pid}},
+                                         "extra": [{"address": "sess-1", "agent": "claude", "state": "live", "cwd": str(home)}]}))
+            for _ in range(3):
+                subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True); time.sleep(1.2)
+            assert len(sent()) == 2, "a churning loop was reported again and again: " + str(len(sent()))
+            # hc cannot describe the session (hang): the state lock is free meanwhile and what was told is kept
+            (home / "hang").write_text("get sess-1")
+            slow = subprocess.Popen([str(BIN / "lane-watch")], env=dict(lw_env, LONCA_HC_TIMEOUT="6"), stdout=subprocess.DEVNULL)
+            time.sleep(2)
+            lock = home / ".local/state/lonca/stale-shells.lock"
+            if lock.exists():
+                with open(lock, "a") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)   # raises while lane-watch holds the lock across its hc calls
+            slow.wait()
+            (home / "hang").unlink()
+            subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True)
+            assert len(sent()) == 2, "an unanswered hc made it forget what was told"
+            # the label silences a session on purpose
+            os.killpg(agent.pid, 9); agent.wait()   # other shells: a message would follow, but for the label
+            agent = subprocess.Popen(["sh", "-c", "sh -c 'sleep 600; true' & wait"], start_new_session=True)
+            time.sleep(1)
+            terms.write_text(json.dumps({"lead-cwd": str(root), "sess-1": {"address": "sess-1", "foreground": {"pid": agent.pid}, "labels": {"lonca.keep-shells": "1"}},
+                                         "extra": [{"address": "sess-1", "agent": "claude", "state": "live", "cwd": str(home)}]}))
+            subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True)
+            assert len(sent()) == 2, "the label did not silence the session"
         finally:
             os.killpg(agent.pid, 9); agent.wait()
             terms.write_text(before)

@@ -524,12 +524,14 @@ def lane_work(name, fg_pid, shell_tools=True):
     return found + lane_containers(name)
 
 
-def stale_shells(agent_pid, min_age, proc=Path("/proc")):
-    """(pid, program name) of the tool shells a session's agent (pid agent_pid) started min_age seconds ago or earlier, and of
-    what runs below them; [] when none, None where /proc is missing (macOS) or unreadable.
+def stale_shells(agent_pids, min_age, proc=Path("/proc")):
+    """{agent pid: (root shells [(pid, start tick)], program names of the roots and of what runs below them)} for the tool
+    shells each agent started min_age seconds ago or earlier, from one scan of /proc; None where /proc is missing (macOS)
+    or unreadable. An agent without such a shell is left out.
     Claude Code runs each background command in its own shell child of the agent, so a shell child that old is a forgotten
-    background job. Never command lines (they may hold tokens). The agent's non-shell children are its helpers (MCP and
-    language servers) and may live for days: not reported.
+    background job. The roots identify it (what runs below them changes: a `while sleep` loop starts a new child each
+    round). Never command lines (they may hold tokens). The agent's non-shell children are its helpers (MCP and language
+    servers) and may live for days: not reported.
     shortcut: a background command the shell exec'd into directly looks like a helper and is missed; fix when Claude Code tags its jobs."""
     if not proc.is_dir():
         return None
@@ -537,25 +539,28 @@ def stale_shells(agent_pid, min_age, proc=Path("/proc")):
         btime = next(int(l.split()[1]) for l in (proc / "stat").read_text().splitlines() if l.startswith("btime "))
     except (OSError, StopIteration, ValueError, IndexError):
         return None
-    tick, info = os.sysconf("SC_CLK_TCK"), {}
+    tick, info, children = os.sysconf("SC_CLK_TCK"), {}, {}
     for p in proc.iterdir():
         try:
             rest = (p / "stat").read_text(errors="replace").rpartition(")")[2].split()
             argv0 = (p / "cmdline").read_bytes().split(b"\0")[0].decode(errors="replace")
             if p.name.isdigit() and rest[0] not in "ZX" and argv0:
-                info[int(p.name)] = (int(rest[1]), btime + int(rest[19]) / tick, os.path.basename(argv0).lstrip("-"))
+                info[int(p.name)] = (int(rest[1]), int(rest[19]), os.path.basename(argv0).lstrip("-"))
+                children.setdefault(int(rest[1]), []).append(int(p.name))
         except (OSError, IndexError, ValueError):
             continue
-    shells = {"sh", "bash", "zsh", "fish", "dash", "ash", "ksh"}
-    old = {pid for pid, (ppid, start, prog) in info.items() if ppid == agent_pid and prog in shells and time.time() - start >= min_age}
-    found, grew = set(old), True
-    while grew:   # what runs below those shells
-        grew = False
-        for pid, (ppid, _, _) in info.items():
-            if ppid in found and pid not in found:
-                found.add(pid)
-                grew = True
-    return [(pid, info[pid][2]) for pid in sorted(found)]
+    shells, out, now = {"sh", "bash", "zsh", "fish", "dash", "ash", "ksh"}, {}, time.time()
+    for agent in set(agent_pids):
+        roots = [pid for pid in children.get(agent, []) if info[pid][2] in shells and now - (btime + info[pid][1] / tick) >= min_age]
+        found, todo = set(roots), list(roots)
+        while todo:   # what runs below those shells
+            for kid in children.get(todo.pop(), []):
+                if kid not in found:
+                    found.add(kid)
+                    todo.append(kid)
+        if roots:
+            out[agent] = ([(pid, info[pid][1]) for pid in sorted(roots)], sorted({info[pid][2] for pid in found}))
+    return out
 
 
 def lane_containers(name):
