@@ -16,6 +16,9 @@ def fail(message):
     print(message, file=sys.stderr)
     sys.exit(2)
 
+# any other failure (an unreadable or non-UTF-8 marker, ...) is "can't read", never "no project" (exit 1)
+sys.excepthook = lambda kind, error, tb: (print(f"lonca-project: {kind.__name__}: {error}", file=sys.stderr), os._exit(2))
+
 def marker_name(path):
     try:
         import tomllib  # Python 3.11+
