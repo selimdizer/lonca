@@ -113,17 +113,32 @@ def memory_group(home):
     (memory / "dhl").rmdir()
     r = run(SRC / "bin/memory-context", env=env, input=event)
     assert "has no memory group yet" in r.stdout and "x-digital-form" in r.stdout, r.stdout
+    # two groups claiming the same folder: a warning names both and the alphabetical winner is loaded
+    (memory / "dhl").mkdir()
+    (memory / "dhl/INDEX.md").write_text("# DHL memory index\n")
+    (memory / "other").mkdir()
+    (memory / "other/INDEX.md").write_text("# other memory index\n")
+    lines = (memory / "MEMORY.md").read_text()
+    (memory / "MEMORY.md").write_text(lines + "- 1 note; index `other/INDEX.md` (loaded automatically in ~/Work/DHL/** sessions).\n")
+    r = run(SRC / "bin/memory-context", env=env, input=event)
+    assert "claimed by groups dhl, other" in r.stdout and "using dhl" in r.stdout, r.stdout
+    assert "DHL memory index" in r.stdout and "other memory index" not in r.stdout, r.stdout
 
 
 def rmtemp(home):
-    """`bin/rmtemp` removes a directory only when it is a temp, ours, no mount point and unused."""
+    """`bin/rmtemp` removes a directory only when it is a temp, ours, no mount point and unused, and only where
+    ai-cleanup may sweep: a cache folder is not a deletion target except Lonca's own tmpdir."""
     # Fixture homes live under TMPDIR, itself a temp root: the temp root here is its own, outside every fixed one.
     outside_root = Path(tempfile.mkdtemp(dir=os.path.expanduser("~")))
     try:
         temp = outside_root / "cache"
-        temp.mkdir()
+        tmpdir = temp / "lonca/tmp"
+        tmpdir.mkdir(parents=True)
+        config = home / ".config/lonca"
+        config.mkdir(parents=True)
+        (config / "config.toml").write_text(f'tmpdir = "{tmpdir}"\n')
         env = dict(fixture_env(home), XDG_CACHE_HOME=str(temp))
-        doomed = temp / "lane-rm"
+        doomed = tmpdir / "lane-rm"
         doomed.mkdir()
         (doomed / "file").write_text("x")
         r = run(SRC / "bin/rmtemp", str(doomed), env=env, ok=False)
@@ -134,16 +149,33 @@ def rmtemp(home):
         assert r.returncode and "not under a temp root" in r.stderr and outside.is_dir(), r.stderr
         r = run(SRC / "bin/rmtemp", str(temp), env=env, ok=False)   # the root itself is not strictly inside it
         assert r.returncode and temp.is_dir(), r.stderr
+        (temp / "some-state").mkdir()
+        r = run(SRC / "bin/rmtemp", str(temp / "some-state"), env=env, ok=False)   # cache folder, not Lonca's tmpdir
+        assert r.returncode and "cache folder" in r.stderr and (temp / "some-state").is_dir(), r.stderr
+        runs = home / ".cache/ai-runs/run1"
+        runs.mkdir(parents=True)
+        r = run(SRC / "bin/rmtemp", str(runs), env=env, ok=False)   # ai-cleanup's protected run records
+        assert r.returncode and "ai-cleanup would not sweep it" in r.stderr and runs.is_dir(), r.stderr
         target = outside_root / "target"
         target.mkdir()
-        (temp / "link").symlink_to(target)
-        r = run(SRC / "bin/rmtemp", str(temp / "link"), env=env, ok=False)
-        assert r.returncode and target.is_dir() and (temp / "link").is_symlink(), r.stderr
-        plain = temp / "file.txt"
+        (tmpdir / "link").symlink_to(target)
+        for given in (tmpdir / "link", Path(str(tmpdir / "link") + "/")):
+            r = run(SRC / "bin/rmtemp", str(given), env=env, ok=False)
+            assert r.returncode and "symlink" in r.stderr and target.is_dir(), (given, r.stderr)
+        assert (tmpdir / "link").is_symlink()
+        real = tmpdir / "real"
+        (real / "sub").mkdir(parents=True)
+        (tmpdir / "dirlink").symlink_to(real)
+        r = run(SRC / "bin/rmtemp", str(tmpdir / "dirlink/sub"), env=env, ok=False)
+        assert r.returncode and "symlink on the way" in r.stderr and (real / "sub").is_dir(), r.stderr
+        (tmpdir / "parent").mkdir()
+        r = run(SRC / "bin/rmtemp", str(tmpdir / "parent/.."), env=env, ok=False)   # not a literal path
+        assert r.returncode and "literal path" in r.stderr and (tmpdir / "parent").is_dir(), r.stderr
+        plain = tmpdir / "file.txt"
         plain.write_text("x")
         r = run(SRC / "bin/rmtemp", str(plain), env=env, ok=False)
         assert r.returncode and plain.is_file(), r.stderr
-        busy = temp / "busy"
+        busy = tmpdir / "busy"
         busy.mkdir()
         holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=busy)
         try:
@@ -181,6 +213,16 @@ def lane_memory_max(home):
     marker.write_text('name = "p"\nlane_memory_max = 8\n')
     r = run(SRC / "bin/lonca-project", "--memory-max", root, env=env, ok=False)
     assert r.returncode and "lane_memory_max" in r.stderr, r.stderr
+    # Python < 3.11 has no tomllib: a bare value must still be an error, a quoted one still read
+    fallback = ("import runpy, sys; sys.modules['tomllib'] = None; sys.argv = sys.argv[1:]; "
+                "runpy.run_path(sys.argv[0], run_name='__main__')")
+    def old_python():
+        return run(sys.executable, "-c", fallback, SRC / "bin/lonca-project", "--memory-max", root, env=env, ok=False)
+    r = old_python()
+    assert r.returncode and "lane_memory_max" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    marker.write_text('name = "p"\nlane_memory_max = "8G"\n')
+    r = old_python()
+    assert r.returncode == 0 and r.stdout.strip() == "8G", (r.stdout, r.stderr)
 
 
 base = Path(tempfile.mkdtemp())

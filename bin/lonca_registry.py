@@ -89,11 +89,17 @@ def hc_terminals():
         return [], False
 
 
+def cache_roots():
+    """The user's cache folders (resolved): a temp root, but not a general deletion target (see refuse_sweep)."""
+    home = os.path.expanduser("~")
+    return sorted({os.path.realpath(r) for r in (os.environ.get("XDG_CACHE_HOME") or home + "/.cache",
+                                                 home + "/Library/Caches")})
+
+
 def temp_roots():
     """Shared temp and cache folders (resolved). Fixed system dirs, never $TMPDIR: `lane` points TMPDIR at Lonca's own tmpdir."""
     home = os.path.expanduser("~")
-    roots = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", os.environ.get("XDG_CACHE_HOME") or home + "/.cache",
-             home + "/Library/Caches"]
+    roots = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", *cache_roots()]
     if sys.platform == "darwin":   # the per-user temp dir under /var/folders
         got = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True)
         roots += [got.stdout.strip()] * (got.returncode == 0 and bool(got.stdout.strip()))

@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
 """rmtemp <path>: remove one temporary directory (`mktemp -d` printed it) without the literal-path pitfalls.
 
-Refuses, with the reason, unless the path is a directory strictly inside a temp root (lonca_registry.temp_roots),
-owned by you, not a symlink or a mount point, and not used by any process (open, cwd, mapped or named in an env or
-command). It is not a general `rm`: give the literal path, no glob.
+Refuses, with the reason, unless the path is a directory strictly inside a temp root, owned by you, no symlink on the
+way (the path itself included), not a mount point, not what ai-cleanup protects (run records, projects, worktrees,
+HOME) and not used by any process (open, cwd, mapped or named in an env or command). Under a cache folder it accepts
+only a path inside Lonca's own tmpdir, the one ai-cleanup sweeps. It is not a general `rm`: give the literal path.
 """
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from lonca_registry import in_use_paths, mount_points, path_in_use, temp_roots
+from lonca_registry import cache_roots, in_use_paths, mount_points, path_in_use, refuse_sweep, temp_roots
 
 if len(sys.argv) != 2 or sys.argv[1] in ("-h", "--help"):
     print(__doc__.strip(), file=sys.stderr if len(sys.argv) != 2 else sys.stdout)
     sys.exit(2 if len(sys.argv) != 2 else 0)
+here = os.path.dirname(os.path.realpath(__file__))
 given = sys.argv[1]
-path = os.path.realpath(given)
+stripped = given.rstrip("/") or "/"   # lstat("link/") follows the link; the check must see the link itself
+path = os.path.realpath(stripped)
 roots = temp_roots()
 inside = next((r for r in roots if path.startswith(r + os.sep)), None)
 
@@ -26,17 +30,37 @@ def refuse(why):
     sys.exit(f"rmtemp: refusing {given}: {why}")
 
 
-if not os.path.lexists(given):
+if "/./" in f"/{given}/" or "/../" in f"/{given}/":
+    refuse("give the literal path: no . or .. component")
+if not os.path.lexists(stripped):
     refuse("it does not exist")
-if os.path.islink(given):
+if os.path.islink(stripped):
     refuse("it is a symlink")
 if not os.path.isdir(path):
     refuse("it is not a directory")
 if not inside:
     refuse(f"it is not under a temp root ({', '.join(roots)})")
-st = os.lstat(path)
-if st.st_uid != os.getuid():
+# No symlink on the way, checked on the path as given: realpath would have followed it already.
+given_abs = os.path.abspath(stripped)
+lexical = next((r for r in roots if given_abs.startswith(r + os.sep)), None)
+walk_path, walk_root = (given_abs, lexical) if lexical else (path, inside)
+component = walk_root
+for part in os.path.relpath(walk_path, walk_root).split(os.sep):
+    component = os.path.join(component, part)
+    if os.path.islink(component):
+        refuse(f"a symlink on the way ({component})")
+if os.lstat(stripped).st_uid != os.getuid():
     refuse("it is owned by another user")
+protected = refuse_sweep(Path(path))
+if protected:
+    refuse(f"ai-cleanup would not sweep it ({protected})")
+cache = next((r for r in cache_roots() if path.startswith(r + os.sep)), None)
+if cache:
+    tmpdir = subprocess.run([os.path.join(here, "lonca-config"), "tmpdir", os.path.expanduser("~/.cache/lonca/tmp")],
+                            capture_output=True, text=True).stdout.strip()
+    tmpdir = os.path.realpath(tmpdir) if os.path.isabs(tmpdir) else ""
+    if not tmpdir or not path.startswith(tmpdir + os.sep):
+        refuse(f"it is in a cache folder ({cache}); only Lonca's tmpdir ({tmpdir or 'unset'}) is swept there")
 mounted = mount_points()
 if mounted is None:
     refuse("the mount table is unreadable, so a mount point cannot be ruled out")
