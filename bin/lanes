@@ -5,6 +5,7 @@ unless --all; --mine: only the lanes this terminal (the lead calling it) started
 Reads ~/.cache/ai-runs/**/*.lane.json (written by `lane`) and one `hc ls` for the terminals' state.
 """
 import glob, json, os, subprocess, sys, time
+from lonca_registry import STATE, key, read_state
 
 ALL = "--all" in sys.argv
 MINE = os.environ.get("HC_TERMINAL_ID", "") if "--mine" in sys.argv else None
@@ -26,6 +27,9 @@ for f in glob.glob(os.path.expanduser("~/.cache/ai-runs/**/*.lane.json"), recurs
     st = term.get("status")
     st = st.get("state") if isinstance(st, dict) else st
     state = "report" if done else (term.get("state") or "gone") if not st else st
+    watch = read_state(STATE / "activity" / key(r["project"]) / "watch" / (key(r["temp"]) + ".json")) if r.get("project") and r.get("temp") else {}
+    if watch.get("paused") and not watch.get("closed"):
+        state, term = "paused", {"state": "paused"}   # its terminal is gone on purpose; `lane --resume <name>` continues it
     if not ALL and (not term or term.get("state") == "finished") and done:
         continue
     if not ALL and MINE is not None and state == "gone" and not os.path.exists(r.get("worktree", "")):

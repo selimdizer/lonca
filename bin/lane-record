@@ -47,6 +47,8 @@ if extra and extra[0] not in ("0", "1"):
     rec["check_of"] = extra[0]   # check copies supply their lane name, ordinary launches supply the branch flag
 if len(extra) > 1:
     rec["brief"] = extra[1]   # the brief's path: `lane-done` reads its Paths: and Push: lines
+if len(extra) > 2:   # `lane --resume`: the Claude session id and whether the lane has a browser
+    rec["session"], rec["browser"] = extra[2], extra[3] == "1" if len(extra) > 3 else False
 if rec["worktree"] != rec["repo"] and rec["base"] != "-":
     start = subprocess.run(["git", "-C", rec["worktree"], "rev-parse", "HEAD"], capture_output=True, text=True)
     if start.returncode == 0:

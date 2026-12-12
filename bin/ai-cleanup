@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from lonca_disk import btrfs_warning
 from lonca_legacy import Legacy
 from lonca_registry import STATE, registered, records, resources, identity, names, forget_resource
-from lonca_registry import read_state, save, read_worktree_owner, worktree_removal_reason
+from lonca_registry import read_state, save, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
 from lonca_registry import remove_check_copies, path_busy
 
@@ -338,6 +338,8 @@ for repo, entries in inventories.items():
             backup, merged = backed_up(repo, entry, lane, prs, remotes)
             if not backup:
                 reason = "no merged PR, remote base containing the commit, or matching remote branch"
+            elif lane and lane_paused(lane) and not merged:
+                reason = "paused lane: kept until its PR is merged (lane --resume or lane --close it)"
         if not DRY and reason is None and (path_busy(wt) or not current_worktree(repo, wt, entry, worktree_id)):
             reason = "worktree changed or became busy during cleanup"
         if reason is None:
@@ -346,6 +348,8 @@ for repo, entries in inventories.items():
             removed = run("git", "worktree", "remove", "--", str(wt), cwd=repo)
             if removed.returncode:
                 reason = "Git refused removal: " + " ".join(removed.stderr.splitlines())
+            elif lane and lane_paused(lane):
+                clear_paused(lane)   # merged and removed: nothing left to resume
         if reason:
             say(f"kept worktree {wt}: {reason}{unowned}")
             continue
@@ -387,9 +391,11 @@ for lane in sorted(ended | (gone - live)):   # the checkers' copies end with the
     for msg in remove_check_copies(lane, next(r["project"] for _, r in lanes if r["name"] == lane), DRY):
         say(msg)
 
+paused_temps = {os.path.realpath(rec["temp"]) for _, rec in lanes if lane_paused(rec)}   # a paused lane's env file is what its resume needs
 for root in projects:
     for folder in resources(root, "temp"):
         if (folder.name.startswith(("lane-", "session-")) and folder.is_dir() and folder.stat().st_uid == UID
+                and os.path.realpath(folder) not in paused_temps
                 and safe_to_sweep(folder, AGE_H)):
             if remove(folder, f"recorded temp, unused for {AGE_H:g}h") and not DRY:
                 forget_resource(root, "temp", folder)
@@ -397,7 +403,7 @@ for root in projects:
 # Whatever else agents, tests and browsers left in Lonca's own TMPDIR (the dir `lane` and session-tmpdir hand out):
 # not recorded anywhere, so age it here. Keep Claude Code's live task output and the temp of a lane that still exists.
 tmpdir = Path(os.path.realpath(raw)) if os.path.isabs(raw) else None   # empty or relative would mean the cwd (HOME under systemd)
-keep = {os.path.realpath(rec["temp"]) for _, rec in lanes if Path(rec["worktree"]).exists()}
+keep = {os.path.realpath(rec["temp"]) for _, rec in lanes if Path(rec["worktree"]).exists() or lane_paused(rec)}   # a paused lane's own env file is its resume
 # A mis-set tmpdir must never become a mass deletion: sweep only a dedicated folder (refuse_sweep).
 reason = f"{raw!r} is not an absolute path" if tmpdir is None else refuse_sweep(tmpdir)
 if not reason and mounts() is None:
