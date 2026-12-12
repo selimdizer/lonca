@@ -663,6 +663,18 @@ print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))
     # an agent that runs its tool commands as direct children (no shell) is judged by start-up time instead
     assert probed("sleep 500 & ", "direct") == [], "start-up child counted"
     assert "sleep" in probed(helper + detached), "a detached job missed"
+    # stale_shells: a tool shell of the agent older than min_age (and what runs in it) is reported; helpers and young shells are not
+    stale_probe = """import json, subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+from lonca_registry import stale_shells
+agent = subprocess.Popen(["sh", "-c", sys.argv[2]], env={"PATH": "/usr/bin:/bin"}, stdout=subprocess.DEVNULL, start_new_session=True)
+time.sleep(1)
+got = stale_shells([agent.pid], float(sys.argv[3])).get(agent.pid, ([], []))
+print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
+"""
+    stale = lambda script, age: json.loads(run("python3", "-c", stale_probe, str(BIN), script + "wait", age))
+    assert stale(helper + tool, "0") == ["sh", "tail"], "a forgotten tool shell and its job missed, or a helper counted"
+    assert stale(helper + tool, "3600") == [] and stale(helper, "0") == [], "a young shell or a helper counted"
     # A lane with running work is neither closed nor called stalled: a detached process carrying LONCA_LANE, a process
     # without it that sits in the lane's scope is not simulated here, a container of the lane, an hc terminal it started.
     def lane_json(**fields):
@@ -679,6 +691,53 @@ print(json.dumps(lane_work(lane, agent.pid, shell_tools=sys.argv[3] == "shell"))
         out = run(BIN / "lane-watch")   # no report, its terminal is gone: STALLED names what still runs, never its arguments
         assert "STALLED: lane-demo" in out and "still running (" in out and "hunter2" not in out, out
         assert "hunter2" not in (home / ".cache/ai-runs/setup/lane-watch.log").read_text()
+        # a session outside the lanes with a forgotten tool shell is told once, in its own input, without command lines
+        agent = subprocess.Popen(["sh", "-c", "sh -c 'sleep 600; true # --token=hunter2' & wait"], start_new_session=True)
+        time.sleep(1)
+        before = terms.read_text()
+        terms.write_text(json.dumps({"lead-cwd": str(root), "sess-1": {"address": "sess-1", "foreground": {"pid": agent.pid}},
+                                     "extra": [{"address": "sess-1", "agent": "claude", "state": "live", "cwd": str(home)}]}))
+        try:
+            sent = lambda: [l for l in calls.read_text().splitlines() if l.startswith("send sess-1 STALE:")]
+            run(BIN / "lane-watch")
+            assert not sent(), "a young shell was reported"
+            lw_env = dict(env, LONCA_STALE_HOURS="0")
+            out = subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True).stdout
+            assert len(sent()) == 1 and "sleep" in sent()[0] and "hunter2" not in out + sent()[0], out
+            subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True)
+            assert len(sent()) == 1, "told again for the same shells"
+            # a loop starts a new child each round: the root shell is what identifies it, so no second message
+            os.killpg(agent.pid, 9); agent.wait()
+            agent = subprocess.Popen(["sh", "-c", "sh -c 'while :; do sleep 1; done' & wait"], start_new_session=True)
+            time.sleep(1)
+            terms.write_text(json.dumps({"lead-cwd": str(root), "sess-1": {"address": "sess-1", "foreground": {"pid": agent.pid}},
+                                         "extra": [{"address": "sess-1", "agent": "claude", "state": "live", "cwd": str(home)}]}))
+            for _ in range(3):
+                subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True); time.sleep(1.2)
+            assert len(sent()) == 2, "a churning loop was reported again and again: " + str(len(sent()))
+            # hc cannot describe the session (hang): the state lock is free meanwhile and what was told is kept
+            (home / "hang").write_text("get sess-1")
+            slow = subprocess.Popen([str(BIN / "lane-watch")], env=dict(lw_env, LONCA_HC_TIMEOUT="6"), stdout=subprocess.DEVNULL)
+            time.sleep(2)
+            lock = home / ".local/state/lonca/stale-shells.lock"
+            if lock.exists():
+                with open(lock, "a") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)   # raises while lane-watch holds the lock across its hc calls
+            slow.wait()
+            (home / "hang").unlink()
+            subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True)
+            assert len(sent()) == 2, "an unanswered hc made it forget what was told"
+            # the label silences a session on purpose
+            os.killpg(agent.pid, 9); agent.wait()   # other shells: a message would follow, but for the label
+            agent = subprocess.Popen(["sh", "-c", "sh -c 'sleep 600; true' & wait"], start_new_session=True)
+            time.sleep(1)
+            terms.write_text(json.dumps({"lead-cwd": str(root), "sess-1": {"address": "sess-1", "foreground": {"pid": agent.pid}, "labels": {"lonca.keep-shells": "1"}},
+                                         "extra": [{"address": "sess-1", "agent": "claude", "state": "live", "cwd": str(home)}]}))
+            subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True)
+            assert len(sent()) == 2, "the label did not silence the session"
+        finally:
+            os.killpg(agent.pid, 9); agent.wait()
+            terms.write_text(before)
         # a live idle terminal, worktree untouched for an hour: stalled, unless work still runs
         old = time.time() - 3600
         for dirpath, _, names in os.walk(wt):
