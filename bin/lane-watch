@@ -8,6 +8,8 @@ session of the lane's project, else that project's one live lead; with no such l
 A finished read lane's terminal is removed 10 min after its report. A lane that wrote its report 10+ min ago, is not working, and left nothing behind (no commits on its branch, no changed
 files: a review, council or test lane) is closed, and its worktree and never-pushed branch are removed. Lanes with
 commits stay until their PR is merged (ai-cleanup closes those).
+A result file 10+ min old that `lane-done` did not check (the lane skipped it) is checked here (lonca_done): the lead gets
+one `CHECK: <lane> — OK` or the failures (branch not on origin, result not naming HEAD, scratch files, missing logs, ...).
 A lane with a report and an open PR whose checks are complete for its current head (merge-pr --dry-run passes: CI,
 evidence for the tier) gets one `READY: <repo>#<pr> head <sha> — run merge-pr` per head to its lead.
 A session (outside the lanes) whose agent has background shells older than STALE_HOURS gets one `STALE: …` line
@@ -16,6 +18,7 @@ It also refreshes every project's deja scope (deja-scope --refresh).
 """
 import json, os, shlex, subprocess, sys, time
 from pathlib import Path
+import lonca_done
 from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree, hc_terminals,
                             in_use_paths, path_in_use, name_has_worktree,
                             lane_work, identity, hc_call, hc_term, hc_terminals, stale_shells)
@@ -155,6 +158,20 @@ def ready(rec):
         rec["ready_head"] = told
 
 
+def check_unrun(rec):
+    """Backstop of `lane-done`: a report nobody ran the check for is checked 10 min after it was written."""
+    sig = os.stat(rec["result"]).st_mtime_ns
+    if rec.get("checked") == sig or time.time() - sig / 1e9 < 600:
+        return
+    lead = lead_of(rec)
+    if not lead or any(c < " " for c in rec["name"] + rec["result"]):
+        return
+    msg = f"CHECK: {rec['name']} — {lonca_done.line(rec)} (the lane did not run lane-done). Report: {rec['result']}"
+    print(msg)
+    if not DRY and hc("send", lead, msg)[0] == 0:   # not delivered: try again next run
+        rec["checked"] = sig
+
+
 def close_if_empty(rec):
     """Close a finished lane that produced nothing; True when it is closed (or needs no closing)."""
     wt, name = rec.get("worktree", ""), rec["name"]
@@ -263,6 +280,7 @@ for _, rec in lanes:
     why = None
     if os.path.exists(rec["result"]) and os.path.getsize(rec["result"]) > 0:
         rec["done"] = True
+        check_unrun(rec)
         if close_if_empty(rec):
             if not DRY:   # closed_at is how `lane --close` tells this mark from its own
                 rec.update(closed=True, closed_by="lane-watch", closed_at=time.time())
@@ -308,7 +326,7 @@ for _, rec in lanes:
                 with open(LOG, "a") as f:
                     f.write(time.strftime("%Y-%m-%d %H:%M ") + msg + "\n")
                 rec["notified"] = why
-        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified", "ready_head", "lead") if k in rec}
+        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified", "ready_head", "lead", "checked") if k in rec}
         if not DRY and state != previous:
             save(state_path, {**current, **state})
     if not rec.get("closed"):

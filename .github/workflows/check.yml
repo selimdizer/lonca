@@ -40,6 +40,8 @@ jobs:
         run: python3 .github/per-project.py
       - name: Project job boundaries
         run: python3 .github/project-jobs.py
+      - name: Lane DONE check (lane-done, fix rounds, ack)
+        run: python3 .github/lane-done.py
       - name: Questions ledger (ids, answer, drop, concurrent adds)
         run: python3 .github/questions.py
       - name: leads --ask (fake hc)

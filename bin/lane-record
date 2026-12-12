@@ -5,7 +5,7 @@ import sys
 import time
 from lonca_registry import identity, names, registered, remember, save
 
-keys = "name worktree lead agent base result card branch repo project temp".split()
+keys = "name worktree lead agent base result card branch repo project temp brief".split()
 rec = dict(zip(keys, sys.argv[1:]))
 root, temp = Path(rec["project"]), Path(rec["temp"])
 path = Path(rec["result"] + ".lane.json")

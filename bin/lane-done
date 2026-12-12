@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""lane-done: check a lane's DONE against git before it reaches the lead (lonca#1552, #1005).
+  lane-done <result-file> ["outcome"]   the lane, after writing its report: checks the branch, the result and the files,
+                                        prints one line (OK, or the failures) and sends `DONE: outcome [check: ...] — result` to the lead
+  lane-done --ack <result-file>         the lane, once it has read its brief: `lane` waits for this and says when it did not come
+  lane-done --round <result-file> <fix-file>   the lead, before sending a fix round: remembers the lane's HEAD; the next DONE
+                                        says so when there is no new commit since (the lead decides)
+lane-watch runs the same check for a result nobody ran it for (10 min after the report), so it cannot be skipped."""
+import json, sys, os
+from pathlib import Path
+from lonca_registry import hc_call
+from lonca_done import line, update_state, _git
+
+
+def load(result):
+    try:
+        return json.loads(Path(str(result) + ".lane.json").read_bytes())
+    except (OSError, ValueError):
+        sys.exit(f"lane-done: no lane record {result}.lane.json (use the result path from your brief)")
+
+
+def main(argv):
+    if argv[:1] == ["--ack"] and len(argv) == 2:
+        load(argv[1])
+        Path(argv[1] + ".ack").touch()
+        return
+    if argv[:1] == ["--round"] and len(argv) == 3:
+        rec = load(argv[1])
+        head = _git(rec["worktree"], "rev-parse", "HEAD")
+        if not head:
+            sys.exit(f"lane-done: no git HEAD in {rec['worktree']}")
+        update_state(rec, round_head=head)
+        print(f"fix round for {rec['name']} starts at {head[:9]}: its next DONE says when there is no new commit")
+        return
+    if not 1 <= len(argv) <= 2 or argv[0].startswith("--"):
+        sys.exit(__doc__)
+    rec = load(argv[0])
+    out = line(rec)
+    print("check: " + out)
+    if len(argv) == 2 and rec.get("lead"):
+        code, _, _ = hc_call("send", rec["lead"], f"DONE: {argv[1]} [check: {out}] — {rec['result']}")
+        if code != 0:
+            sys.exit("lane-done: could not send DONE to the lead; send it yourself")
+    update_state(rec, checked=os.stat(rec["result"]).st_mtime_ns)
+
+
+main(sys.argv[1:])
