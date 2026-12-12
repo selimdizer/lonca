@@ -13,7 +13,7 @@ A lane with a report and an open PR whose checks are complete for its current he
 evidence for the tier) gets one `READY: <repo>#<pr> head <sha> — run merge-pr` per head to its lead.
 A session (outside the lanes) whose agent has background shells older than STALE_HOURS gets one `STALE: …` line
 (program names and pids, never command lines) per set of root shells, in its own input (label `lonca.keep-shells` silences it).
-It also refreshes every project's deja scope (deja-scope --refresh).
+It also delivers the messages `tell` queued for a blocked terminal, and refreshes every project's deja scope (deja-scope --refresh).
 """
 import json, os, shlex, subprocess, sys, time
 from pathlib import Path
@@ -444,6 +444,10 @@ def tell_stale_shells():
 
 
 tell_stale_shells()
+
+# messages `tell` queued while their terminal was blocked
+if not DRY:
+    subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "tell"), "--flush"])
 
 # keep every project's deja scope current (a project that appeared since the last run is left out of the others)
 if not DRY:

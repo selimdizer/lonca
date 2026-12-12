@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""`tell`: a message is never forced into a blocked terminal, never typed twice by two flushers, never silently lost (fake hc)."""
+import json
+import os
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+BIN = Path(__file__).resolve().parents[1] / "bin"
+HC = """#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+home = Path(os.environ["HOME"])
+a = sys.argv[1:]
+ident = (home / "ident").read_text().strip() if (home / "ident").exists() else "1"
+if a[0] == "ls":   # one session outside every project: the owner's setup session
+    print(json.dumps({"terminals": [{"address": "s1", "state": "live", "agent": "claude-code", "cwd": "/"}]}))
+    sys.exit(0)
+if a[0] == "get":
+    if (home / "absent").exists() and a[1] == "t1":
+        print(json.dumps({"error": {"kind": "not_found", "message": "no terminal"}}), file=sys.stderr)
+        sys.exit(3)
+    term = {"address": a[1], "pid": 7, "created_ms": int(ident), "labels": {"lonca.role": "machine"}, "foreground": {"cwd": "/", "pid": 100}}
+    if (home / "nofields").exists() and a[1] == "t1":
+        del term["created_ms"]
+    print(json.dumps(term))
+    sys.exit(0)
+assert a[0] == "send" and "--force" not in a and a[2] == "--", a   # the text always follows `--`
+state = (home / ("state." + a[1])).read_text().strip() if (home / ("state." + a[1])).exists() else (home / "state").read_text().strip()
+err = lambda kind, code: (print(json.dumps({"error": {"kind": kind, "message": kind}}), file=sys.stderr), sys.exit(code))
+if (home / "slow").exists():
+    time.sleep(float((home / "slow").read_text()))
+(home / "sends").open("a").write(a[3] + "\\n")
+if state == "blocked":
+    if (home / "flip").exists():   # while tell waits: a new terminal answers the address, or hc gives no identity
+        if (home / "flip").read_text() == "nofields":
+            (home / "nofields").write_text("")
+        else:
+            (home / "ident").write_text("9")
+    err("blocked", 9)
+if state in ("gone", "needs_target"):
+    err(state, 3 if state == "gone" else 7)
+(home / "typed").open("a").write(a[3] + "\\n")
+if state == "hang":
+    time.sleep(5)           # typed, then never answers
+"""
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        (home / "bin").mkdir()
+        (home / "bin/hc").write_text(HC)
+        (home / "bin/hc").chmod(0o755)
+        env = dict(os.environ, HOME=str(home), PATH=f"{home / 'bin'}:{os.environ['PATH']}", LONCA_TELL_WAIT="0.3",
+                   LONCA_TELL_STEP="0.1", LONCA_HC_TIMEOUT="0.5")
+
+        def tell(*a):
+            return subprocess.run([BIN / "tell", *a], env=env, text=True, capture_output=True)
+
+        def state(s):
+            (home / "state").write_text(s)
+
+        def typed():
+            return (home / "typed").read_text().splitlines() if (home / "typed").exists() else []
+
+        queue = home / ".cache/ai-runs/setup/tell-queue"
+
+        def queued(suffix=".json"):
+            return sorted(queue.glob("*" + suffix)) if queue.exists() else []
+
+        state("ok")
+        assert tell("t1", "DONE: a").returncode == 0 and tell("t1", "-x starts with a dash").returncode == 0
+        assert typed() == ["DONE: a", "-x starts with a dash"], typed()
+        state("blocked")                      # a dialog is open: wait, then queue; never typed, never forced
+        done = tell("t1", "DONE: b")
+        assert done.returncode == 0 and "queued" in done.stdout and len(typed()) == 2, done
+        assert tell("--flush").returncode == 0 and len(queued()) == 1                # still blocked: stays queued
+        state("ok")
+        (home / "slow").write_text("0.3")     # two flushers at once: one claims the file, the other skips it
+        first = subprocess.Popen([BIN / "tell", "--flush"], env=env)
+        while not queued(".sending"):
+            assert first.poll() is None, "the first flusher ended before claiming"
+            time.sleep(0.01)
+        second = subprocess.Popen([BIN / "tell", "--flush"], env=env)   # starts while the first holds the claim
+        assert [first.wait(), second.wait()] == [0, 0]
+        assert typed()[2:] == ["DONE: b"] and not list(queue.iterdir()), (typed(), list(queue.iterdir()))
+        (home / "slow").unlink()
+        state("needs_target")                 # any other hc error is reported, not retried, not queued
+        bad = tell("t1", "x")
+        assert bad.returncode != 0 and "needs_target" in bad.stderr and not queued(), bad
+        state("hang")                         # hc typed it but never answered: queued once, marked as a possible repeat
+        assert tell("t1", "DONE: c").returncode == 0 and len(queued()) == 1 and typed()[-1] == "DONE: c"
+        state("ok")
+        assert tell("--flush").returncode == 0 and typed()[-1] == "[repeat?] DONE: c" and not queued()
+        state("blocked")
+        tell("t1", "DONE: d")
+        (home / "state.s1").write_text("ok")  # the setup session answers
+        state("gone")                         # the terminal went away: kept as .undeliverable, said once on stderr, not queued again
+        flushed = tell("--flush")
+        assert flushed.returncode == 0 and "could not be delivered" in flushed.stderr and not queued(), flushed
+        assert len(queued(".undeliverable")) == 1 and typed()[-1].startswith("tell: a queued message could not be delivered"), typed()
+        (home / "state.s1").unlink()
+        assert "could not be delivered" not in tell("--flush").stderr
+        # orphans and old leftovers are pruned with a message; unreadable JSON is kept and reported
+        old = time.time() - 40 * 86400
+        stale = queue / ".abc.tmp"
+        stale.write_text("x")
+        os.utime(stale, (time.time() - 7200, time.time() - 7200))
+        os.utime(queued(".undeliverable")[0], (old, old))
+        (queue / "1-1.json").write_text("{not json")
+        pruned = tell("--flush")
+        assert not stale.exists() and "removed stale" in pruned.stderr and "removed old" in pruned.stderr, pruned
+        assert not (queue / "1-1.json").exists() and "unreadable" in pruned.stderr, pruned
+        kept = queued(".undeliverable")   # the 40-day-old one is gone; only the unreadable file remains
+        assert len(kept) == 1 and kept[0].read_text() == "{not json", kept
+        assert "unreadable" in tell("--list").stdout
+        kept[0].unlink()
+        # a queued message goes only to the terminal it was meant for: the name is another session now
+        state("blocked")
+        tell("t1", "DONE: e")
+        (home / "ident").write_text("2")
+        state("ok")
+        state_s1 = home / "state.s1"; state_s1.write_text("blocked")   # the setup session is busy too: the notice is queued, not lost
+        replaced = tell("--flush")
+        assert "DONE: e" not in typed() and "replaced" in replaced.stderr, (typed(), replaced)
+        items = tell("--list").stdout
+        assert "undeliverable" in items and "DONE: e" in items and "to s1" in items, items
+        state_s1.unlink()
+        before = len(typed())
+        assert tell("--flush").returncode == 0 and typed()[-1].startswith("tell: a queued message could not be delivered") \
+            and "DONE: e" not in typed() and len(typed()) == before + 1, typed()
+        # identity unknown (hc gave no created_ms) when queued: never typed, said once; none at queue time: undeliverable
+        (home / "ident").write_text("1"); (home / "state.s1").write_text("ok"); state("blocked")
+        (home / "nofields").write_text("")
+        tell("t1", "DONE: h")
+        (home / "nofields").unlink(); state("ok")
+        before = len(typed())
+        first = tell("--flush"); again = tell("--flush")
+        assert "DONE: h" not in typed() and "cannot be matched" in first.stderr and "cannot be matched" not in again.stderr, (first, again)
+        assert len(typed()) == before + 1 and "DONE: h" in tell("--list").stdout
+        for f in queued():
+            f.unlink()
+        (home / "absent").write_text(""); state("blocked")
+        tell("t1", "DONE: i")
+        (home / "absent").unlink(); state("ok")
+        assert "could not be matched" in tell("--flush").stderr and "DONE: i" not in typed()
+        # the wait loop stops when the terminal is replaced (or unidentifiable) under it: one send only, the item is queued
+        for flip in ("ident", "nofields"):
+            (home / "flip").write_text(flip); state("blocked"); (home / "sends").unlink(missing_ok=True)
+            flipped = subprocess.run([BIN / "tell", "t1", "DONE: j"], env=dict(env, LONCA_TELL_WAIT="3"), text=True, capture_output=True)
+            (home / "flip").unlink(); (home / "ident").write_text("1"); (home / "nofields").unlink(missing_ok=True); state("ok")
+            assert flipped.returncode == 0 and "queued" in flipped.stdout and (home / "sends").read_text() == "DONE: j\n", (flip, flipped)
+            assert "DONE: j" not in typed()
+            for f in queued():
+                f.unlink()
+        # identity unknown ([] or None) at the first attempt: no waiting for whatever appears under the name
+        for mode in ("nofields", "absent"):
+            (home / mode).write_text(""); state("blocked")
+            slow = subprocess.run([BIN / "tell", "t1", "DONE: k"], env=dict(env, LONCA_TELL_WAIT="3"), text=True, capture_output=True)
+            (home / mode).unlink(); state("ok")
+            assert "DONE: k" not in typed(), mode
+            assert len([f for f in queued() if "DONE: k" in f.read_text()]) <= 1 and slow.returncode in (0, 1) and (slow.returncode or "queued" in slow.stdout)
+            for f in queued():
+                f.unlink()
+        # one notice per item: a "cannot be matched" item that gives up is not announced a second time
+        old = queue / "1-2.json"
+        queue.mkdir(parents=True, exist_ok=True)
+        old.write_text(json.dumps({"to": "t1", "text": "DONE: l", "who": None, "noticed": True, "at": time.time() - 2 * 86400}))
+        before = len(typed())
+        given_up = tell("--flush")
+        assert len(typed()) == before and "could not be delivered" not in given_up.stderr and queued(".undeliverable"), given_up
+        for f in queued(".undeliverable"):
+            f.unlink()
+        # a flusher whose next item vanishes (another flusher took it) goes on
+        (home / "ident").write_text("2"); state("blocked")
+        for n in "fg":
+            tell("t1", "DONE: " + n)
+        state("ok"); (home / "slow").write_text("0.3")
+        racer = subprocess.Popen([BIN / "tell", "--flush"], env=env, stderr=subprocess.PIPE, text=True)
+        while not queued(".sending"):
+            time.sleep(0.01)
+        queued()[0].unlink()
+        assert racer.wait() == 0 and "Traceback" not in racer.stderr.read()
+    print("tell: ok")
+
+
+main()
