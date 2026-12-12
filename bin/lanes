@@ -17,6 +17,8 @@ for f in glob.glob(os.path.expanduser("~/.cache/ai-runs/**/*.lane.json"), recurs
         r = json.load(open(f))
     except (OSError, ValueError):
         continue
+    if not isinstance(r, dict) or not isinstance(r.get("name"), str):
+        continue
     if MINE is not None and r.get("lead") != MINE:
         continue
     done = os.path.exists(r.get("result", "")) and os.path.getsize(r["result"]) > 0
