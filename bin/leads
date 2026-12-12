@@ -119,6 +119,8 @@ def show_notices():
             pass
     try:   # the mark is the file time of the log as we read it: whatever is written after that is newer
         t0 = os.stat(notice_file(project)).st_mtime_ns
+        if time.time_ns() - t0 < 1_000_000_000:   # written within a second: it may share its file time with a write that follows; look once more later
+            t0 -= 1
     except OSError:
         t0 = time.time_ns() - 50_000_000   # no log yet: a margin for coarse file times
     entries = notice_load(notice_file(project)) if project else []
@@ -149,8 +151,8 @@ def show_notices():
                 open(mark, "a").close()
             if len(todo) > len(out):   # the cap left some unseen: the next prompt must look again
                 os.utime(mark, (1, 1))
-            else:   # a log written moments ago may share its file time with a write that follows: look once more later
-                os.utime(mark, ns=(t0 if time.time_ns() - t0 > 100_000_000 else t0 - 1,) * 2)
+            else:
+                os.utime(mark, ns=(t0, t0))
         except OSError:
             pass   # no mark: the hook looks every time, which shows the same entries only until they are marked seen in the log
     return

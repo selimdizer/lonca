@@ -157,7 +157,7 @@ def main():
         first = hook_run()
         assert "NOTICES for ganbitera" in first.stdout and first.returncode == 0, first
         drain(hook_run)
-        time.sleep(0.15)                                            # a log written moments ago is looked at once more
+        time.sleep(1.1)                                             # a log written within the last second is looked at once more
         hook_run()
         t = time.perf_counter(); quiet = hook_run(); quiet_s = time.perf_counter() - t
         assert quiet.stdout == "" and quiet_s < 0.1, quiet_s       # the budget is 10 ms; the CI bound is looser
@@ -275,6 +275,48 @@ def main():
         # `projects` must be a list of names
         slog.write_text(json.dumps({"id": "bad", "at": time.time(), "from": "x", "text": "t", "state": "open", "projects": "dhl"}) + "\n")
         assert "bad" not in subprocess.run([d / "bin" / "leads", "--notices"], capture_output=True, text=True, env=env, cwd=proj).stdout
+        slog.write_text(good)
+        # a linked worktree of a project (a `.git` file, no marker above it) is mapped by lonca-project: the hook falls back to the look
+        repo = d / "gitrepo"
+        (repo / "sub").mkdir(parents=True)
+        (repo / ".lonca.toml").write_text('name = "wt"\n')
+        wt = d / "linkedwt"
+        (wt / "deep").mkdir(parents=True)
+        (wt / ".git").write_text("gitdir: " + str(repo / ".git") + "\n")
+        shim = d / "bin" / "lonca-project"
+        real = shim.read_text()
+        shim.write_text('#!/bin/sh\ncase "$1" in "%s"*) printf "wt\\t%s\\n" ;; *) exec python3 "%s" "$@" ;; esac\n' % (wt, repo, d / "bin" / "lonca-project.real"))
+        (d / "bin" / "lonca-project.real").write_text(real); shim.chmod(0o755)
+        (nd / "wt.log").write_text(json.dumps({"id": "w1", "at": time.time(), "from": "x", "sender": "x", "text": "worktree news", "state": "open", "projects": ["wt"], "seen": []}) + "\n")
+        assert "worktree news" in hook_in(wt / "deep").stdout
+        assert hook_in(d / "elsewhere").stdout == ""
+        shim.write_text(real); (d / "bin" / "lonca-project.real").unlink()
+        # a relative or missing $PWD cannot loop the walk, and the answer is the same
+        e_rel = {k: v for k, v in henv.items() if k != "PWD"}
+        for pwd in (None, ".", "../x"):
+            ee = {**e_rel, "HC_TERMINAL_ID": "t60"} if pwd is None else {**e_rel, "PWD": pwd, "HC_TERMINAL_ID": "t60"}
+            o = subprocess.run(["sh", str(hook)], capture_output=True, text=True, env=ee, cwd=W / "dhl", timeout=20)
+            assert o.returncode == 0, (pwd, o)
+        # odd marks heal: after one full look the mark is a proper file and the next prompt is fast
+        (nd / ".seen" / "t61").write_text("odd")
+        o = subprocess.run(["sh", str(hook)], capture_output=True, text=True, env={**henv, "HC_TERMINAL_ID": "t61"}, cwd=W / "dhl")
+        assert (nd / ".seen" / "t61").is_dir() and (nd / ".seen" / "t61" / "dhl.log").is_file()
+        (nd / ".seen" / "t62" / "dhl.log").mkdir(parents=True)
+        subprocess.run(["sh", str(hook)], capture_output=True, text=True, env={**henv, "HC_TERMINAL_ID": "t62"}, cwd=W / "dhl")
+        assert (nd / ".seen" / "t62" / "dhl.log").is_file()
+        # the coarse-clock branch: a log written moments ago leaves the mark 1 ns older; an old one gets its exact time
+        for term, age, delta in (("t70", 0, -1), ("t71", 5, 0)):
+            one = json.dumps({"id": "c1", "at": time.time(), "from": "x", "sender": "x", "text": "c", "state": "open", "projects": ["ganbitera"], "seen": []}) + "\n"
+            slog.write_text(one)
+            when = time.time_ns() - age * 1_000_000_000
+            os.utime(slog, ns=(when, when))
+            subprocess.run([d / "bin" / "leads", "--notices", "--new"], capture_output=True, text=True, env={**env, "HC_TERMINAL_ID": term}, cwd=proj)
+            assert (nd / ".seen" / term / "ganbitera.log").stat().st_mtime_ns == when + delta, (term, (nd / ".seen" / term / "ganbitera.log").stat().st_mtime_ns - when)
+        slog.write_text(good)
+        # --done: an entry without `projects` is not picked; with nothing to close it exits 1
+        slog.write_text(json.dumps({"id": "legacy", "at": time.time(), "from": "x", "sender": "t1", "text": "t", "state": "open", "seen": []}) + "\n")
+        p, _ = run("--done", "legacy")
+        assert p.returncode == 1 and "legacy" in p.stderr, p
         slog.write_text(good)
         # Python 3.9 without tomllib: a resources form it cannot read is refused, not silently missed
         proj_dir = W / "ganbitera"
