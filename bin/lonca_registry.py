@@ -270,6 +270,22 @@ def records(projects):
             yield file, rec
 
 
+def lane_paused(rec):
+    """True while `lane --pause` has the lane's agent stopped (its worktree and record stay for `lane --resume`)."""
+    return bool(read_state(STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")).get("paused"))
+
+
+def clear_paused(rec):
+    """The lane's worktree is gone with its merged PR: nothing is left to resume."""
+    path = STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
+    with state_lock(path):
+        cur = read_state(path)
+        if cur.get("paused"):
+            for k in ("paused", "paused_at", "resuming_at"):
+                cur.pop(k, None)
+            save(path, cur)
+
+
 def lane_worktree(rec):
     repo, wt = Path(rec["repo"]), Path(rec["worktree"])
     if rec.get("base") == "-":
@@ -453,6 +469,64 @@ def remove_pushed_worktree(rec, dry=False):
         return True, f"would remove worktree {wt}"
     done = git(rec["repo"], "worktree", "remove", "--", wt)
     return done.returncode == 0, f"removed worktree {wt}" if done.returncode == 0 else f"kept worktree {wt}: {done.stderr.strip()}"
+
+
+def stop_lane_terminal(name, rec, wait_s, term=None):
+    """Stop a lane's agent: its own systemd scope (holds everything it started), the hc terminals it started and its own
+    terminal; waits up to wait_s for each stop to land. Returns what could not be stopped (empty: all stopped). Shared by
+    `lane --close` and `lane --pause`."""
+    def hc(*a):
+        code = hc_call(*a)[0]
+        return 124 if code is None else code
+
+    def wait(done):
+        end = time.time() + wait_s
+        while not done() and time.time() < end:
+            time.sleep(0.5)
+        return done()
+
+    bad = []
+    term, known = (term, True) if term is not None else hc_term(name)   # `lane --pause` hands over what its last look saw
+    if not known:
+        bad.append(f"hc did not answer about terminal {name} (timeout or unreadable): cannot tell whether it runs")
+    elif term:
+        if (term.get("labels") or {}).get("lonca.run") != rec["temp"]:
+            why = "its lonca.run label differs" if (term.get("labels") or {}).get("lonca.run") else "it is unlabelled: started before labels existed"
+            print(f"terminal {name} is not this lane's ({why}): left alone")
+        else:
+            pid = (term.get("foreground") or {}).get("pid")
+            try:   # the lane's own systemd scope (`lane` starts each lane in one) holds everything it started, detached jobs too
+                path = Path(f"/proc/{pid}/cgroup").read_text().strip().splitlines()[0].partition("::")[2]
+                if os.path.basename(path).startswith("run-") and path.endswith(".scope"):
+                    if subprocess.run(["systemctl", "--user", "stop", os.path.basename(path)], capture_output=True, timeout=HC_TIMEOUT).returncode:
+                        bad.append(f"could not stop {os.path.basename(path)}")
+            except subprocess.TimeoutExpired:
+                bad.append(f"systemctl did not stop {os.path.basename(path)} in {HC_TIMEOUT:g}s")
+            except (OSError, IndexError):
+                pass
+            def children():   # (live terminals the lane started, known)
+                rows, ok = hc_terminals()
+                return [t for t in rows if term.get("address") and t.get("parent") == term["address"] and t.get("state") == "live"], ok
+            kids, ok = children()
+            if not ok:
+                bad.append("hc did not answer about its terminals: cannot tell which the lane started")
+            for t in kids:
+                if hc("kill", t["address"]):
+                    bad.append(f"could not stop terminal {t.get('name') or t['address']} (hc failed or timed out)")
+            if term.get("state") != "finished" and hc("kill", name):
+                bad.append(f"could not stop terminal {name} (hc failed or timed out)")
+            seen = {}   # the terminal as the last poll saw it
+            def stopped():   # `hc kill` only asks: wait until the terminal and its children are really gone; unknown is not gone
+                seen.clear()
+                term_now, known = hc_term(name)
+                seen.update(term_now)
+                kids_now, ok_now = children()
+                return known and seen.get("state", "finished") == "finished" and ok_now and not kids_now
+            if not wait(stopped):
+                bad.append(f"terminal {name} or its terminals still run or hc did not answer, {wait_s:g}s after the stop")
+            elif seen and hc("rm", name):
+                bad.append(f"could not remove terminal {name}")
+    return bad
 
 
 def remove_check_copies(lane, project, dry=False):
