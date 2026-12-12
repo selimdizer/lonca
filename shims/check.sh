@@ -1,17 +1,16 @@
 #!/bin/sh
 # Self-check: sh ~/lonca/shims/check.sh
-. "$(dirname "$0")/realpath.sh" || exit 1
-check=$(lonca_realpath "$0") || exit 1
+check=$("$(dirname "$0")/guard" --realpath "$0") || exit 1
 S=${check%/*}; fail=0
 exec </dev/null   # a case that reads stdin gets a file of its own
 # A regression should fail the test without forwarding a mutating test case to a real CLI.
 stubs=$(mktemp -d) repo=$(mktemp -d)
 trap 'rm -f "$stubs/pkill" "$stubs/hc" "$stubs/docker" && rmdir "$stubs"; rm -rf "$repo"' EXIT
 ln -s "$S" "$repo/shim link"
-ln -s 'shim link/hc' "$repo/relative"
+ln -s 'shim link/hc' "$repo/hc"
 ln -s cycle "$repo/cycle"
-[ "$(lonca_realpath "$repo/relative")" = "$S/guard" ] &&
-  ! lonca_realpath "$repo/cycle" || { echo "FAIL: shim path resolution"; fail=1; }
+[ "$("$S/guard" --realpath "$repo/hc")" = "$S/guard" ] &&
+  ! "$S/guard" --realpath "$repo/cycle" || { echo "FAIL: shim path resolution"; fail=1; }
 for n in pkill hc; do
   echo '#!/bin/sh' > "$stubs/$n"
   echo 'exit 0' >> "$stubs/$n"
@@ -32,6 +31,7 @@ t blocked env LONCA_LANE=ml-x hc --json send t1 hi --force
 t blocked env LONCA_LANE=ml-x hc send --if idle t1 hi --force
 t ok env LONCA_LANE=ml-x hc send --if idle t1 hi
 PATH="$repo/shim link:$stubs:$PATH" hc send t1 hi || { echo "FAIL: forwarding through a shim directory symlink"; fail=1; }
+PATH="$repo:$stubs:$PATH" hc send t1 hi || { echo "FAIL: forwarding through an external shim symlink"; fail=1; }
 t ok env LONCA_LANE=ml-x hc send t1 'text with --force inside'
 t ok env LONCA_LANE=ml-x hc send t1 -- --force
 t blocked env LONCA_LANE=ml-x hc --session s send t1 hi --force
