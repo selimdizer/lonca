@@ -7,7 +7,8 @@ folder's project (`lonca-project`), or "-" for a session outside every project (
 `hc send <address> "QUESTION from the <project> lead: ..."`, or ask every lead at once:
 `leads --ask "<question>" [<project> ...]` (`--ask-file <path>` reads it from a file): one hc message per live lead
 (only those of the listed projects), naming the asker and the `hc send <asker> "ANSWER from <project>: ..."` reply; it
-skips your own terminal, prints a line per lead sent to and per listed project without a live lead, and exits non-zero
+skips your own terminal, prints a line per lead sent to and per listed project without a live lead (when it is your
+own project: that it was skipped, since you are its lead or a session there), and exits non-zero
 only if nothing was sent. See the orchestrate skill for the rules.
 `leads --notice "<text>" --affects <project|resource|machine> [...] [--id <id>] [--act]` tells only the leads it concerns: the
 projects named, projects whose .lonca.toml declares a named `[resources.<name>]`, or `machine` (every lead). It is an FYI:
@@ -306,9 +307,15 @@ if "--ask" in args or "--ask-file" in args:
     q = args[i + 1]
     if flag == "--ask-file":
         try:
-            q = open(q).read()
+            data = open(q, "rb").read()
         except OSError as e:
             sys.exit(f"leads: cannot read {q}: {e.strerror}")
+        try:
+            q = data.decode("utf-8")
+        except UnicodeDecodeError:
+            sys.exit(f"leads: {q} is not UTF-8 text")
+        if "\0" in q:
+            sys.exit(f"leads: {q} contains a NUL byte, not a question")
     q, wanted = q.strip(), args[:i] + args[i + 2:]
     if any(w.startswith("-") for w in wanted):
         sys.exit(f"leads: unknown option {next(w for w in wanted if w.startswith('-'))}")
@@ -336,7 +343,13 @@ if "--ask" in args or "--ask-file" in args:
         else:
             print(f"failed to send to {proj} lead {addr}: {r.stderr.strip()}")
     for proj in dict.fromkeys(wanted):
-        if proj not in live:
+        if proj in live:
+            continue
+        if proj == mine and myrole == "lead":
+            print(f"your own project {proj} (you are its lead); not asked")
+        elif proj == mine:
+            print(f"no live lead for your own project {proj}")
+        else:
             print(f"no live lead for {proj}")
     sys.exit(0 if sent else 1)
 if "--json" in args:
