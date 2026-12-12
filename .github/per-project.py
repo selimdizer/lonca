@@ -110,11 +110,25 @@ printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
         for bad in (b'[lane.env]\nPATH = "/x"\n', b'[lane.env]\n"A B" = "x"\n', b'[lane.env]\nA = 1\n', b'lane = "x"\n',
                     b'[lane.env]\nDATABASE_URL = postgres://unquoted\n',
                     *(f'[lane.env]\n{n} = "x"\n'.encode() for n in ("LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "IFS",
-                      "CDPATH", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND"))):
+                      "CDPATH", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "LD_AUDIT", "BASH_FUNC_x",
+                      "BASH_XTRACEFD", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "NODE_OPTIONS"))):
             marker.write_bytes(original + b"\n" + bad)
             refused = subprocess.run([SRC / "bin/lane", repo, "feat/env-bad", "omp:example/small", brief,
                                       home / ".cache/ai-runs/fixture/run/env-bad.result", main], capture_output=True, text=True)
             assert refused.returncode and "[lane.env] in " in refused.stderr and "Traceback" not in refused.stderr, (bad, refused.stderr)
+        marker.write_bytes(original)
+        # no project at all: nothing to export, exit 0, no output (a lane outside a project is not an error)
+        outside = base / "outside-env"
+        outside.mkdir()
+        env = subprocess.run([SRC / "bin/lonca-project", "--lane-env", outside], capture_output=True, text=True)
+        assert env.returncode == 0 and not env.stdout and not env.stderr, (env.returncode, env.stdout, env.stderr)
+        # a broken marker is named by its path, never guessed as a [lane.env] error from a word in the file
+        broken = base / "broken-marker"
+        broken.mkdir()
+        (broken / ".lonca.toml").write_text('# what we want from [lane.env]\nname = "x\n')
+        r = subprocess.run([SRC / "bin/lonca-project", broken], capture_output=True, text=True,
+                           env={k: v for k, v in os.environ.items() if k != "LONCA_PROJECT"})
+        assert r.returncode == 2 and "[lane.env]" not in r.stderr and str(broken / ".lonca.toml") in r.stderr, r.stderr
     finally:
         marker.write_bytes(original)
         (home / ".bash_profile").unlink()

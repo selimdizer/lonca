@@ -24,6 +24,21 @@ def fail(message):
 # any other failure (an unreadable or non-UTF-8 marker, ...) is "can't read", never "no project" (exit 3)
 sys.excepthook = lambda kind, error, tb: (print(f"lonca-project: {kind.__name__}: {error}", file=sys.stderr), os._exit(2))
 
+def toml_error(path, e):
+    """A parse error as a message: it names [lane.env] only when the parser stopped in that table (at its header or
+    below it), never from a word elsewhere in the file."""
+    lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+    line = getattr(e, "lineno", None)
+    if line is None:   # Python 3.11/3.12: the position of the error, not a line number
+        line = getattr(e, "doc", "")[:getattr(e, "pos", 0)].count("\n") + 1
+    table = ""
+    for l in lines[:max(line or 0, 0)]:
+        if l.strip().startswith("["):
+            table = l.strip()
+    label = "[lane.env] in " if table and re.fullmatch(r"\[\s*[\"']?lane\.env[\"']?\s*\]", table) else ""
+    return f"{label}{path}: {e}"
+
+
 def marker_value(path, key):
     """A top-level string key of the marker, or None when it is absent (Python < 3.11: a simple quoted line)."""
     try:
@@ -32,8 +47,7 @@ def marker_value(path, key):
             try:
                 return tomllib.load(f).get(key)
             except tomllib.TOMLDecodeError as e:
-                table = "[lane.env] in " if "lane.env" in open(path, errors="replace").read() else ""
-                fail(f"lonca-project: {table}{path}: {e}")
+                fail(f"lonca-project: {toml_error(path, e)}")
     except ImportError:  # older Python (macOS ships 3.9): the one key Lonca reads
         m = re.search(r"^\s*" + re.escape(key) + r"\s*=\s*[\"']([^\"']*)[\"']", open(path).read(), re.M)
         return m.group(1) if m else None
@@ -86,7 +100,7 @@ def lane_env(path):
         try:
             lane = tomllib.loads(text).get("lane", {})
         except tomllib.TOMLDecodeError as e:
-            bad(e)
+            fail(f"lonca-project: {toml_error(path, e)}")
         table = lane.get("env", {}) if isinstance(lane, dict) else None
         if not isinstance(table, dict):
             bad("lane.env must be a table")
@@ -110,10 +124,12 @@ def lane_env(path):
             bad(f"{name!r} is not a variable name")
         if name in ("PATH", "HOME", "TMPDIR", "BASH_ENV", "DEJA_POLICY_FILE", "PI_SHELL_PREFIX") or name.startswith("LONCA"):
             bad(f"{name} is set by lane itself")
-        # these change what every lane command runs, not which service it reaches
-        if name in ("LD_PRELOAD", "LD_LIBRARY_PATH", "IFS", "CDPATH", "ENV", "SHELLOPTS", "BASHOPTS", "PS4",
-                    "PROMPT_COMMAND") or name.startswith("DYLD_"):
-            bad(f"{name} changes how the lane's shells run; not allowed here")
+        # the boundary: anything that makes a shell, loader or interpreter run other code, or changes which command a
+        # shell picks, changes what every lane command does, not which service it reaches
+        if (name in ("LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "IFS", "CDPATH", "ENV", "SHELLOPTS", "BASHOPTS",
+                     "PS4", "PROMPT_COMMAND", "BASH_XTRACEFD", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "NODE_OPTIONS")
+                or name.startswith(("DYLD_", "BASH_FUNC_"))):
+            bad(f"{name} changes how the lane's shells or programs run; not allowed here")
         if not isinstance(value, str) or "\0" in value:
             bad(f"{name} must be a string")
         print(f"export {name}={shlex.quote(value)}")
