@@ -10,6 +10,7 @@ Keys (all optional):
   test_slot_max_load_per_core = 1.5             maximum 1-minute load per logical CPU for a new heavy suite; 0 = off
   test_slot_min_available_mib = 1024            minimum available MiB for a new heavy suite; 0 = off
   min_free_gb       = 20                        `lane` starts none with less free disk for TMPDIR or the worktrees; 0 = off
+  min_unallocated_gb = 20                       minimum unallocated GiB when btrfs metadata is over 90% used; 0 = off
   worktree_age_hours = 24                       `ai-cleanup` keeps linked worktrees with changes newer than this
   go_cache_max_gb   = 50                        `ai-cleanup` trims Go's build cache to 80 % of this, least recently used first; 0 = off
   gocache           = ""                         Go cache folder for that trim; default `go env GOCACHE` (the timer has none of your shell exports)

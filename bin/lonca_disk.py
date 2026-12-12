@@ -1,0 +1,166 @@
+"""Space on the filesystems that hold Lonca's lane files."""
+import math
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from typing import NamedTuple
+
+BIN = Path(__file__).resolve().parent
+GIB = 2**30
+
+
+class BtrfsSpace(NamedTuple):
+    mount: Path
+    unallocated: int
+    metadata_used: int
+    metadata_total: int
+    mixed: bool
+
+
+def _btrfs_mount(path):
+    """Use the kernel's mount ID so bind mounts and overmounts select the actual filesystem."""
+    if not hasattr(os, "O_PATH"):
+        return None
+    try:
+        fd = os.open(path, os.O_PATH)
+        try:
+            info = Path(f"/proc/self/fdinfo/{fd}").read_text()
+            mount_id = next((line.split()[1] for line in info.splitlines() if line.startswith("mnt_id:")), None)
+            with open("/proc/self/mountinfo", errors="surrogateescape") as mounts:
+                for row in mounts:
+                    if row.split(" ", 1)[0] == mount_id:
+                        fields, _, filesystem = row.partition(" - ")
+                        if filesystem.startswith("btrfs "):
+                            target = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields.split()[4])
+                            return Path(target)
+                        return None
+        finally:
+            os.close(fd)
+    except (OSError, IndexError):
+        return None
+
+
+def _btrfs_space(path):
+    command = shutil.which("btrfs")
+    mount = _btrfs_mount(path) if command else None
+    if mount is None:
+        return None
+    try:
+        usage = subprocess.check_output([command, "filesystem", "usage", "-b", mount], text=True,
+                                        stderr=subprocess.DEVNULL, env=dict(os.environ, LC_ALL="C"))
+        unallocated = None
+        used, total, mixed = 0, 0, False
+        for line in usage.splitlines():
+            line = line.strip()
+            if line.startswith("Device unallocated:"):
+                raw = line.partition(":")[2].strip()
+                if unallocated is not None or not raw.isdecimal():
+                    return None
+                unallocated = int(raw)
+            if line.startswith(("Metadata,", "Data+Metadata,")):
+                group = re.fullmatch(r"[^:]+:\s*Size:\s*([0-9]+),\s*Used:\s*([0-9]+)(?:\s+\([^()]*\))?", line)
+                if group is None:
+                    return None
+                size, consumed = map(int, group.groups())
+                if consumed > size:
+                    return None
+                used += consumed
+                total += size
+                mixed |= line.startswith("Data+Metadata,")
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return None
+    if unallocated is not None and total:
+        return BtrfsSpace(mount, unallocated, used, total, mixed)
+    return None
+
+
+def disk_space(path, *, check_btrfs=True):
+    """Return (statfs free bytes, optional BtrfsSpace) for an existing path."""
+    free = shutil.disk_usage(path).free
+    return free, _btrfs_space(path) if check_btrfs else None
+
+
+def _config(key, default):
+    return subprocess.check_output([BIN / "lonca-config", key, str(default)], stderr=subprocess.PIPE, text=True).strip()
+
+
+def _min_unallocated():
+    raw = _config("min_unallocated_gb", 20)
+    try:
+        minimum = float(raw)
+        if math.isfinite(minimum) and minimum >= 0:
+            return minimum
+    except ValueError:
+        pass
+    raise ValueError(f"min_unallocated_gb in Lonca's config.toml must be a non-negative number: {raw!r}")
+
+
+def _pressure(usage, minimum):
+    if usage is None or usage.unallocated >= minimum * GIB or 10 * usage.metadata_used <= 9 * usage.metadata_total:
+        return None
+    mount = shlex.quote(str(usage.mount))
+    data_usage = 5 if usage.mixed else 10  # mixed data and metadata balance filters must match
+    return (f"btrfs disk pressure on {mount}: {usage.unallocated / GIB:.1f} GiB unallocated "
+            f"(min_unallocated_gb {minimum:g}), metadata {usage.metadata_used / usage.metadata_total:.1%} used. "
+            f"Run a filtered balance as root (`btrfs balance start -dusage={data_usage} -musage=5 {mount}`). "
+            "See https://github.com/kdave/btrfsmaintenance for periodic filtered balances.")
+
+
+def btrfs_warning(tmpdir=None):
+    """One warning about any pressured lane filesystems, including before those folders exist."""
+    if not hasattr(os, "O_PATH") or not shutil.which("btrfs"):
+        return None
+    try:
+        minimum = _min_unallocated()
+        if minimum == 0:
+            return None
+        if tmpdir is None:
+            tmpdir = _config("tmpdir", Path.home() / ".cache/lonca/tmp")
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return None
+    messages = []
+    for target in (Path(tmpdir), Path.home() / ".herdr/worktrees"):
+        if not target.is_absolute():
+            continue
+        try:
+            # Check the enclosing filesystem before lane creates the directory.
+            target = target.resolve()
+            path = next(p for p in (target, *target.parents) if p.exists())
+            _, usage = disk_space(path)
+        except (OSError, RuntimeError, StopIteration):
+            continue
+        message = _pressure(usage, minimum)
+        if message and message not in messages:
+            messages.append(message)
+    return " ".join(messages) or None
+
+
+def check_lane(min_free, paths):
+    try:
+        need = float(min_free)
+    except ValueError:
+        sys.exit(f"lane: min_free_gb in ~/.config/lonca/config.toml is not a number: {min_free!r}")
+    try:
+        minimum = _min_unallocated()
+    except (OSError, ValueError) as error:
+        sys.exit(f"lane: {error}")
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.stderr.strip() or str(error))
+    for path in paths:
+        free, usage = disk_space(path, check_btrfs=minimum > 0)
+        free /= 1e9
+        if free < need:
+            sys.exit(f"lane: only {free:.1f} GB free on the disk of {path}, need {need:g} GB (min_free_gb); not starting a lane.\n"
+                     "Free space: close finished lanes (lane --close <name>), run ai-cleanup, remove old worktrees under "
+                     "~/.herdr/worktrees, check `docker system df`.")
+        message = _pressure(usage, minimum)
+        if message:
+            sys.exit(f"lane: {message}\nNot starting a lane.")
+
+
+if __name__ == "__main__":
+    check_lane(sys.argv[1], sys.argv[2:])
