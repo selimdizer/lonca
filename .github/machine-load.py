@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Machine load: one test slot at a time, merge-pr waiting out UNKNOWN mergeability, closed lanes' containers."""
-import os, secrets, select, shutil, signal, subprocess, sys, tempfile, time
+import json, os, secrets, select, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -13,6 +13,7 @@ def fixture_env(home):
     env.pop("LONCA_PROJECT", None)
     env.pop("LONCA_TEST_RESOURCE", None)
     env.pop("LONCA_TEST_SLOT", None)   # inside a held slot, test-slot would skip the slots under test
+    env.pop("GH_HOST", None)           # a GHE shell would make events() fail and skip the event path
     return env
 
 
@@ -314,6 +315,97 @@ esac
         assert (home / "reads").read_text().strip() == str(reads)
 
 
+def merge_checks_events(home):
+    """merge-checks --wait: wakes on a check-suite event, floors reads against a listener that returns at once,
+    falls back with a message, reads once more before exit 75, and polls without `gh event listen`."""
+    env = fixture_env(home)
+    stubs = home / "bin"
+    stubs.mkdir()
+    (stubs / "gh").write_text(r'''#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+home = Path(os.environ["HOME"])
+args = sys.argv[1:]
+def log(line):
+    with open(home / "calls", "a") as f:
+        f.write(line + "\n")
+if args[:2] == ["event", "listen"]:
+    if "--help" in args:
+        if (home / "oldgh").exists():
+            sys.exit(1)
+        print("USAGE gh event listen")
+        sys.exit(0)
+    log("listen")
+    mode = (home / "mode").read_text().strip() if (home / "mode").exists() else "sleep"
+    if mode == "broken":
+        sys.exit(3)
+    if mode == "instant":
+        sys.exit(0)
+    if mode == "event":
+        time.sleep(0.6)
+        sys.exit(0)
+    raw = args[args.index("--timeout") + 1] if "--timeout" in args else "1s"
+    time.sleep(float(raw.rstrip("s")))
+    sys.exit(8)
+assert args[:2] == ["api", "graphql"], args
+log("read")
+lines = (home / "seq").read_text().splitlines()
+head, *rest = lines
+(home / "seq").write_text("\n".join(rest) + ("\n" if rest else ""))
+print(head)
+''')
+    for f in stubs.iterdir():
+        f.chmod(0o755)
+    env["PATH"] = f"{stubs}:{env['PATH']}"
+    env["LONCA_WAIT_INTERVAL"] = "0.05"
+    head = "a" * 40
+    busy = dict(name="ci", __typename="CheckRun", status="IN_PROGRESS", conclusion=None)
+    ok = dict(name="ci", __typename="CheckRun", status="COMPLETED", conclusion="SUCCESS")
+    line = lambda c: json.dumps(dict(oid=head, statusCheckRollup=dict(contexts=dict(nodes=[c])))) + "\n"
+
+    def reset(mode=None, *checks):
+        (home / "calls").unlink(missing_ok=True)
+        if mode:
+            (home / "mode").write_text(mode)
+        else:
+            (home / "mode").unlink(missing_ok=True)
+        (home / "seq").write_text("".join(line(c) for c in checks))
+
+    def run(wait="10"):
+        return subprocess.run([sys.executable, SRC / "bin/merge-checks", str(stubs / "gh"), "owner/repo", "7",
+                               head, "main", "[]", "true", wait], env=env, capture_output=True, text=True)
+
+    def calls():
+        return (home / "calls").read_text().split()
+
+    # a real event (the listener blocks) wakes the wait; the next read finishes it
+    reset("event", busy, ok)
+    r = run("5")
+    assert r.returncode == 0 and calls().count("read") == 2 and "listen" in calls(), (r.stdout, r.stderr, calls())
+
+    # a listener that returns at once: at most one read per LONCA_WAIT_INTERVAL, then a message and polling
+    reset("instant", *[busy] * 100)
+    r = run("1")
+    assert r.returncode == 75 and calls().count("read") <= 30, (r.stdout, r.stderr, calls())
+    assert "returns without waiting" in r.stderr, r.stderr
+
+    # one last read after the final listen window: a check finishing there is not a timeout
+    reset("sleep", busy, ok)
+    r = run("1")
+    assert r.returncode == 0 and calls().count("read") == 2, (r.stdout, r.stderr, calls())
+
+    # an exit code other than 0/8 is reported, then the wait polls
+    reset("broken", busy, ok)
+    r = run("5")
+    assert r.returncode == 0 and "exited 3" in r.stderr and "polling" in r.stderr, (r.stdout, r.stderr, calls())
+
+    # an older gh without `event listen` falls back to polling between reads
+    (home / "oldgh").write_text("")
+    reset(None, busy, ok)
+    r = run()
+    assert r.returncode == 0 and calls().count("read") >= 2 and "listen" not in calls(), (r.stdout, r.stderr, calls())
+
+
 def lane_env_fallback(home):
     """Python < 3.11 has no tomllib: [lane.env] is read as simple lines, and any other form is refused, not skipped."""
     code = ("import runpy, sys; from pathlib import Path; sys.modules['tomllib'] = None; sys.argv = sys.argv[1:]; "
@@ -432,7 +524,7 @@ def lane_containers(home):
 
 
 if __name__ == "__main__":
-    tests = (test_slot_pressure, named_slots, test_slot, merge_pr_unknown, lane_env_fallback, resource_setup)
+    tests = (test_slot_pressure, named_slots, test_slot, merge_pr_unknown, merge_checks_events, lane_env_fallback, resource_setup)
     if sys.argv[1:] == ["--smoke"]:
         print("SKIP lane_containers (requires the Ubuntu Docker/Compose fixture)")
     else:
