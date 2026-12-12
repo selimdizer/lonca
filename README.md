@@ -369,7 +369,8 @@ locks declared for `gh`. Leads should name the resource and include its wrapper 
 
 These shims are guardrails for lane commands resolved through PATH. Calling the real executable
 directly by absolute path, using another binary or calling the API directly falls outside their
-coverage. Unsetting `LONCA_LANE` does not remove a resource shim already on PATH.
+coverage. Unsetting `LONCA_LANE` does not remove a resource shim already on PATH. A reset PATH (`bash -lc`, `env -i`) also bypasses the shims.
+Where declared prefixes overlap (`gh workflow run` and `gh workflow run deploy.yml`), the longest match decides which lock a call needs.
 
 For a deploy, keep the lock through dispatch, the exact workflow run and any checks against its deployment.
 For example, put the dispatch below, tracking that run to completion and exercising the deployment, in

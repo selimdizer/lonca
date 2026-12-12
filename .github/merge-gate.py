@@ -439,6 +439,10 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     r = subprocess.run([SRC / "bin/merge-evidence", home / "no-such-run", "e5", "review", "-"], input=f"VERDICT: SHIP\nHEAD: {h}\n",
                        env=env, capture_output=True, text=True)
     assert r.returncode and "does not exist" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    r = ev("e5", "review", f"VERDICT: SHIP\nHEAD: {h}\n", "--pr", "1", "-R", home / "no-such-repo")
+    assert r.returncode and "is not a folder" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    r = ev("e5", "review", "", "--help")
+    assert r.returncode == 0 and "WRITE" in r.stdout, r
     # HEAD against the PR head. --pr without a lane record needs -R; with -R it is checked, and stored in full
     pr(10)
     head10 = (home / "head_10").read_text()

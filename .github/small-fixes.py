@@ -141,6 +141,9 @@ def rmtemp(home):
         doomed = tmpdir / "lane-rm"
         doomed.mkdir()
         (doomed / "file").write_text("x")
+        r = run(SRC / "bin/rmtemp", str(doomed), env=env, ok=False)   # no .lonca-tmpdir marker: ai-cleanup would not sweep it
+        assert r.returncode and ".lonca-tmpdir" in r.stderr and doomed.is_dir(), r.stderr
+        (tmpdir / ".lonca-tmpdir").touch()
         r = run(SRC / "bin/rmtemp", str(doomed), env=env, ok=False)
         assert r.returncode == 0 and not doomed.exists(), r.stderr
         outside = outside_root / "keep"
@@ -221,9 +224,21 @@ def lane_memory_max(home):
     assert r.returncode == 0 and r.stdout.strip() == "8G", (r.stdout, r.stderr)
 
 
+def claude_settings(home):
+    """`lonca-project --claude-agent` names a malformed or null settings file instead of a traceback."""
+    root = home / "proj"
+    (root / ".claude").mkdir(parents=True)
+    (root / ".lonca.toml").write_text('name = "p"\n')
+    env = fixture_env(home)
+    for text in ("{", "null", "[]", '{"enabledPlugins": null}'):
+        (root / ".claude/settings.local.json").write_text(text)
+        r = run(SRC / "bin/lonca-project", "--claude-agent", "lead", root, env=env, ok=False)
+        assert r.returncode == 2 and "settings.local.json" in r.stderr and "Traceback" not in r.stderr, (text, r.stderr)
+
+
 base = Path(tempfile.mkdtemp()).resolve()
 try:
-    for t in (kanzo_set, memory_group, rmtemp, lane_memory_max):
+    for t in (kanzo_set, memory_group, rmtemp, lane_memory_max, claude_settings):
         home = base / t.__name__
         home.mkdir()
         t(home)

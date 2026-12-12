@@ -6,7 +6,7 @@
 WRITE: appends the checker's text verbatim (a re-check appends: history stays, and the last verdict is the one that
 counts) plus the final lines merge-pr reads: VERDICT/SECURITY, HEAD, and for verify also PERF, HEAD. Only bare result lines count (a whole line in ** is allowed; quoted, listed or fenced lines are ignored): the
 block of VERDICT/PERF/SECURITY/HEAD lines at the very start and/or the very end of the text, its HEAD the first HEAD: after
-the line in its block, else the nearest before. Refused: a start and an end block that disagree, another bare line of
+the line in its block (VERDICT and PERF else the nearest before; SECURITY needs one after it). Refused: a start and an end block that disagree, another bare line of
 the same kind with a different value. A verdict word that is not
 one of the values below is refused, nothing written. With --pr <n>, or when <run-dir>/<lane>.result.md.lane.json names the
 lane's repo and branch (--pr alone needs that record or -R <repo-dir>), the HEAD must be that PR's head, else nothing
@@ -81,7 +81,7 @@ def clean(raw):
 
 def result_lines(lines, kind):
     """The lines to append, from the bare block of result lines at the very start and/or the very end of the text:
-    the line and its HEAD (the first HEAD: after it in its block, else the nearest before). [] when none. Refused: an
+    the line and its HEAD (the first HEAD: after it in its block; for VERDICT and PERF else the nearest before, for SECURITY none). [] when none. Refused: an
     unknown value, a start and an end block that disagree, another bare line of the same kind with a different value."""
     n = len(lines)
     a = next((i for i, l in enumerate(lines) if l), n)
@@ -132,6 +132,8 @@ def pr_head(run, lane, pr, repo):
         pass
     if not ref:
         return None
+    if repo and not os.path.isdir(repo):
+        sys.exit(f"merge-evidence: -R {repo} is not a folder: nothing written")
     if not repo:
         sys.exit(f"merge-evidence: --pr {pr} needs the lane record ({lane}.result.md.lane.json in the run folder) or -R <repo-dir>")
     r = subprocess.run(["gh", "pr", "view", ref, "--json", "headRefOid", "-q", ".headRefOid"], cwd=repo,
@@ -233,6 +235,8 @@ def clean_base_merge(repo, base, pr, head, stale):
 
 
 if len(sys.argv) > 3 and sys.argv[3] in KINDS:
+    if {"-h", "--help"} & set(sys.argv[1:]):
+        print(__doc__.strip()); sys.exit(0)
     write(sys.argv[1:]); sys.exit(0)
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("run")
