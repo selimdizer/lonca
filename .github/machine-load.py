@@ -268,6 +268,8 @@ case "$*" in
   "pr view 7 --json baseRefName,changedFiles") echo '{"baseRefName":"main","changedFiles":1}' ;;
   "api --paginate repos/{owner}/{repo}/pulls/7/files --jq .[]") echo '{"filename":"README.md","additions":1,"deletions":0,"status":"modified"}' ;;
   "repo view --json nameWithOwner -q .nameWithOwner") echo owner/repo ;;
+  "api graphql --paginate "*)
+    echo '{"oid":"abc1234def","statusCheckRollup":{"contexts":{"nodes":[{"__typename":"CheckRun","name":"ci","conclusion":"FAILURE","status":"COMPLETED"}]}}}' ;;
   "pr view 7 --json state,"*)
     n=$(( $(cat "$HOME/reads" 2>/dev/null || echo 0) + 1 )); echo $n > "$HOME/reads"
     m=UNKNOWN; [ $n -gt "$UNKNOWN_READS" ] && m=MERGEABLE
