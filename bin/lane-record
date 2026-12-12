@@ -1,18 +1,58 @@
 #!/usr/bin/env python3
 """Record a lane before starting its terminal."""
 from pathlib import Path
+import os
+import subprocess
 import sys
 import time
-from lonca_registry import identity, names, registered, remember, save
+from lonca_registry import WORKTREE_OWNER, identity, names, read_state, records, registered, remember, save, state_lock
 
-keys = "name worktree lead agent base result card branch repo project temp check_of".split()
+
+def worktree_owner(rec):
+    return {"name": rec["name"], "lead": rec["lead"], "run_dir": str(Path(rec["result"]).parent)}
+
+
+def record_worktree(rec, projects, created):
+    wt = Path(rec["worktree"])
+    marker = wt / WORKTREE_OWNER
+    previous = [r for _, r in records(projects) if (r["worktree"], r["repo"], r.get("worktree_id")) ==
+                (rec["worktree"], rec["repo"], rec["worktree_id"])]
+    git = lambda *args: subprocess.run(["git", "-C", wt, *args], capture_output=True, text=True, check=True).stdout
+    if git("ls-files", "--", WORKTREE_OWNER):
+        sys.exit(f"lane: {marker} is tracked; cannot record worktree ownership")
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\n"))
+    exclude = common / "info/exclude"
+    ignore = lambda: subprocess.run(["git", "-C", wt, "check-ignore", "-q", "--", WORKTREE_OWNER]).returncode == 0
+    with state_lock(common / "lonca-worktree-owner"):
+        if marker.is_symlink() or marker.exists() and (not marker.is_file() or
+                read_state(marker) not in [worktree_owner(r) for r in previous]):
+            sys.exit(f"lane: {marker} already exists and does not match a registered lane")
+        if not ignore():
+            if exclude.parent.is_symlink():
+                sys.exit(f"lane: {exclude.parent} is a symlink; cannot ignore the worktree owner record")
+            exclude.parent.mkdir(exist_ok=True)
+            fd = os.open(exclude, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "ab") as f:
+                f.write(os.fsencode(f"\n/{WORKTREE_OWNER}\n"))
+            if not ignore():
+                sys.exit(f"lane: a Git ignore rule exposes {marker}; cannot record worktree ownership")
+        save(marker, worktree_owner(rec))
+    rec["branch_created"] = bool(created or any(r.get("branch_created") is True and r.get("branch") == rec["branch"]
+                                               for r in previous))
+
+keys = "name worktree lead agent base result card branch repo project temp".split()
 rec = dict(zip(keys, sys.argv[1:]))
+extra = sys.argv[len(keys) + 1:]
+if extra and extra[0] not in ("0", "1"):
+    rec["check_of"] = extra[0]   # check copies supply their lane name, ordinary launches supply the branch flag
 root, temp = Path(rec["project"]), Path(rec["temp"])
 path = Path(rec["result"] + ".lane.json")
 rec.update(started=time.time(), worktree_id=identity(Path(rec["worktree"])), run_id=identity(path.parent))
+projects = registered()
+if extra and rec["worktree"] != rec["repo"]:
+    record_worktree(rec, projects, extra[0] == "1")
 save(path, rec)
 owner = root
-projects = registered()
 if rec["base"] == "-" and root not in projects:
     # A read lane on a temp copy: its marker names the registered project it belongs to.
     match = [r for r in projects if names([r]) == names([root])]
