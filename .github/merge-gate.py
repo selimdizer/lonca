@@ -397,6 +397,7 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
             (f"{two} (lonca#12)", "high", False, "2 findings, 1 distinct cards"),
             (f"{two} (lonca#12, Lonca#12)", "high", False, "2 findings, 1 distinct cards"),
             (two, "high", False, "0 distinct cards"),
+            ("SECURITY: FINDINGS (0), highest: LOW", "high", False, "expected"),   # no findings is CLEAN
             (f"Card: lonca#12, other#7\nlonca#1 lonca#2\n{two}", "high", False, "0 distinct cards"),
             (f"> {two} (lonca#1, lonca#2)\n{two}", "high", False, "0 distinct cards"),
             (f"{two} (lonca#12 is fixed, MEDIUM)", "high", False, "expected"),   # verdict words in a note: refused on WRITE
@@ -482,6 +483,10 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     assert r.returncode and "is not a folder" in r.stderr and "Traceback" not in r.stderr, r.stderr
     r = ev("e5", "review", f"VERDICT: SHIP\nHEAD: {h}\n", "-R", home / "no-such-repo")   # also without a PR ref
     assert r.returncode and "is not a folder" in r.stderr, r.stderr
+    (run / "e5.result.md.lane.json").write_text(json.dumps({"repo": str(home / "gone-repo"), "branch": "b"}))
+    r = ev("e5", "review", f"VERDICT: SHIP\nHEAD: {h}\n")   # repo from the lane record, folder gone
+    assert r.returncode and "the lane record's repo" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    (run / "e5.result.md.lane.json").unlink()
     r = ev("e5", "review", "", "--help")
     assert r.returncode == 0 and "WRITE" in r.stdout, r
     # HEAD against the PR head. --pr without a lane record needs -R; with -R it is checked, and stored in full

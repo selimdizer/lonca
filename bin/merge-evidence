@@ -46,24 +46,23 @@ SHA = re.compile(r"[0-9a-f]{7,40}")
 
 
 def verdict(kind, key, line):
+    return parse(kind, key, line)[0]
+
+
+def parse(kind, key, line):
+    """(normalized value, trailing note) of a bare result line, or (None, "") when it is not one."""
     words = "|".join(KINDS[kind][key])
     if key == "SECURITY":
-        words = r"CLEAN|FINDINGS \(\d+\), highest: (?:LOW|MEDIUM|HIGH)"
+        words = r"CLEAN|FINDINGS \([1-9]\d*\), highest: (?:LOW|MEDIUM|HIGH)"
     note = r"(?:\s+\(([^()]*)\))?" if key in ("PERF", "SECURITY") else ""
     match = re.fullmatch(rf"{key}:\s+((?i:{words})){note}", line)
     if not match:
-        return None
+        return None, ""
     if note and match[2]:
         forbidden = "CLEAN|FINDINGS|HIGH|MEDIUM|LOW" if key == "SECURITY" else words
         if re.search(rf"(?<![A-Za-z0-9])(?:{forbidden})(?![A-Za-z0-9])", match[2], re.IGNORECASE):
-            return None
-    return re.sub(r", HIGHEST: ", ", highest: ", match[1].upper())
-
-
-def note_of(line):
-    """The trailing parenthesized note of a result line, or ''."""
-    m = re.search(r"\s\(([^()]*)\)$", line)
-    return m[1] if m else ""
+            return None, ""
+    return re.sub(r", HIGHEST: ", ", highest: ", match[1].upper()), (match[2] if note else "") or ""
 
 
 def expected(key, *values):
@@ -118,7 +117,7 @@ def result_lines(lines, kind):
                         heads = [x[5:].strip() for x in reversed(blk[:i]) if x.startswith("HEAD:")]
                     if not heads or not SHA.fullmatch(heads[0]):
                         sys.exit(f"merge-evidence: no HEAD after '{l}'; expected 'HEAD: <sha>': nothing written")
-                    found.add((val, heads[0], note_of(l) if key == "SECURITY" else ""))
+                    found.add((val, heads[0], parse(kind, key, l)[1] if key == "SECURITY" else ""))
         if not found:
             continue
         if len(found) > 1:
@@ -268,12 +267,12 @@ results += [check(run, lane, head, "review", "VERDICT", "SHIP"),
                   "FINDINGS (<n>), highest: LOW", "FINDINGS (<n>), highest: MEDIUM")]
 if tier == "high":
     name, line, _ = results[-1]
-    value = verdict("security", "SECURITY", line)   # the normalized value, as check() judged it
+    value, note = parse("security", "SECURITY", line)   # the one parser check() judged it with
     if "highest: MEDIUM" in value:
         sys.exit(f"{name}: '{line}': MEDIUM at tier high needs the owner's approval")
     if "highest: LOW" in value:
         count = int(re.search(r"\((\d+)\)", value)[1])
-        cards = {c.lower() for c in re.findall(r"(?<![\w.-])[A-Za-z][\w.-]*#\d+\b", note_of(line))}
+        cards = {c.casefold() for c in re.findall(r"(?<![\w.-])[A-Za-z][\w.-]*#\d+\b", note)}   # syntax only: lonca#12 and lonca#012 differ
         if len(cards) < count:
             sys.exit(f"{name}: '{line}': at tier high each LOW finding needs its card in the result line's note, "
                      f"`SECURITY: FINDINGS ({count}), highest: LOW (<project>#<number>, ...)`; {count} findings, {len(cards)} distinct cards found")
