@@ -22,3 +22,5 @@ Follow the `security-check` skill (scanners, risk class, `differential-review` f
 5. Every finding must be concrete: `file:line — issue (CWE) — exploit or failure scenario — smallest fix — confidence`. No speculative or style findings.
 
 Output, at most 30 lines, worst first, then "Not verified". Never print secret values; name the file and line only.
+
+Never print a secret file or the value of a secret-looking env name (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*PASSWORD*`): reference it by name. It would land in your transcript and report.

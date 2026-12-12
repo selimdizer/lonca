@@ -24,3 +24,5 @@ one verdict line, one of `VERDICT: SHIP`, `VERDICT: NEEDS_WORK` or `VERDICT: MAJ
 Blocking: `file:line — defect — failure scenario — smallest fix`
 Non-blocking: same format, at most 3.
 Not verified: what you could not run or check.
+
+Never print a secret file or the value of a secret-looking env name (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*PASSWORD*`): reference it by name. It would land in your transcript and report.

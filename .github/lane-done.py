@@ -213,6 +213,149 @@ def main():
     assert "could not reach slow" in out and "FAIL" not in out and "DONE: slow remote" in calls.read_text(), out
     del env["GIT_SSH_COMMAND"], env["LONCA_GIT_TIMEOUT"]
 
+    # lonca#1554: secrets stay out of the report and the lane's new commits; a hit names rule and place, never the value
+    run("git", "-C", wt, "config", "--unset", "branch.lane.pushRemote")
+    tok = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"        # fake, built here so this file holds no token
+    pw = "Sandbox" + "-Pw-" + "7731x"                                # fake, only ever in the environment
+    (home / "proj").mkdir()
+    (home / "proj/.lonca.toml").write_text('secrets = [\n  "FAKE_SANDBOX_PW",  # declared\n]\n')
+    env["FAKE_SANDBOX_PW"] = pw
+    lane_json.write_text(json.dumps({**rec, "start_head": start}))
+    calls.unlink(missing_ok=True)
+    result.write_text(f"pushed {head[:9]}\nthe token is {tok}\n")
+    out = done()
+    assert "secret scan:" in out and f"{result.name}:2 github-token" in out and tok not in out, out
+    result.write_text(f"pushed {head[:9]}\nlogin with {pw} please\n")
+    out = done()
+    assert f"{result.name}:2 project-secret:FAKE_SANDBOX_PW" in out and pw not in out, out
+    result.write_text(f"pushed {head[:9]}\nDB_PASSWORD=hunter2-not-real\n$KEY_FILE token = args.token\n{tok} lonca:allow-secret\n")
+    out = done()
+    assert "generic-secret-assignment" in out and "args.token" not in out and ":4 " not in out, out
+    result.write_text(f"pushed {head[:9]}\nclean\n")
+    assert "secret scan" not in done()
+    (wt / "conf.env").write_text(f"x=1\nAPI_TOKEN={tok[:20]}0a9B8c7D6e5F4g3H2i1J0k9\n")
+    run("git", "-C", wt, "add", "-A")
+    run("git", "-C", wt, "commit", "-qm", "oops")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    result.write_text(f"pushed {head[:9]}\n")
+    out = done()
+    assert "conf.env:2 " in out and "FAIL" in out and "0a9B8c7D6e5F4g3H2i1J0k9" not in out, out
+    # lonca redact: the lead cleans a file by rule name
+    (home / "t.txt").write_text(f"a {tok} b\nok\n")
+    assert run(BIN / "lonca", "redact", home / "t.txt", "github-token").strip() == "1 replacement(s)"
+    assert (home / "t.txt").read_text() == "a [REDACTED:github-token] b\nok\n"
+    del env["FAKE_SANDBOX_PW"]
+
+    # fix round 1: ordinary code is not a hit; more formats; whole key block; bad input is an error or a warning, never a traceback
+    sys.path.insert(0, str(BIN))
+    import lonca_secrets as ls
+    corpus = ["token = get_token(user)", "api_key = os.environ['API_KEY']", "self.token = token", "secret = compute_hash(arg)",
+              "password = args.password", "const apiKey = process.env.API_KEY;", "if token == None: return", "TOKEN_TTL = 3600",
+              "key = lookup(\"abc\")", "password: str = field()", "SECRET_KEY = settings.SECRET_KEY", "token_type = 'bearer'",
+              "def check_password(pw, hash):", "auth_token = request.headers['Authorization']", "key=value", "export PATH=$HOME/bin",
+              "monkey = banana1234", "the secret is out", "password = \"$DB_PASSWORD\"", "url = postgres://lane:lane@db.invalid:5432/none"]
+    assert [l for l in corpus if ls.scan_line(l)] == [], [l for l in corpus if ls.scan_line(l)]
+    fake = {"sk-key": "sk-" + "ant-api03-" + "Ab1" * 12, "gitlab-token": "glpat-" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn", "npm-token": "npm_" + "Ab1Cd2Ef3G" * 3 + "h4Ij5K",
+            "sendgrid-key": "SG." + "Ab1" * 7 + "A" + "." + "Cd2" * 14 + "C", "webhook-secret": "whsec_" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8",
+            "db-uri-password": "postgres://app:" + "S3cr3t" + "Pw9@db.example.com/app", "generic-secret-assignment": 'api_key = "' + "Zq8" + "x7Lm2Pw9Rt4" + '"'}
+    for rule, v in fake.items():
+        assert rule in ls.scan_line("x " + v + " y"), rule
+    assert "generic-secret-assignment" in ls.scan_line("DB_PASSWORD=hunter2-not-real")
+    key = "-----" + "BEGIN PGP PRIVATE KEY BLOCK-----\nAAAA\nBBBB\n-----END PGP PRIVATE KEY BLOCK-----"   # built, so this file scans clean
+    assert "private-key" in ls.scan_line(key.splitlines()[0])
+    (home / "k.txt").write_text(f"before\n{key}\nafter\n")
+    assert run(BIN / "lonca", "redact", home / "k.txt", "private-key").strip() == "1 replacement(s)"
+    assert (home / "k.txt").read_text() == "before\n[REDACTED:private-key]\nafter\n", (home / "k.txt").read_text()
+    for bad in ("no-such-rule", "project-secret:NOT_SET_ANYWHERE"):
+        r = subprocess.run([str(BIN / "lonca"), "redact", str(home / "k.txt"), bad], env=env, text=True, capture_output=True)
+        assert r.returncode == 1 and "Traceback" not in r.stderr and r.stderr.strip(), (bad, r)
+    (home / "bin.dat").write_bytes(b"\xff\xfe\x00bad")
+    r = subprocess.run([str(BIN / "lonca"), "redact", str(home / "bin.dat"), "all"], env=env, text=True, capture_output=True)
+    assert r.returncode == 1 and "Traceback" not in r.stderr, r
+    # a relative secrets file entry is read from the project folder
+    (home / "proj/creds.txt").write_text("PW=" + pw + "\n")
+    (home / "proj/.lonca.toml").write_text('secrets = ["creds.txt"]\n')
+    assert [r for r, v in ls.declared(home / "proj")] == ["project-secret-file:creds.txt"]
+    # a non-UTF-8 diff and secrets file do not kill the check; an unreadable diff is a warning
+    pre = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    (wt / "latin.txt").write_bytes(b"caf\xe9 \xff\n")
+    run("git", "-C", wt, "add", "-A")
+    run("git", "-C", wt, "commit", "-qm", "latin1")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    (home / "proj/creds.txt").write_bytes(b"\xff\xfe")
+    lane_json.write_text(json.dumps({**rec, "start_head": pre}))
+    result.write_text(f"pushed {head[:9]}\n")
+    out = done()
+    assert "Traceback" not in out and "secret scan" not in out and "WARN" in out, out
+    lane_json.write_text(json.dumps({**rec, "start_head": "0" * 40}))   # unusable: falls back to origin/main...HEAD
+    out = done()
+    assert "could not run" not in out and "could not count" not in out and "Traceback" not in out, out
+    lane_json.write_text(json.dumps({**rec, "start_head": "0" * 40, "base": "nobase"}))   # both fail: fail closed
+    out = done()
+    assert "FAIL" in out and "secret scan could not run" in out and "could not count" in out, out
+    lane_json.write_text(json.dumps({**rec, "start_head": start}))
+
+    # fix round 2: bare names and YAML hit again; paths and well-known placeholder credentials do not; a non-UTF-8 report warns
+    for l in ("PASSWORD=Zq8x7Lm2Pw9Rt4", "SECRET=Zq8x7Lm2Pw9Rt4", "TOKEN=Zq8x7Lm2Pw9Rt4", "password: Zq8x7Lm2Pw9Rt4", "  token: Zq8x7Lm2Pw9Rt4",
+              "DB_PASSWORD=Zq8x7Lm2Pw9Rt4", "API_KEY=Zq8x7Lm2Pw9Rt4"):
+        assert "generic-secret-assignment" in ls.scan_line(l), l
+    for l in ("ssh_key = ~/.ssh/id_ed25519.pub", 'key: "~/.ssh/id_ed25519.pub"', "SSH_KEY=/home/u/.ssh/id_ed25519", "key_file: server.pem",
+              "DATABASE_URL=postgres://user:password@localhost/app", "url = postgres://postgres:postgres@db:5432/x", "u = redis://app:example@h/0",
+              "u = mysql://root:root@127.0.0.1/db"):
+        assert ls.scan_line(l) == [], l
+    (run_dir / "latin.result.md").write_bytes(b"pushed \xe9\xff\n")
+    rec2 = {**rec, "result": str(run_dir / "latin.result.md")}
+    r2 = Path(rec2["result"] + ".lane.json")
+    r2.write_text(json.dumps(rec2))
+    out = run(BIN / "lane-done", rec2["result"])
+    assert "not valid UTF-8" in out and "Traceback" not in out, out
+    # fix round 2, addendum: re.M for whole-text redact, path-valued names, whole-word keywords, URI passwords by entropy, file limits, spans
+    (home / "m.txt").write_text("PASSWORD=Zq8x7Lm2Pw9Rt4\nok\n  secret: Zq8x7Lm2Pw9Rt4\nTOKEN_FILE=/etc/x/tok\n")
+    assert run(BIN / "lonca", "redact", home / "m.txt", "generic-secret-assignment").strip() == "2 replacement(s)"
+    assert (home / "m.txt").read_text().count("[REDACTED:generic-secret-assignment]") == 2
+    for l in ("TOKEN_FILE=Zq8x7Lm2Pw9Rt4", "KEY_PATH=Zq8x7Lm2Pw9Rt4", "TOKEN_ENDPOINT: Zq8x7Lm2Pw9Rt4", 'token_file = "Zq8x7Lm2Pw9Rt4"',
+              'keyboard_layout = "Zq8x7Lm2Pw9Rt4"', "KEYBOARD_LAYOUT=Zq8x7Lm2Pw9Rt4", 'monkeyId = "Zq8x7Lm2Pw9Rt4"',
+              "postgres://user:pass@h/x", "postgres://u:changeme@h/x", "postgres://app:hunter@h/x"):
+        assert ls.scan_line(l) == [], l
+    V = "Zq8" + "x7Lm2Pw9Rt4"
+    for l in (f'apiKey = "{V}"', f"passwords: {V}", f'client_secret = "{V}"', "postgres://app:" + "S3cr3t" + "Pw9@h/x"):
+        assert ls.scan_line(l), l
+    (home / "proj/adir").mkdir()
+    (home / "proj/big.txt").write_text("PW=" + "x" * (2 << 20))
+    (home / "proj/.lonca.toml").write_text('secrets = ["adir/", "big.txt"]\n')
+    w = []
+    assert ls.declared(home / "proj", w) == [] and len(w) == 2, w
+    # fix round 3: kind-of-value names and locations are quiet, a trailing comment still hits, redact keeps the file mode
+    for l in ('token_url = "https://auth.acme.io/oauth/token"', 'secret_arn = "arn:aws:secretsmanager:eu-west-1:1234:secret:x"',
+              'password_hash = "argon2id"', 'tokenId = "Zq8x7Lm2Pw9Rt4"', "SECRET_REF=Zq8x7Lm2Pw9Rt4", 'auth_header = "Zq8x7Lm2Pw9Rt4"',
+              'key_name = "Zq8x7Lm2Pw9Rt4"', 'token = "https://auth.acme.io/x1"'):
+        assert ls.scan_line(l) == [], l
+    for l in (f'API_TOKEN="{V}"', "PASSWORD=" + "hunter2" + "x9  # note", f'secretKey = "{V}"', f'valid_token = "{V}"'):
+        assert "generic-secret-assignment" in ls.scan_line(l), l
+    (home / "mode.txt").write_text("PASSWORD=Zq8x7Lm2Pw9Rt4\n")
+    (home / "mode.txt").chmod(0o600)
+    run(BIN / "lonca", "redact", home / "mode.txt", "all")
+    assert (home / "mode.txt").stat().st_mode & 0o777 == 0o600
+    # fix round 4: id/ref are quiet for a UUID or a short value; a long random one hits; the test file itself scans clean
+    uuid, rnd = "123e4567-e89b-12d3-a456-426614174000", "Zq8x7Lm2Pw9Rt4Vb5Nc6X" + "d3Fg1Hj0Kl9Mn8Bq7Ws"
+    r19, r22 = "Zq8x7Lm2Pw9Rt4Vb5Nc", "Zq8x7Lm2Pw9Rt4Vb5Nc6X"
+    for l in (f'secret_id = "{uuid}"', f"TOKEN_REF={uuid}", f'token_id = "{V}"', f'secret_id = "{uuid.replace("-", "")}"', f'secret_id = "{r19}"'):
+        assert ls.scan_line(l) == [], l
+    for l in (f'secret_id = "{rnd}"', f"TOKEN_REF={rnd}", f'secret_id = "{r22}"'):
+        assert "generic-secret-assignment" in ls.scan_line(l), l
+    own = Path(__file__).read_text()
+    assert ls.scan_text(own, "lane-done.py") == [], ls.scan_text(own, "lane-done.py")
+    # fix round 6: a worktree whose git fails is a FAIL, not an early OK
+    (home / "notgit").mkdir()
+    lane_json.write_text(json.dumps({**rec, "worktree": str(home / "notgit")}))
+    result.write_text("pushed nothing\n")
+    out = done()
+    assert "FAIL: could not read the worktree HEAD" in out, out
+    lane_json.write_text(json.dumps({**rec, "worktree": str(home / "gone")}))   # no worktree: as before
+    assert "FAIL" not in done()
+    lane_json.write_text(json.dumps({**rec, "start_head": start}))
     # ack: `lane` waits for this file
     run(BIN / "lane-done", "--ack", result)
     assert Path(str(result) + ".ack").exists()
