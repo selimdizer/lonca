@@ -42,12 +42,15 @@ def record_worktree(rec, projects, created):
 
 keys = "name worktree lead agent base result card branch repo project temp".split()
 rec = dict(zip(keys, sys.argv[1:]))
+extra = sys.argv[len(keys) + 1:]
+if extra and extra[0] not in ("0", "1"):
+    rec["check_of"] = extra[0]   # check copies supply their lane name, ordinary launches supply the branch flag
 root, temp = Path(rec["project"]), Path(rec["temp"])
 path = Path(rec["result"] + ".lane.json")
 rec.update(started=time.time(), worktree_id=identity(Path(rec["worktree"])), run_id=identity(path.parent))
 projects = registered()
-if len(sys.argv) > len(keys) + 1 and rec["worktree"] != rec["repo"]:
-    record_worktree(rec, projects, sys.argv[-1] == "1")
+if extra and rec["worktree"] != rec["repo"]:
+    record_worktree(rec, projects, extra[0] == "1")
 save(path, rec)
 owner = root
 if rec["base"] == "-" and root not in projects:

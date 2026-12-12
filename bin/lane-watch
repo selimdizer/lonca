@@ -315,7 +315,7 @@ now = time.time()
 projects = registered()
 if not projects:
     sys.exit(0)
-lanes = list(records(projects))
+lanes = [(f, r) for f, r in records(projects) if not r.get("check_of")]   # a checker's copy is no lane: it goes with its lane (remove_check_copies)
 starting = {rec["name"] for _, rec in lanes if now - rec.get("started", 0) < 600}
 for _, rec in lanes:
     # The receipt identifies an immutable launch record. Persist watch state

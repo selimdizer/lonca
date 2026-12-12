@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""lane --check <lane|pr-number> <verifier|reviewer|security-auditor>: a checker's own worktree of a lane.
+
+A detached worktree at the pushed head of the lane's branch (for a PR number: the PR's head, whose branch names the lane),
+under ~/.herdr/worktrees like a read copy, recorded as owned by the lane: `lane --close`, `merge-pr` and `ai-cleanup`
+remove it with the lane, each only while no process uses it. Several checkers can build at once, none in the lane's own
+worktree. Prints its path, the agent name the role resolves to there, and the command to run the checker from it (lonca-role).
+"""
+import json, os, secrets, shlex, subprocess, sys, tempfile
+from pathlib import Path
+from lonca_registry import HOME, in_lane, records, registered, worktree_removal_reason
+
+ROLES = ("verifier", "reviewer", "security-auditor")
+BIN = os.path.dirname(os.path.realpath(__file__))
+if len(sys.argv) != 3 or sys.argv[2] not in ROLES:
+    sys.exit("usage: lane --check <lane|pr-number> <" + "|".join(ROLES) + ">")
+if in_lane():
+    sys.exit("lane --check: only the lead starts a checker, not a lane")
+target, role = sys.argv[1:]
+
+
+def run(*a, cwd=None):
+    return subprocess.run(a, capture_output=True, text=True, cwd=cwd)
+
+
+def die(msg):
+    sys.exit(f"lane --check: {msg}")
+
+
+here = run("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+here_repo = os.path.dirname(here.stdout.strip()) if here.returncode == 0 else None
+lanes = [r for _, r in records(registered()) if r.get("base") != "-"]
+pr_head = None
+if target.isdigit():   # a PR: its branch names the lane, its head is what the checker reads
+    if not here_repo:
+        die("run it inside the project's repo to name a PR")
+    p = run("gh", "pr", "view", target, "--json", "headRefName,headRefOid,isCrossRepository", cwd=here_repo)
+    if p.returncode:
+        die(f"cannot read PR {target}: {p.stderr.strip()}")
+    info = json.loads(p.stdout)
+    if info["isCrossRepository"]:
+        die(f"PR {target} comes from a fork: no lane owns it and its head is not on origin; check it in a lane of your own")
+    found = [r for r in lanes if r["branch"] == info["headRefName"] and r["repo"] == here_repo]
+    pr_head = info["headRefOid"]
+else:
+    found = [r for r in lanes if r["name"] == target]
+if len(found) != 1:
+    die(f"{'no' if not found else 'several'} registered lane for {target}")
+rec = found[0]
+repo = rec["repo"]
+named = run(os.path.join(BIN, "lonca-project"), repo).stdout.split("\t")[0]
+caller = run(os.path.join(BIN, "lonca-project"), os.getcwd()).stdout.split("\t")[0]
+if caller and caller != named:
+    die(f"{rec['name']} belongs to another project than {caller}")
+fetched = run("git", "-c", "gc.worktreePruneExpire=never", "fetch", "-q", "origin", cwd=repo)
+if fetched.returncode:
+    die(f"cannot fetch origin: {fetched.stderr.strip()}")
+sha = pr_head or run("git", "rev-parse", "-q", "--verify", f"origin/{rec['branch']}^{{commit}}", cwd=repo).stdout.strip()
+if not sha or run("git", "cat-file", "-e", sha + "^{commit}", cwd=repo).returncode:
+    die(f"origin has no pushed head for {rec['branch']} (push it first)")
+
+tag = secrets.token_hex(3)
+wt = HOME / ".herdr/worktrees" / f"{Path(repo).parent.name}-{Path(repo).name}" / f"read-check-{rec['branch'].replace('/', '-')}-{role}-{tag}"
+add = run("git", "-c", "gc.worktreePruneExpire=never", "worktree", "add", "-q", "--detach", str(wt), sha, cwd=repo)
+if add.returncode:
+    die(add.stderr.strip())
+# the record needs its own temp folder (the lane's is already owned); it goes with the copy
+temp = tempfile.mkdtemp(prefix="lane-check-", dir=Path(rec["temp"]).parent)
+done = run(sys.executable, os.path.join(BIN, "lane-record"), f"{rec['name']}-check-{role}-{tag}", str(wt), "", f"claude:{role}", "-",
+           f"{rec['result']}.check-{role}-{tag}", "", "", repo, rec["project"], temp, rec["name"])
+if done.returncode:
+    if reason := worktree_removal_reason(wt, scratch=True):
+        print(f"lane --check: kept {wt}: {reason}", file=sys.stderr)
+    else:
+        run("git", "worktree", "remove", "--force", "--", str(wt), cwd=repo)
+    os.rmdir(temp)
+    die(f"could not record the copy: {done.stderr.strip()}")
+print(wt)
+print(run(os.path.join(BIN, "lonca-project"), "--claude-agent", role, str(wt)).stdout.strip())
+print(f"cd {shlex.quote(str(wt))} && {shlex.quote(os.path.join(BIN, 'lonca-role'))} {role} <brief-file>")

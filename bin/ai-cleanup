@@ -10,6 +10,7 @@ from lonca_legacy import Legacy
 from lonca_registry import STATE, registered, records, resources, identity, names, forget_resource
 from lonca_registry import read_state, save, read_worktree_owner, worktree_removal_reason
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
+from lonca_registry import remove_check_copies, path_busy
 
 DRY = "--dry-run" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
@@ -61,6 +62,8 @@ def mounts():
     return MOUNTS
 
 def busy(path):
+    if not Path("/proc").is_dir():
+        return path_busy(path)   # macOS: lsof per path
     global USED
     if USED is UNREAD:
         USED = in_use_paths()
@@ -262,7 +265,7 @@ def safe_to_sweep(path, hours):
     # A linked checkout has a .git file even when its repository could not be listed.
     if any((parent / ".git").is_file() for parent in real.parents):
         return False
-    return not busy(path) and not touched_within(path, hours, keep_linked=True)
+    return not touched_within(path, hours, keep_linked=True) and not busy(path)
 
 
 seen_prunable = {repo: paths for repo, paths in previous_prunable.items() if repo in registered_paths}
@@ -292,14 +295,14 @@ for repo, entries in inventories.items():
         unowned = "" if owner else "; owner record missing"
         lane = lanes_by_tree.get((str(repo), str(wt)))
         reason = None
-        if "locked" in entry:
+        if lane and lane.get("check_of"):
+            reason = "checker copy is cleaned up with its lane"
+        elif "locked" in entry:
             reason = "Git worktree is locked"
         elif "prunable" in entry or not entry.get("HEAD") or not wt.is_dir() or wt.resolve() != wt:
             reason = "missing or unverified worktree directory"
         elif worktree_age is None:
             reason = "invalid worktree_age_hours"
-        elif busy(wt):
-            reason = "a process uses it, or process use is unknown"
         else:
             try:
                 worktree_id = identity(wt)
@@ -308,6 +311,8 @@ for repo, entries in inventories.items():
                     reason = f"activity within {worktree_age:g}h, mounted, or age cannot be verified"
             except OSError:
                 reason = "worktree identity cannot be verified"
+        if reason is None and busy(wt):
+            reason = "a process uses it, or process use is unknown"
         if reason is None:
             if terminal_paths is None:
                 terminals, _ = hc_terminals()
@@ -322,7 +327,7 @@ for repo, entries in inventories.items():
             backup, merged = backed_up(repo, entry, lane, prs, remotes)
             if not backup:
                 reason = "no merged PR, remote base containing the commit, or matching remote branch"
-        if not DRY and reason is None and (path_in_use(wt, in_use_paths()) or not current_worktree(repo, wt, entry, worktree_id)):
+        if not DRY and reason is None and (path_busy(wt) or not current_worktree(repo, wt, entry, worktree_id)):
             reason = "worktree changed or became busy during cleanup"
         if reason is None:
             reason = worktree_removal_reason(wt)
@@ -367,6 +372,9 @@ live = {rec["name"] for _, rec in lanes if Path(rec["worktree"]).exists()}
 gone = {rec["name"] for _, rec in lanes if rec.get("base") != "-" and not Path(rec["worktree"]).exists()}
 for msg in remove_lane_containers(ended | (gone - live), DRY):
     say(msg)
+for lane in sorted(ended | (gone - live)):   # the checkers' copies end with their lane (kept while a process uses one)
+    for msg in remove_check_copies(lane, next(r["project"] for _, r in lanes if r["name"] == lane), DRY):
+        say(msg)
 
 for root in projects:
     for folder in resources(root, "temp"):

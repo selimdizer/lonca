@@ -1226,6 +1226,94 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     r = closing("read", ctemp=rtemp)
     assert r.returncode == 0 and not rcopy.exists(), r.stdout + r.stderr
     assert "closed close-read: review round over" in r.stdout, r.stdout
+    # `lane --check`: a checker's own detached worktree at the pushed head, owned by the lane, removed with it unless a process uses it
+    bare = home / "check-origin.git"
+    run("git", "init", "-q", "--bare", bare)
+    run("git", "-C", root, "remote", "set-url", "origin", bare)
+    cwt, ctemp = new_lane("chk")
+    (cwt / "c.txt").write_text("c")
+    run("git", "-C", cwt, "add", "c.txt")
+    run("git", "-C", cwt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "c")
+    run("git", "-C", cwt, "push", "-q", "origin", "close/chk")
+    checks = []
+    for role in ("verifier", "security-auditor"):
+        r = subprocess.run([BIN / "lane", "--check", "close-chk", role], cwd=home, env=env, text=True, capture_output=True)
+        assert r.returncode == 0, r.stderr
+        path, agent = r.stdout.split("\n")[:2]
+        checks.append(Path(path))
+        assert checks[-1].is_dir() and checks[-1].parent == wt_base and checks[-1].name.startswith("read-check-") and checks[-1] != cwt, r.stdout
+        assert run("git", "-C", path, "rev-parse", "HEAD").strip() == run("git", "-C", cwt, "rev-parse", "HEAD").strip()
+        assert not run("git", "-C", path, "branch", "--show-current").strip(), "not detached"
+        assert r.stdout.split("\n")[2].startswith(f"cd {path} && ") and f"lonca-role {role} <brief-file>" in r.stdout, r.stdout
+    # lonca-role refuses from a scratch folder (no project: the plugin's roles are invisible there); from a copy it passes that check
+    scratch = home / "scratch-dir"; scratch.mkdir()
+    (home / "brief.md").write_text("x")
+    r = subprocess.run([BIN / "lonca-role", "verifier", home / "brief.md"], cwd=scratch, env=env, text=True, capture_output=True)
+    assert r.returncode == 1 and "agent not found" in r.stderr, r.stderr
+    # a check record is no lane to lane-watch: it keeps the copy and says nothing about it
+    out = run(BIN / "lane-watch")
+    assert all(c.is_dir() for c in checks) and "check-" not in out, out
+    # without /proc the busy scan asks lsof: output = in use, none = free, no lsof = cannot tell = in use
+    for body, want in (("echo 123", True), ("exit 1", False), ("exit 2", True), ("echo \"lsof: WARNING: can't stat\" >&2; exit 1", True),
+                       ("echo 'lsof: No such file or directory' >&2; exit 1", False),
+                       ("echo 'lsof: No such file' >&2; echo 'lsof: WARNING: can'\\''t stat' >&2; exit 1", True)):   # a mixed stderr is not "nothing open"
+        (stubs / "lsof").write_text("#!/bin/sh\n" + body + "\n"); (stubs / "lsof").chmod(0o755)
+        got = run("python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from lonca_registry import path_busy; print(path_busy(sys.argv[2], Path(sys.argv[3])))",
+                  str(BIN), str(home), str(home / "no-proc")).strip()
+        assert got == str(want), (body, got)
+    (stubs / "lsof").unlink()
+    nolsof = run("python3", "-c", "import subprocess, sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; import lonca_registry as r; "
+                 "subprocess.run = lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError('lsof')); print(r.busy_reason(sys.argv[2], Path(sys.argv[3])))",
+                 str(BIN), str(home), str(home / "no-proc")).strip()
+    assert "no lsof" in nolsof, nolsof   # no lsof at all: unknown, so kept
+    # lonca-role from a check copy: headless permission mode by default, the agent the project resolves to, the brief
+    (stubs / "claude").write_text('#!/bin/sh\necho "$@" > "$HOME/claude.args"\n'); (stubs / "claude").chmod(0o755)
+    r = subprocess.run([BIN / "lonca-role", "verifier", home / "brief.md"], cwd=checks[0], env=env, text=True, capture_output=True)
+    assert r.returncode == 0, r.stderr
+    args = (home / "claude.args").read_text()
+    assert "-p --agent " in args and "verifier" in args and "--permission-mode bypassPermissions" in args and "brief.md" in args, (r.stderr, args)
+    r = subprocess.run([BIN / "lonca-role", "verifier", home / "brief.md", "--permission-mode", "plan"], cwd=checks[0], env=env, text=True, capture_output=True)
+    assert "bypassPermissions" not in (home / "claude.args").read_text() and "--permission-mode plan" in (home / "claude.args").read_text()
+    (stubs / "claude").unlink()
+    # the agent name follows Claude's precedence: the personal settings decide when they name the plugin, else the tracked file
+    rr = home / "role-repo"; (rr / ".claude").mkdir(parents=True)
+    run("git", "-C", rr, "init", "-q"); (rr / ".lonca.toml").write_text('name = "rr"\n')
+    for local, tracked, want in ((None, True, "lonca:verifier"), (False, True, "verifier"), ({}, True, "lonca:verifier"), (True, None, "lonca:verifier"), (None, None, "verifier")):
+        for n, v in (("settings.local.json", local), ("settings.json", tracked)):
+            f = rr / ".claude" / n
+            f.unlink(missing_ok=True)
+            if v is not None:
+                f.write_text(json.dumps({"enabledPlugins": {"lonca@lonca": v} if v != {} else {}}))
+        assert run(BIN / "lonca-project", "--claude-agent", "verifier", rr).strip() == want, (local, tracked, want)
+    # lane-close --free without /proc asks lsof once: in use -> exit 1 and the reason, free -> exit 0
+    wrap = ("import runpy, subprocess, sys, pathlib; sys.path.insert(0, sys.argv[1]); real = pathlib.Path.is_dir\n"
+            "pathlib.Path.is_dir = lambda self: False if str(self) == '/proc' else real(self)\n"
+            "out = sys.argv[2]\n"
+            "subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0 if out else 1, out, '')\n"
+            "sys.argv = ['lane-close', '--free']; runpy.run_path(sys.argv[0] if False else %r, run_name='__main__')" % str(BIN / "lane-close"))
+    for out, code in (("123\n", 1), ("", 0)):
+        r = subprocess.run(["python3", "-c", wrap, str(BIN), out], input=str(home), env=env, text=True, capture_output=True)
+        assert r.returncode == code and (code == 0 or "a process uses it" in r.stderr), (out, r.returncode, r.stderr)
+    r = subprocess.run([BIN / "lane", "--check", "nope", "verifier"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode != 0 and "no registered lane" in r.stderr, r.stderr
+    r = subprocess.run([BIN / "lane", "--check", "close-chk", "lead"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode != 0 and "usage" in r.stderr, r.stderr
+    r = subprocess.run([BIN / "lane", "--check", "close-chk", "verifier"], cwd=home, env={**env, "LONCA_LANE": "x"}, text=True, capture_output=True)
+    assert r.returncode != 0 and "not a lane" in r.stderr, r.stderr
+    user = subprocess.Popen(["sleep", "60"], cwd=checks[0])   # a checker still working in the first copy
+    try:
+        r = closing("chk", ctemp=ctemp)
+        assert r.returncode == 0 and not cwt.exists() and checks[0].is_dir() and not checks[1].exists(), r.stdout + r.stderr
+        assert f"kept check copy {checks[0]}" in r.stdout and f"removed check copy {checks[1]}" in r.stdout, r.stdout
+    finally:
+        user.kill(); user.wait()
+    (checks[0] / ".env.local").touch()
+    out = run(BIN / "ai-cleanup")
+    assert (checks[0] / ".env.local").is_file() and f"kept check copy {checks[0]}: ignored local data" in out, out
+    (checks[0] / ".env.local").unlink()
+    out = run(BIN / "ai-cleanup")   # the lane is gone: the idle copy goes with it
+    assert not checks[0].exists() and f"removed check copy {checks[0]}" in out, out
+    run("git", "-C", root, "remote", "set-url", "origin", "https://example.invalid/own/repo.git")
     # the race: the lead closes between lane-watch's read of the state and its send
     cwt, ctemp = new_lane("race")
     run("git", "-C", root, "worktree", "add", "-q", "--detach", wt_base / "unused")
