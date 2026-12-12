@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A throwaway home, nested repos, a linked worktree and an unrelated checkout."""
 import json
+import re
 import os
 import runpy
 import shlex
@@ -790,7 +791,7 @@ if sys.argv[1] == "get":
         lane_run = json.loads((home / "terminal.json").read_bytes())[-1]
         subprocess.run(["sh", "-c", lane_run], capture_output=True,
                        env=dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}"))
-        sent = (home / "hc-sent").read_text().splitlines()[-1]
+        sent = re.sub(r"\[LONCA [^\]]*\] ", "", (home / "hc-sent").read_text().splitlines()[-1])   # the sender line is tell's own
         if code:
             assert sent.startswith("lead-fixture -- DONE: [read lane fixture-read3] read lane failed (exit 3)") and not result.exists(), sent
             assert Path(str(result) + ".part").read_text() == "answer-3\n"
