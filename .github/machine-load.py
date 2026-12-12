@@ -480,47 +480,63 @@ def docker(*a, **kw):
 
 
 def lane_containers(home):
-    """Through the docker shim, a lane's containers carry its name; closing it removes only those, and the volumes of its own compose project."""
-    if docker("info").returncode:
+    """Closing one run keeps a same-named run's containers, Compose volumes and networks."""
+    if not shutil.which("docker"):
         assert not os.environ.get("CI"), "docker is needed in CI"
-        print("docker not running: container cleanup not checked")
+        print("docker absent: container cleanup not checked")
         return
+    info = docker("info")
+    assert not info.returncode, info.stderr
     tag = "ml-" + secrets.token_hex(4)
-    closed, other = tag + "-a", tag + "-b"
+    closed = {"name": tag, "lane_id": secrets.token_hex(16)}
+    other = {"name": tag, "lane_id": secrets.token_hex(16)}
     shim = str(SRC / "shims/docker")
     env = fixture_env(home)
-    run = lambda lane, *a: subprocess.run([shim, *a], env=dict(env, LONCA_LANE=lane), capture_output=True, text=True, cwd=home)
-    names = [closed + "-c", other + "-c", tag + "-free"]
-    project = "lonca-lane-" + closed   # the reserved compose project the shim gives a lane
+    run = lambda lane, *a: subprocess.run([shim, *a], env=dict(env, LONCA_LANE=lane["name"], LONCA_LANE_ID=lane["lane_id"]),
+                                          capture_output=True, text=True, cwd=home)
+    names = [tag + "-a", tag + "-b", tag + "-legacy"]
+    project = "lonca-run-" + closed["lane_id"]
+    other_project = "lonca-run-" + other["lane_id"]
     volume = project + "_data"
     owners = home / "owners"   # someone's own stack whose project name equals the lane's name: never touched
     owners.mkdir()
     try:
         assert not run(closed, "run", "-d", "--name", names[0], "busybox", "sleep", "300").returncode
         assert not run(other, "run", "-d", "--name", names[1], "busybox", "sleep", "300").returncode
-        assert not docker("run", "-d", "--name", names[2], "busybox", "sleep", "300").returncode
+        assert not docker("run", "-d", "--name", names[2], "--label", f"lonca.lane={tag}", "busybox", "sleep", "300").returncode
         (home / "compose.yaml").write_text("services:\n  s:\n    image: busybox\n    command: sleep 300\n"
                                            "    volumes: [data:/data]\nvolumes:\n  data: {}\n")
-        up = run(closed, "compose", "up", "-d")
-        assert not up.returncode, up.stderr
+        for lane in (closed, other):
+            up = run(lane, "compose", "up", "-d")
+            assert not up.returncode, up.stderr
         (owners / "compose.yaml").write_text("services:\n  s:\n    image: busybox\n    command: sleep 300\n")
-        assert not docker("compose", "-p", closed, "up", "-d", cwd=owners).returncode
+        assert not docker("compose", "-p", tag, "up", "-d", cwd=owners).returncode
         sys.path.insert(0, str(SRC / "bin"))
-        from lonca_registry import remove_lane_containers
-        assert remove_lane_containers({closed}, dry=True) and docker("inspect", names[0]).returncode == 0
-        log = remove_lane_containers({closed})
-        assert len(log) == 4 and all("closed lane " + closed in line for line in log), log
+        from lonca_registry import lane_containers, legacy_lane_resources, remove_lane_containers, stop_lane_containers
+        assert set(lane_containers(closed)) == {f"container {names[0]}", f"container {project}-s-1"}
+        legacy = {"name": tag}
+        assert not lane_containers(legacy) and not stop_lane_containers(legacy) and not remove_lane_containers([legacy])
+        assert set(stop_lane_containers(closed)) == {f"stopped container {n} of lane {tag}" for n in (names[0], project + "-s-1")}
+        assert docker("inspect", "-f", "{{.State.Running}}", names[2]).stdout.strip() == "true"
+        assert not lane_containers(closed)
+        assert set(lane_containers(other)) == {f"container {names[1]}", f"container {other_project}-s-1"}
+        assert remove_lane_containers([closed], dry=True) and docker("inspect", names[0]).returncode == 0
+        log = remove_lane_containers([closed])
+        assert len(log) == 4 and all("closed lane " + tag in line for line in log), log
+        assert docker("inspect", "-f", "{{.State.Running}}", names[2]).stdout.strip() == "true"
+        assert legacy_lane_resources({tag}) == [f"legacy resources of {tag} left for manual cleanup: container {names[2]}"]
         assert any("removed volume " + volume in line for line in log), log
         left = docker("ps", "-a", "--format", "{{.Names}}").stdout.split()
         assert names[0] not in left and project + "-s-1" not in left, left
-        assert names[1] in left and names[2] in left and closed + "-s-1" in left, left
+        assert {names[1], names[2], other_project + "-s-1", tag + "-s-1"}.issubset(left), left
         assert docker("volume", "inspect", volume).returncode, "the lane's compose volume removed"
         assert docker("network", "inspect", project + "_default").returncode, "the lane's compose network removed"
-        assert docker("network", "inspect", closed + "_default").returncode == 0, "the owner's network stays"
+        assert docker("network", "inspect", tag + "_default", other_project + "_default").returncode == 0
+        assert docker("volume", "inspect", other_project + "_data").returncode == 0
     finally:
-        docker("rm", "-f", *names, project + "-s-1", closed + "-s-1")
-        docker("volume", "rm", volume)
-        docker("network", "rm", project + "_default", closed + "_default")
+        docker("rm", "-f", *names, project + "-s-1", other_project + "-s-1", tag + "-s-1")
+        docker("volume", "rm", volume, other_project + "_data")
+        docker("network", "rm", project + "_default", other_project + "_default", tag + "_default")
 
 
 if __name__ == "__main__":

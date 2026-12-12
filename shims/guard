@@ -136,9 +136,14 @@ case $name in
     else printf '%s\n' "$kept"; fi
     exit 0 ;;
   docker)
-    # In a lane (LONCA_LANE carries its name; 1 = a lane started before names), its containers carry the lane's label
-    # so closing the lane removes them. shortcut: knows the global flags that take a value, not every plugin's.
+    # Use the launch ID for ownership. A resumed older lane keeps its old Compose project so it can still manage it.
+    # shortcut: knows the global flags that take a value, not every plugin's.
     case ${LONCA_LANE:-1} in 1) ;; *)
+      if [ -n "${LONCA_LANE_ID:-}" ]; then
+        lane_label="lonca.lane.id=$LONCA_LANE_ID" lane_compose="lonca-run-$LONCA_LANE_ID"
+      else
+        lane_label="lonca.lane=$LONCA_LANE" lane_compose="lonca-lane-$LONCA_LANE"
+      fi
       sub= skip= done=
       for a do
         shift; set -- "$@" "$a"   # rotate: the argument list is rebuilt with the label inserted after run/create
@@ -147,8 +152,8 @@ case $name in
           :--config|:-c|:--context|:-H|:--host|:-l|:--log-level|:--tlscacert|:--tlscert|:--tlskey) skip=1 ;;
           :-*) ;;
           :container) sub=container ;;
-          :run|:create|container:run|container:create) set -- "$@" --label "lonca.lane=$LONCA_LANE"; done=1 ;;
-          :compose) export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-lonca-lane-$LONCA_LANE}"; done=1 ;;   # reserved: cleanup takes only these
+          :run|:create|container:run|container:create) set -- "$@" --label "$lane_label"; done=1 ;;
+          :compose) export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-$lane_compose}"; done=1 ;;
           *) done=1 ;;
         esac
       done ;;

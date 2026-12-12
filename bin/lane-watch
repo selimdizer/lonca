@@ -29,7 +29,7 @@ import copy, json, os, shlex, subprocess, sys, time
 from pathlib import Path
 import lonca_done, lonca_stuck, lonca_secrets
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
-                            in_use_paths, path_in_use, name_has_worktree,
+                            in_use_paths, path_in_use,
                             lane_work, identity, hc_call, HC_TIMEOUT, hc_term, hc_terminals, stale_shells, worktree_removal_reason)
 
 DRY = "--dry-run" in sys.argv
@@ -55,8 +55,9 @@ def hc(*a):
 
 def work_of(term, rec):
     """What the lane still runs (lane_work) plus the hc terminals it started; None when that cannot be told (no /proc)."""
-    name = rec["name"]
-    work = lane_work(name, (term.get("foreground") or {}).get("pid"), shell_tools=str(rec.get("agent", "")).startswith("claude:"))
+    if (term.get("labels") or {}).get("lonca.run") != rec["temp"]:
+        term = {}   # a reused terminal name does not own this run's scope or child terminals
+    work = lane_work(rec, (term.get("foreground") or {}).get("pid"), shell_tools=str(rec.get("agent", "")).startswith("claude:"))
     if work is None:
         return None
     rows, known = hc_terminals()
@@ -302,7 +303,7 @@ def close_if_empty(rec):
             return False
         if branch:
             git(main, "branch", "-D", branch)   # never pushed and empty
-        lines = [msg] + remove_lane_containers({name}) + release_temp(rec)
+        lines = [msg] + remove_lane_containers([rec]) + release_temp(rec)
         for line in lines[1:]:
             print(line)
         log(lines)
@@ -438,7 +439,7 @@ def log(lines):
         f.write("".join(time.strftime("%Y-%m-%d %H:%M ") + line + "\n" for line in lines))
 
 
-def release_ended(rec, starting, lanes, announced):
+def release_ended(rec, starting, announced):
     """A lane whose terminal ended by itself (exit, crash, kill): its temp folder and, when that loses nothing, its
     worktree; its containers and volumes only once the worktree is gone. A name started in the last 10 min is left
     alone (its terminal may not exist yet), and so is a report-less lane until a run after the one that told the lead."""
@@ -466,8 +467,8 @@ def release_ended(rec, starting, lanes, announced):
         # the dirty check runs right before the removal, and git itself refuses a worktree changed after it
         removed, line = remove_pushed_worktree(rec, DRY)
         lines += [line] if line else []   # a kept one says why
-    if (removed or not os.path.exists(wt)) and not name_has_worktree(rec["name"], [x for x in lanes if x[1]["worktree"] != wt]):
-        lines += remove_lane_containers({rec["name"]}, DRY)
+    if removed or not os.path.exists(wt):
+        lines += remove_lane_containers([rec], DRY)
     lines += release_temp(rec, DRY)
     for line in lines:
         print(line)
@@ -568,7 +569,7 @@ for _, rec in lanes:
             rec.update(closed)
             save(state_path, {**current, **state, **closed})
     if not rec.get("closed") and not rec.get("paused"):
-        release_ended(rec, starting, lanes, rec.get("done") or
+        release_ended(rec, starting, rec.get("done") or
                       bool(notified_causes(previous) & {"terminal-gone", "terminal-finished"}))
 
 def tell_stale_shells():
