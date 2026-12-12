@@ -17,16 +17,20 @@ with a start_head record, not working, whose report is newer than its last fix r
 one `CHECK: <lane> — OK` or the failures (branch not on origin, result not naming HEAD, scratch files, missing logs, ...).
 A lane with a report and an open PR whose checks are complete for its current head (merge-pr --dry-run passes: CI,
 evidence for the tier) gets one `READY: <repo>#<pr> head <sha> — run merge-pr` per head to its lead.
+A live lane that is stuck gets one `STUCK: <lane> — <why>` per episode (via tell, lonca_stuck): hc status `blocked` (a permission prompt or dialog;
+a short redacted line of the screen goes along), a quota/credit/limit error in the agent's own session log (Claude transcript `isApiErrorMessage`, Codex
+rollout `rate_limit_reached_type` set, or a failed `task_complete`, omp message `stopReason: error` with 402/429), its pushed PR CONFLICTING or UNKNOWN with
+no checks for 5+ min, or a third round with a NEEDS_WORK verdict ("repeated finding: change approach"). No screen text is classified.
 A session (outside the lanes) whose agent has background shells older than STALE_HOURS gets one `STALE: …` line
 (program names and pids, never command lines) per set of root shells, in its own input (label `lonca.keep-shells` silences it).
 It also delivers the messages `tell` queued for a blocked terminal, and refreshes every project's deja scope (deja-scope --refresh).
 """
-import json, os, shlex, subprocess, sys, time
+import copy, json, os, shlex, subprocess, sys, time
 from pathlib import Path
-import lonca_done
+import lonca_done, lonca_stuck, lonca_secrets
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use,
-                            lane_work, identity, hc_call, hc_term, hc_terminals, stale_shells, worktree_removal_reason)
+                            lane_work, identity, hc_call, HC_TIMEOUT, hc_term, hc_terminals, stale_shells, worktree_removal_reason)
 
 DRY = "--dry-run" in sys.argv
 IDLE_MIN = 30
@@ -353,6 +357,82 @@ def pause_if_idle(rec):
     return r.returncode == 0
 
 
+PR_MIN = 300   # a PR that cannot go on for this long (seconds) while the lane waits
+
+
+def stuck(rec):
+    """Tell the lead once per episode what holds a lane up (lonca_stuck). State in rec: screen_told (episode key blocked, limit, pr
+    or nw -> signature), pr_bad (PR id and when first seen), nw_seen (NEEDS_WORK heads kept as history)."""
+    if rec.get("paused") or rec.get("closed"):
+        return
+    lane = os.path.basename(rec["result"])
+    lane = lane[:-len(".result.md")] if lane.endswith(".result.md") else os.path.splitext(lane)[0]
+    problems = []   # (key of the episode, text)
+    term, known = hc_term(rec["name"])
+    if known and term and term.get("state") == "live" and (term.get("labels") or {}).get("lonca.run") == rec["temp"]:
+        status = term.get("status")
+        status = status.get("state") if isinstance(status, dict) else status
+        told = rec.setdefault("screen_told", {})
+        warns = []
+        lits = lonca_secrets.declared(rec.get("project"), warns)   # the project's declared secret values, read now, never printed
+        if warns:
+            log([f"{rec['name']}: {w}" for w in warns])
+        if status == "blocked":   # a permission prompt or another dialog: hc says so, the screen is only context
+            code, screen, _ = hc_call("read", rec["name"])
+            if code == 0:
+                problems.append(("blocked", "blocked", f"blocked on a prompt or dialog (first line of the screen end: {lonca_stuck.blocked_context(screen, literals=lits)})"))
+        else:
+            told.pop("blocked", None)
+        log_file = lonca_stuck.session_log(rec)   # the agent's own session log: structured quota/credit/limit errors
+        message = lonca_stuck.limit_message(lonca_stuck.harness_of(rec.get("agent")), lonca_stuck.tail_entries(log_file)) if log_file else None
+        message = lonca_stuck.safe(message, lits) if message else None
+        if message:
+            problems.append(("limit", message, f"{lonca_stuck.harness_of(rec.get('agent'))} session log reports a quota/limit error: {message}"))
+        else:
+            told.pop("limit", None)
+        if rec.get("branch") and rec.get("base") != "-" and os.path.isdir(rec.get("repo", "")):
+            try:
+                r = subprocess.run(["gh", "pr", "list", "--head", rec["branch"], *(["--base", rec["base"]] if rec.get("base") else []), "--state", "open",
+                                    "--json", "number,mergeable,statusCheckRollup,headRefOid,isCrossRepository"],
+                                   cwd=rec["repo"], capture_output=True, text=True, timeout=HC_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                r = None   # gh did not answer: the PR state stays as it was
+            try:
+                bad = lonca_stuck.pr_issue(json.loads(r.stdout)) if r and r.returncode == 0 else None
+            except (ValueError, TypeError, AttributeError):
+                bad = None
+            if r and r.returncode == 0:
+                if not bad:
+                    rec.pop("pr_bad", None)
+                elif rec.get("pr_bad", {}).get("id") != bad[0]:
+                    rec["pr_bad"] = {"id": bad[0], "since": time.time()}
+                elif time.time() - rec["pr_bad"]["since"] >= PR_MIN:
+                    problems.append(("pr", bad[0], f"{bad[1]} for {int((time.time() - rec['pr_bad']['since']) // 60)}+ min while the lane waits"))
+        heads = set(rec.get("nw_seen", [])) | set(lonca_stuck.needs_work_heads(os.path.dirname(rec["result"]), lane))
+        def full(h):   # a short sha and the whole one are one commit
+            r = git(rec["worktree"], "rev-parse", "--verify", "-q", f"{h}^{{commit}}") if os.path.isdir(rec.get("worktree", "")) else None
+            return r.stdout.strip() if r and r.returncode == 0 and r.stdout.strip() else h
+        heads = {full(h) for h in heads}
+        if sorted(heads) != rec.get("nw_seen", []):
+            rec["nw_seen"] = sorted(heads)   # history kept in case a file is overwritten
+        if lonca_stuck.rounds(heads) >= 3:
+            problems.append(("nw", "nw", f"{len(heads)} rounds ended in NEEDS_WORK: repeated finding, change approach (name the root cause; a design choice goes to the owner)"))
+    told = rec.setdefault("screen_told", {})
+    if not any(f == "pr" for f, _, _ in problems):
+        told.pop("pr", None)
+    fresh = [(f, sig, t) for f, sig, t in problems if told.get(f) != sig]
+    lead = lead_of(rec) if fresh else None
+    if not lead or any(c < " " for c in rec["name"]):
+        return
+    for f, sig, text in fresh:
+        msg = f"STUCK: {rec['name']} — {text}. Check: hc read {rec['name']}"
+        print(msg)
+        if not DRY and subprocess.run([os.path.join(HERE, "tell"), lead, msg],
+                                      env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
+            told[f] = sig   # not delivered: tell again next run
+            log([msg])
+
+
 def log(lines):
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     with open(LOG, "a") as f:
@@ -407,7 +487,7 @@ for _, rec in lanes:
     # separately so a timer interruption cannot corrupt that launch record.
     state_path = STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
     previous = json.loads(state_path.read_bytes()) if state_path.exists() else {}
-    rec.update(previous)
+    rec.update(copy.deepcopy(previous))   # nested values (screen_told, nw_seen) must not be shared with `previous`, or a change never compares as one
     if rec.get("closed"):
         continue
     cause = why = None
@@ -451,6 +531,10 @@ for _, rec in lanes:
             if idle >= IDLE_MIN and (now - rec.get("started", now)) / 60 >= IDLE_MIN:
                 cause = "idle"
                 why = f"{status or 'no status'}, nothing changed in its worktree for {int(idle)} min, no report"
+    try:
+        stuck(rec)
+    except Exception as e:   # one lane's trouble must not stop the other lanes, STALLED, READY and cleanup
+        log([f"stuck check of {rec['name']} failed: {type(e).__name__}: {e}"])
     # Under the state lock, on the file as it is now: a lead that closed the lane while we looked (`lane --close`) is
     # never told it stalled, and its mark is never overwritten by our older copy.
     with state_lock(state_path):
@@ -473,7 +557,7 @@ for _, rec in lanes:
                 notified.add(cause)
                 rec["notified_causes"] = sorted(notified)
                 delivery = msg
-        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "lead", "checked") if k in rec}
+        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "lead", "checked", "screen_told", "pr_bad", "nw_seen") if k in rec}
         if not DRY and state != previous:
             save(state_path, {**current, **state})
         if delivery:
