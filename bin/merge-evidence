@@ -14,7 +14,8 @@ is written, and it is stored in full. Without either, HEAD is not checked (the o
 
 CHECK: merge-evidence <run-dir> <lane> <pr-head-sha> [low|medium|high]: exit 0 when the lane's checks pass for exactly this
 head, as the tier asks (default medium): verify PASS, review SHIP and a security result with no HIGH finding always
-(for low the security result may come from the scanners alone); PERF: OK required for high, and for medium whenever a
+(for low the security result may come from the scanners alone); PERF: OK required for high, and at high the security result is CLEAN or FINDINGS (n), highest: LOW with at least n distinct
+card references (<project>#<number>, e.g. lonca#1234) in the security file; MEDIUM at high needs the owner's approval, and for medium whenever a
 PERF line exists (perf runs on hot paths); low ignores PERF.
 
 Files (written by the lead from each checker's own result; verdict words ignore case, PERF and SECURITY allow
@@ -254,6 +255,16 @@ if tier in ("high", "medium"):
 results += [check(run, lane, head, "review", "VERDICT", "SHIP"),
             check(run, lane, head, "security", "SECURITY", "CLEAN",
                   "FINDINGS (<n>), highest: LOW", "FINDINGS (<n>), highest: MEDIUM")]
+if tier == "high":
+    name, line, _ = results[-1]
+    if "highest: MEDIUM" in line:
+        sys.exit(f"{name}: '{line}': MEDIUM at tier high needs the owner's approval")
+    if "highest: LOW" in line:
+        count = int(re.search(r"\((\d+)\)", line)[1])
+        cards = set(re.findall(r"(?<![\w.-])[A-Za-z][\w.-]*#\d+\b", open(os.path.join(run, name)).read()))
+        if len(cards) < count:
+            sys.exit(f"{name}: '{line}': at tier high each LOW finding needs its card (<project>#<number>); "
+                     f"{count} findings, {len(cards)} distinct cards found")
 stale = [item for item in results if item and not head.startswith(item[2])]
 proof = None
 if stale:

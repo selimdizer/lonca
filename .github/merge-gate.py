@@ -388,6 +388,17 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     (run / "e9.security.md").write_text(f"SECURITY: clean (scanned)\nHEAD: {h}\n")
     e9 = lambda: subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, "high"], env=env, capture_output=True, text=True)
     assert e9().returncode == 0, e9().stderr
+    # tier high: CLEAN, or LOW findings each with a card; MEDIUM needs the owner; medium keeps MEDIUM
+    for text, tier, ok, why in (
+            ("SECURITY: CLEAN", "high", True, ""),
+            ("SECURITY: FINDINGS (2), highest: LOW\nfixes: lonca#12, other#7", "high", True, ""),
+            ("SECURITY: FINDINGS (2), highest: LOW\nfix: lonca#12 lonca#12", "high", False, "2 findings, 1 distinct cards"),
+            ("SECURITY: FINDINGS (1), highest: MEDIUM\nlonca#12", "high", False, "needs the owner's approval"),
+            ("SECURITY: FINDINGS (1), highest: MEDIUM", "medium", True, "")):
+        (run / "e9.security.md").write_text(f"{text}\nHEAD: {h}\n")
+        r = subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, tier], env=env, capture_output=True, text=True)
+        assert (r.returncode == 0) == ok and why in r.stderr, (text, tier, r.stderr)
+    (run / "e9.security.md").write_text(f"SECURITY: clean (scanned)\nHEAD: {h}\n")
     for kind, bad, expected in (("verify", "PERF: OK or REGRESSION", "PERF: OK"),
                                 ("verify", "PERF: OK (RiSk unresolved)", "PERF: OK"),
                                 ("security", "SECURITY: CLEAN or HIGH", "SECURITY: CLEAN"),
