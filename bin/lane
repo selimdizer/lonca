@@ -27,7 +27,7 @@ set -eu
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*)$'); do unset "$v"; done
 # Agents run with full permissions; ~/lonca/shims (docker, pkill, killall, lonca guards) go first in PATH.
 export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"   # Lonca's guards, then your own shims
-ro=0 browser=0 from=; case ${1:-} in --read) ro=1; shift ;; --browser) browser=1; shift ;; esac
+ro=0 browser=0 from= branch_created=0; case ${1:-} in --read) ro=1; shift ;; --browser) browser=1; shift ;; esac
 case ${1:-} in -h|--help|"") sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; esac
 [ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--browser] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }
 repo=$1 branch=$2 agent=$3 brief=$(realpath "$4") result=$5 base=${6:-}
@@ -157,6 +157,7 @@ elif git -C "$repo" show-ref -q --verify "refs/remotes/origin/$branch"; then
   git -C "$repo" worktree add -q "$wt" -b "$branch" "origin/$branch"   # a branch only on origin (a PR head): start on it, not on base
 else
   git -C "$repo" worktree add -q "$wt" -b "$branch" "origin/$base"
+  branch_created=1
 fi
 # opencode (servers in OPENCODE_CONFIG_DIR did not show up), pi, Grok and Antigravity: no per-run MCP option, so copy their project files (lonca init --agents, OTHER in bin/lonca) from the main checkout.
 # The repo's info/exclude, shared with its worktrees, keeps the copies out of Git.
@@ -248,7 +249,7 @@ PY
   fi
   # Record ownership before the terminal starts (a failed launch is still recoverable).
   python3 "$HOME/lonca/bin/lane-record" "$name" "$wt" "${HC_TERMINAL_ID:-}" "$agent" "$base" "$result" "$card" \
-    "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp"
+    "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created"
   set -- "$@" --label "lonca.run=$ltmp"
   # --outlive-parent: a lane keeps running if the lead's session ends; its exit is noted in the lead's input
   # Expand the child shell's PATH and positional argument inside hc.

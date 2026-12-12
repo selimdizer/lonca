@@ -743,6 +743,10 @@ if sys.argv[1] == "get":
     run(SRC / "bin/lane", repo, "feat/fixture", "omp:example/small", brief, result, main)
     second = json.loads(Path(str(result) + ".lane.json").read_bytes())
     assert second["name"].startswith(first["name"] + "-") and second["worktree"] == first["worktree"], second
+    marker = Path(second["worktree"]) / ".lonca-lane-owner.json"
+    assert json.loads(marker.read_text())["name"] == second["name"]
+    assert second["branch_created"] is True
+    assert not git(second["worktree"], "status", "--porcelain")
     (live / second["name"]).write_text(second["worktree"])
     again = subprocess.run([SRC / "bin/lane", repo, "feat/fixture", "omp:example/small", brief, result, main],
                            capture_output=True, text=True)
@@ -759,6 +763,9 @@ if sys.argv[1] == "get":
         result = home / f".cache/ai-runs/fixture/run/read{code}.result"
         run(SRC / "bin/lane", "--read", repo, f"read{code}", "omp:example/small", brief, result,
             env=dict(os.environ, HC_TERMINAL_ID="lead-fixture"))
+        rec = json.loads(Path(str(result) + ".lane.json").read_bytes())
+        owner = json.loads((Path(rec["worktree"]) / ".lonca-lane-owner.json").read_bytes())
+        assert owner == {"name": rec["name"], "lead": "lead-fixture", "run_dir": str(result.parent)}
         lane_run = json.loads((home / "terminal.json").read_bytes())[-1]
         subprocess.run(["sh", "-c", lane_run], capture_output=True,
                        env=dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}"))

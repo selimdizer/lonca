@@ -5,7 +5,8 @@ Reads the <result>.lane.json records `lane` writes. A lane with an empty/missing
 its hc terminal is gone or finished, or when it is not working and its worktree has not changed for IDLE_MIN.
 The lead gets one `STALLED: <lane> — <why>` per lane and reason (hc send): the recorded lead terminal while it runs a
 session of the lane's project, else that project's one live lead; with no such lead the line waits for one.
-A finished read lane's terminal is removed 10 min after its report. A lane that wrote its report 10+ min ago, is not working, and left nothing behind (no commits on its branch, no changed
+A finished read lane's terminal is removed 10 min after its report, or after its STALLED notice if it died without a report.
+A lane that wrote its report 10+ min ago, is not working, and left nothing behind (no commits on its branch, no changed
 files: a review, council or test lane) is closed, and its worktree and never-pushed branch are removed. Lanes with
 commits stay until their PR is merged (ai-cleanup closes those).
 A lane with a report and an open PR whose checks are complete for its current head (merge-pr --dry-run passes: CI,
@@ -14,7 +15,7 @@ It also refreshes every project's deja scope (deja-scope --refresh).
 """
 import json, os, shlex, subprocess, sys, time
 from pathlib import Path
-from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree, hc_terminals,
+from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use, name_has_worktree,
                             lane_work, identity, hc_call, hc_term, hc_terminals)
 
@@ -53,6 +54,37 @@ def remove_read_copy(rec):
     home = wt.parent == Path.home() / ".herdr/worktrees" / f"{Path(repo).parent.name}-{Path(repo).name}"
     if wt.resolve() == wt and home and wt.name.startswith("read-") and identity(wt) == rec.get("worktree_id"):
         git(repo, "worktree", "remove", str(wt))
+
+
+def close_dead_read(rec):
+    term, known = hc_term(rec["name"])
+    if not known or term and (term.get("state") != "finished" or term.get("cwd") != rec["worktree"]
+                              or term.get("labels", {}).get("lonca.run") != rec["temp"] or not term.get("address")):
+        return False
+    if term and hc("rm", term["address"])[0]:
+        return False
+    wt = rec["worktree"]
+    if wt != rec["repo"] and os.path.isdir(wt) and not path_in_use(wt, in_use_paths()):
+        unpushed = git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes")
+        if unpushed.returncode == 0 and unpushed.stdout.strip() == "0":
+            remove_read_copy(rec)
+    lines = [f"closed read lane {rec['name']}: its terminal ended without a report", *release_temp(rec)]
+    for line in lines:
+        print(line)
+    log(lines)
+    return True
+
+
+def notified_causes(state):
+    causes = set(state.get("notified_causes", []))
+    old = state.get("notified", "")
+    if old.startswith("its terminal is gone"):
+        causes.add("terminal-gone")
+    elif old.startswith("its terminal finished"):
+        causes.add("terminal-finished")
+    elif ", nothing changed in its worktree for " in old:
+        causes.add("idle")
+    return causes
 
 
 def newest_change(path):
@@ -257,7 +289,7 @@ for _, rec in lanes:
     rec.update(previous)
     if rec.get("closed"):
         continue
-    why = None
+    cause = why = None
     if os.path.exists(rec["result"]) and os.path.getsize(rec["result"]) > 0:
         rec["done"] = True
         if close_if_empty(rec):
@@ -279,15 +311,17 @@ for _, rec in lanes:
             print(f"{rec['name']}: hc did not answer about its terminals; skipped this run")
             continue
         if not term or state == "finished":
+            if not term and rec.get("base") == "-" and rec["name"] in starting:
+                continue                 # the receipt was written before hc started this read lane
+            cause = "terminal-finished" if term else "terminal-gone"
             how = ", ".join(f"{k} {term[k]}" for k in ("reason", "signal", "exit_code") if term.get(k) is not None)
             why = f"its terminal {'is gone' if not term else 'finished' + (f' ({how})' if how else '')} and there is no report"
             if running:
                 why += f"; still running ({len(running)}): {', '.join(running[:5])}"
-            if rec.get("base") == "-":
-                remove_read_copy(rec)    # nothing will read the copy any more
         elif status != "working" and lane_worktree(rec) and not running:   # waiting on its own background command is not stalled
             idle = (now - newest_change(rec["worktree"])) / 60
             if idle >= IDLE_MIN and (now - rec.get("started", now)) / 60 >= IDLE_MIN:
+                cause = "idle"
                 why = f"{status or 'no status'}, nothing changed in its worktree for {int(idle)} min, no report"
     # Under the state lock, on the file as it is now: a lead that closed the lane while we looked (`lane --close`) is
     # never told it stalled, and its mark is never overwritten by our older copy.
@@ -295,21 +329,31 @@ for _, rec in lanes:
         current = read_state(state_path)
         if current.get("closed") and (not rec.get("closed") or current.get("closed_at") != previous.get("closed_at")):
             rec.update(current)   # a mark written while we looked (`lane --close`) wins over ours, closed_at and all
-            why = None
-        lead = lead_of(rec) if why and rec.get("notified") != why else None
+            cause = None
+        notified = notified_causes(current)
+        lead = lead_of(rec) if cause and cause not in notified else None
+        delivery = None
         if lead:
             msg = f"STALLED: {rec['name']} — {why}. Check: hc read {rec['name']} --lines 40; worktree {rec['worktree']}"
             print(msg)
             if not DRY and hc("send", lead, msg)[0] == 0:   # not delivered: try again next run
-                os.makedirs(os.path.dirname(LOG), exist_ok=True)
-                with open(LOG, "a") as f:
-                    f.write(time.strftime("%Y-%m-%d %H:%M ") + msg + "\n")
-                rec["notified"] = why
-        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified", "ready_head", "lead") if k in rec}
+                notified.add(cause)
+                rec["notified_causes"] = sorted(notified)
+                delivery = msg
+        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "lead") if k in rec}
         if not DRY and state != previous:
             save(state_path, {**current, **state})
+        if delivery:
+            log([delivery])
+        if (not DRY and cause in ("terminal-gone", "terminal-finished") and cause in notified
+                and rec.get("base") == "-" and str(rec.get("agent", "")).startswith(("omp:", "codex:"))
+                and not running and close_dead_read(rec)):
+            closed = {"closed": True, "closed_by": "lane-watch", "closed_at": time.time()}
+            rec.update(closed)
+            save(state_path, {**current, **state, **closed})
     if not rec.get("closed"):
-        release_ended(rec, starting, lanes, rec.get("done") or previous.get("notified", "").startswith("its terminal "))
+        release_ended(rec, starting, lanes, rec.get("done") or
+                      bool(notified_causes(previous) & {"terminal-gone", "terminal-finished"}))
 
 # keep every project's deja scope current (a project that appeared since the last run is left out of the others)
 if not DRY:

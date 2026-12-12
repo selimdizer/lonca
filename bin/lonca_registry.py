@@ -17,6 +17,7 @@ STATE = HOME / ".local/state/lonca"
 REGISTRY = STATE / "projects"
 BIN = Path(__file__).resolve().parent
 CGROUP = Path("/sys/fs/cgroup")
+WORKTREE_OWNER = ".lonca-lane-owner.json"
 
 
 def lane_ancestor(proc=Path("/proc"), pid=None):

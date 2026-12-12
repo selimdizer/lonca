@@ -85,8 +85,21 @@ open the folder from Herdr to see the setup hint when the session starts.
 - `--sui` installs the Sui version selector and Move LSP launcher. In an initialized project, run
   `claude plugin install move-lsp@lonca --scope local` to use the language server from the same marketplace.
 
-Cleanup checks Lonca's record of each worktree, terminal, run and temporary directory. Older lanes
-without ownership records stay in place. With `--timers`, `ai-memory-commit` commits changes in
+Run `ai-cleanup --dry-run` to preview linked worktree cleanup for registered repositories, including
+worktrees created outside `lane`. It keeps primary, dirty, locked, recently changed and in-use worktrees.
+`worktree_age_hours` in the Lonca config sets the minimum idle age (24 hours by default). A clean
+checkout is eligible when its commit is included in a merged PR confirmed by `gh`, is merged into
+the remote base by ancestry when there is no PR state, matches its remote branch tip, or is detached
+at a commit contained in a remote branch. A confirmed merged PR can also retire a local branch
+created by the recorded lane. When the process scan is unavailable (including on macOS), cleanup
+keeps the worktree and reports why. Git prunes stale worktree metadata after the sweeps.
+
+`lane` writes an ignored `.lonca-lane-owner.json` with the lane name, lead terminal and run directory.
+Cleanup identifies worktrees missing this file in its log. `lanes --mine` hides gone lanes whose checkout
+was removed, and `lanes --mine --all` shows them. `lane-watch` sends one STALLED notice per cause and
+closes dead read-only omp and Codex lanes after notifying the lead.
+
+With `--timers`, `ai-memory-commit` commits changes in
 `~/ai-memory` hourly. If deja is available, `deja-index` indexes machine-wide session history every
 30 minutes. Project policy limits which sessions an agent can recall at read time.
 
