@@ -28,9 +28,10 @@ def toml_error(path, e):
     """A parse error as a message: it names [lane.env] only when the parser stopped in that table (at its header or
     below it), never from a word elsewhere in the file."""
     lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
-    line = getattr(e, "lineno", None)
-    if line is None:   # Python 3.11/3.12: the position of the error, not a line number
-        line = getattr(e, "doc", "")[:getattr(e, "pos", 0)].count("\n") + 1
+    line = getattr(e, "lineno", None)   # Python 3.14+
+    if line is None:   # older versions keep the position only in the message ("at line N, column M")
+        m = re.search(r"\(at line (\d+)", str(e))
+        line = int(m[1]) if m else None
     table = ""
     for l in lines[:max(line or 0, 0)]:
         if l.strip().startswith("["):
