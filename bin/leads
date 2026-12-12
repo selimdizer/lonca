@@ -34,6 +34,26 @@ def notice_file(project):
     return os.path.join(NOTICES, re.sub(r"[^A-Za-z0-9._-]", "_", project) + ".log")
 
 
+def notice_load(path):
+    """The usable entries of a log: a line that is not an object with a numeric `at`, or a log that cannot be read, is skipped."""
+    out = []
+    try:
+        lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+    except OSError:
+        return out
+    for l in lines:
+        try:
+            e = json.loads(l)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and isinstance(e.get("at"), (int, float)) and not isinstance(e["at"], bool) and 0 <= e["at"] < 4e9:
+            for k in ("id", "from", "state", "text"):
+                e[k] = str(e.get(k, ""))
+            e["seen"] = [x for x in e["seen"] if isinstance(x, str)] if isinstance(e.get("seen"), list) else []
+            out.append(e)
+    return out
+
+
 def notice_edit(project, change):
     """change(entries) -> entries, under a lock; entries older than a week are dropped."""
     if project in ("", "-"):
@@ -41,15 +61,8 @@ def notice_edit(project, change):
     os.makedirs(NOTICES, exist_ok=True)
     with open(os.path.join(NOTICES, ".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        path, entries = notice_file(project), []
-        try:
-            for l in open(path):
-                try:
-                    entries.append(json.loads(l))
-                except ValueError:
-                    pass
-        except OSError:
-            pass
+        path = notice_file(project)
+        entries = notice_load(path)
         entries = [e for e in change(entries) if time.time() - e["at"] < WEEK]
         fd, tmp = tempfile.mkstemp(dir=NOTICES)
         with os.fdopen(fd, "w") as f:
@@ -70,22 +83,19 @@ def terminal_id():
     return re.sub(r"[^A-Za-z0-9._-]", "_", os.environ.get("HC_TERMINAL_ID", "")).lstrip(".")
 
 
-if "--notices" in cli:
+def show_notices():
     # --new (the SessionStart and prompt hooks): only what this terminal has not been shown, within BLOCK_MAX characters,
     # then marked seen. Plain: everything unexpired, no marks. Nothing here writes when nothing is shown.
     new, viewer = "--new" in cli, terminal_id()
     if in_lane() or (new and not viewer):
-        sys.exit(0)
+        return
     if new:   # the mark is the time of this look: bin/notices-hook skips the look while no log is newer
         os.makedirs(os.path.join(NOTICES, ".seen"), exist_ok=True)
         open(os.path.join(NOTICES, ".seen", viewer), "a").close()
         os.utime(os.path.join(NOTICES, ".seen", viewer))
     p = subprocess.run([os.path.join(HERE, "lonca-project"), os.getcwd()], capture_output=True, text=True)
     project = p.stdout.split("\t")[0] if p.returncode == 0 else ""
-    try:
-        entries = [json.loads(l) for l in open(notice_file(project))] if project else []
-    except (OSError, ValueError):
-        entries = []
+    entries = notice_load(notice_file(project)) if project else []
     todo = [e for e in entries if time.time() - e["at"] < WEEK and not (new and viewer in e.get("seen", []))]
     out, shown, used = [], [], 0
     for e in todo:
@@ -101,6 +111,21 @@ if "--notices" in cli:
             print(f"{len(todo) - len(out)} more: leads --notices")
     if new and shown:
         notice_edit(project, lambda es: [dict(e, seen=e.get("seen", []) + [viewer]) if (e["id"], e.get("sender"), e["at"]) in shown and viewer not in e.get("seen", []) else e for e in es])
+        # our own rewrite must not look like news to the hook's `find -newer`
+        st = os.stat(notice_file(project))
+        mark = os.path.join(NOTICES, ".seen", viewer)
+        if len(todo) > len(out):   # the cap left some unseen: the next prompt must look again
+            os.utime(mark, (1, 1))
+        else:
+            os.utime(mark, ns=(st.st_mtime_ns, st.st_mtime_ns))
+    return
+
+
+if "--notices" in cli:   # a hook runs this on every prompt: whatever is broken, no traceback and exit 0
+    try:
+        show_notices()
+    except Exception:
+        pass
     sys.exit(0)
 env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE" and not k.startswith(("CLAUDE_", "CODEX_COMPANION_"))}
 try:
