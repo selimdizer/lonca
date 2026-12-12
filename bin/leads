@@ -17,7 +17,7 @@ entry). `leads --notices` prints the entries of the project of the current folde
 older than 7 days go. Lanes cannot send notices.
 `leads --json` prints the same rows as a JSON list (lane-watch uses it to find a project's current lead).
 """
-import fcntl, json, os, re, subprocess, sys, tempfile, time
+import fcntl, json, os, re, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -139,7 +139,12 @@ def show_notices():
         notice_edit(project, lambda es: [dict(e, seen=e.get("seen", []) + [viewer]) if (e["id"], e.get("sender"), e["at"]) in shown and viewer not in e.get("seen", []) else e for e in es])
     if new and mark:   # the read time, not the file's: an entry appended while we looked is newer than this and shows next time
         try:
-            os.makedirs(os.path.dirname(mark), exist_ok=True)
+            folder = os.path.dirname(mark)   # an odd entry (a file, a link, a folder) is replaced by a proper mark: the next look is fast
+            if os.path.lexists(folder) and (os.path.islink(folder) or not os.path.isdir(folder)):
+                os.unlink(folder)
+            os.makedirs(folder, exist_ok=True)
+            if os.path.lexists(mark) and (os.path.islink(mark) or not os.path.isfile(mark)):
+                shutil.rmtree(mark) if os.path.isdir(mark) and not os.path.islink(mark) else os.unlink(mark)
             if not os.path.exists(mark):
                 open(mark, "a").close()
             if len(todo) > len(out):   # the cap left some unseen: the next prompt must look again
@@ -234,7 +239,7 @@ if "--notice" in args or "--done" in args:
         mine = []   # read only: the logs of the notice's own projects are the only ones rewritten below
         for f in os.listdir(NOTICES) if os.path.isdir(NOTICES) else []:
             if f.endswith(".log"):
-                mine.extend(e for e in notice_load(os.path.join(NOTICES, f)) if e["id"] == done)
+                mine.extend(e for e in notice_load(os.path.join(NOTICES, f)) if e["id"] == done and e.get("projects"))
         if not mine:
             sys.exit(f"leads: no notice {done}")
         orig = max(mine, key=lambda e: e["at"])   # the newest one with that id names the sender; all that sender's notices with the id close
@@ -251,6 +256,8 @@ if "--notice" in args or "--done" in args:
         covered = sorted({x for e in mine if e.get("sender") == orig.get("sender") for x in e.get("projects") or []})
         for proj in covered:
             notice_edit(proj, close)
+        if not covered:
+            sys.exit(f"leads: notice {done} covers no project; nothing closed")
         print(f"closed notice {done} in {', '.join(covered)}")
         sys.exit(0)
     if not text or not wanted:

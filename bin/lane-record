@@ -45,6 +45,12 @@ rec = dict(zip(keys, sys.argv[1:]))
 extra = sys.argv[len(keys) + 1:]
 if extra and extra[0] not in ("0", "1"):
     rec["check_of"] = extra[0]   # check copies supply their lane name, ordinary launches supply the branch flag
+if len(extra) > 1:
+    rec["brief"] = extra[1]   # the brief's path: `lane-done` reads its Paths: and Push: lines
+if rec["worktree"] != rec["repo"] and rec["base"] != "-":
+    start = subprocess.run(["git", "-C", rec["worktree"], "rev-parse", "HEAD"], capture_output=True, text=True)
+    if start.returncode == 0:
+        rec["start_head"] = start.stdout.strip()   # where the lane began: `lane-done` judges only the commits after it
 root, temp = Path(rec["project"]), Path(rec["temp"])
 path = Path(rec["result"] + ".lane.json")
 rec.update(started=time.time(), worktree_id=identity(Path(rec["worktree"])), run_id=identity(path.parent))
