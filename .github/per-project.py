@@ -627,7 +627,7 @@ if sys.argv[1] == "run":
 if sys.argv[1] == "run" and os.environ.get("ACK_STUB"):   # the agent that read its brief: runs `lane-done --ack '<result>'` from its prompt
     import re
     for a in sys.argv:   # the prompt sits inside the launcher's quoting: --ack '\\''<result>'\\''
-        for path in re.findall(r"--ack (?:'\\\\'')?([^'\\\s]+)", a):
+        for path in re.findall(r"--ack (?:'\\\\'')?([^'\\s]+)", a):
             if path.startswith("/"):   # a stray match must not create a file in the working folder
                 Path(path + ".ack").touch()
 if sys.argv[1] == "ls":   # report ready as soon as the launch is recorded
