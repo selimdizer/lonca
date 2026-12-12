@@ -1,41 +1,23 @@
 """What makes a live lane stuck (lonca#1006, lonca#1555): pure functions for lane-watch, tested in .github/stuck-lanes.py.
 
-The per-harness screen patterns live in one table (SCREEN). A screen issue is (kind, signature, text): the signature
-stays the same while the same thing is on screen (digits such as "Reconnecting... 2/5" are left out), so lane-watch
-tells the lead once per episode."""
-import re
+Nothing here classifies screen text (a screen cannot tell an error from quoted text). The signals are structured:
+  permission prompt or dialog: hc status `blocked`; the last screen lines go along as context (redacted).
+  quota / credit / usage limit: the lane's own session log, tail only: Claude transcript entry `isApiErrorMessage`, Codex rollout
+    `token_count.rate_limits.rate_limit_reached_type` (or a used_percent of 100) and `error` events, omp session message with
+    `stopReason: error` and a 402/429 status or quota wording. A later real output of the agent ends the episode.
+  PR CONFLICTING / UNKNOWN without checks (gh), a 3rd NEEDS_WORK round (verdict files)."""
+import glob, json, os, re
+from pathlib import Path
 from lonca_secrets import scan_line
 
-TAIL = 14   # a message counts only in the last non-empty lines of the screen: older ones are history
-
-_PROMPT_Q = {   # a permission question the lane waits on; a bypass-mode lane should never show one
-    "claude": r"Do you want to (proceed|make this edit|create|run|allow)|can'?t be sure it read this command|requires approval",
-    "codex": r"Would you like to run the following command|Allow Codex to|approval required",
-    "omp": r"\(y/n\)|\[y/N\]|Allow this (tool|command)|Approve\?",
-}
-_DIALOG = {
-    "claude": [r"auto-?compact", r"trust the files in this folder", r"Update available|new version of Claude", r"Press Enter to continue"],
-    "codex": [r"Update available!", r"Do you trust the contents of this directory", r"Press enter to continue"],
-    "omp": [r"Update available", r"Press (enter|any key) to continue"],
-}
-_QUOTA = [   # every harness: its own wording first, then what providers send
-    r"usage limit", r"(5-hour|weekly|session|daily|monthly) limit (reached|hit)", r"hit your (usage )?limit", r"limit reached",
-    r"credit balance is too low", r"insufficient[ _]quota", r"quota (exceeded|exhausted)", r"out of (credits|quota)",
-    r"payment required", r"\b402\b[^\n]*(quota|payment|billing|premium)", r"(error|status|http)[^\n]{0,20}\b429\b|\b429\b[^\n]{0,20}(error|too many|rate)",
-    r"too many requests", r"(at|over) capacity", r"overloaded_error",
-]
-_RETRY = re.compile(r"(Reconnecting|Retrying)[^\n]*?(\d+)\s*/\s*(\d+)", re.I)
-_MODEL = re.compile(r"\b(gpt-[\w.\-]+|claude-[\w.\-]+|opus[\w.\-]*|sonnet[\w.\-]*|haiku[\w.\-]*|fable[\w.\-]*|deepseek[\w.\-/]*|gemini[\w.\-]*)", re.I)
+TAIL_BYTES = 256 * 1024   # how much of a session log is read
 _BOX = re.compile(r"[│╭╮╰╯─┃┏┓┗┛▐▌]")
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_QUOTA = re.compile(r"limit|quota|credit|billing|capacity|overloaded|too many requests|payment", re.I)   # on the provider's own message field
 
 
 def harness_of(agent):
     return str(agent or "").split(":")[0] or "claude"
-
-
-_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-_INPUT = re.compile(r"^[❯›>]\s*($|[^\d\s])|\? for shortcuts|esc to interrupt")   # the input box: the lane is waiting for a message, not for an answer
-_ERROR = re.compile(r"^(⎿|■|└|⚠|✗|✘|Error\b|ERROR\b|API Error|Reconnecting|Retrying|stream disconnected)", re.I)   # a harness error line, not prose
 
 
 def _lines(text):
@@ -44,50 +26,112 @@ def _lines(text):
 
 
 def safe(text):
-    """Screen text goes to the lead's input and a log: a line that looks like a secret (KEY=..., token=...) is withheld."""
+    """Text from a screen or a log goes to the lead's input and a log: control characters go, a line that looks like a secret is withheld."""
+    text = re.sub(r"\s+", " ", _CTRL.sub(" ", str(text))).strip()[:300]
     return "(withheld: looks like a secret)" if scan_line(text) else text
 
 
-def model_near(lines, i, agent=""):
-    """The model named on the hit line, else the nearest line around it (a footer or status line), else in the agent spec."""
-    for d in (0, 1, -1, 2, -2, 3, -3):
-        if 0 <= i + d < len(lines) and (m := _MODEL.search(lines[i + d])):
-            return m.group(1)
-    m = _MODEL.search(str(agent))
-    return m.group(1) if m else "model unknown"
+def blocked_context(screen, n=8):
+    """The last n lines of a blocked terminal's screen, each redacted, as one line for the lead."""
+    return " | ".join(safe(l) for l in [l for l in _lines(screen) if l][-n:])
 
 
-def screen_issues(text, harness, agent="", blocked=False):
-    """[(kind, signature, text)] for what the screen shows now: kind is prompt, dialog or quota. A prompt or dialog counts when hc says
-    the terminal is blocked, or when nothing after it is the input box (an idle lane's last answer may quote such words). A quota
-    hit counts only on a harness error line, never on prose or quoted file text; `confirmed` then checks the lane is not still printing."""
-    nz = [l for l in _lines(text) if l]
-    tail = nz[-TAIL:]
-    base = len(nz) - len(tail)
-    live = lambda i: blocked or not any(_INPUT.search(x) for x in nz[i + 1:])   # i: index in nz
+def tail_entries(path, size=TAIL_BYTES):
+    """JSON objects of the last `size` bytes of a JSONL file (a cut first line is dropped); [] when missing or unreadable."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            end = f.tell()
+            f.seek(max(0, end - size))
+            raw = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
     out = []
-    q = re.compile(_PROMPT_Q.get(harness, _PROMPT_Q["claude"]), re.I)
-    for i, l in enumerate(tail, base):
-        if q.search(l) and live(i):
-            cmd = next((x[2:].strip() for x in nz[max(0, i - 8):i + 8] if x.startswith("$ ")), "") or " ".join(nz[max(0, i - 6):i][-3:])
-            cmd = safe(re.sub(r"\s+", " ", cmd)[:300] or "(command text not on screen)")
-            out.append(("prompt", "prompt:" + cmd, f"permission prompt on screen ({l[:80]}); command: {cmd}"))
-            break
-    for pat in _DIALOG.get(harness, []):
-        i = next((i for i, l in enumerate(tail, base) if re.search(pat, l, re.I) and live(i)), None)
-        if i is not None and not out:
-            out.append(("dialog", f"dialog:{pat}", f"dialog on screen: {safe(nz[i][:120])}"))
-            break
-    for pat in _QUOTA:
-        i = next((i for i, l in enumerate(tail, base) if _ERROR.search(l) and re.search(pat, l, re.I)), None)
-        if i is not None:
-            model = model_near(nz, i, agent)
-            retry = _RETRY.search("\n".join(tail))
-            how = (f"; {harness} is retrying itself ({retry.group(1)} {retry.group(2)}/{retry.group(3)})" if retry
-                   else f"; {harness} is not retrying")
-            out.append(("quota", f"quota:{harness}:{model}:{pat}", f"quota/limit message on screen for {model} ({harness}): {safe(nz[i][:140])}{how}"))
-            break
+    for n, l in enumerate(raw):
+        if n == 0 and end > size:
+            continue
+        try:
+            d = json.loads(l)
+        except ValueError:
+            continue
+        if isinstance(d, dict):
+            out.append(d)
     return out
+
+
+def _newest(paths, since=0):
+    paths = [p for p in paths if os.path.getmtime(p) >= since - 5]
+    return max(paths, key=os.path.getmtime, default=None)
+
+
+def session_log(rec):
+    """The lane agent's session file (None when it cannot be told). Claude: the id `lane` set at start, else the newest file of the
+    worktree's folder; Codex and omp: the newest session since the lane started whose recorded working folder is the worktree."""
+    kind, wt, since = str(rec.get("agent", "")).split(":")[0], os.path.realpath(rec.get("worktree", "/")), rec.get("started", 0)
+    home = Path.home()
+    try:
+        if kind == "claude":
+            root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects"
+            if rec.get("session"):
+                return _newest(glob.glob(f"{root}/*/{glob.escape(rec['session'])}.jsonl"))
+            return _newest(glob.glob(f"{root}/{re.sub('[^A-Za-z0-9]', '-', wt)}/*.jsonl"), since)
+        if kind == "codex":
+            files, key = glob.glob(f"{os.environ.get('CODEX_HOME') or home / '.codex'}/sessions/*/*/*/rollout-*.jsonl"), "session_meta"
+        elif kind == "omp":
+            files, key = glob.glob(f"{os.environ.get('PI_CODING_AGENT_DIR') or home / '.omp/agent'}/sessions/*/*.jsonl"), "session"
+        else:
+            return None
+        for f in sorted((f for f in files if os.path.getmtime(f) >= since - 5), key=os.path.getmtime, reverse=True)[:100]:
+            with open(f, errors="replace") as fh:
+                for _ in range(3):
+                    try:
+                        d = json.loads(fh.readline())
+                    except ValueError:
+                        continue
+                    d = d.get("payload", d) if d.get("type") == key else {}
+                    if d.get("cwd") and os.path.realpath(d["cwd"]) == wt:
+                        return f
+    except OSError:
+        pass
+    return None
+
+
+def limit_message(kind, entries):
+    """The provider's own message when the agent's latest state is a quota, credit or usage-limit error, else None. A real output of the
+    agent after the error ends the episode."""
+    state = None
+    for e in entries:
+        if kind == "claude":
+            if e.get("type") == "assistant":
+                m = e.get("message") or {}
+                text = " ".join(c.get("text", "") for c in m.get("content") or [] if isinstance(c, dict))
+                if e.get("isApiErrorMessage") is True:
+                    state = text if (e.get("apiError") == "usage_limit_reached" or e.get("apiErrorStatus") in (402, 429, 529)
+                                     or e.get("error") in ("billing_error", "rate_limit") or _QUOTA.search(text)) else None
+                elif m.get("content"):
+                    state = None
+        elif kind == "codex":
+            p = e.get("payload") or {}
+            if e.get("type") != "event_msg":
+                continue
+            if p.get("type") == "token_count":
+                r = p.get("rate_limits") or {}
+                full = [w for w in (r.get("primary"), r.get("secondary")) if isinstance(w, dict) and (w.get("used_percent") or 0) >= 100]
+                state = (f"rate limit reached ({r.get('rate_limit_reached_type') or 'a window is at 100%'})"
+                         if r.get("rate_limit_reached_type") or full else None)
+            elif p.get("type") == "error":
+                state = str(p.get("message") or "") if _QUOTA.search(str(p.get("message") or "")) else None
+            elif p.get("type") in ("agent_message", "task_started", "user_message"):
+                state = None
+        elif kind == "omp":
+            m = e.get("message") or {}
+            if e.get("type") == "message" and m.get("role") == "assistant":
+                if m.get("stopReason") == "error":
+                    msg = str(m.get("errorMessage") or "")
+                    state = (f"{m.get('provider', '?')}/{m.get('model', '?')}: {msg}" if m.get("errorStatus") in (402, 429) or _QUOTA.search(msg) else None)
+                else:
+                    state = None
+    return safe(state) if state else None
 
 
 def pr_issue(prs):
@@ -122,13 +166,6 @@ def needs_work_heads(run_dir, lane):
                     out.append(l[5:].strip())
                 verdict = None
     return out
-
-
-def confirmed(issues, status, seen):
-    """(issues to tell, signatures seen now). A quota hit counts when the lane is not working or the same hit was already on screen at
-    the last run (it may be the lane's own output scrolling by); prompts and dialogs were judged by their shape in screen_issues."""
-    now = {k: sig for k, sig, _ in issues}
-    return [i for i in issues if i[0] != "quota" or status != "working" or seen.get(i[0]) == i[1]], now
 
 
 def rounds(heads, full=lambda h: h):

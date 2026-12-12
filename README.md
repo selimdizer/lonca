@@ -111,9 +111,7 @@ was removed, and `lanes --mine --all` shows them. `lane-watch` sends one STALLED
 closes dead read-only omp and Codex lanes on a later run once it can verify that their work has stopped.
 A finished read lane that wrote a report can close its terminal even where process scanning is
 unavailable. Its checkout and temp folder are kept in that case.
-`lane-watch` also tells the lead once per episode (`STUCK:`) when a live lane shows a permission prompt (with the command), another dialog or
-a quota/limit message (with the model and whether the harness retries itself), when its PR stays CONFLICTING or has no checks for 5+ minutes, and
-when a third round ends in NEEDS_WORK (repeated finding: change approach). The notice comes on a following run (the timer runs every 10 min, so 10-20 min after a PR goes bad).
+`lane-watch` also tells the lead once per episode (`STUCK:`) when a live lane is stuck, from structured signals, never from screen text: hc status `blocked` (a permission prompt or dialog; the last screen lines, redacted, go along as context); a quota, credit or usage-limit error in the agent's own session log (Claude: the transcript entry marked `isApiErrorMessage`; Codex: `rate_limit_reached_type` or a full window in the rollout's `token_count`, or an `error` event; omp: a session message with `stopReason: error` and status 402/429 or quota wording; the provider's own message is quoted; it ends when the agent produces output again, and no log says whether a harness retries); `gh` showing the lane's PR CONFLICTING, or UNKNOWN with no checks, for 5+ minutes; and a third round with a NEEDS_WORK verdict in the verify/review files (repeated finding: change approach). The notice comes on a following run (the timer runs every 10 min, so 10-20 min after a PR goes bad).
 
 With `--timers`, `ai-memory-commit` commits changes in
 `~/ai-memory` hourly. If deja is available, `deja-index` indexes machine-wide session history every
