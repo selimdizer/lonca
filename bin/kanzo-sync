@@ -18,12 +18,6 @@ URL = re.compile(r"https://([^/]+)/([^/]+/[^/]+)/(pull|issues)/(\d+)")
 GH = next((os.path.join(d, "gh") for d in os.environ["PATH"].split(":") if "lonca/shims" not in d and os.path.exists(os.path.join(d, "gh"))), None)
 if sys.argv[1:2] in (["-h"], ["--help"]):
     print(__doc__.strip()); sys.exit(0)
-projects = registered()
-slugs = names(projects)
-if not slugs:
-    sys.exit(0)
-if not GH:
-    sys.exit("kanzo-sync: gh (GitHub CLI) is not on PATH")
 
 
 class Kanzo:
@@ -76,10 +70,22 @@ def gh(path, host="github.com"):
 
 
 if sys.argv[1:2] == ["set"]:
-    if sys.argv[2].split("#")[0] not in slugs:
-        sys.exit("kanzo-sync: unregistered project")
-    Kanzo().call("update_task", id=sys.argv[2], status=sys.argv[3])
+    # The card's slug is a Kanzo project (one board may group several Lonca projects), so never check it against
+    # registered()'s names; the board decides whether the id exists.
+    if len(sys.argv) != 4 or not re.fullmatch(r"[^#\s]+#\d+", sys.argv[2]):
+        sys.exit("usage: kanzo-sync set <project#card> <status>")
+    try:
+        Kanzo().call("update_task", id=sys.argv[2], status=sys.argv[3])
+    except (OSError, RuntimeError) as error:
+        sys.exit(f"kanzo-sync: could not set {sys.argv[2]}: {error}")
     sys.exit(0)
+
+projects = registered()
+slugs = names(projects)
+if not slugs:
+    sys.exit(0)
+if not GH:
+    sys.exit("kanzo-sync: gh (GitHub CLI) is not on PATH")
 
 def link_lane_prs():
     """A lane's PR -> its card's URL (the lane record names the card and branch); cards that already have a URL are kept."""

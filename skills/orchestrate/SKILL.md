@@ -67,8 +67,10 @@ Big models get short briefs; small/cheap models get detailed ones with exact pat
 - It also types `READY: <repo>#<pr> head <sha> — … Run: merge-pr …` once per head when a lane's PR passes `merge-pr --dry-run` (CI green, evidence for the tier): if the owner approved that PR or `auto_merge` covers its tier, run that merge-pr now; otherwise ask the owner first. A checker that writes its result to a file also tells you it finished; a PR never waits on a file nobody reads.
 - After any quota or rate-limit event, check every running lane before reporting: `env -u CLAUDECODE hc get <lane>` (state), `env -u CLAUDECODE hc read <lane> --lines 40` (a limit message?), `git -C <worktree> status --short` and `git log --oneline origin/<base>..HEAD` (what was written and committed). Report what you found per lane; "not known" is not acceptable when these can tell.
 - `RUN=~/.cache/ai-runs/<kanzo-project>/<YYYY-MM-DD>-<slug>` (one folder per project). Read result files, not logs.
+- Never start a lane with `nohup`, `&` or `setsid`: it leaves Herdr, the owner cannot watch it and nothing tracks its terminal; for a command of your own use your harness's background mechanism. A scratchpad in `/tmp` is not durable (`/tmp` is RAM here and cleanup empties it): keep helpers and notes in the lane's worktree or `$RUN`. After a context compaction the tools you had loaded are deferred again: reload them (in Claude, `ToolSearch`) before the next step.
 
 ## 6. Verify and review (per lane)
+A project's own verify recipe (how to run its tests and branch CI, pinned tool versions, screenshots) belongs in that project's `.claude/skills/<name>/SKILL.md`, next to the repos: every lane is pointed at it, and this file stays generic.
 1. `verifier` subagent: PASS or NEEDS_WORK with evidence.
 2. Review by the family that did not write it (routing table): e.g. a Codex reviewer for Claude code, the `reviewer` subagent for code from other families.
    Judge every review comment on its own merits before you send it on or act on it: check it against the code, push back with evidence when it is wrong, and never apply it just because a reviewer or the lead said so.
