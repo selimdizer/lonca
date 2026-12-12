@@ -11,6 +11,7 @@ from lead_shell import lead_shell  # noqa: E402
 
 SRC = Path(__file__).resolve().parents[1]
 GH = r'''#!/bin/sh
+[ "${EXPECT_GH_HOST:-${GH_HOST:-}}" = "${GH_HOST:-}" ] || exit 1
 pr=$3; [ "$1" = api ] && pr=$(echo "$*" | sed 's|.*/pulls/\([0-9]*\)/files.*|\1|')
 base=$(cat "$HOME/base_$pr" 2>/dev/null || echo main)
 case "$*" in
@@ -36,12 +37,47 @@ PY
     ;;
   api*"repos/{owner}/{repo}/pulls/$pr/files"*)   # GitHub sends 100 files per page; later pages only with --paginate
     case " $* " in *" --paginate "*) cat "$HOME/files_$pr" ;; *) head -100 "$HOME/files_$pr" ;; esac ;;
-  "pr view $pr --json statusCheckRollup")   # the wait: seq_<pr> holds one rollup per line, each call takes the next (the last stays)
-    f="$HOME/seq_$pr"; head -n 1 "$f"
-    if [ "$(wc -l < "$f")" -gt 1 ]; then
-      sed '1d' "$f" > "$f.next" && mv "$f.next" "$f" || exit 1
-    fi
-    [ ! -e "$HOME/move_head_$pr" ] || { echo moved0000000000000000000000000000000000000 > "$HOME/head_$pr"; rm "$HOME/move_head_$pr"; } ;;
+  "api graphql --paginate "*)
+    python3 -I - "$@" <<'PY'
+import json, os, sys
+from pathlib import Path
+
+home = Path(os.environ["HOME"])
+ref = next(x[4:] for x in sys.argv[1:] if x.startswith("ref="))
+if ref.startswith("refs/heads/"):
+    base = json.loads((home / "base-checks.json").read_text())
+    oid, checks = base["oid"], base["rollup"]
+elif ref.startswith("refs/pull/"):
+    pr = ref.split("/")[2]
+    head = home / f"head_{pr}"
+    move = home / f"move_head_{pr}"
+    if move.exists():
+        head.write_text("fa" * 20)
+        move.unlink()
+    oid = head.read_text()
+    seq = home / f"seq_{pr}"
+    entries = seq.read_text().splitlines(keepends=True)
+    if len(entries) > 1:
+        seq.write_text("".join(entries[1:]))
+    checks = json.loads(entries[0])["statusCheckRollup"]
+else:
+    oid = ref
+    pr = next(p.name[5:] for p in home.glob("head_*") if p.read_text() == oid)
+    overrides = home / f"pr_{pr}.json"
+    checks = json.loads(overrides.read_text()).get("statusCheckRollup") if overrides.exists() else None
+    if checks is None:
+        checks = [dict(name="ci", conclusion="SUCCESS")]
+for c in checks:
+    c.setdefault("__typename", "CheckRun")
+    c.setdefault("status", "COMPLETED" if c.get("conclusion") else None)
+    workflow = c.pop("workflowName", None)
+    app = c.pop("app", None)
+    c["checkSuite"] = dict(app={"id": app} if app else None, workflowRun={"workflow": {"name": workflow}} if workflow else None)
+# Use two pages to exercise pagination in the reader.
+for page in (checks[:1], checks[1:]):
+    print(json.dumps({"oid": oid, "statusCheckRollup": {"contexts": {"nodes": page}}}))
+PY
+    ;;
   "pr view "*" --json headRefOid -q .headRefOid") cat "$HOME/head_${3#lane-}" ;;
   "pr merge $pr --merge --match-head-commit "*)
     [ ! -e "$HOME/fail_merge_$pr" ] || { echo "branch protection refused the merge" >&2; exit 1; }
@@ -92,7 +128,7 @@ def main(home):
             git("commit", "-q", "-m", f"pr {n}", cwd=wt)
             head = git("rev-parse", "HEAD", cwd=wt)
         else:
-            head = f"{n:07d}" * 6
+            head = f"{n:040x}"
         (home / f"head_{n}").write_text(head)
         (home / f"files_{n}").write_text(DOC)
         for kind, text in (("verify", "VERDICT: PASS\nHEAD: {h}\nPERF: OK\nHEAD: {h}\n"),
@@ -136,12 +172,38 @@ def main(home):
     (lwt / ".lonca.toml").write_text('name = "fixture"\nauto_merge = "all"\n')
     r = merge(1, "--dry-run", at=lwt)
     assert r.returncode == 0 and "covered by auto_merge: no" in r.stdout, r.stdout + r.stderr
+    r = merge(1, at=lwt)
+    assert r.returncode == 1 and f"run it from the main checkout: {repo}" in r.stderr, r.stderr
     (repo / ".lonca.toml").write_text('name = "fixture"\n')
     # a repo without origin is refused with a clear reason
     git("remote", "rename", "origin", "upstream", cwd=repo)
     r = merge(1, "--dry-run")
     assert r.returncode == 1 and "has no origin remote" in r.stderr, r.stderr
     git("remote", "rename", "upstream", "origin", cwd=repo)
+
+    # Enterprise URL and SSH remotes select the host for all gh calls, including merge-tier's REST call.
+    for url in ("https://github.example.test/owner/repo.git", "git@github.example.test:/owner/repo.git",
+                "ssh://git@github.example.test:2222/owner/repo.git"):
+        git("remote", "set-url", "origin", url, cwd=repo)
+        git("config", f"url.{home / 'origin.git'}.insteadOf", url, cwd=repo)
+        r = merge(1, "--dry-run", lane_env=dict(env, EXPECT_GH_HOST="github.example.test", GH_HOST="github.com"))
+        assert r.returncode == 0, r.stdout + r.stderr
+    git("remote", "set-url", "origin", home / "origin.git", cwd=repo)
+
+    def hold(*opts, at=repo):
+        return subprocess.run([SRC / "bin/merge-pr", *opts], env=env, cwd=at, capture_output=True, text=True)
+
+    r = hold("--hold", "timing the test deployment")
+    assert r.returncode == 0, r.stdout + r.stderr
+    for opts in ((), ("--dry-run",), ("--wait", "1")):
+        r = merge(1, *opts)
+        assert r.returncode == 1 and "timing the test deployment" in r.stderr and not merged(), r.stdout + r.stderr
+    other_repo = home / "other-repo"
+    git("clone", "-q", home / "origin.git", other_repo)
+    r = merge(1, "--dry-run", at=other_repo)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = hold("--unhold")
+    assert r.returncode == 0 and merge(1, "--dry-run").returncode == 0, r.stdout + r.stderr
 
     # a PR that passes the checks merges with no approval code; the dry run says whether auto_merge covers its tier
     cfg = home / ".config/lonca/config.toml"
@@ -183,6 +245,7 @@ f = open({str(home / '.local/state/lonca/merge.flock')!r}, "a"); fcntl.flock(f, 
     (wt4 / "local.md").write_text("not pushed\n")
     git("add", ".", cwd=wt4)
     git("commit", "-q", "-m", "local only", cwd=wt4)
+    git("push", "-q", "origin", f"{head3}:refs/heads/lane-3", f"{head4}:refs/heads/lane-4", cwd=repo)
     (home / "terminals.json").write_text(json.dumps({"terminals": [
         {"address": "t3", "cwd": str(wt3)}, {"address": "t3sub", "cwd": f"{wt3}/sub"},
         {"address": "t30", "cwd": f"{wt3}0"}, {"address": "t4", "cwd": str(wt4)}]}))
@@ -203,7 +266,7 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
         assert result.returncode == 0, result.stderr
     assert not wt3.exists() and not git("branch", "--list", "lane-3", cwd=repo), "merged lane left behind"
     assert wt4.exists() and git("branch", "--list", "lane-4", cwd=repo), "unpushed commits removed"
-    assert "not the merged head" in r.stdout, r.stdout
+    assert "local commits outside the merged head" in r.stdout and "remote branch" not in r.stdout, r.stdout
     if Path("/proc").is_dir():
         assert not ltemp.exists(), "merged lane's temp folder left behind"
     elif ltemp.exists():
@@ -211,6 +274,10 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
                    and line.partition(": ")[2].strip() for line in r3.stdout.splitlines()), r3.stdout
     # terminals closed only for the removed worktree and below it: not lane-30's, not the kept lane-4's
     assert (home / "killed").read_text().split() == ["t3", "t3sub"], (home / "killed").read_text()
+    _, moved = pr(22)
+    git("push", "-q", "origin", "main:refs/heads/lane-22", cwd=repo)
+    r = merge(22)
+    assert r.returncode == 0 and moved.exists() and "remote branch lane-22" in r.stdout, r.stdout + r.stderr
     _, wt20 = pr(20)
     with (repo / ".git/info/exclude").open("a") as exclude:
         exclude.write(".env\n")
@@ -304,6 +371,21 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     ev("e1", "security", f"text\nSECURITY: FINDINGS (2), highest: LOW\nHEAD: {h}\n")
     chk = lambda tier="medium": subprocess.run([SRC / "bin/merge-evidence", run, "e1", h, tier], env=env, capture_output=True, text=True)
     assert chk().returncode == 0, chk().stderr
+    r = ev("e9", "verify", f"VERDICT: pass\nHEAD: {h}\nPERF: ok (1-2 ms)\nHEAD: {h}\n")
+    assert r.returncode == 0, r.stderr
+    (run / "e9.review.md").write_text(f"VERDICT: ship\nHEAD: {h}\n")
+    (run / "e9.security.md").write_text(f"SECURITY: clean (scanned)\nHEAD: {h}\n")
+    e9 = lambda: subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, "high"], env=env, capture_output=True, text=True)
+    assert e9().returncode == 0, e9().stderr
+    for bad, expected in (("SECURITY: cleaned\nHEAD: " + h, "SECURITY: CLEAN"),
+                          ("SECURITY: clean", f"HEAD: {h}")):
+        (run / "e9.security.md").write_text(bad)
+        r = e9()
+        assert r.returncode and expected in r.stderr, r.stderr
+    r = ev("e10", "security", f"HEAD: {h}\nSECURITY: clean\n")
+    assert r.returncode and "no HEAD" in r.stderr and "after" in r.stderr, r.stderr
+    r = ev("e10", "security", f"SECURITY: clean (checked)\nHEAD: {h}\n")
+    assert r.returncode == 0, r.stderr
     for text, why in (("VERDICT: PASS | NEEDS_WORK\nHEAD: " + h, "unknown value"), ("VERDICT: LGTM\nHEAD: " + h, "unknown value"),
                       ("VERDICT: SHIP\n", "no HEAD"), ("nothing here\n", "no bare VERDICT: line"),
                       # a listed or fenced SHIP is no result
@@ -370,6 +452,14 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
         update(14, statusCheckRollup=rollup)
         r = merge(14)
         assert r.returncode == 1 and f"checks not green: {why}" in r.stderr and "14" not in merged(), r.stdout + r.stderr
+    failed = dict(migrations, conclusion="FAILURE", status="COMPLETED")
+    update(14, statusCheckRollup=[build, failed])
+    base_head = git("rev-parse", "main", cwd=home / "origin.git")
+    for base_runs, message in (([failed], "also red"), ([migrations], "not red"),
+                               ([dict(failed, workflowName="other")], "no matching check")):
+        (home / "base-checks.json").write_text(json.dumps({"oid": base_head, "rollup": base_runs}))
+        r = merge(14, "--dry-run")
+        assert r.returncode == 1 and message in r.stderr and f"main@{base_head[:12]}" in r.stderr, r.stderr
 
     # a re-run of an Actions check supersedes the earlier run: only the newest counts (a run not completed is newest, else the latest real time)
     T = lambda h: f"2026-01-01T{h}:00:00Z"
@@ -377,7 +467,7 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     new = lambda **kw: dict(build, workflowName="ci", startedAt=T("11"), completedAt=T("11"), **kw)
     zero = "0001-01-01T00:00:00Z"
     queued = dict(old(), conclusion=None, status="QUEUED", startedAt=None, completedAt=None)
-    blank = lambda **kw: dict(build, **kw)   # another app's run: no workflowName
+    blank = lambda **kw: dict(dict(build, app="app-1", status="COMPLETED"), **kw)
     other = dict(new(conclusion="FAILURE"), workflowName="other")
     for rollup, ok in (([old(conclusion="CANCELLED"), new(), migrations], True),
                        ([new(), old(conclusion="CANCELLED"), migrations], True),   # list order does not matter
@@ -388,8 +478,13 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
                        ([queued, old(), migrations], False),
                        ([old(), dict(old(conclusion="CANCELLED"), startedAt=None, completedAt=T("11")), migrations], False),   # cancelled before it started
                        ([old(), dict(old(conclusion="FAILURE"), startedAt=zero, completedAt=T("11")), migrations], False),   # gh's zero time is "not set"
-                       ([blank(conclusion="CANCELLED"), blank(), migrations], False),   # no workflowName: every entry judged
-                       ([blank(conclusion="FAILURE"), blank(startedAt=T("11")), migrations], False)):
+                       ([blank(conclusion="CANCELLED", databaseId=1), blank(databaseId=2), migrations], True),
+                       ([blank(databaseId=2), blank(conclusion="CANCELLED", databaseId=1), migrations], True),
+                       ([blank(databaseId=1), blank(conclusion="CANCELLED", databaseId=2), migrations], False),
+                       ([blank(conclusion="CANCELLED", databaseId=1), blank(databaseId=2, app="app-2"), migrations], False),
+                       ([blank(conclusion="FAILURE", startedAt=T("10")), blank(startedAt=T("11")), migrations], True),
+                       ([dict(old(), databaseId=1, status="COMPLETED"),
+                         blank(workflowName="ci", conclusion="FAILURE", databaseId=2), migrations], False)):
         pr(19, worktree=False)
         update(19, statusCheckRollup=rollup)
         r = merge(19, "--dry-run")
@@ -400,6 +495,35 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
                                   dict(context="lint", state="SUCCESS", __typename="StatusContext", startedAt=T("11"))])
     r = merge(19, "--dry-run")
     assert r.returncode == 1 and "checks not green: ['lint']" in r.stderr, r.stdout + r.stderr
+
+    # A GitHub update-branch merge may reuse evidence for its first parent, even with a stale local lane checkout.
+    for n in (23, 24, 25, 26):
+        pr(n, extra={"overlap": "PR\n"} if n == 26 else {})
+    base_config('name = "fixture"\n', overlap="base\n")
+    for n in (23, 24, 25, 26):
+        old_head = (home / f"head_{n}").read_text()
+        server = home / "origin.git"
+        if n == 26:   # the base merge had a conflict, even if its resolution looks valid
+            tree = git("rev-parse", f"{old_head}^{{tree}}", cwd=repo)
+            new_head = git("commit-tree", tree, "-p", old_head, "-p", "main", "-m", "conflict resolved", cwd=repo)
+        else:
+            tree = git("merge-tree", "--write-tree", old_head, "main", cwd=repo)
+            if n == 24:   # a merge commit containing some other tree
+                tree = git("rev-parse", f"{old_head}^{{tree}}", cwd=repo)
+            if n == 25:   # a clean merge with an unrelated second parent
+                git("branch", "fixture-unrelated", "main", cwd=repo)
+                parent = git("commit-tree", git("rev-parse", "main^{tree}", cwd=repo), "-p", "main", "-m", "elsewhere", cwd=repo)
+            else:
+                parent = "main"
+            new_head = git("commit-tree", tree, "-p", old_head, "-p", parent, "-m", "update branch", cwd=repo)
+        git("fetch", "-q", repo, f"{new_head}:refs/heads/lane-{n}", cwd=server)
+        (home / f"head_{n}").write_text(new_head)
+        update(n)
+        r = merge(n)
+        if n == 23:
+            assert r.returncode == 0 and "removed" in r.stdout and "verified clean merge of" in log.read_text(), r.stdout + r.stderr
+        else:
+            assert r.returncode == 1 and "re-check" in r.stderr and str(n) not in merged(), r.stdout + r.stderr
 
     # pre_merge_check: the base's script on the PR merged onto the base as it is now; the base moved after the PRs were made
     PM = ('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\npre_merge_check = "echo pr $LONCA_PR on $LONCA_BASE > $HOME/pm_ran; sh ./check.sh"\n')

@@ -13,6 +13,7 @@
 #   with LONCA_MERGED_TREE = a checkout of the PR merged onto that base, to read as data (plus LONCA_PR, LONCA_PR_HEAD,
 #   LONCA_BASE, LONCA_REPO; nothing else but PATH and HOME). A merge conflict or non-zero exit refuses; the output goes
 #   to <run-dir>/<lane>.pre_merge.log and the screen, the merge log gets one status line.
+# --hold <reason> [<repo-dir>] / --unhold [<repo-dir>]: pause or resume merges for the project (default: here).
 # --wait <seconds>: first wait up to that long for the project's required_checks (by name; all checks when none are set
 #   and wait_for_ci is on) to finish, polled every 15 s. A push during the wait refuses. On timeout: "still waiting, nothing merged" on
 #   stdout, exit 75, no merge. Run it with a tool timeout longer than <seconds>: the merge itself comes only after the wait.
@@ -21,29 +22,101 @@
 # and merges exactly the checked head (--match-head-commit). One merge at a time (a lock). Log: ~/.local/state/lonca/merge.log
 set -eu
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*|LONCA_PROJECT)$'); do unset "$v"; done   # the project comes from the repo's marker
-dry=0 wait=0
+dry=0 wait=0 hold_mode= hold_reason=
 while [ $# -gt 0 ]; do case $1 in --dry-run) dry=1; shift ;; --wait) case ${2:-} in ''|*[!0-9]*) echo "merge-pr: --wait needs a number of seconds" >&2; exit 2 ;; esac; wait=$2; shift 2 ;; -h|--help) sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; *) break ;; esac; done
 me=merge-pr
-usage() { echo "usage: $me [--dry-run] [--wait <seconds>] <repo-dir> <pr-number> <run-dir> <lane>   ($me --help)" >&2; exit 2; }
-[ $# -eq 4 ] || usage; repo=$(realpath "$1") pr=$2 run=$3 lane=$4
+usage() {
+  echo "usage: $me [--dry-run] [--wait <seconds>] <repo-dir> <pr-number> <run-dir> <lane>" >&2
+  echo "       $me --hold <reason> [<repo-dir>] | --unhold [<repo-dir>]" >&2
+  exit 2
+}
+case ${1:-} in
+  --hold) [ -n "${2:-}" ] || usage; hold_mode=set hold_reason=$2; shift 2 ;;
+  --unhold) hold_mode=clear; shift ;;
+esac
+if [ -n "$hold_mode" ]; then
+  [ $# -le 1 ] && [ "$dry" = 0 ] && [ "$wait" = 0 ] || usage
+  repo=$(realpath "${1:-.}")
+else
+  [ $# -eq 4 ] || usage
+  repo=$(realpath "$1") pr=$2 run=$3 lane=$4
+fi
 L=$HOME/lonca/bin
-# a lane is refused (a dry run is not): its env marker, or its worktree as the working folder or repo
-lane_wt=$(realpath "$HOME/.herdr/worktrees" 2>/dev/null || echo "$HOME/.herdr/worktrees")
-case $PWD:$repo in "$lane_wt"/*|*:"$lane_wt"/*) in_lane=1 ;; *) in_lane=${LONCA_LANE:+1} ;; esac
-[ -z "${in_lane:-}" ] || [ "$dry" = 1 ] || { echo "$me: refused in a lane: the lead merges" >&2; exit 1; }
-LOG=$HOME/.local/state/lonca/merge.log   # the audit trail: kept, unlike the run folders in ~/.cache
+STATE=$HOME/.local/state/lonca
+LOG=$STATE/merge.log   # the audit trail: kept, unlike the run folders in ~/.cache
 timestamp() { date -u '+%Y-%m-%dT%H:%M:%SZ'; }
-no() { echo "$me: refused PR #$pr: $*" >&2; [ "$dry" = 1 ] || echo "$(timestamp) refused $repo #$pr: $(printf '%s' "$*" | tr '\n' ' ')" >> "$LOG" 2>/dev/null || true; exit 1; }   # one log line, whatever the text holds; a dry run (lane-watch, every 10 min) leaves the audit log alone
+no() { echo "$me: refused PR #$pr: $*" >&2; [ "$dry" = 1 ] || echo "$(timestamp) refused $repo #$pr: $(printf '%s' "$*" | tr '\n' ' ')" >> "$LOG" 2>/dev/null || true; exit 1; }
 REALPATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -v "lonca/shims" | paste -sd: -)
-GH=$(PATH=$REALPATH command -v gh)   # the real gh, found without the lane shims dir
 GIT=$(PATH=$REALPATH command -v git)   # the pre-merge checkout turns the repo's hooks off
 
-"$L/lonca-project" "$repo" >/dev/null || { echo "$me: no Lonca project marker for $repo" >&2; exit 1; }
-mkdir -p "${LOG%/*}"
+# A dry run is allowed in a lane. Real merges and changes to the hold belong in the lead's checkout.
+lane_wt=$(realpath "$HOME/.herdr/worktrees" 2>/dev/null || echo "$HOME/.herdr/worktrees")
+case $(pwd -P):$repo in "$lane_wt"/*|*:"$lane_wt"/*) in_lane=1 ;; *) in_lane=${LONCA_LANE:+1} ;; esac
+if [ -n "$in_lane" ] && [ "$dry" = 0 ]; then
+  main=$("$GIT" -C "$repo" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
+  echo "$me: refused in a lane: the lead merges" >&2
+  [ -z "$main" ] || echo "$me: run it from the main checkout: $main" >&2
+  exit 1
+fi
+project=$("$L/lonca-project" "$repo") || { echo "$me: no Lonca project marker for $repo" >&2; exit 1; }
+project_root=${project#*	}
+mkdir -p "$STATE"
+hold_dir=$STATE/merge-holds/$(python3 -I -c 'import hashlib,os,sys; print(hashlib.sha256(os.fsencode(sys.argv[1])).hexdigest())' "$project_root")
+hold_file=$hold_dir/HOLD
+
+# fd 9 holds the machine-wide lock. The kernel releases it if the process exits.
+lock() {
+  exec 9>>"$STATE/merge.flock"
+  python3 -I -c '
+import fcntl, sys, time
+for _ in range(300):
+    try: fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB); sys.exit(0)
+    except BlockingIOError: time.sleep(1)
+sys.exit("merge-pr: another merge has held the merge lock for 5 min")'
+}
+if [ -n "$hold_mode" ]; then
+  lock
+  if [ "$hold_mode" = set ]; then
+    mkdir -p "$hold_dir"
+    python3 -I -c '
+import os, sys, tempfile
+path, reason = sys.argv[1:]
+with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False) as f:
+    f.write(os.fsencode(reason + "\n"))
+os.replace(f.name, path)
+' "$hold_file" "$hold_reason"
+    echo "$me: held $project_root: $hold_reason"
+  else
+    rm -f -- "$hold_file"
+    echo "$me: hold lifted for $project_root"
+  fi
+  exit 0
+fi
+check_hold() {
+  if reason=$(cat "$hold_file" 2>/dev/null); then no "merge hold for $project_root: $reason"
+  elif [ -e "$hold_file" ]; then no "cannot read merge hold for $project_root"; fi
+}
+check_hold
+
+GH=$(PATH=$REALPATH command -v gh)   # the real gh, found without the lane shims dir
+origin=$("$GIT" -C "$repo" config --get remote.origin.url || true)
+host=$(printf '%s' "$origin" | python3 -I -c '
+import re, sys
+from urllib.parse import urlsplit
+url = sys.stdin.read()
+if "://" in url:
+    parsed = urlsplit(url)
+    host = parsed.hostname if parsed.scheme in ("https", "http", "ssh", "git") else None
+else:
+    match = re.match(r"^(?:[^/@:]+@)?([\w.-]+):.+", url)
+    host = match[1].lower() if match else None
+print(host or "")
+')
+case $host in github.com|ssh.github.com) unset GH_HOST ;; '') ;; *) export GH_HOST=$host ;; esac
 
 # GitHub answers mergeable UNKNOWN for a while after a push: read again (6 x 5 s) before judging it
 i=0; while :; do
-  info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,statusCheckRollup,headRefOid,baseRefName,headRefName 2>/dev/null) || no "cannot read the PR"
+  info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,headRefOid,baseRefName,headRefName,isCrossRepository 2>/dev/null) || no "cannot read the PR"
   i=$((i + 1)); [ $i -lt 6 ] && printf '%s' "$info" | python3 -I -c 'import json,sys; sys.exit(json.load(sys.stdin)["mergeable"] != "UNKNOWN")' || break
   sleep 5
 done
@@ -62,92 +135,39 @@ wait_ci=$(setting wait_for_ci)
 required=$(printf '%s' "$cfg" | python3 -I -c 'import json,sys; v=json.load(sys.stdin).get("required_checks") or []; v=[v] if isinstance(v, str) else v; sys.exit("required_checks must be a list of check names") if not isinstance(v, list) or not all(isinstance(x, str) for x in v) else print(json.dumps(v))' 2>&1) || no "$required"
 pre_merge=$(printf '%s' "$cfg" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("pre_merge_check") or "")')
 
-# --wait: let the checks finish first (before the lock, so a long wait blocks no other merge). Polled in Python (no GNU
-# timeout, which macOS lacks) every 15 s (LONCA_WAIT_INTERVAL for tests). It waits for the project's required_checks by
-# name (a missing one counts as running), or for all checks when none are set. A check that failed ends the wait early:
-# the checks below refuse it. Exit 75 only when time ran out. A push during the wait refuses: the evidence is for the old head.
+# Poll before taking the lock. Read the rollup again under the lock to judge the latest runs.
+ci_check() {
+  (cd "$repo" && python3 -I "$L/merge-checks" "$GH" "$nwo" "$pr" "$head" "$base" "$required" "$wait_ci" "$1")
+}
 if [ "$wait" -gt 0 ] && { [ "$required" != "[]" ] || [ "$wait_ci" != false ]; }; then
   [ "$required" = "[]" ] && what="all checks" || what="required_checks $(printf '%s' "$required" | python3 -I -c 'import json,sys; print(", ".join(json.load(sys.stdin)))')"
   echo "$me: waiting up to ${wait}s for $what of #$pr; nothing merges before they finish"
-  rc=0; (cd "$repo" && python3 -I -c '
-import json, os, subprocess, sys, time
-gh, pr, wait, req = sys.argv[1], sys.argv[2], float(sys.argv[3]), json.loads(sys.argv[4])
-end = time.monotonic() + wait; step = float(os.environ.get("LONCA_WAIT_INTERVAL", "15"))
-def name(c): return c.get("name") or c.get("context")
-def labels(c): return [name(c), str(c.get("workflowName")) + " / " + str(name(c))]
-def running(c): return c.get("status") not in (None, "COMPLETED") or c.get("state") in ("PENDING", "EXPECTED")
-while True:
-    left = end - time.monotonic()
-    try:
-        r = subprocess.run([gh, "pr", "view", pr, "--json", "statusCheckRollup"], capture_output=True, text=True, timeout=max(left, 1))
-        cs = json.loads(r.stdout)["statusCheckRollup"] if r.returncode == 0 else None
-    except (subprocess.TimeoutExpired, ValueError, KeyError):
-        cs = None
-    if cs is not None:
-        rel = [c for c in cs if not req or any(l in req for l in labels(c))]
-        missing = [x for x in req if not any(x in labels(c) for c in rel)]
-        if not (missing or any(running(c) for c in rel)): sys.exit(0)
-    if end - time.monotonic() <= 0: sys.exit(75)
-    time.sleep(min(step, max(end - time.monotonic(), 0)))
-' "$GH" "$pr" "$wait" "$required") || rc=$?
+  rc=0; ci=$(ci_check "$wait" 2>&1) || rc=$?
   [ "$rc" != 75 ] || { echo "$me: still waiting, nothing merged (#$pr: $what not finished after ${wait}s)"; exit 75; }
-  [ "$rc" = 0 ] || no "the wait for the checks failed (exit $rc)"
-  info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,statusCheckRollup,headRefOid,baseRefName,headRefName 2>/dev/null) || no "cannot read the PR"
+  [ "$rc" = 0 ] || no "$ci"
+  info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,headRefOid,baseRefName,headRefName,isCrossRepository 2>/dev/null) || no "cannot read the PR"
   now=$(printf '%s' "$info" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["headRefOid"])')
   [ "$now" = "$head" ] || no "the PR head moved during the wait ($short -> ${now%"${now#???????}"}): check the new head and run again"
 fi
+[ "$dry" = 1 ] || lock
+check_hold
 
-# One merge at a time on this machine; a dry run takes no lock. fd 9 holds
-# it; the kernel drops it when merge-pr dies, so a crash leaves no stale lock. Taken late and released right after the
-# merge so no long-lived child (hc's server, a credential daemon) inherits fd 9 and keeps it.
-[ "$dry" = 1 ] || { exec 9>>"${LOG%/*}/merge.flock"; python3 -I -c '
-import fcntl, sys, time
-for _ in range(300):
-    try: fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB); sys.exit(0)
-    except BlockingIOError: time.sleep(1)
-sys.exit("merge-pr: another merge has held the merge lock for 5 min")' || exit 1; }
-
-# Checks
-if ci=$(printf '%s' "$info" | python3 -I -c '
-import json,sys; from datetime import datetime,timezone; p=json.load(sys.stdin); nowait=sys.argv[1]=="false"; req=json.loads(sys.argv[2])
-assert p["state"]=="OPEN" and not p["isDraft"], "not open, or draft"
-assert p["mergeable"]=="MERGEABLE", "not mergeable: "+p["mergeable"]
-# GitHub judges only the newest run of an Actions check: a re-run supersedes the earlier one, which stays in the rollup.
-# Runs of other apps (no workflowName) and commit statuses have no run identity here, so every entry is judged.
-def when(t):
-    try: d=datetime.fromisoformat(t.replace("Z","+00:00"))
-    except (AttributeError, ValueError): return None
-    return d if d.year>1 else None   # gh zero time means "not set"
-def newest(c):   # a run not completed is the newest of its group; else the latest real timestamp
-    ts=[t for t in (when(c.get("startedAt")), when(c.get("completedAt"))) if t]
-    return (c.get("status") not in (None,"COMPLETED"), max(ts) if ts else datetime.min.replace(tzinfo=timezone.utc))
-latest={}; rest=[]
-for c in p["statusCheckRollup"]:   # equal order: the later entry wins
-    if c.get("__typename")!="CheckRun" or not c.get("workflowName"): rest.append(c); continue
-    k=(c["workflowName"], c.get("name"))
-    if k not in latest or newest(c) >= newest(latest[k]): latest[k]=c
-p["statusCheckRollup"]=rest+list(latest.values())
-def running(c): return c.get("status") not in (None,"COMPLETED") or c.get("state") in ("PENDING","EXPECTED")
-def result(c): return c.get("conclusion") or c.get("state")
-def name(c): return c.get("name") or c.get("context")
-def labels(c): return [name(c), str(c.get("workflowName"))+" / "+str(name(c))]   # "build", or "ci / build" as the GitHub UI lists it
-def isreq(c): return any(l in req for l in labels(c))
-# a required check counts only as a successful check run of that exact name (not a commit status, not a skipped job);
-# a running or missing one refuses even when running checks are allowed
-def okrun(c): return c.get("__typename")=="CheckRun" and c.get("conclusion")=="SUCCESS"
-def good(c):
-    if isreq(c) and c.get("__typename")=="CheckRun": return okrun(c)
-    return result(c) in ("SUCCESS","SKIPPED","NEUTRAL") or (nowait and running(c) and not isreq(c))
-bad=[c for c in p["statusCheckRollup"] if not good(c)]
-bad+=[dict(name=r,status="MISSING") for r in req if not any(okrun(c) and r in labels(c) for c in p["statusCheckRollup"]) and not any(r in labels(c) for c in bad)]
-assert p["statusCheckRollup"] or nowait, "no CI checks on the PR (set wait_for_ci = false for a repo without CI)"
-assert not bad, "checks not green: "+str([name(c) for c in bad])
-' "$wait_ci" "$required" 2>&1); then :
-else no "$(printf '%s' "$ci" | tail -1)"; fi
-evd=$("$L/merge-evidence" "$run" "$lane" "$head" "$tier" 2>&1) || no "$(printf '%s' "$evd" | tail -1)"
+ci=$(printf '%s' "$info" | python3 -I -c '
+import json,sys
+p=json.load(sys.stdin)
+if p["state"] != "OPEN" or p["isDraft"]: sys.exit("not open, or draft")
+if p["mergeable"] != "MERGEABLE": sys.exit("not mergeable: "+p["mergeable"])
+' 2>&1) || no "$ci"
+ci=$(ci_check 0 2>&1) || no "$ci"
+evd=$("$L/merge-evidence" "$run" "$lane" "$head" "$tier" -R "$repo" --base "$base" 2>&1) || no "$evd"
 auto=no
 LEVEL=$level TIER=$tier python3 -I -c 'import os,sys; r={"low":0,"medium":1,"high":2,"all":2}; sys.exit(0 if r.get(os.environ["LEVEL"],-1) >= r[os.environ["TIER"]] else 1)' && auto=yes
 
+case $evd in
+  "verified clean merge of "*)
+    echo "$me: $evd"
+    [ "$dry" = 1 ] || echo "$(timestamp) $evd for $repo #$pr" >> "$LOG" ;;
+esac
 if [ $dry = 1 ]; then echo "$me: dry run OK for $nwo#$pr -> $base, tier $tier ($why), covered by auto_merge: $auto"; exit 0; fi
 if [ -n "$pre_merge" ]; then   # right before the merge, under the merge lock; the lock keeps merge-pr's own merges from moving the base
   pm=$(mktemp -d) pmc=0; mkdir -p "$run"; pmlog=$run/$lane.pre_merge.log
@@ -181,17 +201,37 @@ echo "$(timestamp) merging [auto:$auto] $repo #$pr" >> "$LOG"
 printf '%s\n' "$(timestamp) merged [auto:$auto] $repo #$pr -> $base (lane $lane, tier $tier)" >> "$LOG"
 exec 9>&-   # release the merge lock
 "$L/kanzo-sync" >/dev/null 2>&1 || true   # its card -> done now, not at the next timer run
-# the lane that built it is done: close its terminal, remove its worktree and local branch now 
-branch=$(printf '%s' "$info" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["headRefName"])')
+# Compare the remote branch with the merged head before cleaning up. GitHub may have already deleted it.
+branch=$(printf '%s' "$info" | python3 -I -c 'import json,sys; p=json.load(sys.stdin); print("" if p.get("isCrossRepository") else p["headRefName"])')
 removal_safe() {
-  [ "$(git -C "$1" rev-parse HEAD 2>/dev/null)" = "$head" ] || { echo "$me: left $1 (its HEAD is not the merged head $short: unpushed commits?)"; return 1; }
+  [ "$(git -C "$1" rev-parse HEAD 2>/dev/null)" = "$local_head" ] &&
+    git -C "$repo" merge-base --is-ancestor "$local_head" "$head" || {
+      echo "$me: left $1 (local commits outside the merged head $short)"
+      return 1
+    }
   reason=$(python3 "$L/lonca_registry.py" "$1") && return 0
   echo "$me: left $1 (${reason:-worktree safety check failed}); ai-cleanup takes it once clean"
   return 1
 }
-git -C "$repo" worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0=="branch "b{print w}' |
+[ -z "$branch" ] || git -C "$repo" worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0=="branch "b{print w}' |
 while read -r wt; do
   case $wt in "$HOME"/.herdr/worktrees/*) ;; *) continue ;; esac   # only Lonca's lane worktrees
+  if ! remote=$(git -C "$repo" ls-remote --heads origin "refs/heads/$branch" 2>/dev/null); then
+    echo "$me: left $wt (could not read remote branch $branch)"
+    continue
+  fi
+  remote_head=${remote%%	*}
+  if [ -n "$remote_head" ] && [ "$remote_head" != "$head" ]; then
+    echo "$me: left $wt (remote branch $branch at ${remote_head%"${remote_head#???????}"} is not the merged head $short)"
+    continue
+  fi
+  local_head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || continue
+  if [ "$local_head" != "$head" ] && ! git -C "$repo" cat-file -e "$head^{commit}" 2>/dev/null; then
+    git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin "$head" || {
+      echo "$me: left $wt (could not fetch the merged head $short)"
+      continue
+    }
+  fi
   removal_safe "$wt" || continue
   # close its terminals first: those in the worktree or below it, not in a sibling whose name starts the same
   env -u CLAUDECODE hc ls --json 2>/dev/null | python3 -I -c 'import json,sys
@@ -207,7 +247,7 @@ for t in json.load(sys.stdin).get("terminals", []):
   # a worktree some process still uses (a checker reading it) stays: the registry's busy scan, as in ai-cleanup, which removes it later
   why=$(printf '%s\n' "$wt" | python3 "$L/lane-close" --free 2>&1) || { echo "$me: left $wt ($why); ai-cleanup takes it later"; continue; }
   removal_safe "$wt" || continue
-  if git -C "$repo" worktree remove -- "$wt" 2>/dev/null; then git -C "$repo" update-ref -d "refs/heads/$branch" "$head" 2>/dev/null
+  if git -C "$repo" worktree remove -- "$wt" 2>/dev/null; then git -C "$repo" update-ref -d "refs/heads/$branch" "$local_head" 2>/dev/null
     echo "$me: removed $wt"
     echo "$(timestamp) removed worktree $wt + branch $branch after merging $repo #$pr" >> "$LOG"
     python3 "$L/lane-close" --merged "$wt" || echo "$me: could not clean up the lane of $wt; ai-cleanup takes it later"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Two forms.
   merge-evidence <run-dir> <lane> <verify|review|security> [file|-] [--pr <n>] [-R <repo-dir>]   WRITE: store a checker's text, add its result lines
-  merge-evidence <run-dir> <lane> <pr-head-sha> [low|medium|high]                CHECK (merge-pr runs this)
+  merge-evidence <run-dir> <lane> <pr-head-sha> [low|medium|high] [-R <repo-dir> --base <branch>]   CHECK
 
 WRITE: appends the checker's text verbatim (a re-check appends: history stays, and the last verdict is the one that
 counts) plus the final lines merge-pr reads: VERDICT/SECURITY, HEAD, and for verify also PERF, HEAD. Only bare result lines count (a whole line in ** is allowed; quoted, listed or fenced lines are ignored): the
@@ -17,25 +17,44 @@ head, as the tier asks (default medium): verify PASS, review SHIP and a security
 (for low the security result may come from the scanners alone); PERF: OK required for high, and for medium whenever a
 PERF line exists (perf runs on hot paths); low ignores PERF.
 
-Files (written by the lead from each checker's own result; each verdict is a whole line, exactly one of the values):
+Files (written by the lead from each checker's own result; verdict words ignore case, PERF and SECURITY allow notes):
   <lane>.verify.md    a VERDICT: line (PASS or NEEDS_WORK), a PERF: line (OK, REGRESSION or RISK), each with HEAD: <sha>
   <lane>.review.md    a VERDICT: line (SHIP, NEEDS_WORK or MAJOR_RETHINK), then HEAD: <sha>
   <lane>.security.md  "SECURITY: CLEAN" or "SECURITY: FINDINGS (<n>), highest: <LOW, MEDIUM or HIGH>", then HEAD: <sha>
 The last line of each kind counts (a re-check appends), and it counts only for the commit in the first HEAD: line
 after it, which must be the PR head (at least 7 characters of it). So a PASS judged on commit A never passes for B,
 even when a later check appends HEAD: B to the same file.
+When -R and --base are given, the first parent of a locally verified clean merge of the base also counts.
 
 """
-import json, os, re, subprocess, sys
+import argparse, json, os, re, subprocess, sys
 
-KINDS = {  # kind -> [(line prefix, whole-line pattern)] ; the first is the verdict
-    "verify": [("VERDICT: ", r"VERDICT: (PASS|NEEDS_WORK)"), ("PERF: ", r"PERF: (OK|REGRESSION|RISK)")],
-    "review": [("VERDICT: ", r"VERDICT: (SHIP|NEEDS_WORK|MAJOR_RETHINK)")],
-    "security": [("SECURITY: ", r"SECURITY: (CLEAN|FINDINGS \(\d+\), highest: (LOW|MEDIUM|HIGH))")],
+KINDS = {
+    "verify": {"VERDICT": ("PASS", "NEEDS_WORK"), "PERF": ("OK", "REGRESSION", "RISK")},
+    "review": {"VERDICT": ("SHIP", "NEEDS_WORK", "MAJOR_RETHINK")},
+    "security": {"SECURITY": ("CLEAN", "FINDINGS (<n>), highest: LOW", "FINDINGS (<n>), highest: MEDIUM",
+                             "FINDINGS (<n>), highest: HIGH")},
 }
 
 
 RESULT = re.compile(r"(VERDICT|PERF|SECURITY|HEAD):")
+SHA = re.compile(r"[0-9a-f]{7,40}")
+
+
+def verdict(kind, key, line):
+    words = "|".join(KINDS[kind][key])
+    if key == "SECURITY":
+        words = r"CLEAN|FINDINGS \(\d+\), highest: (?:LOW|MEDIUM|HIGH)"
+    # Keep rejecting copy-pasted alternatives such as CLEAN or FINDINGS and OK followed by a pipe.
+    note = r"(?:\s+(?!(?i:or\s+FINDINGS\b)|\|)\S.*)?" if key in ("PERF", "SECURITY") else ""
+    match = re.fullmatch(rf"{key}:\s+((?i:{words})){note}", line)
+    if match:
+        return re.sub(r", HIGHEST: ", ", highest: ", match[1].upper())
+    return None
+
+
+def expected(key, *values):
+    return " or ".join(f"'{key}: {value}'" for value in values)
 
 
 def clean(raw):
@@ -69,25 +88,29 @@ def result_lines(lines, kind):
     while e > 0 and RESULT.match(lines[e - 1]):
         e -= 1
     out = []
-    for prefix, good in KINDS[kind]:
+    for key, values in KINDS[kind].items():
+        prefix = f"{key}:"
         found = set()
         for lo, hi in {(a, s), (e, z)}:
             blk = lines[lo:hi]
             for i, l in enumerate(blk):
                 if l.startswith(prefix):
-                    heads = [x.split(":", 1)[1].strip() for x in blk[i + 1:] if x.startswith("HEAD:")] or \
-                            [x.split(":", 1)[1].strip() for x in reversed(blk[:i]) if x.startswith("HEAD:")]
-                    found.add((l, heads[0] if heads else ""))
+                    val = verdict(kind, key, l)
+                    if val is None:
+                        sys.exit(f"merge-evidence: unknown value in '{l}' for {kind}; expected {expected(key, *values)}: nothing written")
+                    heads = [x[5:].strip() for x in blk[i + 1:] if x.startswith("HEAD:")]
+                    if not heads and key != "SECURITY":
+                        heads = [x[5:].strip() for x in reversed(blk[:i]) if x.startswith("HEAD:")]
+                    if not heads or not SHA.fullmatch(heads[0]):
+                        sys.exit(f"merge-evidence: no HEAD after '{l}'; expected 'HEAD: <sha>': nothing written")
+                    found.add((val, heads[0]))
         if not found:
             continue
         if len(found) > 1:
             sys.exit(f"merge-evidence: the start and the end of the text disagree ({sorted(found)}): nothing written")
-        line, h = found.pop()
-        if not re.fullmatch(good, line):
-            sys.exit(f"merge-evidence: unknown value in '{line}' for {kind}: nothing written")
-        if not re.fullmatch(r"[0-9a-f]{7,40}", h):
-            sys.exit(f"merge-evidence: no HEAD: <sha> line for '{line}': nothing written")
-        other = {l for l in lines if l.startswith(prefix) and l != line}
+        value, h = found.pop()
+        line = f"{key}: {value}"
+        other = {l for l in lines if l.startswith(prefix) and verdict(kind, key, l) != value}
         if other:
             sys.exit(f"merge-evidence: '{line}' and also bare '{sorted(other)[0]}' in the text: nothing written")
         out += [line, f"HEAD: {h}"]
@@ -132,7 +155,9 @@ def write(argv):
         sys.exit(f"merge-evidence: cannot read {src}: {e.strerror or e}: nothing written")
     new = result_lines(clean(text.splitlines()), kind)
     if not new:
-        sys.exit(f"merge-evidence: no bare {KINDS[kind][0][0].strip()} line at the start or the end of the text: nothing written")
+        key = next(iter(KINDS[kind]))
+        sys.exit(f"merge-evidence: no bare {key}: line at the start or the end of the text; "
+                 f"expected {expected(key, *KINDS[kind][key])}: nothing written")
     pr_sha = pr_head(run, lane, opts.get("--pr"), opts.get("-R"))
     if pr_sha:
         for h in new[1::2]:
@@ -144,51 +169,79 @@ def write(argv):
     print(f"{lane}.{kind}.md: " + "; ".join(new[::2]) + (" (HEAD matches the PR head)" if pr_sha else " (HEAD not checked: no PR given or derivable)"))
 
 
-if len(sys.argv) > 3 and sys.argv[3] in KINDS:
-    write(sys.argv[1:]); sys.exit(0)
-run, lane, head = sys.argv[1:4]
-tier = sys.argv[4] if len(sys.argv) > 4 else "medium"
-
-
-def fail(message):
-    sys.exit(message)
-
-
-def read(kind):
+def check(run, lane, head, kind, key, *accepted, optional=False):
     name = f"{lane}.{kind}.md"
+    want = f"expected {expected(key, *accepted)} followed by 'HEAD: {head}'"
     try:
         with open(os.path.join(run, name)) as evidence:
-            return clean(evidence)
+            lines = clean(evidence)
     except OSError:
-        fail(f"missing {name}")
-
-
-def check(kind, lines, prefix, label, good):
-    idx = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+        sys.exit(f"missing {name}; {want}")
+    idx = [i for i, line in enumerate(lines) if line.startswith(f"{key}:")]
     if not idx:
-        sys.exit(f"no '{prefix}' line in {lane}.{kind}.md")
+        if optional:
+            return None
+        sys.exit(f"no {key}: line in {name}; {want}")
     i = idx[-1]
-    verdict = lines[i]
-    passed = re.fullmatch(good, verdict) is not None
-    judged = next((line.split(":", 1)[1].strip() for line in lines[i + 1:] if line.startswith("HEAD:")), "")
-    if len(judged) < 7 or not head.startswith(judged):
-        fail(f"{lane}.{kind}.md: '{verdict}' judged {judged[:12] or 'no HEAD'}, the PR head is {head[:12]}: re-check")
-    elif not passed:
-        fail(f"{label}: {verdict}")
+    line = lines[i]
+    value = verdict(kind, key, line)
+    confirmed = re.sub(r"\(\d+\)", "(<n>)", value) if value else value
+    if confirmed not in accepted:
+        sys.exit(f"{name}: '{line}'; {want}")
+    judged = next((x[5:].strip() for x in lines[i + 1:] if x.startswith("HEAD:")), "")
+    if not judged:
+        sys.exit(f"{name}: no HEAD after '{line}'; {want}: re-check")
+    if not SHA.fullmatch(judged):
+        sys.exit(f"{name}: invalid HEAD after '{line}'; {want}: re-check")
+    return name, line, judged
 
 
-# whole lines only: a copied template line listing the alternatives is not a verdict
-verify = read("verify")
-if verify is not None:
-    check("verify", verify, "VERDICT: ", "verify", "VERDICT: PASS")
-    has_perf = any(line.startswith("PERF: ") for line in verify)
-    if tier == "high" or (tier == "medium" and has_perf):
-        check("verify", verify, "PERF: ", "perf", "PERF: OK")
-review = read("review")
-if review is not None:
-    check("review", review, "VERDICT: ", "review", "VERDICT: SHIP")
-security = read("security")
-if security is not None:
-    check("security", security, "SECURITY: ", "security",
-          r"SECURITY: (CLEAN|FINDINGS \(\d+\), highest: (LOW|MEDIUM))")
-print(f"evidence OK for {head[:12]} ({tier})")
+def clean_base_merge(repo, base, head, stale):
+    """Prove the current head is exactly Git's clean merge of its first parent with a commit on the base."""
+    def git(*args):
+        return subprocess.run(["git", "--no-replace-objects", "-C", repo, "-c", "gc.worktreePruneExpire=never",
+                               *args], capture_output=True, text=True)
+
+    base_ref = f"refs/remotes/origin/{base}"
+    if git("fetch", "-q", "origin", f"+refs/heads/{base}:{base_ref}", head).returncode:
+        return None
+    parents = git("show", "-s", "--format=%P", head).stdout.split()
+    if len(parents) != 2:
+        return None
+    first, second = parents
+    if any(not first.startswith(judged) for _, _, judged in stale):
+        return None
+    if git("merge-base", "--is-ancestor", second, base_ref).returncode:
+        return None
+    merged = git("merge-tree", "--write-tree", first, second)
+    if merged.returncode == 0 and merged.stdout.strip() == git("rev-parse", f"{head}^{{tree}}").stdout.strip():
+        return f"verified clean merge of {base}@{second[:12]} onto checked head {first[:12]}"
+    return None
+
+
+if len(sys.argv) > 3 and sys.argv[3] in KINDS:
+    write(sys.argv[1:]); sys.exit(0)
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("run")
+parser.add_argument("lane")
+parser.add_argument("head")
+parser.add_argument("tier", nargs="?", choices=["low", "medium", "high"], default="medium")
+parser.add_argument("-R", dest="repo")
+parser.add_argument("--base")
+args = parser.parse_args()
+run, lane, head, tier = args.run, args.lane, args.head, args.tier
+results = [check(run, lane, head, "verify", "VERDICT", "PASS")]
+if tier in ("high", "medium"):
+    results.append(check(run, lane, head, "verify", "PERF", "OK", optional=tier == "medium"))
+results += [check(run, lane, head, "review", "VERDICT", "SHIP"),
+            check(run, lane, head, "security", "SECURITY", "CLEAN",
+                  "FINDINGS (<n>), highest: LOW", "FINDINGS (<n>), highest: MEDIUM")]
+stale = [item for item in results if item and not head.startswith(item[2])]
+proof = None
+if stale:
+    if args.repo and args.base and SHA.fullmatch(head):
+        proof = clean_base_merge(args.repo, args.base, head, stale)
+    if not proof:
+        name, line, judged = stale[0]
+        sys.exit(f"{name}: '{line}' judged {judged[:12]}, the PR head is {head[:12]}; expected 'HEAD: {head}': re-check")
+print(proof or f"evidence OK for {head[:12]} ({tier})")
