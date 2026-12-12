@@ -747,7 +747,8 @@ if sys.argv[1] == "run" and os.environ.get("ACK_STUB"):   # the agent that read 
     import re
     for a in sys.argv:   # the prompt sits inside the launcher's quoting: --ack '\\''<result>'\\''
         for path in re.findall(r"--ack (?:'\\\\'')?([^'\\s]+)", a):
-            Path(path + ".ack").touch()
+            if path.startswith("/"):   # a stray match must not create a file in the working folder
+                Path(path + ".ack").touch()
 if sys.argv[1] == "ls":   # the started lane reports ready at once, so `lane` does not wait 90 s for it
     run = json.loads((home / "terminal.json").read_bytes())
     print(json.dumps({"terminals": [{"name": run[run.index("--name") + 1], "status": "idle"}]}))
@@ -876,6 +877,7 @@ if sys.argv[1] == "get":
     config.write_text(saved_config) if saved_config is not None else config.unlink()
     # Two branches that map to one worktree folder: the second is refused, not run in the first one's worktree.
     first = json.loads((home / ".cache/ai-runs/fixture/run/fixture.result.lane.json").read_bytes())
+    assert first["start_head"] == git(first["worktree"], "rev-parse", "HEAD") and first["brief"] == str(brief), first   # lonca#1552: where the lane began
     result = home / ".cache/ai-runs/fixture/run/clash.result"
     clash = subprocess.run([SRC / "bin/lane", repo, "feat-fixture", "omp:example/small", brief, result, main],
                            capture_output=True, text=True)

@@ -204,7 +204,8 @@ jobs:
               GIT_CONFIG_NOSYSTEM=1 PATH="$H/bin:/usr/bin:/bin" sh ./install.sh "$@"
           }
           install_fixture --yes
-          test -L "$H/.local/bin/lane" && test ! -e "$H/.claude" && test ! -e "$H/.codex"
+          for c in lane lane-done tell leads lonca-role; do test -L "$H/.local/bin/$c"; done
+          test ! -e "$H/.claude" && test ! -e "$H/.codex"
           test ! -e "$H/.config/systemd/user"
           test ! -e "$GIT_CONFIG_GLOBAL" && test ! -e "$XDG_CONFIG_HOME/git/config"
           install_fixture --yes --timers
@@ -213,4 +214,4 @@ jobs:
             grep -Fx -- "--user enable --now $job.timer" "$H/systemctl.calls"
           done
           install_fixture --uninstall
-          test ! -e "$H/.local/bin/lane"
+          test ! -e "$H/.local/bin/lane" && test ! -e "$H/.local/bin/lane-done"

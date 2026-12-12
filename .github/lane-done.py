@@ -156,6 +156,53 @@ def main():
     out = done("slow gh")
     assert out.startswith("check: OK") and "gh did not answer: the PR body was not checked" in out and "DONE: slow gh" in calls.read_text(), out
     del env["LONCA_GH_TIMEOUT"]
+    (stubs / "gh").write_text('#!/bin/sh\ncat "$HOME/pr.json" 2>/dev/null || echo "[]"\n')
+    run("git", "-C", wt, "config", "--unset", "branch.lane.pushRemote")
+
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    # item 6: a bare word is not a path; ~/ is checked once expanded (HOME is the fixture's); under the lane's temp folder
+    result.write_text(f"pushed {head[:9]}; see build.log and ~/tmp/gone2.log")
+    out = done()
+    assert "build.log" not in out and "~/tmp/gone2.log" in out, out
+    (home / "tmp/gone2.log").write_text("x")
+    assert done().startswith("check: OK"), done()
+    # item 4: `Push: no` while the remote branch sits at another head is a warning, not a failure
+    run("git", "-C", wt, "push", "-q", "origin", f"{head}:refs/heads/lane")
+    (wt / "z.txt").write_text("z")
+    run("git", "-C", wt, "add", "-A")
+    run("git", "-C", wt, "commit", "-qm", "ahead of origin")
+    head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    result.write_text(f"pushed {head[:9]}")
+    assert "FAIL" in done()
+    brief.write_text("# Lane\nPush: no\n")
+    out = done()
+    assert out.startswith("check: OK") and "origin has" in out, out
+    brief.write_text("# Lane\n")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    # item 5: only the lane's own commits count: a scratch file in a commit before the lane's start commit is not its fault
+    (wt / "theirs.bak").write_text("t")
+    run("git", "-C", wt, "add", "-A")
+    run("git", "-C", wt, "commit", "-qm", "someone else's commit")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    start = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    (wt / "mine.txt").write_text("m")
+    run("git", "-C", wt, "add", "-A")
+    run("git", "-C", wt, "commit", "-qm", "lane work")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    result.write_text(f"pushed {head[:9]}")
+    assert "scratch files committed: theirs.bak" in done()
+    lane_json = Path(str(result) + ".lane.json")
+    lane_json.write_text(json.dumps({**rec, "start_head": start}))
+    assert "scratch" not in done(), done()
+    # item 3: a remote that cannot be reached (or hangs) is a warning; the DONE still goes out
+    run("git", "-C", wt, "remote", "add", "slow", "ssh://nowhere.invalid/x.git")
+    run("git", "-C", wt, "config", "branch.lane.pushRemote", "slow")
+    env.update(GIT_SSH_COMMAND="sh -c 'sleep 5' x", LONCA_GIT_TIMEOUT="1")
+    calls.unlink()
+    out = done("slow remote")
+    assert "could not reach slow" in out and "FAIL" not in out and "DONE: slow remote" in calls.read_text(), out
+    del env["GIT_SSH_COMMAND"], env["LONCA_GIT_TIMEOUT"]
 
     # ack: `lane` waits for this file
     run(BIN / "lane-done", "--ack", result)

@@ -15,8 +15,15 @@ def update_state(rec, **fields):
         save(path, {**read_state(path), **fields})
 
 
+GIT_TIMEOUT = float(os.environ.get("LONCA_GIT_TIMEOUT", 20))   # seconds one git call may take
+
+
 def _git(wt, *a):
-    r = subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True)
+    """stdout of a git call; None when it failed or did not answer in GIT_TIMEOUT."""
+    try:
+        r = subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     return r.stdout.strip() if r.returncode == 0 else None
 
 
@@ -52,7 +59,7 @@ def check(rec):
     ours = [p for p in (wt, temp, str(Path(rec["result"]).parent)) if p]
     words = text.replace("${TMPDIR}", temp).replace("$TMPDIR", temp)
     cited = [w.strip("`'\"()[]<>,;:.") for w in re.split(r"[\s`'\"()\[\]<>,;]+", words) if "://" not in w]   # a URL is not a file
-    cited = [w for w in cited if w.endswith(".log") and len(w) > 4]
+    cited = [w for w in cited if w.endswith(".log") and "/" in w]   # a bare word is not a path
     missing = []
     for p in dict.fromkeys(cited):
         full = os.path.normpath(os.path.join(wt, os.path.expanduser(p)))   # a relative path is the worktree's
@@ -67,27 +74,35 @@ def check(rec):
         warns.append("uncommitted changes in the worktree")
     if state.get("round_head") == head:
         fails.append(f"fix round: no new commit since the round started ({len(state.get('round_items', []))} item(s))")
-    ahead = _git(wt, "rev-list", "--count", f"origin/{base}..HEAD")
+    since = rec.get("start_head")   # the lane's own commits only; without it (older records) everything past the base
+    span = f"{since}..HEAD" if since else f"origin/{base}...HEAD"
+    ahead = _git(wt, "rev-list", "--count", f"{since}..HEAD" if since else f"origin/{base}..HEAD")
     if ahead in (None, "0"):
         return fails, warns       # nothing committed: no push or PR expected
     # where the branch goes: its push remote (a fork flow), else its own remote, else origin
     to = _git(wt, "config", f"branch.{branch}.pushRemote") or _git(wt, "config", "remote.pushDefault") or _git(wt, "config", f"branch.{branch}.remote") or "origin"
     # the exact ref: ls-remote matches by tail, so `lane` would also find refs/heads/feat/lane
-    remote = next((l.split() for l in (_git(wt, "ls-remote", "--heads", to, f"refs/heads/{branch}") or "").splitlines()
-                   if l.split()[-1:] == [f"refs/heads/{branch}"]), [])
-    if not remote:
+    try:
+        ls = subprocess.run(["git", "-C", wt, "ls-remote", "--heads", to, f"refs/heads/{branch}"], capture_output=True, text=True, timeout=GIT_TIMEOUT)
+        reached = ls.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        reached = False
+    remote = next((l.split() for l in ls.stdout.splitlines() if l.split()[-1:] == [f"refs/heads/{branch}"]), []) if reached else []
+    if not reached:
+        warns.append(f"could not reach {to}: the push was not checked")
+    elif not remote:
         if not no_push(rec.get("brief", "")):
             fails.append(f"branch {branch} is not on {to}")
     elif remote[0] != head:
-        fails.append(f"{to} has {remote[0][:9]}, local HEAD is {head[:9]}")
+        (warns if no_push(rec.get("brief", "")) else fails).append(f"{to} has {remote[0][:9]}, local HEAD is {head[:9]}")
     if not any(head.startswith(t) for t in re.findall(r"\b[0-9a-f]{7,40}\b", text.lower())):
         fails.append(f"the result does not name HEAD {head[:9]}")
-    files = (_git(wt, "diff", "--name-only", f"origin/{base}...HEAD") or "").splitlines()
+    files = (_git(wt, "diff", "--name-only", span) or "").splitlines()
     scratch = [f for f in files if re.search(r"(^|/)\.tmp[^/]*$|\.(bak|orig)$", f)]
     if scratch:
         fails.append("scratch files committed: " + ", ".join(scratch[:3]))
     home = str(Path.home()) + "/"
-    added = [l for l in (_git(wt, "diff", "-U0", f"origin/{base}...HEAD") or "").splitlines() if l.startswith("+") and home in l]
+    added = [l for l in (_git(wt, "diff", "-U0", span) or "").splitlines() if l.startswith("+") and home in l]
     if added:
         fails.append(f"{len(added)} added line(s) hold the absolute home path {home}")
     try:
