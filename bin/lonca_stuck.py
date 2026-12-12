@@ -3,7 +3,7 @@
 Nothing here classifies screen text (a screen cannot tell an error from quoted text). The signals are structured:
   permission prompt or dialog: hc status `blocked`; the last screen lines go along as context (redacted).
   quota / credit / usage limit: the lane's own session log, tail only: Claude transcript entry `isApiErrorMessage`, Codex rollout
-    `token_count.rate_limits.rate_limit_reached_type` (or a used_percent of 100) and `error` events, omp session message with
+    `token_count.rate_limits.rate_limit_reached_type` (or a used_percent of 100) and the error of a failed `task_complete`, omp session message with
     `stopReason: error` and a 402/429 status or quota wording. A later real output of the agent ends the episode.
   PR CONFLICTING / UNKNOWN without checks (gh), a 3rd NEEDS_WORK round (verdict files)."""
 import glob, json, os, re
@@ -25,15 +25,16 @@ def _lines(text):
     return [_CTRL.sub(" ", _BOX.sub(" ", l)).strip() for l in text.splitlines()]
 
 
-def safe(text):
-    """Text from a screen or a log goes to the lead's input and a log: control characters go, a line that looks like a secret is withheld."""
+def safe(text, literals=()):
+    """Text from a screen or a log goes to the lead's input and a log: control characters go; a line that looks like a secret, or holds one of
+    the project's declared secret values (`literals`, from lonca_secrets.declared), is withheld."""
     text = re.sub(r"\s+", " ", _CTRL.sub(" ", str(text))).strip()[:300]
-    return "(withheld: looks like a secret)" if scan_line(text) else text
+    return "(withheld: looks like a secret)" if scan_line(text, literals) else text
 
 
-def blocked_context(screen, n=8):
+def blocked_context(screen, n=8, literals=()):
     """The last n lines of a blocked terminal's screen, each redacted, as one line for the lead."""
-    return " | ".join(safe(l) for l in [l for l in _lines(screen) if l][-n:])
+    return " | ".join(safe(l, literals) for l in [l for l in _lines(screen) if l][-n:])
 
 
 def tail_entries(path, size=TAIL_BYTES):
@@ -119,8 +120,9 @@ def limit_message(kind, entries):
                 full = [w for w in (r.get("primary"), r.get("secondary")) if isinstance(w, dict) and (w.get("used_percent") or 0) >= 100]
                 state = (f"rate limit reached ({r.get('rate_limit_reached_type') or 'a window is at 100%'})"
                          if r.get("rate_limit_reached_type") or full else None)
-            elif p.get("type") == "error":
-                state = str(p.get("message") or "") if _QUOTA.search(str(p.get("message") or "")) else None
+            elif p.get("type") == "task_complete":   # a failed turn ends with its error here
+                msg = str((p.get("error") or {}).get("message") or "")
+                state = msg if _QUOTA.search(msg) else None
             elif p.get("type") in ("agent_message", "task_started", "user_message"):
                 state = None
         elif kind == "omp":

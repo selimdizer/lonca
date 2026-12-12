@@ -31,7 +31,12 @@ assert s.limit_message("codex", j(tc())) is None                               #
 assert "workspace_member_usage_limit_reached" in s.limit_message("codex", j(tc(rate_limit_reached_type="workspace_member_usage_limit_reached")))
 assert s.limit_message("codex", j(tc(primary={"used_percent": 100.0})))
 assert s.limit_message("codex", j(tc(rate_limit_reached_type="x"), {"type": "event_msg", "payload": {"type": "agent_message", "message": "hi"}})) is None
-assert "quota" in s.limit_message("codex", j({"type": "event_msg", "payload": {"type": "error", "message": "You exceeded your current quota"}}))
+def tcomplete(msg):   # shape captured from a real rollout: a failed turn ends with its error here
+    return {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t1", "last_agent_message": None,
+            "error": {"message": msg, "codex_error_info": "other"}, "duration_ms": 704}}
+assert "usage limit" in s.limit_message("codex", j(tcomplete("You've hit your usage limit. Try again at 9:41 AM.")))
+assert s.limit_message("codex", j(tcomplete("unexpected status 401 Unauthorized: Missing bearer"))) is None   # an error, but not a limit
+assert s.limit_message("codex", j(tcomplete("You've hit your usage limit"), {"type": "event_msg", "payload": {"type": "task_started"}})) is None
 assert s.limit_message("codex", j({"type": "event_msg", "payload": {"type": "agent_message", "message": "usage limit reached"}})) is None
 
 # omp session message (shape captured from a real session)
@@ -47,6 +52,7 @@ assert s.limit_message("grok", j(omp_err)) is None
 secret = "export STRIPE_SECRET_KEY=" + "sk_" + "live_" + "a1B2c3D4e5F6g7H8i9J0k1L2"
 ctx = s.blocked_context(f"│ $ ls \x1b[2J\x07 │\n│ {secret} │\n│ Do you want to proceed? │\n│ ❯ 1. Yes │\n")
 assert "Do you want to proceed?" in ctx and "sk_" not in ctx and "\x1b" not in ctx and "withheld" in ctx, ctx
+assert "plain-declared-value" not in s.blocked_context("echo plain-declared-value\nProceed?\n", literals=[("project-secret:X", "plain-declared-value")])
 
 # tail reading: bounded, tolerant of a cut first line, a bad line and a missing file
 import json, os, shutil, tempfile
@@ -119,7 +125,8 @@ class Stuck(types.SimpleNamespace):
     session_log = staticmethod(lambda rec: LOG[0])
 fake_stuck = types.SimpleNamespace(**{k: getattr(s, k) for k in dir(s) if not k.startswith("__")})
 fake_stuck.session_log = lambda rec: LOG[0]
-env = dict(os=os, time=time, json=json, subprocess=fsub, lonca_stuck=fake_stuck, DRY=False, HERE="/h", HC_TIMEOUT=1, hc_term=lambda n: (TERM, True),
+import lonca_secrets
+env = dict(lonca_secrets=lonca_secrets, os=os, time=time, json=json, subprocess=fsub, lonca_stuck=fake_stuck, DRY=False, HERE="/h", HC_TIMEOUT=1, hc_term=lambda n: (TERM, True),
            hc_call=lambda *a: (0, SCREEN[0], ""), lead_of=lambda r: "lead-1", log=logged.extend, git=lambda *a: types.SimpleNamespace(returncode=1, stdout=""))
 exec(body, env)
 TERM = {"state": "live", "status": "blocked", "labels": {"lonca.run": "/t"}}

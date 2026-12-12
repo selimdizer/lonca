@@ -44,7 +44,7 @@ jobs:
         run: python3 .github/project-jobs.py
       - name: Lane DONE check (lane-done, fix rounds, ack)
         run: python3 .github/lane-done.py
-      - name: Stuck lanes (screen patterns per harness, PR state, repeated NEEDS_WORK)
+      - name: Stuck lanes (blocked status, session-log limit errors per harness, PR state, repeated NEEDS_WORK)
         run: python3 .github/stuck-lanes.py
       - name: Questions ledger (ids, answer, drop, concurrent adds)
         run: python3 .github/questions.py
