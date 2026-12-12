@@ -32,6 +32,8 @@ NOTHING = ["*", "*/*"]                               # every name has one or two
 
 def project(d):
     r = subprocess.run([os.path.join(HERE, "lonca-project"), d], capture_output=True, text=True)
+    if r.returncode not in (0, 3):   # 3 = no project; anything else can't be told, never "no project"
+        raise RuntimeError((r.stderr.strip().splitlines() or [f"lonca-project exited {r.returncode}"])[-1])
     return tuple(r.stdout.rstrip("\n").split("\t")) if r.returncode == 0 else None
 
 
@@ -200,12 +202,17 @@ def session():
 def refresh():
     from lonca_registry import registered
     for root in registered():
-        p = project(str(root))
+        try:
+            p = project(str(root))
+        except RuntimeError:
+            continue   # one unreadable project must not stop the others' refresh
         if p and p[1] == str(root):
             put(path_for(*p), policy(str(root)))
 
 
 if __name__ == "__main__":
+    # a crash (an uncreatable state folder, ...) is exit 2 with one line, never the exit 1 callers read as "no project"
+    sys.excepthook = lambda kind, error, tb: (print(f"deja-scope: {kind.__name__}: {error}", file=sys.stderr), os._exit(2))
     a = sys.argv[1:]
     if a == ["--session"]:
         if os.environ.get("LONCA") != "0":

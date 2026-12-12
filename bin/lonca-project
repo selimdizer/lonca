@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""lonca-project [dir]: which project a directory belongs to. Prints "<name>\t<root>"; nothing (exit 1) outside any project.
+"""lonca-project [dir]: which project a directory belongs to. Prints "<name>\t<root>"; nothing (exit 3) outside any project.
 
 Like mise/EditorConfig/direnv: a lane worktree counts as its main repo; from there walk up to / and the closest
 `.lonca.toml` (or `lonca.toml`) marks the project root, so one marker in a parent folder groups several repos.
 Its `name = "..."` names the project (memory group, Kanzo slug); default: the folder's name in lower case.
-No marker: exit 1 (--lane-env: nothing, exit 0). LONCA_PROJECT overrides the name.
+No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a bad project name: a message on stderr, exit 2. LONCA_PROJECT overrides the name.
 
   lonca-project --lane-env <dir>   the marker's [lane.env] table as shell `export` lines (`lane` gives them to every
                                    lane); exits with an error rather than skip an entry it cannot apply.
@@ -15,6 +15,14 @@ No marker: exit 1 (--lane-env: nothing, exit 0). LONCA_PROJECT overrides the nam
 import ast, json, os, re, shlex, subprocess, sys
 from pathlib import Path
 
+def fail(message):
+    """A project we can't read (exit 2), as opposed to no project at all (exit 3)."""
+    print(message, file=sys.stderr)
+    sys.exit(2)
+
+# any other failure (an unreadable or non-UTF-8 marker, ...) is "can't read", never "no project" (exit 3)
+sys.excepthook = lambda kind, error, tb: (print(f"lonca-project: {kind.__name__}: {error}", file=sys.stderr), os._exit(2))
+
 def marker_value(path, key):
     """A top-level string key of the marker, or None when it is absent (Python < 3.11: a simple quoted line)."""
     try:
@@ -24,7 +32,7 @@ def marker_value(path, key):
                 return tomllib.load(f).get(key)
             except tomllib.TOMLDecodeError as e:
                 table = "[lane.env] in " if "lane.env" in open(path, errors="replace").read() else ""
-                sys.exit(f"lonca-project: {table}{path}: {e}")
+                fail(f"lonca-project: {table}{path}: {e}")
     except ImportError:  # older Python (macOS ships 3.9): the one key Lonca reads
         m = re.search(r"^\s*" + re.escape(key) + r"\s*=\s*[\"']([^\"']*)[\"']", open(path).read(), re.M)
         return m.group(1) if m else None
@@ -42,16 +50,16 @@ def lane_memory_max(path):
             return None
         raw = m.group(1)
         if not re.fullmatch(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'", raw):
-            sys.exit(f"lonca-project: lane_memory_max in {path}: {raw} must be a quoted systemd size such as \"8G\"")
+            fail(f"lonca-project: lane_memory_max in {path}: {raw} must be a quoted systemd size such as \"8G\"")
         value = raw[1:-1]
     if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*[KMGTP]?", value):
-        sys.exit(f"lonca-project: lane_memory_max in {path}: {value!r} is not a systemd size such as \"8G\" (a positive number, optional K/M/G/T/P)")
+        fail(f"lonca-project: lane_memory_max in {path}: {value!r} is not a systemd size such as \"8G\" (a positive number, optional K/M/G/T/P)")
     return value
 
 
 def lane_env(path):
     def bad(why):
-        sys.exit(f"lonca-project: [lane.env] in {path}: {why}")
+        fail(f"lonca-project: [lane.env] in {path}: {why}")
     text = open(path, encoding="utf-8").read()
     try:
         import tomllib
@@ -173,41 +181,54 @@ if want_env or want_mem:
 if args[:1] == ["--claude-agent"] and len(args) >= 2:
     role, args = args[1], args[2:]
 start = os.path.realpath(args[0] if args else os.getcwd())
-r = subprocess.run(["git", "-C", start, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
-repo = os.path.dirname(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip().endswith("/.git") else None
+NONE = 3   # no project; every other nonzero exit is "can't tell" and must not be read as "no project"
+try:
+    r = subprocess.run(["git", "-C", start, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
+    repo = os.path.dirname(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip().endswith("/.git") else None
+except OSError:   # no git (missing or not executable): the plain directory walk, without the worktree -> main repo mapping
+    repo = None
+    if os.path.isfile(os.path.join(start, ".git")):
+        print("lonca-project: git is not installed; a lane worktree is not mapped to its repo", file=sys.stderr)
 
 if not os.path.isdir(start):
-    sys.exit(1)
+    sys.exit(NONE)
 d = repo or start
 while True:
     for n in (".lonca.toml", "lonca.toml"):
-        if os.path.isfile(os.path.join(d, n)):
-            name = os.environ.get("LONCA_PROJECT") or marker_name(os.path.join(d, n)) or os.path.basename(d).lower()
-            if not isinstance(name, str) or not name or name in (".", "..") or os.path.basename(name) != name or not name.isprintable():
-                sys.exit("invalid Lonca project name")
-            if want_env:
-                lane_env(os.path.join(d, n))
-                sys.exit(0)
-            if want_mem:
-                value = lane_memory_max(os.path.join(d, n))
-                if value:
-                    print(value)
-                sys.exit(0)
-            if shims is not None:
-                resource_shims(os.path.join(d, n), shims)
-                sys.exit(0)
-            if role:
-                local = os.path.join(repo or start, ".claude/settings.local.json")
-                try:
-                    with open(local) as f:
-                        enabled = json.load(f).get("enabledPlugins", {}).get("lonca@lonca")
-                except FileNotFoundError:
-                    enabled = False
-                print(("lonca:" if enabled else "") + role)
-                sys.exit(0)
-            print(f"{name}\t{d}")
+        try:
+            os.lstat(os.path.join(d, n))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            fail(f"lonca-project: {os.path.join(d, n)}: {e.strerror}")
+        if not os.path.isfile(os.path.join(d, n)):   # a dangling symlink, a folder, a FIFO: a marker we can't read
+            fail(f"lonca-project: {os.path.join(d, n)} is not a readable regular file")
+        name = os.environ.get("LONCA_PROJECT") or marker_name(os.path.join(d, n)) or os.path.basename(d).lower()
+        if not isinstance(name, str) or not name or name in (".", "..") or os.path.basename(name) != name or not name.isprintable():
+            fail("invalid Lonca project name")
+        if want_env:
+            lane_env(os.path.join(d, n))
             sys.exit(0)
+        if want_mem:
+            value = lane_memory_max(os.path.join(d, n))
+            if value:
+                print(value)
+            sys.exit(0)
+        if shims is not None:
+            resource_shims(os.path.join(d, n), shims)
+            sys.exit(0)
+        if role:
+            local = os.path.join(repo or start, ".claude/settings.local.json")
+            try:
+                with open(local) as f:
+                    enabled = json.load(f).get("enabledPlugins", {}).get("lonca@lonca")
+            except FileNotFoundError:
+                enabled = False
+            print(("lonca:" if enabled else "") + role)
+            sys.exit(0)
+        print(f"{name}\t{d}")
+        sys.exit(0)
     if d == "/":
         break
     d = os.path.dirname(d)
-sys.exit(0 if want_env or want_mem else 1)
+sys.exit(0 if want_env or want_mem else NONE)
