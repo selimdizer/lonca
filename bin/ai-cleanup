@@ -7,7 +7,7 @@ import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 from pathlib import Path
 from lonca_legacy import Legacy
 from lonca_registry import registered, records, lane_worktree, resources, identity, names, forget_resource
-from lonca_registry import remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep, mount_points, release_temp, in_use_paths, path_in_use
+from lonca_registry import remove_check_copies, remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep, mount_points, release_temp, in_use_paths, path_in_use
 
 DRY = "--dry-run" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
@@ -161,6 +161,9 @@ live = {rec["name"] for _, rec in lanes if Path(rec["worktree"]).exists()}
 gone = {rec["name"] for _, rec in lanes if rec.get("base") != "-" and not Path(rec["worktree"]).exists()}
 for msg in remove_lane_containers(ended | (gone - live), DRY):
     say(msg)
+for lane in sorted(ended | (gone - live)):   # the checkers' copies end with their lane (kept while a process uses one)
+    for msg in remove_check_copies(lane, DRY):
+        say(msg)
 
 for root in projects:
     for folder in resources(root, "temp"):

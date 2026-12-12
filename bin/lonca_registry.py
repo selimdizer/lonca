@@ -359,6 +359,29 @@ def remove_pushed_worktree(rec, dry=False):
     return done.returncode == 0, f"removed worktree {wt}" if done.returncode == 0 else f"kept worktree {wt}: {done.stderr.strip()}"
 
 
+def remove_check_copies(lane, dry=False):
+    """Remove the checkers' detached worktrees (`lane --check`) of a lane that ends, each only while no process uses it
+    (unknown counts as used), with the temp folder of its record. Returns log lines."""
+    out = []
+    for _, rec in records(registered()):
+        wt, repo = Path(rec["worktree"]), Path(rec["repo"])
+        if rec.get("check_of") != lane or rec.get("base") != "-" or not wt.is_dir():
+            continue
+        if (wt.resolve() != wt or wt.parent != HOME / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}"
+                or not wt.name.startswith("read-check-") or identity(wt) != rec.get("worktree_id")):
+            continue
+        if path_in_use(wt, in_use_paths()):
+            out.append(f"kept check copy {wt}: a process uses it, or cannot tell (no /proc)")
+        elif dry:
+            out.append(f"would remove check copy {wt}")
+        else:
+            done = subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True, text=True)
+            out.append(f"removed check copy {wt}" if done.returncode == 0 else f"kept check copy {wt}: {done.stderr.strip()}")
+            if done.returncode == 0:
+                out += release_temp(rec)
+    return out
+
+
 def docker_sockets():
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     return ["/var/run/docker.sock", os.path.expanduser("~/.docker/run/docker.sock"),

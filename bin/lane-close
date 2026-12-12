@@ -14,10 +14,10 @@ containers and temp folder of the lanes that ran there.
 import json, os, subprocess, sys, time
 from pathlib import Path
 from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, remove_lane_containers,
-                            lane_work, identity, in_lane, stop_lane_containers, name_has_worktree, release_temp, remove_pushed_worktree, in_use_paths, path_in_use, HC_TIMEOUT, hc_call, hc_term, hc_terminals)
+                            lane_work, identity, remove_check_copies, in_lane, stop_lane_containers, name_has_worktree, release_temp, remove_pushed_worktree, in_use_paths, path_in_use, HC_TIMEOUT, hc_call, hc_term, hc_terminals)
 
 merged = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--merged" else None
-if len(sys.argv) < 2 or sys.argv[1].startswith("-") and not merged:
+if len(sys.argv) < 2 or sys.argv[1].startswith("-") and not merged and sys.argv[1:] != ["--free"]:
     sys.exit("usage: lane --close <name> [reason]")
 name, reason = sys.argv[1], " ".join(sys.argv[2:]) or "closed by the lead"
 WAIT = float(os.environ.get("LONCA_CLOSE_WAIT", 20))   # seconds a stop may take to land (`hc kill` and the scope are async)
@@ -54,11 +54,17 @@ def git(wt, *a):
     return subprocess.run(["git", "-C", str(wt), *a], capture_output=True, text=True)
 
 
+if sys.argv[1:] == ["--free"]:   # merge-pr: the worktree path on stdin (not in this command line, which counts as a use)
+    wt = sys.stdin.readline().strip()
+    sys.exit(0 if wait(lambda: not path_in_use(wt, in_use_paths())) else 1)
+
 if merged:
     lanes = list(records(registered()))
     for _, rec in lanes:
         if rec["worktree"] != merged or rec.get("base") == "-" or Path(merged).exists():
             continue
+        for line in remove_check_copies(rec["name"]):
+            print(line)
         claude = str(rec.get("agent", "")).startswith("claude:")
         def idle():   # nothing of the lane runs (its containers go below); cannot tell is not idle
             work = lane_work(rec["name"], None, shell_tools=claude)
@@ -164,6 +170,8 @@ else:
     line = remove_pushed_worktree(rec)[1]
     if line:
         print(line)
+for line in remove_check_copies(name):   # the checkers' copies end with their lane
+    print(line)
 # a failure from here on is only logged: ai-cleanup retries the containers and volumes of a lane without a worktree
 if left is not None:   # cannot tell what runs: remove nothing
     gone = [] if wt.exists() else remove_lane_containers({name})

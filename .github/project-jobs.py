@@ -1043,6 +1043,42 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     run(BIN / "lane-record", "close-read", rcopy, "", "omp:fixture", "-", rres, "", "", root, root, rtemp)
     r = closing("read", ctemp=rtemp)
     assert r.returncode == 0 and not rcopy.exists(), r.stdout + r.stderr
+    # `lane --check`: a checker's own detached worktree at the pushed head, owned by the lane, removed with it unless a process uses it
+    bare = home / "check-origin.git"
+    run("git", "init", "-q", "--bare", bare)
+    run("git", "-C", root, "remote", "set-url", "origin", bare)
+    cwt, ctemp = new_lane("chk")
+    (cwt / "c.txt").write_text("c")
+    run("git", "-C", cwt, "add", "c.txt")
+    run("git", "-C", cwt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "c")
+    run("git", "-C", cwt, "push", "-q", "origin", "close/chk")
+    checks = []
+    for role in ("verifier", "security-auditor"):
+        r = subprocess.run([BIN / "lane", "--check", "close-chk", role], cwd=home, env=env, text=True, capture_output=True)
+        assert r.returncode == 0, r.stderr
+        path, agent = r.stdout.split("\n")[:2]
+        checks.append(Path(path))
+        assert checks[-1].is_dir() and checks[-1].parent == wt_base and checks[-1].name.startswith("read-check-") and checks[-1] != cwt, r.stdout
+        assert run("git", "-C", path, "rev-parse", "HEAD").strip() == run("git", "-C", cwt, "rev-parse", "HEAD").strip()
+        assert not run("git", "-C", path, "branch", "--show-current").strip(), "not detached"
+        # the role resolves from the checker's copy as from the lane's own worktree and the repo
+        assert agent == run(BIN / "lonca-project", "--claude-agent", role, cwt).strip() == run(BIN / "lonca-project", "--claude-agent", role, root).strip(), agent
+    r = subprocess.run([BIN / "lane", "--check", "nope", "verifier"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode != 0 and "no registered lane" in r.stderr, r.stderr
+    r = subprocess.run([BIN / "lane", "--check", "close-chk", "lead"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode != 0 and "usage" in r.stderr, r.stderr
+    r = subprocess.run([BIN / "lane", "--check", "close-chk", "verifier"], cwd=home, env={**env, "LONCA_LANE": "x"}, text=True, capture_output=True)
+    assert r.returncode != 0 and "not a lane" in r.stderr, r.stderr
+    user = subprocess.Popen(["sleep", "60"], cwd=checks[0])   # a checker still working in the first copy
+    try:
+        r = closing("chk", ctemp=ctemp)
+        assert r.returncode == 0 and not cwt.exists() and checks[0].is_dir() and not checks[1].exists(), r.stdout + r.stderr
+        assert f"kept check copy {checks[0]}" in r.stdout and f"removed check copy {checks[1]}" in r.stdout, r.stdout
+    finally:
+        user.kill(); user.wait()
+    out = run(BIN / "ai-cleanup")   # the lane is gone: the idle copy goes with it
+    assert not checks[0].exists() and f"removed check copy {checks[0]}" in out, out
+    run("git", "-C", root, "remote", "set-url", "origin", "https://example.invalid/own/repo.git")
     # the race: the lead closes between lane-watch's read of the state and its send
     cwt, ctemp = new_lane("race")
     run("git", "-C", root, "worktree", "add", "-q", "--detach", wt_base / "unused")
