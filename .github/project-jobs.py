@@ -16,6 +16,87 @@ from lead_shell import lead_shell  # noqa: E402
 BIN = Path(__file__).resolve().parents[1] / "bin"
 
 
+def disk_pressure(home):
+    """Use real statfs and fake btrfs output, independently of the test host's filesystem."""
+    config = home / ".config/lonca/config.toml"
+    config.parent.mkdir(parents=True)
+    stubs = home / "bin"
+    stubs.mkdir()
+    btrfs = stubs / "btrfs"
+    btrfs.write_text('#!/bin/sh\n[ "$LC_ALL" = C ] && [ "$#" = 4 ] && [ "$*" = "filesystem usage -b $HOME" ] || exit 2\n'
+                     'printf "unprivileged overview only\\n" >&2\ncat "$HOME/btrfs-usage"\n')
+    btrfs.chmod(0o755)
+    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+               GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1",
+               PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}")
+    script = """import runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+from lonca_disk import check_lane, disk_space
+with patch('lonca_disk._btrfs_mount', return_value=Path.home() if sys.argv[2] == 'btrfs' else None):
+    if sys.argv[3] == 'lane':
+        check_lane(sys.argv[4], [Path.home()])
+    elif sys.argv[3] == 'probe':
+        from types import SimpleNamespace
+        with patch('lonca_disk.shutil.disk_usage', return_value=SimpleNamespace(free=1234)):
+            free, usage = disk_space(Path.home())
+        assert free == 1234
+        if usage:
+            print(usage.unallocated, usage.metadata_used, usage.metadata_total)
+    else:
+        sys.argv = [str(Path(sys.argv[1]) / sys.argv[3]), *sys.argv[4:]]
+        runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+
+    def run(*args, fs="btrfs"):
+        return subprocess.run(["python3", "-c", script, str(BIN), fs, *args],
+                              cwd=home, env=env, text=True, capture_output=True)
+
+    def usage(unallocated, metadata):
+        (home / "btrfs-usage").write_text(f"Overall:\n    Device unallocated:\t{unallocated}\n"
+                                        "    Metadata ratio: 2.00\nData,single: Size:2000, Used:1800 (90.00%)\n"
+                                        f"{metadata}\n   /dev/example\t2000\n")
+
+    high = "Metadata,DUP: Size: 900, Used: 850 (94.44%)\nMetadata,single: Size:100, Used:80 (80.00%)"
+    usage(0, high)
+    refused = run("lane", "0")   # independent of the statfs gate
+    warning = "btrfs disk pressure"
+    assert refused.returncode == 1 and warning in refused.stderr and "93.0%" in refused.stderr, refused
+    assert "btrfs balance start -dusage=10 -musage=5" in refused.stderr and "btrfsmaintenance" in refused.stderr, refused
+    probe = run("probe")
+    assert probe.returncode == 0 and probe.stdout.strip() == "0 930 1000", probe
+    status = run("lonca", "status")
+    assert status.returncode == 0 and status.stdout.count(warning) == 1, status
+    cleanup = run("ai-cleanup")
+    assert cleanup.returncode == 0 and cleanup.stdout.count(warning) == 1, cleanup
+    log = home / ".cache/ai-runs/setup/cleanup.log"
+    assert log.read_text().count(warning) == 1, log.read_text()
+    for unallocated, metadata in ((20 * 2**30, high), (0, "Metadata,DUP: Size:1000, Used:899 (89.90%)"),
+                                  (0, "Metadata,DUP: Size:1000, Used:900 (90.00%)"), (0, "no metadata"),
+                                  ("unknown", high), (0, high + "\nMetadata,RAID1: truncated")):
+        usage(unallocated, metadata)
+        allowed = run("lane", "0")
+        assert allowed.returncode == 0 and warning not in allowed.stderr, allowed
+    assert not run("probe").stdout
+    full = run("lane", "1000000000")
+    assert full.returncode == 1 and "min_free_gb" in full.stderr, full
+    (home / "btrfs-usage").unlink()   # btrfs exits nonzero
+    failed_probe = run("lane", "0")
+    assert failed_probe.returncode == 0 and not failed_probe.stderr, failed_probe
+    usage(0, high)
+    assert not run("probe", fs="ext4").stdout
+    config.write_text("min_unallocated_gb = 25\n")
+    usage(20 * 2**30, high)
+    raised = run("lane", "0")
+    assert raised.returncode == 1 and "min_unallocated_gb 25" in raised.stderr, raised
+    config.write_text("min_unallocated_gb = 0\n")
+    for args in (("lane", "0"), ("lonca", "status"), ("ai-cleanup",)):
+        disabled = run(*args)
+        assert disabled.returncode == 0 and warning not in disabled.stdout + disabled.stderr, disabled
+    assert log.read_text().count(warning) == 1, log.read_text()
+
+
 def check(home):
     env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"),
                GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
@@ -1350,6 +1431,9 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
 
 if __name__ == "__main__":
     lead_shell()
+    with tempfile.TemporaryDirectory(prefix="disk pressure ") as folder:
+        disk_pressure(Path(folder).resolve())
+    print("btrfs disk pressure passed")
     with tempfile.TemporaryDirectory() as folder:
         check(Path(folder).resolve())
     print("project job boundaries passed")
