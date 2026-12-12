@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""lane-done and the check behind it (lonca#1552): real git repos in a disposable HOME, a stub hc."""
+import json, os, subprocess, sys, tempfile, time
+from pathlib import Path
+
+BIN = Path(__file__).resolve().parent.parent / "bin"
+
+
+def main():
+    home = Path(tempfile.mkdtemp(prefix="lane-done-"))
+    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), GIT_CONFIG_GLOBAL=str(home / ".gitconfig"),
+               GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1", GIT_AUTHOR_NAME="T", GIT_AUTHOR_EMAIL="t@e.invalid",
+               GIT_COMMITTER_NAME="T", GIT_COMMITTER_EMAIL="t@e.invalid")
+    stubs = home / "bin"
+    stubs.mkdir()
+    (stubs / "hc").write_text('#!/bin/sh\necho "$@" >> "$HOME/hc.calls"\n')
+    (stubs / "gh").write_text('#!/bin/sh\ncat "$HOME/pr.json" 2>/dev/null || echo "[]"\n')
+    for f in stubs.iterdir():
+        f.chmod(0o755)
+    env["PATH"] = f"{stubs}{os.pathsep}{env['PATH']}"
+
+    def run(*args, ok=True, **kw):
+        r = subprocess.run([str(a) for a in args], env=env, text=True, capture_output=True, **kw)
+        assert (r.returncode == 0) == ok, (args, r.stdout, r.stderr)
+        return r.stdout
+
+    bare, wt, run_dir = home / "origin.git", home / "wt", home / "run"
+    run_dir.mkdir()
+    run("git", "init", "-q", "--bare", "-b", "main", bare)
+    run("git", "clone", "-q", bare, wt)
+    (wt / "a.txt").write_text("a")
+    run("git", "-C", wt, "add", ".")
+    run("git", "-C", wt, "commit", "-qm", "base")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/main")
+    run("git", "-C", wt, "switch", "-qc", "lane")
+    brief, result = run_dir / "x.brief.md", run_dir / "x.result.md"
+    brief.write_text("# Lane\nPaths: src/, `docs/*.md`\n")
+    rec = {"name": "lane-x", "worktree": str(wt), "lead": "lead-1", "agent": "claude:implementer", "base": "main", "result": str(result),
+           "card": "", "branch": "lane", "repo": str(wt), "project": str(home / "proj"), "temp": str(home / "tmp"), "brief": str(brief)}
+    Path(str(result) + ".lane.json").write_text(json.dumps(rec))
+    calls = home / "hc.calls"
+    done = lambda *a, **k: run(BIN / "lane-done", result, *a, **k)
+
+    # no commit yet: nothing to push, a clean report passes; a cited log that is missing fails
+    result.write_text("nothing to change")
+    assert done().strip() == "check: OK"
+    result.write_text(f"see {run_dir}/missing/pw.log")
+    assert "FAIL: the result cites logs that do not exist" in done()
+    (run_dir / "ok.log").write_text("x")
+    result.write_text(f"see {run_dir}/ok.log")
+    assert done().strip() == "check: OK"
+
+    # a commit that was not pushed, and a report that does not name it
+    (wt / "src").mkdir()
+    (wt / "src/f.py").write_text("x = 1")
+    (wt / "other.txt").write_text("o")
+    (wt / ".tmp-notes").write_text("scratch")
+    (wt / "docs.md").write_text(f"path {home}/x")
+    run("git", "-C", wt, "add", "-A")
+    run("git", "-C", wt, "commit", "-qm", "work")
+    head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    out = done()
+    for want in ("branch lane is not on origin", "the result does not name HEAD " + head[:9], "scratch files committed: .tmp-notes",
+                 "added line(s) hold the absolute home path", "WARN: 3 file(s) outside the brief's Paths: .tmp-notes, docs.md, other.txt"):
+        assert want in out, (want, out)
+    # pushed, then committed again: origin differs from HEAD
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    (wt / "more.txt").write_text("m")
+    run("git", "-C", wt, "add", "-A")
+    run("git", "-C", wt, "commit", "-qm", "more")
+    out = done()
+    assert "origin has " + head[:9] + ", local HEAD is" in out, out
+    # PR body with the home path
+    (home / "pr.json").write_text(json.dumps([{"body": f"log at {home}/run"}]))
+    assert "the PR body holds the absolute home path" in done()
+    (home / "pr.json").unlink()
+    # one clean commit, pushed and named
+    run("git", "-C", wt, "reset", "-q", "--soft", "origin/main")
+    for f in (".tmp-notes", "docs.md", "more.txt"):
+        run("git", "-C", wt, "rm", "-qf", "--cached", f)
+        (wt / f).unlink()
+    run("git", "-C", wt, "commit", "-qm", "clean")
+    run("git", "-C", wt, "push", "-qf", "origin", "HEAD:refs/heads/lane")
+    head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    result.write_text(f"pushed {head[:9]}")
+    out = done()
+    assert out.startswith("check: OK; WARN: 1 file(s) outside the brief's Paths: other.txt"), out
+    assert not calls.exists()
+    out = done("PR #1 opened")
+    assert calls.read_text().strip().splitlines()[-1] == f"send lead-1 -- DONE: PR #1 opened [check: {out.split('check: ', 1)[1].strip()}] — {result}"
+
+    # fix round: the lead marks HEAD; a DONE without a new commit says so, a new commit clears it
+    fix = run_dir / "x.fix1.md"
+    fix.write_text("# fix\n1. one\n2) two\nprose\n")
+    run(BIN / "lane-done", "--round", result, run_dir / "nope.md", ok=False)
+    empty = run_dir / "empty.md"
+    empty.write_text("no numbered items\n")
+    run(BIN / "lane-done", "--round", result, empty, ok=False)
+    assert "starts at " + head[:9] + ", 2 numbered item(s)" in run(BIN / "lane-done", "--round", result, fix)
+    assert "FAIL: fix round: no new commit since the round started (2 item(s))" in done()
+    (wt / "other.txt").write_text("fixed")
+    run("git", "-C", wt, "commit", "-qam", "fix")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    result.write_text(f"pushed {head[:9]}")
+    assert "fix round" not in done()
+
+    # a check without an outcome is not a DONE: it must not silence the lane-watch backstop (item 4)
+    marks = lambda: [json.loads(f.read_text()).get("checked") for f in (home / ".local/state/lonca").rglob("watch/*.json")]
+    result.write_text(f"pushed {head[:9]} again")
+    done()
+    assert marks()[0] != result.stat().st_mtime_ns, marks()
+    done("PR #1 fixed")
+    assert marks() and marks()[0] == result.stat().st_mtime_ns, marks()
+
+    # logs: relative to the worktree, $TMPDIR, an absolute path under the run dir; prose mentions elsewhere are not ours
+    result.write_text(f"pushed {head[:9]}; log run/x.log, $TMPDIR/q.log, {run_dir}/gone.log, see /var/log/other.log")
+    out = done()
+    assert "run/x.log" in out and "q.log" in out and "gone.log" in out and "other.log" not in out, out
+    (wt / "run").mkdir()
+    (wt / "run/x.log").write_text("x")
+    (home / "tmp").mkdir()
+    (home / "tmp/q.log").write_text("q")
+    (run_dir / "gone.log").write_text("g")
+    assert done().startswith("check: OK"), done()
+    # path parsing: a leading ./ , a plain relative dir, a URL; a branch named feat/lane on origin is not `lane`
+    result.write_text(f"pushed {head[:9]}; ./run/x.log, run/x.log, https://ci.example/a/build.log, (run/x.log).")
+    assert done().startswith("check: OK"), done()
+    result.write_text(f"pushed {head[:9]}; logs/pw.log")
+    assert "logs/pw.log" in done() and "/pw.log," not in done()
+    result.write_text(f"pushed {head[:9]}")
+    # 7+ hex in any case
+    result.write_text(f"pushed {head[:9].upper()}")
+    assert done().startswith("check: OK")
+    # a lane that must not push (the brief says so) and has no remote branch
+    run("git", "-C", wt, "push", "-q", "origin", ":refs/heads/lane")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/feat/lane")
+    assert "branch lane is not on origin" in done()
+    run("git", "-C", wt, "push", "-q", "origin", ":refs/heads/feat/lane")
+    brief.write_text("# Lane\nPush: no\nPaths: other.txt\n")
+    assert done().startswith("check: OK")
+    brief.write_text("# Lane\nPaths: other.txt\n")
+    # a fork flow: the branch lives on its push remote, not on origin
+    fork = home / "fork.git"
+    run("git", "init", "-q", "--bare", "-b", "main", fork)
+    run("git", "-C", wt, "remote", "add", "fork", fork)
+    run("git", "-C", wt, "push", "-q", "fork", "HEAD:refs/heads/lane")
+    run("git", "-C", wt, "config", "branch.lane.pushRemote", "fork")
+    assert done().startswith("check: OK"), done()
+    run("git", "-C", wt, "config", "--unset", "branch.lane.pushRemote")
+    # gh that hangs: the PR body is skipped, said so, nothing raises, the DONE still goes out
+    (stubs / "gh").write_text("#!/bin/sh\nsleep 5\n")
+    run("git", "-C", wt, "config", "branch.lane.pushRemote", "fork")
+    env["LONCA_GH_TIMEOUT"] = "1"
+    calls.unlink()
+    out = done("slow gh")
+    assert out.startswith("check: OK") and "gh did not answer: the PR body was not checked" in out and "DONE: slow gh" in calls.read_text(), out
+    del env["LONCA_GH_TIMEOUT"]
+    (stubs / "gh").write_text('#!/bin/sh\ncat "$HOME/pr.json" 2>/dev/null || echo "[]"\n')
+    run("git", "-C", wt, "config", "--unset", "branch.lane.pushRemote")
+
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    # item 6: a bare word is not a path; ~/ is checked once expanded (HOME is the fixture's); under the lane's temp folder
+    result.write_text(f"pushed {head[:9]}; see build.log and ~/tmp/gone2.log")
+    out = done()
+    assert "build.log" not in out and "~/tmp/gone2.log" in out, out
+    (home / "tmp/gone2.log").write_text("x")
+    assert done().startswith("check: OK"), done()
+    # item 4: `Push: no` while the remote branch sits at another head is a warning, not a failure
+    run("git", "-C", wt, "push", "-q", "origin", f"{head}:refs/heads/lane")
+    (wt / "z.txt").write_text("z")
+    run("git", "-C", wt, "add", "-A")
+    run("git", "-C", wt, "commit", "-qm", "ahead of origin")
+    head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    result.write_text(f"pushed {head[:9]}")
+    assert "FAIL" in done()
+    brief.write_text("# Lane\nPush: no\n")
+    out = done()
+    assert out.startswith("check: OK") and "origin has" in out, out
+    brief.write_text("# Lane\n")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    # item 5: only the lane's own commits count: a scratch file in a commit before the lane's start commit is not its fault
+    (wt / "theirs.bak").write_text("t")
+    run("git", "-C", wt, "add", "-A")
+    run("git", "-C", wt, "commit", "-qm", "someone else's commit")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    start = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    (wt / "mine.txt").write_text("m")
+    run("git", "-C", wt, "add", "-A")
+    run("git", "-C", wt, "commit", "-qm", "lane work")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    result.write_text(f"pushed {head[:9]}")
+    assert "scratch files committed: theirs.bak" in done()
+    lane_json = Path(str(result) + ".lane.json")
+    lane_json.write_text(json.dumps({**rec, "start_head": start}))
+    assert "scratch" not in done(), done()
+    # item 3: a remote that cannot be reached (or hangs) is a warning; the DONE still goes out
+    run("git", "-C", wt, "remote", "add", "slow", "ssh://nowhere.invalid/x.git")
+    run("git", "-C", wt, "config", "branch.lane.pushRemote", "slow")
+    env.update(GIT_SSH_COMMAND="sh -c 'sleep 5' x", LONCA_GIT_TIMEOUT="1")
+    calls.unlink()
+    out = done("slow remote")
+    assert "could not reach slow" in out and "FAIL" not in out and "DONE: slow remote" in calls.read_text(), out
+    del env["GIT_SSH_COMMAND"], env["LONCA_GIT_TIMEOUT"]
+
+    # ack: `lane` waits for this file
+    run(BIN / "lane-done", "--ack", result)
+    assert Path(str(result) + ".ack").exists()
+    run(BIN / "lane-done", "--ack", run_dir / "nope", ok=False)
+    print("lane-done: ok")
+
+
+main()
