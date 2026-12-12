@@ -48,7 +48,7 @@ Lanes run with full permissions as your user.
 - 🔏 **A merge command that checks first, sized to the risk.** `merge-evidence <run-dir> <lane> verify|review|security [file|-]` stores a checker's result (only a bare verdict block at the very start or end of its text counts, quoted or fenced lines never; unknown or conflicting verdicts refused; the HEAD is checked against the PR's head only when a PR is given with `--pr` or derivable from the lane record, otherwise the output says it was not checked). `merge-pr` checks CI and that evidence for the PR's exact head commit; `--wait <seconds>` waits for the project's `required_checks` (all checks when none are set), refuses if the PR is pushed meanwhile, and says "still waiting, nothing merged" (exit 75) if they do not finish; a high tier names the first files that made it high. A script reads the diff and sets the risk tier (docs/tests = low, auth/payments/migrations/CI/dependencies = high, the rest medium). Low needs fewer checks, and you choose per project which tiers merge themselves (none, low, medium or all). Other PRs wait for your approval in chat; the lead runs `merge-pr` only after it.
 - 🧠 **Memory you only fill once.** `~/ai-memory` is plain Markdown that every agent loads at start, with one group per project. Agents save decisions as they go; an optional background review catches the ones they missed. A group can own several folders: a `MEMORY.md` line ``- <n> notes; index `group/INDEX.md` (loaded automatically in `~/Work/X/**` sessions)`` makes the SessionStart hook load that group for any project root under `~/Work/X`; the deepest `~/…/**` claim wins, and a folder claimed by two groups prints a warning naming both. The memory root is `~/ai-memory`, the documented default Lonca installs (`LONCA=0` silences the hook).
 - 📋 **A board that keeps itself current.** With [Kanzo](https://github.com/emanuele-em/kanzo), cards move by themselves: *doing* when a lane starts, *review* when its PR opens, *done* when it merges. Issues and PRs your account opens in a project's linked repos get a card too.
-- 🧯 **Machine load.** Containers a lane starts carry its name (`docker` shim: label `lonca.lane`, compose project) and go when the lane closes; heavy suites wait for one of N machine-wide slots (`~/lonca/bin/test-slot -- <cmd>`), about `--max-wait` seconds (default 1800), then exit 75 without running and print `NOT RUN` on stdout (waiters print their queue position); checkers (verifier, reviewer, security-auditor) start only commands that end on their own and report only once they have; `lane --browser` gives only the Claude lane that needs one a chrome-devtools browser.
+- 🧯 **Machine load.** Heavy suites wait for a free slot and enough CPU and memory headroom. Shared resources such as a test deployment can use a named lock. Waiters see the queue position, load, available memory and who holds the lock. See [Test slots and shared resources](#test-slots-and-shared-resources). Containers started in a lane carry its name and go when it closes. Checkers start commands that end on their own and report after they finish. `lane --browser` gives the Claude lane that needs one a chrome-devtools browser.
 - 🛡️ **Few guards, written rules.** Pushing to the default branch, force-pushes, branch deletes, skipped hooks, merging without your approval and AI traces (no AI tool or model names, co-author lines or "Generated with" lines in PRs, issues, comments or commits) are rules in `AGENTS.md` that agents follow, not enforced. Still enforced: no `pkill`/`killall` (in lanes `pgrep` never lists your own shell), on Linux a note in your session when a background shell of it has run for over 24 h (label `lonca.keep-shells` silences it), no `lonca init/remove/migrate` inside a lane, lane labels on containers.
 
 ## Requirements
@@ -259,7 +259,7 @@ skills go in `<project root>/.claude/skills/`, next to the repos rather than ins
 | Run folders (briefs, reports, evidence) | `~/.cache/ai-runs/<project>/` |
 | Merge log | `~/.local/state/lonca/merge.log` |
 | Per-project deja scope | `~/.local/state/lonca/deja/<project>.json` |
-| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `auto_merge`, `test_slots`, `test_slot_max_wait`, `min_free_gb`, `go_cache_max_gb`, `gocache` (see `lonca-config --help`) |
+| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `auto_merge`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `go_cache_max_gb`, `gocache` (see `lonca-config --help`) |
 
 **Environment variables:**
 
@@ -296,6 +296,60 @@ accidents, not a hostile agent: lanes have full permissions and can read any fil
 **Lane agents:** `claude:<role>[:<model>]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, `opencode:<provider/model>`,
 `copilot:<model>`, `agy:<model>` (Antigravity), `pi:<provider/model>`, `grok:<model>`.
 Crush and Amp take no starting prompt, so they get the rules and skills but don't run lanes.
+
+## Test slots and shared resources
+
+Run heavy suites with `~/lonca/bin/test-slot -- <command>`. The default is two concurrent suites
+(`test_slots` or `-n`). The 1-minute load must be at most `test_slot_max_load_per_core` (default `1.5`
+per logical CPU, allowing bursts while deferring work during sustained saturation). Available memory
+must be at least `test_slot_min_available_mib` (default `1024`, leaving 1 GiB for other system activity).
+Set either threshold to `0` to disable it. Linux uses `/proc/loadavg` and `MemAvailable` in `/proc/meminfo`.
+macOS uses `sysctl vm.loadavg` and estimates available memory from free and speculative pages in
+`vm_stat`. This conservative estimate leaves inactive pages out because reclaiming them can require
+work under pressure. An unreadable measurement holds a heavy suite in the queue while its limit is enabled.
+
+Use `~/lonca/bin/test-slot --resource <name> -- <command>` for exclusive use of a shared resource.
+Each name has its own lock across projects running under the same account on the machine. Named locks
+operate independently of heavy slots and their pressure limits. Both modes use `--max-wait` or
+`test_slot_max_wait` (default 1800 seconds). If admission times out, the command never starts, stdout
+contains a `NOT RUN` line and the exit code is 75. The wait message includes each holder's project, lane,
+command and UTC start time. Pass credentials over stdin so they stay out of the displayed command.
+A nested call for the same resource reuses its live lock.
+
+Declare the command prefixes a project uses for a resource in its `.lonca.toml`:
+
+```toml
+[resources.example-test-deploy]
+commands = ["gh workflow run deploy-test.yml"]
+```
+
+Use letters, digits, dashes or underscores for the resource name, and start it with a letter or digit.
+Each command string starts with an executable name or path. Quotes can group arguments with spaces.
+New lanes install PATH shims by executable basename. The shims match leading positional arguments
+after skipping options and their known values. For `gh workflow run` those include repo, ref and field
+options. An unknown option makes the shim require the lock if the declared words appear in order.
+The shim checks configured `gh` aliases too. Shell aliases and other opaque expansions require the
+locks declared for `gh`. Leads should name the resource and include its wrapper in the brief.
+
+These shims are guardrails for lane commands resolved through PATH. Calling the real executable
+directly by absolute path, using another binary or calling the API directly falls outside their
+coverage. Unsetting `LONCA_LANE` does not remove a resource shim already on PATH.
+
+For a deploy, keep the lock through dispatch, the exact workflow run and any checks against its deployment.
+For example, put the dispatch below, tracking that run to completion and exercising the deployment, in
+`./scripts/deploy-and-check`. Then run the script under the resource lock:
+
+```sh
+# In scripts/deploy-and-check
+gh workflow run deploy-test.yml --ref "$1"
+
+# In the lane
+~/lonca/bin/test-slot --resource example-test-deploy -- ./scripts/deploy-and-check fix/example
+```
+
+Use the run URL when `gh workflow run` returns one, or correlate the run using a unique input such as a
+request ID, then wait with `gh run watch --exit-status <run-id>`.
+[GitHub CLI workflow dispatch](https://cli.github.com/manual/gh_workflow_run)
 
 ## Lane environment
 
