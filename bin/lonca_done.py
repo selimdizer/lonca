@@ -74,6 +74,8 @@ def check(rec):
     hits = scan_text(text, Path(rec["result"]).name, lits)
     head = _git(wt, "rev-parse", "HEAD") if branch and os.path.isdir(wt) else None
     if not head:
+        if branch and os.path.isdir(wt):   # fail closed: git did not answer, so nothing about the branch was checked
+            fails.append("could not read the worktree HEAD; the branch was not checked")
         if hits:
             fails.append(f"secret scan: {len(hits)} hit(s): " + ", ".join(hits[:5]))
         return fails, warns
@@ -91,7 +93,7 @@ def check(rec):
         fails.append(f"secret scan: {len(hits)} hit(s): " + ", ".join(hits[:5]))
     ahead = next((n for sp in spans if (n := _git(wt, "rev-list", "--count", sp.replace("...", ".."))) is not None), None)
     if ahead is None:
-        fails.append("could not count the lane's commits: the push and HEAD checks were not skipped")
+        fails.append("could not count the lane's commits")
     elif ahead == "0":
         return fails, warns       # nothing committed: no push or PR expected
     # where the branch goes: its push remote (a fork flow), else its own remote, else origin

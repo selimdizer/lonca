@@ -347,6 +347,15 @@ def main():
         assert "generic-secret-assignment" in ls.scan_line(l), l
     own = Path(__file__).read_text()
     assert ls.scan_text(own, "lane-done.py") == [], ls.scan_text(own, "lane-done.py")
+    # fix round 6: a worktree whose git fails is a FAIL, not an early OK
+    (home / "notgit").mkdir()
+    lane_json.write_text(json.dumps({**rec, "worktree": str(home / "notgit")}))
+    result.write_text("pushed nothing\n")
+    out = done()
+    assert "FAIL: could not read the worktree HEAD" in out, out
+    lane_json.write_text(json.dumps({**rec, "worktree": str(home / "gone")}))   # no worktree: as before
+    assert "FAIL" not in done()
+    lane_json.write_text(json.dumps({**rec, "start_head": start}))
     # ack: `lane` waits for this file
     run(BIN / "lane-done", "--ack", result)
     assert Path(str(result) + ".ack").exists()
