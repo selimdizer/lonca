@@ -141,9 +141,9 @@ jobs:
           if mcp $H/Work/Name 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err
           mkdir -p $H/plain && test "$(mcp $H/plain DEJA_POLICY_FILE=x)" = x   # outside a project: unchanged
           if mcp $O PATH="/usr/bin:/bin" 2> $H/err; then exit 1; fi; grep -q "not installed" $H/err
-          # lonca-project: 1 = no project, 2 = a project it can't read; a plain git repo is no project, env unchanged
+          # lonca-project: 3 = no project, 2 = a project it can't read; a plain git repo is no project, env unchanged
           rc() { HOME="$H" bin/lonca-project "$1" 2>/dev/null; echo $?; }
-          test "$(rc $H/Work/Bad)" = 2 && test "$(rc $H/Work/Name)" = 2 && test "$(rc $H/plain)" = 1
+          test "$(rc $H/Work/Bad)" = 2 && test "$(rc $H/Work/Name)" = 2 && test "$(rc $H/plain)" = 3
           git init -q $H/plain-git && test "$(mcp $H/plain-git DEJA_POLICY_FILE=x)" = x
           # an invalid UTF-8 marker is a project it can't read (2, refused); an empty marker is a project; a crashing lonca-project (exit 1 with a traceback) refuses
           mkdir -p $H/Work/Utf && printf '\377\376' > $H/Work/Utf/.lonca.toml
@@ -155,6 +155,13 @@ jobs:
           mkdir -p $H/Work/Perm && touch $H/Work/Perm/.lonca.toml && chmod 000 $H/Work/Perm/.lonca.toml
           test "$(rc $H/Work/Perm)" = 2 && if mcp $H/Work/Perm 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err; ! grep -q Traceback $H/err
           if HOME="$H" bin/lonca-project --lane-env $H/Work/Perm 2> $H/err; then exit 1; fi; ! grep -q Traceback $H/err
+          # a marker that isn't a readable regular file (dangling symlink, FIFO) is a broken marker; no git: plain walk, note only in a worktree
+          mkdir -p $H/Work/Dang $H/Work/Fifo && ln -s /nonexistent $H/Work/Dang/.lonca.toml && mkfifo $H/Work/Fifo/.lonca.toml
+          test "$(rc $H/Work/Dang)" = 2 && test "$(rc $H/Work/Fifo)" = 2
+          if mcp $H/Work/Dang 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err
+          ng() { HOME="$H" PATH=/nonexistent "$(command -v python3)" bin/lonca-project "$1" 2> $H/err; }
+          ng $O | grep -q "^other" && ! test -s $H/err
+          echo "gitdir: x" > $O/.git && ng $O >/dev/null; rm $O/.git; grep -q "git is not installed" $H/err
           # lonca-project ok, deja-scope fails (its state folder can't be made): refuse too
           H2=$(mktemp -d) && mkdir -p $H2/.local/state/lonca && touch $H2/.local/state/lonca/deja
           if mcp $O HOME=$H2 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err; ! grep -q Traceback $H/err; test "$(wc -l < $H/err)" = 1

@@ -12,8 +12,8 @@ env = dict(os.environ)
 if env.get("LONCA") != "0":
     run = lambda tool: subprocess.run([os.path.join(here, tool), os.getcwd()], capture_output=True, text=True)
     p = run("lonca-project")
-    # lonca-project: exit 1 and silent = not a project; anything else (2 = a project it can't read, a crash) refuses
-    in_project = not (p.returncode == 1 and not p.stderr.strip())
+    # lonca-project: exit 3 = not a project; anything else (2 = a project it can't read, a crash) refuses
+    in_project = p.returncode != 3
     if in_project:
         r = run("deja-scope") if p.returncode == 0 else p
         if r.returncode or not r.stdout.strip():
