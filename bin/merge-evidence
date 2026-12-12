@@ -16,10 +16,8 @@ CHECK: merge-evidence <run-dir> <lane> <pr-head-sha> [low|medium|high]: exit 0 w
 head, as the tier asks (default medium): verify PASS, review SHIP and a security result with no HIGH finding always
 (for low the security result may come from the scanners alone); PERF: OK required for high, and for medium whenever a
 PERF line exists (perf runs on hot paths); low ignores PERF. At high the security result must also be CLEAN or
-FINDINGS (n), highest: LOW with at least n distinct cards, each named on its own finding line of that result
-(`file:line — issue — ... — <project>#<number>`, e.g. `bin/x:3 — leak — ... — lonca#1234`; only the last stored text
-counts: quoted, fenced, listed or header lines ("Card: ...") and older results do not);
-MEDIUM at high needs the owner's approval. low ignores PERF.
+FINDINGS (n), highest: LOW with the cards in its note, at least n distinct (case-insensitive) <project>#<number>:
+`SECURITY: FINDINGS (2), highest: LOW (lonca#12, lonca#13)`; cards elsewhere in the text do not count. MEDIUM at high needs the owner's approval.
 
 Files (written by the lead from each checker's own result; verdict words ignore case, PERF and SECURITY allow
 parenthesized notes free of verdict words):
@@ -62,17 +60,25 @@ def verdict(kind, key, line):
     return re.sub(r", HIGHEST: ", ", highest: ", match[1].upper())
 
 
+def note_of(line):
+    """The trailing parenthesized note of a result line, or ''."""
+    m = re.search(r"\s\(([^()]*)\)$", line)
+    return m[1] if m else ""
+
+
 def expected(key, *values):
     return " or ".join(f"'{key}: {value}'" for value in values)
 
 
 def clean(raw):
     """Lines as the parser sees them. Only a bare line counts: a whole line wrapped in ** is unwrapped, nothing else is
-    stripped, and a fenced line (```/~~~) becomes '~', so a quoted, listed or fenced 'VERDICT: SHIP' is never a result."""
+    stripped, an indented (4 spaces or a tab) line is markdown code, and a fenced line (```/~~~) becomes '~', so a quoted, listed or fenced 'VERDICT: SHIP' is never a result."""
     out, fenced = [], False
     for line in raw:
         t = line.strip()
-        if t.startswith(("```", "~~~")):
+        if not fenced and line.startswith(("    ", "\t")) and t:   # an indented code block is never a result line
+            out.append("~")
+        elif t.startswith(("```", "~~~")):
             fenced = not fenced
             out.append("~")
         elif fenced:
@@ -112,13 +118,13 @@ def result_lines(lines, kind):
                         heads = [x[5:].strip() for x in reversed(blk[:i]) if x.startswith("HEAD:")]
                     if not heads or not SHA.fullmatch(heads[0]):
                         sys.exit(f"merge-evidence: no HEAD after '{l}'; expected 'HEAD: <sha>': nothing written")
-                    found.add((val, heads[0]))
+                    found.add((val, heads[0], note_of(l) if key == "SECURITY" else ""))
         if not found:
             continue
         if len(found) > 1:
             sys.exit(f"merge-evidence: the start and the end of the text disagree ({sorted(found)}): nothing written")
-        value, h = found.pop()
-        line = f"{key}: {value}"
+        value, h, note = found.pop()
+        line = f"{key}: {value}" + (f" ({note})" if note else "")
         other = {l for l in lines if l.startswith(prefix) and verdict(kind, key, l) != value}
         if other:
             sys.exit(f"merge-evidence: '{line}' and also bare '{sorted(other)[0]}' in the text: nothing written")
@@ -129,13 +135,15 @@ def result_lines(lines, kind):
 def pr_head(run, lane, pr, repo):
     """The PR head, or None when no PR is named and the lane record has none (then HEAD is not checked)."""
     ref = pr
+    given_repo = repo
     try:
         rec = json.load(open(os.path.join(run, f"{lane}.result.md.lane.json")))
         repo, ref = repo or rec["repo"], pr or rec["branch"]
     except (OSError, ValueError, KeyError):
         pass
     if repo and not os.path.isdir(repo):
-        sys.exit(f"merge-evidence: -R {repo} is not a folder: nothing written")
+        where = "the lane record's repo" if repo != given_repo else "-R"
+        sys.exit(f"merge-evidence: {where} {repo} is not a folder: nothing written")
     if not ref:
         return None
     if not repo:
@@ -176,19 +184,8 @@ def write(argv):
                 sys.exit(f"merge-evidence: the text judged {h[6:]}, the PR head is {pr_sha[:12]}: nothing written, re-check")
         new = [f"HEAD: {pr_sha}" if l.startswith("HEAD:") else l for l in new]   # stored in full
     with open(os.path.join(run, f"{lane}.{kind}.md"), "a") as f:
-        f.write((ENTRY + "\n" if kind == "security" else "") + text.rstrip("\n") + "\n\n" + "\n".join(new) + "\n")
+        f.write(text.rstrip("\n") + "\n\n" + "\n".join(new) + "\n")
     print(f"{lane}.{kind}.md: " + "; ".join(new[::2]) + (" (HEAD matches the PR head)" if pr_sha else " (HEAD not checked: no PR given or derivable)"))
-
-
-ENTRY = "<!-- merge-evidence entry -->"   # WRITE puts it before each stored security text: where one check's findings begin
-FINDING = re.compile(r"[^\s>`*#~-]\S*:\d+\S*\s.*\s([A-Za-z][\w.-]*#\d+)")
-
-
-def finding_cards(lines):
-    """Cards named on the finding lines of the last stored security entry (after the last ENTRY line; a file written
-    by hand without one counts as a single entry). Quoted, fenced, listed and header lines never match."""
-    start = max((j + 1 for j, l in enumerate(lines) if l == ENTRY), default=0)
-    return {m[1] for l in lines[start:] if (m := FINDING.fullmatch(l))}
 
 
 def check(run, lane, head, kind, key, *accepted, optional=False):
@@ -276,10 +273,10 @@ if tier == "high":
         sys.exit(f"{name}: '{line}': MEDIUM at tier high needs the owner's approval")
     if "highest: LOW" in value:
         count = int(re.search(r"\((\d+)\)", value)[1])
-        cards = finding_cards(clean(open(os.path.join(run, name))))
+        cards = {c.lower() for c in re.findall(r"(?<![\w.-])[A-Za-z][\w.-]*#\d+\b", note_of(line))}
         if len(cards) < count:
-            sys.exit(f"{name}: '{line}': at tier high each LOW finding needs its card on its own finding line "
-                     f"(`file:line — ... — <project>#<number>`) in the last result; {count} findings, {len(cards)} distinct cards found")
+            sys.exit(f"{name}: '{line}': at tier high each LOW finding needs its card in the result line's note, "
+                     f"`SECURITY: FINDINGS ({count}), highest: LOW (<project>#<number>, ...)`; {count} findings, {len(cards)} distinct cards found")
 stale = [item for item in results if item and not head.startswith(item[2])]
 proof = None
 if stale:

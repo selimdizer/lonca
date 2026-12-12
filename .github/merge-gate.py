@@ -388,33 +388,35 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     (run / "e9.security.md").write_text(f"SECURITY: clean (scanned)\nHEAD: {h}\n")
     e9 = lambda: subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, "high"], env=env, capture_output=True, text=True)
     assert e9().returncode == 0, e9().stderr
-    # tier high: CLEAN, or LOW findings each with a card on its own finding line of the last result; MEDIUM needs the owner
-    f1, f2 = "bin/a:1 — leak (CWE-200) — read it — drop it — high — lonca#12", "bin/b:2 — leak — x — y — low — other#7"
+    # tier high: CLEAN, or LOW with at least n distinct cards in the result line's note; MEDIUM needs the owner
     two = "SECURITY: FINDINGS (2), highest: LOW"
     for n, (text, tier, ok, why) in enumerate((
             ("SECURITY: CLEAN", "high", True, ""),
-            (f"{f1}\n{f2}\n{two}", "high", True, ""),
-            (f"{two}\nHEAD: {h}\n{f1}\n{f2}", "high", True, ""),   # result lines first, findings after
-            (f"{f1}\n{f1}\n{two}", "high", False, "2 findings, 1 distinct cards"),
-            (f"{two}\nHEAD: {h}\n{f1}\nCard: other#7", "high", False, "1 distinct cards"),
-            (f"Card: lonca#12\n{f1}\n{two}", "high", False, "1 distinct cards"),   # a header card is not a finding's
-            (f"{f1}\n> {f2}\n{two}", "high", False, "1 distinct cards"),
-            (f"{f1}\n```\n{f2}\n```\n{two}", "high", False, "1 distinct cards"),
-            (f"SECURITY: FINDINGS (1), highest: MEDIUM\nHEAD: {h}\n{f1}", "high", False, "needs the owner's approval"),
-            ("SECURITY: FINDINGS (1), highest: MEDIUM", "medium", True, ""))):
+            (f"{two} (lonca#12, other#7)", "high", True, ""),
+            (f"{two} (lonca#12, lonca#13, other#7)", "high", True, ""),
+            (f"{two} (lonca#12)", "high", False, "2 findings, 1 distinct cards"),
+            (f"{two} (lonca#12, Lonca#12)", "high", False, "2 findings, 1 distinct cards"),
+            (two, "high", False, "0 distinct cards"),
+            (f"Card: lonca#12, other#7\nlonca#1 lonca#2\n{two}", "high", False, "0 distinct cards"),
+            (f"> {two} (lonca#1, lonca#2)\n{two}", "high", False, "0 distinct cards"),
+            (f"{two} (lonca#12 is fixed, MEDIUM)", "high", False, "expected"),   # verdict words in a note: refused on WRITE
+            ("SECURITY: FINDINGS (1), highest: MEDIUM (lonca#12)", "high", False, "needs the owner's approval"),
+            ("SECURITY: FINDINGS (1), highest: MEDIUM", "medium", True, ""),
+            (f"{two}", "medium", True, ""))):
         lane = f"hi{n}"
         r = ev(lane, "security", f"{text}\nHEAD: {h}\n")
+        if not (run / f"{lane}.security.md").exists():
+            assert not ok and why in r.stderr, (text, r.stderr)
+            continue
         (run / f"{lane}.verify.md").write_text(f"VERDICT: PASS\nHEAD: {h}\nPERF: OK\nHEAD: {h}\n")
         (run / f"{lane}.review.md").write_text(f"VERDICT: SHIP\nHEAD: {h}\n")
         r = subprocess.run([SRC / "bin/merge-evidence", run, lane, h, tier], env=env, capture_output=True, text=True)
         assert (r.returncode == 0) == ok and why in r.stderr, (text, tier, r.stderr)
-    # a stale older result's cards do not pay for a newer result's findings
-    ev("hi-old", "security", f"{f1}\n{f2}\n{two}\nHEAD: {h}\n")
-    ev("hi-old", "security", f"SECURITY: FINDINGS (2), highest: LOW\nHEAD: {h}\n")
-    (run / "hi-old.verify.md").write_text((run / "hi0.verify.md").read_text())
-    (run / "hi-old.review.md").write_text((run / "hi0.review.md").read_text())
-    r = subprocess.run([SRC / "bin/merge-evidence", run, "hi-old", h, "high"], env=env, capture_output=True, text=True)
-    assert r.returncode and "0 distinct cards" in r.stderr, r.stderr
+    # an indented SECURITY line at the end is markdown code, never a result
+    r = ev("indent", "security", f"SECURITY: CLEAN\nHEAD: {h}\n\n    SECURITY: FINDINGS (1), highest: LOW\n    HEAD: {h}\n")
+    assert r.returncode == 0 and "CLEAN" in r.stdout and "LOW" not in r.stdout, r
+    r = ev("indent2", "security", f"intro\n    SECURITY: CLEAN\n    HEAD: {h}\n")
+    assert r.returncode and "no bare SECURITY" in r.stderr, r.stderr
     # written directly in lower case: the normalized value decides
     (run / "e9.security.md").write_text(f"SECURITY: findings (1), highest: medium\nHEAD: {h}\n")
     r = subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, "high"], env=env, capture_output=True, text=True)
