@@ -370,7 +370,8 @@ def stuck(rec):
     if known and term and term.get("state") == "live" and (term.get("labels") or {}).get("lonca.run") == rec["temp"]:
         code, screen, _ = hc_call("read", rec["name"])
         if code == 0:
-            found = lonca_stuck.screen_issues(screen, lonca_stuck.harness_of(rec.get("agent")), rec.get("agent"))
+            found = lonca_stuck.screen_issues(screen, lonca_stuck.harness_of(rec.get("agent")), rec.get("agent"),
+                                              blocked=(term.get("status", {}).get("state") if isinstance(term.get("status"), dict) else term.get("status")) == "blocked")
             status = term.get("status")
             status = status.get("state") if isinstance(status, dict) else status
             report, rec["screen_seen"] = lonca_stuck.confirmed(found, status, rec.get("screen_seen", {}))
@@ -519,7 +520,10 @@ for _, rec in lanes:
             if idle >= IDLE_MIN and (now - rec.get("started", now)) / 60 >= IDLE_MIN:
                 cause = "idle"
                 why = f"{status or 'no status'}, nothing changed in its worktree for {int(idle)} min, no report"
-    stuck(rec)
+    try:
+        stuck(rec)
+    except Exception as e:   # one lane's trouble must not stop the other lanes, STALLED, READY and cleanup
+        log([f"stuck check of {rec['name']} failed: {type(e).__name__}: {e}"])
     # Under the state lock, on the file as it is now: a lead that closed the lane while we looked (`lane --close`) is
     # never told it stalled, and its mark is never overwritten by our older copy.
     with state_lock(state_path):

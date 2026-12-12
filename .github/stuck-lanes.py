@@ -86,13 +86,18 @@ assert "gpt-6.2-sol" in s.screen_issues("Error: usage limit reached\n", "codex",
 secret = "export STRIPE_SECRET_KEY=" + "sk_" + "live_" + "a1B2c3D4e5F6g7H8i9J0k1L2"
 assert "sk_" not in one(f"  $ {secret}\n  Would you like to run the following command?\n", "codex", "prompt")[2]
 
-# a lane that only prints such words is quiet while it works; a blocked or idle one, or the same hit at the next run, is told
-hit = s.screen_issues("grep usage limit src\nsrc/a.py: usage limit reached\n", "claude")
-assert hit and s.confirmed(hit, "working", {})[0] == []
+# an idle lane whose last answer quotes such words is quiet; the real shapes are told
+IDLE = ("⏺ The log says:\n  Do you want to proceed?\n  5-hour limit reached ∙ resets 3pm\n  src/a.py: usage limit reached\n"
+        "  Update available! see notes\n\n╭────╮\n│ ❯ │\n╰────╯\n  ? for shortcuts\n")
+assert s.screen_issues(IDLE, "claude") == [] and s.screen_issues(IDLE, "claude", blocked=False) == []
+assert s.screen_issues("Would you like to run the following command?\n$ ls\n› Ask Codex to do anything\n", "codex") == []
+assert s.screen_issues("Would you like to run the following command?\n$ ls\n› Ask Codex to do anything\n", "codex", blocked=True)   # hc says blocked
+assert s.screen_issues("grep usage limit src\nsrc/a.py: usage limit reached\n", "claude") == []   # prose or quoted file text
+hit = s.screen_issues("⎿  usage limit reached\n", "claude")
+assert hit and s.confirmed(hit, "working", {})[0] == []          # still printing: wait for the next run
 told, seen = s.confirmed(hit, "working", {})
-assert s.confirmed(hit, "working", seen)[0] == hit
-assert s.confirmed(hit, "blocked", {})[0] == hit and s.confirmed(hit, "idle", {})[0] == hit
-assert s.confirmed(hit, "working", {"quota": "other"})[0] == []
+assert s.confirmed(hit, "working", seen)[0] == hit and s.confirmed(hit, "idle", {})[0] == hit
+assert "\x1b" not in one("Error: usage limit reached\x1b[2J\x07 now\n", "claude", "quota")[2]
 
 import shutil
 d = tempfile.mkdtemp(prefix="stuck-")
@@ -107,4 +112,36 @@ try:
     assert s.needs_work_heads(d, "none") == []
 finally:
     shutil.rmtree(d)
+
+# the stuck() wiring of lane-watch, run with fakes: a read lane gets the screen checks, a hung gh leaves the PR state, the text is redacted
+import json, subprocess, time, types
+src = Path(__file__).resolve().parent.parent.joinpath("bin/lane-watch").read_text()
+body = src[src.index("PR_MIN ="):src.index("\ndef log(lines)")]
+sent, logged = [], []
+def fake_run(cmd, **kw):
+    if cmd[0] == "gh":
+        if gh["hang"]:
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return types.SimpleNamespace(returncode=0, stdout=json.dumps(gh["prs"]))
+    sent.append(cmd[2]); return types.SimpleNamespace(returncode=0)
+fsub = types.SimpleNamespace(run=fake_run, TimeoutExpired=subprocess.TimeoutExpired)
+gh = {"hang": False, "prs": []}
+env = dict(os=os, time=time, json=json, subprocess=fsub, lonca_stuck=s, DRY=False, HERE="/h", HC_TIMEOUT=1, hc_term=lambda n: (TERM, True),
+           hc_call=lambda *a: (0, SCREEN[0], ""), lead_of=lambda r: "lead-1", log=logged.extend, git=lambda *a: types.SimpleNamespace(returncode=1, stdout=""))
+exec(body, env)
+TERM = {"state": "live", "status": "blocked", "labels": {"lonca.run": "/t"}}
+SCREEN = ["  $ export STRIPE_SECRET_KEY=" + "sk_" + "live_" + "a1B2c3D4e5F6g7H8i9J0k1L2" + "\n  Would you like to run the following command?\n"]
+rec = {"name": "read-x", "base": "-", "agent": "codex:gpt-6.2-sol", "temp": "/t", "result": "/nonexistent/x.result.md", "worktree": "/nowhere"}
+env["stuck"](rec)
+assert len(sent) == 1 and sent[0].startswith("STUCK: read-x") and "sk_" not in sent[0], sent   # a read lane is checked, the secret is withheld
+env["stuck"](rec)
+assert len(sent) == 1                                                                           # same episode: once
+rec = {"name": "lane-y", "base": "main", "branch": "b", "repo": os.getcwd(), "agent": "claude:x", "temp": "/t", "result": "/nonexistent/y.result.md",
+       "worktree": "/nowhere", "pr_bad": {"id": "7:abc", "since": 1}}
+SCREEN[0] = ""; gh["hang"] = True
+env["stuck"](rec)
+assert rec["pr_bad"] == {"id": "7:abc", "since": 1} and len(sent) == 1                          # a hung gh changes nothing
+gh["hang"] = False; gh["prs"] = [{"number": 7, "headRefOid": "abc", "isCrossRepository": False, "mergeable": "CONFLICTING", "statusCheckRollup": []}]
+env["stuck"](rec)
+assert len(sent) == 2 and "CONFLICTING" in sent[1], sent
 print("stuck-lanes: OK")

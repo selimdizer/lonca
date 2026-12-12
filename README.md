@@ -113,7 +113,7 @@ A finished read lane that wrote a report can close its terminal even where proce
 unavailable. Its checkout and temp folder are kept in that case.
 `lane-watch` also tells the lead once per episode (`STUCK:`) when a live lane shows a permission prompt (with the command), another dialog or
 a quota/limit message (with the model and whether the harness retries itself), when its PR stays CONFLICTING or has no checks for 5+ minutes, and
-when a third round ends in NEEDS_WORK (repeated finding: change approach).
+when a third round ends in NEEDS_WORK (repeated finding: change approach). The notice comes on a following run (the timer runs every 10 min, so 10-20 min after a PR goes bad).
 
 With `--timers`, `ai-memory-commit` commits changes in
 `~/ai-memory` hourly. If deja is available, `deja-index` indexes machine-wide session history every

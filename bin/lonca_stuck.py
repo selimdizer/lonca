@@ -33,8 +33,14 @@ def harness_of(agent):
     return str(agent or "").split(":")[0] or "claude"
 
 
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_INPUT = re.compile(r"^[❯›>]\s*($|[^\d\s])|\? for shortcuts|esc to interrupt")   # the input box: the lane is waiting for a message, not for an answer
+_ERROR = re.compile(r"^(⎿|■|└|⚠|✗|✘|Error\b|ERROR\b|API Error|Reconnecting|Retrying|stream disconnected)", re.I)   # a harness error line, not prose
+
+
 def _lines(text):
-    return [_BOX.sub(" ", l).strip() for l in text.splitlines()]
+    """The screen's lines without box drawing and control characters (they would type into the lead's input)."""
+    return [_CTRL.sub(" ", _BOX.sub(" ", l)).strip() for l in text.splitlines()]
 
 
 def safe(text):
@@ -51,35 +57,35 @@ def model_near(lines, i, agent=""):
     return m.group(1) if m else "model unknown"
 
 
-def screen_issues(text, harness, agent=""):
-    """[(kind, signature, text)] for what the screen shows now: kind is prompt, dialog or quota. Whether the lane is really
-    stuck (not just printing such words) is decided by `confirmed`."""
-    lines = _lines(text)
-    tail = [l for l in lines if l][-TAIL:]
+def screen_issues(text, harness, agent="", blocked=False):
+    """[(kind, signature, text)] for what the screen shows now: kind is prompt, dialog or quota. A prompt or dialog counts when hc says
+    the terminal is blocked, or when nothing after it is the input box (an idle lane's last answer may quote such words). A quota
+    hit counts only on a harness error line, never on prose or quoted file text; `confirmed` then checks the lane is not still printing."""
+    nz = [l for l in _lines(text) if l]
+    tail = nz[-TAIL:]
+    base = len(nz) - len(tail)
+    live = lambda i: blocked or not any(_INPUT.search(x) for x in nz[i + 1:])   # i: index in nz
     out = []
     q = re.compile(_PROMPT_Q.get(harness, _PROMPT_Q["claude"]), re.I)
-    for i, l in enumerate(lines):
-        if q.search(l) and l in tail:
-            around = [x for x in lines[max(0, i - 8):i + 8] if x]
-            cmd = next((x[2:].strip() for x in around if x.startswith("$ ")), "") or " ".join([x for x in lines[max(0, i - 6):i] if x][-3:])
-            cmd = re.sub(r"\s+", " ", cmd)[:300] or "(command text not on screen)"
-            cmd = safe(cmd)
+    for i, l in enumerate(tail, base):
+        if q.search(l) and live(i):
+            cmd = next((x[2:].strip() for x in nz[max(0, i - 8):i + 8] if x.startswith("$ ")), "") or " ".join(nz[max(0, i - 6):i][-3:])
+            cmd = safe(re.sub(r"\s+", " ", cmd)[:300] or "(command text not on screen)")
             out.append(("prompt", "prompt:" + cmd, f"permission prompt on screen ({l[:80]}); command: {cmd}"))
             break
     for pat in _DIALOG.get(harness, []):
-        hit = next((l for l in tail if re.search(pat, l, re.I)), None)
-        if hit and not any(k == "prompt" for k, _, _ in out):
-            out.append(("dialog", f"dialog:{pat}", f"dialog on screen: {safe(hit[:120])}"))
+        i = next((i for i, l in enumerate(tail, base) if re.search(pat, l, re.I) and live(i)), None)
+        if i is not None and not out:
+            out.append(("dialog", f"dialog:{pat}", f"dialog on screen: {safe(nz[i][:120])}"))
             break
     for pat in _QUOTA:
-        hit = next((l for l in tail if re.search(pat, l, re.I)), None)
-        if hit:
-            nz = [l for l in lines if l]
-            model = model_near(nz, len(nz) - len(tail) + tail.index(hit), agent)
+        i = next((i for i, l in enumerate(tail, base) if _ERROR.search(l) and re.search(pat, l, re.I)), None)
+        if i is not None:
+            model = model_near(nz, i, agent)
             retry = _RETRY.search("\n".join(tail))
             how = (f"; {harness} is retrying itself ({retry.group(1)} {retry.group(2)}/{retry.group(3)})" if retry
                    else f"; {harness} is not retrying")
-            out.append(("quota", f"quota:{harness}:{model}:{pat}", f"quota/limit message on screen for {model} ({harness}): {safe(hit[:140])}{how}"))
+            out.append(("quota", f"quota:{harness}:{model}:{pat}", f"quota/limit message on screen for {model} ({harness}): {safe(nz[i][:140])}{how}"))
             break
     return out
 
@@ -103,9 +109,9 @@ def needs_work_heads(run_dir, lane):
     out = []
     for kind in ("verify", "review"):
         try:
-            with open(f"{run_dir}/{lane}.{kind}.md") as f:
+            with open(f"{run_dir}/{lane}.{kind}.md", errors="replace") as f:
                 lines = [l.strip().strip("*").strip() for l in f]
-        except OSError:
+        except OSError:   # unreadable or missing: no verdicts
             continue
         verdict = None
         for l in lines:
@@ -119,10 +125,10 @@ def needs_work_heads(run_dir, lane):
 
 
 def confirmed(issues, status, seen):
-    """(issues to tell, signatures seen now). A screen with such words may be the lane's own output (a grep, a cat, a diff), so a hit
-    counts when the harness is not producing output (status blocked or idle) or the same hit was already on screen at the last run."""
+    """(issues to tell, signatures seen now). A quota hit counts when the lane is not working or the same hit was already on screen at
+    the last run (it may be the lane's own output scrolling by); prompts and dialogs were judged by their shape in screen_issues."""
     now = {k: sig for k, sig, _ in issues}
-    return [i for i in issues if status in ("blocked", "idle") or seen.get(i[0]) == i[1]], now
+    return [i for i in issues if i[0] != "quota" or status != "working" or seen.get(i[0]) == i[1]], now
 
 
 def rounds(heads, full=lambda h: h):
