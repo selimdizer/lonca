@@ -149,16 +149,23 @@ def events(gh, nwo):
 
 
 def wait_for_event(gh, nwo, pr, seconds):
-    """Block until a check suite finishes on the PR, or `seconds` pass. False: events stopped working here."""
+    """Block until a check suite finishes on the PR, or `seconds` pass.
+    Returns ("event" | "timeout" | "instant" | "broken", exit code); "instant" is a helper that returns at once
+    without waiting, which cannot be a real event stream."""
     url = f"https://github.com/{nwo}/pull/{pr}"
+    started = time.monotonic()
     try:
         p = subprocess.run([gh, "event", "listen", "--resource", url,
                             "--event", "com.github.pull_request.check_suite.status.changed.v1,"
                                       "com.github.pull_request.head.changed.v1",
                             "--timeout", f"{max(seconds, 1):.0f}s"], capture_output=True, timeout=seconds + 60)
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    return p.returncode in (0, 8)     # 0: an event; 8: the timeout ran out, read the state again
+        return "broken", None
+    if p.returncode not in (0, 8):
+        return "broken", p.returncode
+    if time.monotonic() - started < 0.5:
+        return "instant", p.returncode
+    return ("event" if p.returncode == 0 else "timeout"), p.returncode
 
 
 def main():
@@ -175,18 +182,23 @@ def main():
         end = time.monotonic() + int(wait)
         step = float(os.environ.get("LONCA_WAIT_INTERVAL", "15"))
         live_events = events(gh, nwo)
+        instant = 0
+
+        def judged(oid, checks):
+            if oid != head:
+                sys.exit(f"the PR head moved during the wait ({head[:7]} -> {oid[:7]}): check the new head and run again")
+            relevant = [c for c in checks if not required or is_required(c)]
+            if any(result(c) in RED for c in relevant):
+                return True
+            return not any(running(c) for c in relevant) and required <= {label for c in relevant for label in labels(c)}
+
         while time.monotonic() < end:
             try:
                 oid, checks = rollup(gh, nwo, ref, timeout=max(end - time.monotonic(), 1))
             except (KeyError, TypeError, ValueError, subprocess.TimeoutExpired):
                 pass
             else:
-                if oid != head:
-                    sys.exit(f"the PR head moved during the wait ({head[:7]} -> {oid[:7]}): check the new head and run again")
-                relevant = [c for c in checks if not required or is_required(c)]
-                if any(result(c) in RED for c in relevant):
-                    return
-                if not any(running(c) for c in relevant) and required <= {label for c in relevant for label in labels(c)}:
+                if judged(oid, checks):
                     return
             left = max(end - time.monotonic(), 0)
             if left <= 0:
@@ -194,11 +206,33 @@ def main():
             if live_events:
                 # A completed check suite wakes us at once; the read above runs again after it. The timeout keeps a
                 # missed event (the stream is not replayed) from stalling the wait for longer than two minutes.
-                live_events = wait_for_event(gh, nwo, pr, min(left, 120))
-                if not live_events:
+                outcome, code = wait_for_event(gh, nwo, pr, min(left, 120))
+                if outcome == "broken":
+                    print(f"merge-checks: `gh event listen` exited {code if code is not None else 'with an error'}; "
+                          f"polling every {step:g}s instead", file=sys.stderr)
+                    live_events = False
                     time.sleep(min(step, left))
+                elif outcome == "instant":
+                    # Keep at least one step between reads: a listener that returns immediately would otherwise
+                    # turn the wait into one rollup query per iteration.
+                    instant += 1
+                    if instant >= 3:
+                        print(f"merge-checks: `gh event listen` returns without waiting; polling every {step:g}s instead",
+                              file=sys.stderr)
+                        live_events = False
+                    time.sleep(min(step, left))
+                else:
+                    instant = 0
             else:
                 time.sleep(min(step, left))
+        # One last read: a check that finished in the last listen window (its event fell into the read->subscribe
+        # gap) would otherwise be reported as a timeout.
+        try:
+            oid, checks = rollup(gh, nwo, ref, timeout=30)
+            if judged(oid, checks):
+                return
+        except (KeyError, TypeError, ValueError, subprocess.TimeoutExpired):
+            pass
         sys.exit(75)
 
     try:

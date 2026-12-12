@@ -13,7 +13,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1]
 
 GH = r'''#!/usr/bin/env python3
-import hashlib, json, os, sys, time
+import hashlib, json, os, re, sys, time
 from pathlib import Path
 home = Path(os.environ["HOME"])
 args = sys.argv[1:]
@@ -41,19 +41,20 @@ if "-H" in rest:
     del rest[at:at + 2]
 path = rest[0]
 kind = "comments" if "/comments" in path else "reviews" if "/reviews" in path else "?"
+page = int(m.group(1)) if (m := re.search(r"[?&]page=(\d+)", path)) else 1
 if kind == "reviews" and (home / "issue").exists():
     log("reviews 404")
     sys.stdout.buffer.write(b"HTTP/2.0 404 Not Found\r\nContent-Type: application/json\r\n\r\n"
                             b'{"message":"Not Found"}')
     sys.exit(1)
-source = home / (kind + ".json")
+source = home / (kind + ("" if page == 1 else str(page)) + ".json")
 data = source.read_text() if source.exists() else "[]"
 tag = '"' + hashlib.sha256(data.encode()).hexdigest() + '"'
 if etag == tag:
-    log(kind + " 304")
+    log(f"{kind} 304 page={page}")
     sys.stdout.buffer.write(b"HTTP/2.0 304 Not Modified\r\nETag: " + tag.encode() + b"\r\n\r\n")
     sys.exit(1)
-log(kind + " 200")
+log(f"{kind} 200 page={page}")
 sys.stdout.buffer.write(b"HTTP/2.0 200 OK\r\nETag: " + tag.encode() + b"\r\n\r\n" + data.encode())
 '''
 OLD = "2026-12-01T10:00:00Z"
@@ -159,15 +160,60 @@ def main(home):
     put("reviews.json", [])
     watcher = subprocess.Popen([SRC / "bin/gh-wait-comments", "owner/repo", "7", "--timeout", "8", "--interval", "5"],
                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    log = events / "api.log"
+    states = events / ".cache/lonca/gh-wait"
     end = time.time() + 5
-    while log.exists() is False or log.read_text().count("reviews 200") < 2:   # the baseline read is done
+
+    def saved():
+        return any('"review_id"' in p.read_text() for p in states.glob("*.json"))
+
+    while not saved():                 # the baseline round (and its state) is done
         assert time.time() < end, "the watcher never read the reviews"
         time.sleep(0.05)
     put("reviews.json", [review(1, "carol", NEW, "APPROVED")])
     out, err = watcher.communicate(timeout=20)
     assert watcher.returncode == 0 and "new review (approved) by carol" in out, (out, err)
     assert "listen" in (events / "api.log").read_text(), (events / "api.log").read_text()
+
+    # a full page of comments: older unread ones on page 2 are not hidden behind the newest-first page
+    many = home / "g"
+    many.mkdir()
+    env, put, run = fixture(many)
+    put("comments.json", [comment(i, "alice", OLD) for i in range(100, 0, -1)])
+    put("reviews.json", [])
+    r = run("--timeout", "0.3", "--interval", "0.1")      # baseline: id 100
+    assert r.returncode == 8 and not r.stdout, (r.stdout, r.stderr)
+    put("comments.json", [comment(i, "alice", NEW) for i in range(300, 200, -1)])
+    put("comments2.json", [comment(i, "alice", NEW) for i in range(200, 100, -1)])
+    r = run("--timeout", "5")
+    assert r.returncode == 0 and "#issuecomment-101" in r.stdout and "#issuecomment-300" in r.stdout, (r.stdout[-500:], r.stderr)
+    assert "comments 200 page=2" in (many / "api.log").read_text()
+
+    # a full page of reviews: the newest review is on page 2, and page 1 is unchanged
+    revs = home / "h"
+    revs.mkdir()
+    env, put, run = fixture(revs)
+    put("comments.json", [])
+    put("reviews.json", [review(i, "alice", OLD, "COMMENTED") for i in range(1, 101)])
+    r = run("--timeout", "0.3", "--interval", "0.1")      # baseline walks page 2 (empty), id 100
+    assert r.returncode == 8 and not r.stdout, (r.stdout, r.stderr)
+    put("reviews2.json", [review(101, "carol", NEW, "APPROVED")])
+    r = run("--timeout", "5")
+    assert r.returncode == 0 and "new review (approved) by carol" in r.stdout, (r.stdout, r.stderr)
+
+    # the state name carries the GitHub host: the same owner/repo on two hosts cannot share one file
+    hosts = home / "i"
+    hosts.mkdir()
+    env, put, run = fixture(hosts)
+    put("comments.json", [])
+    put("reviews.json", [])
+    r = subprocess.run([SRC / "bin/gh-wait-comments", "owner/repo", "7", "--timeout", "0.3", "--interval", "0.1"],
+                       env=dict(env, GH_HOST="ghe.example"), capture_output=True, text=True)
+    files = list((hosts / ".cache/lonca/gh-wait").glob("*.json"))
+    assert r.returncode == 8 and len(files) == 1 and files[0].name.startswith("ghe.example-"), (r.stdout, r.stderr, files)
+
+    # the default timeout: a wait ends on its own without --timeout (the help states the value)
+    r = subprocess.run([SRC / "bin/gh-wait-comments", "--help"], capture_output=True, text=True)
+    assert r.returncode == 0 and "default 1800" in r.stdout, (r.stdout, r.stderr)
 
 
 if __name__ == "__main__":

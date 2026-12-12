@@ -7,22 +7,32 @@ The number works for both: GitHub serves PR conversation comments from the issue
 Waiting costs almost nothing against the 5000/h token limit: every read is a conditional request
 (If-None-Match), and a 304 does not count against the limit. On a pull request new reviews count as
 comments too, and `gh event listen` wakes the watcher as soon as one is submitted when the installed
-gh has it (GitHub sends no event for a plain comment yet). The state (last ids, ETags) is kept under
-~/.cache/lonca/gh-wait, so a re-armed watcher continues where the last one stopped instead of
-reporting what it already printed; --since reports everything newer than a timestamp, also across runs.
+gh has it (GitHub sends no event for a plain comment yet). Reads are newest first and walk further
+pages only when a page is full, so more than 100 reviews or comments never hide the newest one.
 
-Exit: 0 after printing new comments (with --follow, only on interruption); 8 when --timeout runs out;
-1 on an error. A timeout of 0 (the default) waits until something arrives.
+The state (last ids, ETags) is kept per GitHub host under ~/.cache/lonca/gh-wait, so a re-armed
+watcher continues where the last one stopped instead of reporting what it already printed; --since
+reports everything newer than a timestamp, also across runs. A round takes an exclusive lock on the
+state, so two watchers of the same PR do not lose each other's comments.
+
+Exit: 0 after printing new comments (with --follow: only when --timeout runs out or the watcher is
+stopped with Ctrl-C, exit 130); 8 when --timeout runs out; 1 on an error. --timeout defaults to 1800
+seconds so no wait runs forever; --timeout 0 waits without a limit.
 """
 import argparse
+import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
+
+PAGE = 100
+MAX_PAGES = 10
+DEFAULT_TIMEOUT = 1800
 
 
 class ApiError(Exception):
@@ -62,10 +72,11 @@ def one_line(text):
 
 
 class GitHub:
-    """`gh` in one form or another: a repository path (its origin names the repo) or owner/repo."""
+    """`gh` in one form or another: a repository path (its origin names the repo), owner/repo or its URL."""
 
     def __init__(self, repo):
         self.gh = os.environ.get("LONCA_GH", "gh")
+        self.host = os.environ.get("GH_HOST") or "github.com"
         path = Path(repo)
         if path.is_dir():
             p = subprocess.run([self.gh, "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
@@ -74,7 +85,9 @@ class GitHub:
                 fail(f"cannot read the repository at {repo}: {p.stderr.strip() or p.stdout.strip()}")
             self.nwo = p.stdout.strip()
         else:
-            self.nwo = repo.removeprefix("https://github.com/").removesuffix(".git").strip("/")
+            self.nwo = repo.removeprefix("https://" + self.host + "/").removesuffix(".git").strip("/")
+            if self.nwo.startswith("github.com/"):
+                self.nwo = self.nwo.removeprefix("github.com/")
         if self.nwo.count("/") != 1:
             fail(f"the repository must be a folder or owner/repo, not {repo!r}")
         self.owner, self.name = self.nwo.split("/")
@@ -103,7 +116,7 @@ class GitHub:
             raise ApiError(code, f"gh api {path} returned no JSON") from None
 
     def events(self):
-        if os.environ.get("GH_HOST") not in (None, "", "github.com", "ssh.github.com"):
+        if self.host not in ("github.com", "ssh.github.com"):
             return False                 # event subscriptions exist on github.com only
         try:
             p = subprocess.run([self.gh, "event", "listen", "--help"], capture_output=True, text=True, timeout=10)
@@ -120,7 +133,6 @@ def load(path):
 
 
 def save(path, state):
-    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(state))
     tmp.chmod(0o600)
@@ -143,30 +155,26 @@ def main():
     parser.add_argument("--user", help="only comments by this login")
     parser.add_argument("--since", help="only comments created after this ISO 8601 time or epoch")
     parser.add_argument("--interval", type=float, default=30, help="seconds between conditional reads (default 30)")
-    parser.add_argument("--timeout", type=float, default=0, help="give up after this many seconds (default: wait)")
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
+                        help=f"give up after this many seconds (default {DEFAULT_TIMEOUT}; 0 waits without a limit)")
     parser.add_argument("--follow", action="store_true", help="keep waiting after printing comments")
     args = parser.parse_args()
     if args.interval <= 0:
         fail("--interval must be positive")
+    if args.timeout < 0:
+        fail("--timeout must not be negative")
     since = parse_time(args.since) if args.since else None
     gh = GitHub(args.repo)
     n = args.number
-    state_path = (Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "lonca" / "gh-wait"
-                  / f"{quote(gh.owner)}-{quote(gh.name)}-{n}.json")
-    state = load(state_path)
-    fresh = not state
-    comments_url = f"repos/{gh.owner}/{gh.name}/issues/{n}/comments?per_page=100&sort=created&direction=desc"
-    reviews_url = f"repos/{gh.owner}/{gh.name}/pulls/{n}/reviews?per_page=100"
-    # A pull request has reviews, an issue does not. Learn which this is once (a 404 costs one point).
-    try:
-        gh.api(reviews_url)
-        is_pr = True
-    except ApiError as error:
-        if error.code != "404":
-            fail(str(error))
-        is_pr = False
-    events = is_pr and gh.events()
+    key = re.sub(r"[^A-Za-z0-9._-]+", "-", f"{gh.host}-{gh.nwo}")
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    state_path = cache / "lonca" / "gh-wait" / f"{key}-{n}.json"
+    lock_path = state_path.with_suffix(".lock")
+    fresh = not state_path.exists()      # first run: what is already there is old, unless --since says otherwise
+    comments_url = f"repos/{gh.owner}/{gh.name}/issues/{n}/comments?per_page={PAGE}&sort=created&direction=desc"
+    reviews_url = f"repos/{gh.owner}/{gh.name}/pulls/{n}/reviews?per_page={PAGE}"
     pr_url = f"https://github.com/{gh.nwo}/pull/{n}"
+    events = None                       # checked once, when the target turns out to be a pull request
     deadline = time.monotonic() + args.timeout if args.timeout > 0 else None
 
     def wanted(item):
@@ -177,41 +185,93 @@ def main():
         when = stamp(item.get("created_at", item.get("submitted_at", "")))
         return when is not None and when > since
 
-    while True:
+    def comments(state, known):
+        data, etag = gh.api(comments_url, state.get("comment_etag"))
+        if data is None:
+            return None, None
+        items = list(data)
+        page, last = 1, items
+        # A full page may hide newer-than-known comments on the next one (newest first).
+        while len(last) == PAGE and page < MAX_PAGES and (since is not None or
+                                                          (known is not None and min(c["id"] for c in last) > known)):
+            page += 1
+            last, _ = gh.api(f"{comments_url}&page={page}")
+            items.extend(last)
+            if not last:
+                break
+        return items, etag
+
+    def reviews(state):
+        # The reviews endpoint has no sort parameter: page 1 is the oldest. While page 1 is full the newest are on
+        # later pages, so walk them and do not trust the page-1 ETag (it cannot show them).
+        use_etag = None if state.get("review_paged") else state.get("review_etag")
+        data, etag = gh.api(reviews_url, use_etag)
+        if data is None:
+            return None, None, False
+        items = list(data)
+        page = 1
+        while len(items) == PAGE * page and page < MAX_PAGES:
+            page += 1
+            more, _ = gh.api(f"{reviews_url}&page={page}")
+            items.extend(more)
+            if len(more) < PAGE:
+                break
+        paged = len(items) >= PAGE
+        return items, (None if paged else etag), paged
+
+    def round_():
+        """One read-report-save round under the state lock; returns the number of new items printed."""
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
         printed = 0
+        with open(lock_path, "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = load(state_path)
+            nonlocal fresh, events
+            known = state.get("comment_id") if not fresh else None
+            items, etag = comments(state, known)
+            if items is not None:
+                if known is None and not since:
+                    known = max((c["id"] for c in items), default=0)   # first run: what is there is old
+                new = sorted((c for c in items if c["id"] > (known or 0) and wanted(c)), key=lambda c: c["id"])
+                state["comment_id"] = max([known or 0] + [c["id"] for c in items])
+                state["comment_etag"] = etag
+                for item in new:
+                    report("comment", item)
+                printed += len(new)
+            if state.get("pr") is not False:
+                try:
+                    reviews_items, review_etag, paged = reviews(state)
+                except ApiError as error:
+                    if error.code != "404":
+                        fail(str(error))
+                    state["pr"] = False
+                    reviews_items, review_etag, paged = None, None, False
+                else:
+                    state["pr"] = True
+                    if events is None:
+                        events = gh.events()
+                if reviews_items is not None:
+                    seen = state.get("review_id") if not fresh else None
+                    if seen is None and not since:
+                        seen = max((r["id"] for r in reviews_items), default=0)
+                    new = sorted((r for r in reviews_items if r["id"] > (seen or 0) and wanted(r)),
+                                 key=lambda r: r["id"])
+                    state["review_id"] = max([seen or 0] + [r["id"] for r in reviews_items])
+                    state["review_etag"] = review_etag
+                    state["review_paged"] = paged
+                    for item in new:
+                        report("review", item, f" ({item.get('state', '?').lower()})")
+                    printed += len(new)
+            fresh = False
+            save(state_path, state)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        return printed
+
+    while True:
         try:
-            comments, etag = gh.api(comments_url, state.get("comment_etag"))
+            printed = round_()
         except ApiError as error:
             fail(str(error))
-        if comments is not None:
-            known = state.get("comment_id") if not fresh else None
-            if known is None and not since:
-                known = max((c["id"] for c in comments), default=0)   # first run: what is there is old
-            new = sorted((c for c in comments if c["id"] > (known or 0) and wanted(c)), key=lambda c: c["id"])
-            state["comment_id"] = max([known or 0] + [c["id"] for c in comments])
-            state["comment_etag"] = etag
-            for item in new:
-                report("comment", item)
-            printed += len(new)
-        if is_pr:
-            try:
-                reviews, etag = gh.api(reviews_url, state.get("review_etag"))
-            except ApiError as error:
-                if error.code != 404:      # 404: the PR was deleted while we watched, nothing left to wait for
-                    fail(str(error))
-                reviews, etag, is_pr, events = None, None, False, False
-            if reviews is not None:
-                known = state.get("review_id") if not fresh else None
-                if known is None and not since:
-                    known = max((r["id"] for r in reviews), default=0)
-                new = sorted((r for r in reviews if r["id"] > (known or 0) and wanted(r)), key=lambda r: r["id"])
-                state["review_id"] = max([known or 0] + [r["id"] for r in reviews])
-                state["review_etag"] = etag
-                for item in new:
-                    report("review", item, f" ({item.get('state', '?').lower()})")
-                printed += len(new)
-        fresh = False
-        save(state_path, state)
         if printed and not args.follow:
             return 0
         now = time.monotonic()
