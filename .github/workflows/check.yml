@@ -141,17 +141,30 @@ jobs:
           if mcp $H/Work/Name 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err
           mkdir -p $H/plain && test "$(mcp $H/plain DEJA_POLICY_FILE=x)" = x   # outside a project: unchanged
           if mcp $O PATH="/usr/bin:/bin" 2> $H/err; then exit 1; fi; grep -q "not installed" $H/err
+          # lonca-project: 1 = no project, 2 = a project it can't read; a plain git repo is no project, env unchanged
+          rc() { HOME="$H" bin/lonca-project "$1" 2>/dev/null; echo $?; }
+          test "$(rc $H/Work/Bad)" = 2 && test "$(rc $H/Work/Name)" = 2 && test "$(rc $H/plain)" = 1
+          git init -q $H/plain-git && test "$(mcp $H/plain-git DEJA_POLICY_FILE=x)" = x
+          # lonca-project ok, deja-scope fails (its state folder can't be made): refuse too
+          H2=$(mktemp -d) && mkdir -p $H2/.local/state/lonca && touch $H2/.local/state/lonca/deja
+          if mcp $O HOME=$H2 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err
           # lonca status flags a deja MCP server of the project (its folder or a lane worktree) without the project's policy (Linux)
           echo 'sleep 5' > $R/mcp
-          env -u DEJA_POLICY_FILE bash -c "cd $R; exec -a deja bash mcp" & echo $! > $H/pid
-          env DEJA_POLICY_FILE="$H/other.json" bash -c "cd $R; exec -a deja bash mcp" & echo $! > $H/pid2
-          env DEJA_POLICY_FILE="$f" bash -c "cd $R; exec -a deja bash mcp" & echo $! > $H/pid3
+          trap 'kill $(cat $H/pids) 2>/dev/null || true' EXIT
+          env -u DEJA_POLICY_FILE bash -c "cd $R; exec -a deja bash mcp" & echo $! >> $H/pids
+          env DEJA_POLICY_FILE="$H/other.json" bash -c "cd $R; exec -a deja bash mcp" & echo $! >> $H/pids
+          env DEJA_POLICY_FILE="$f" bash -c "cd $R; exec -a deja bash mcp" & echo $! >> $H/pids
           sleep 1
+          git -C $O/o-api init -q && git -C $O/o-api -c user.name=t -c user.email=t@t commit -q --allow-empty -m i && git -C $O/o-api worktree add -q $H/.herdr/worktrees/Other-o-api/br
           HOME="$H" python3 - <<PY
           import runpy, pathlib
-          p = runpy.run_path('bin/lonca')['unscoped_deja'](pathlib.Path('$R'), '$f')
-          want = [open('$H/pid').read().strip(), open('$H/pid2').read().strip()]
+          m = runpy.run_path('bin/lonca')
+          p = m['unscoped_deja'](m['deja_servers'](), pathlib.Path('$R'), '$f')
+          want = open('$H/pids').read().split()[:2]
           assert sorted(p) == sorted(want), (p, want)
+          wt = pathlib.Path('$H/.herdr/worktrees/Other-o-api/br').resolve()
+          o, f = pathlib.Path('$O').resolve(), '$f'
+          assert m['unscoped_deja']([('1', wt, ''), ('2', wt, f), ('3', pathlib.Path('/'), '')], o, '$g') == ['1', '2']
           PY
       - name: Install and uninstall in an empty home
         run: |

@@ -769,29 +769,50 @@ def claude_status(repo, project):
     return enabled, configured
 
 
-def unscoped_deja(root, policy):
-    """Pids of this user's `deja mcp` servers working in root's project (its folders and lane worktrees) that run
-    without the project's deja policy: none, or another project's (Linux; none elsewhere)."""
+def deja_servers():
+    """(pid, cwd, DEJA_POLICY_FILE) of this user's `deja mcp` servers, from one scan of /proc (Linux; none elsewhere)."""
     out = []
     for proc in Path("/proc").glob("[0-9]*"):
         try:
             argv = (proc / "cmdline").read_bytes().split(b"\0")
             if os.path.basename(argv[0].decode()) != "deja" or argv[1:2] != [b"mcp"] or b"--http" in argv:
                 continue
-            cwd = (proc / "cwd").resolve()
-            if not cwd.is_relative_to(root):
-                if not cwd.is_relative_to(HOME / ".herdr/worktrees"):
-                    continue
-                owner = subprocess.run([SRC / "bin/lonca-project", cwd], capture_output=True, text=True).stdout
-                if owner.rstrip("\n").split("\t")[-1] != str(root):
-                    continue
             env = dict(e.split(b"=", 1) for e in (proc / "environ").read_bytes().split(b"\0") if b"=" in e)
-            if env.get(b"DEJA_POLICY_FILE", b"").decode() == policy:
-                continue
+            out.append((proc.name, (proc / "cwd").resolve(), env.get(b"DEJA_POLICY_FILE", b"").decode()))
         except (OSError, IndexError, UnicodeDecodeError):
             continue  # gone, not ours, or no /proc
-        out.append(proc.name)
     return out
+
+
+def unscoped_deja(servers, root, policy):
+    """Pids of those servers working in root's project (its folders and lane worktrees) without the project's deja policy:
+    none, or another project's."""
+    owners = {}   # lane worktree -> its project's root, one lonca-project call per folder
+    out = []
+    for pid, cwd, have in servers:
+        if have == policy:
+            continue
+        if not cwd.is_relative_to(root):
+            if not cwd.is_relative_to(HOME / ".herdr/worktrees"):
+                continue
+            if cwd not in owners:
+                # a lane worktree's .git file names its repo: only a repo under root is worth a lonca-project call
+                gitfile = (cwd / ".git").read_text() if (cwd / ".git").is_file() else ""
+                repo = Path(gitfile.removeprefix("gitdir:").strip().split("/.git/worktrees/")[0])
+                owners[cwd] = "" if not repo.is_relative_to(root) else subprocess.run([SRC / "bin/lonca-project", cwd], capture_output=True, text=True).stdout.rstrip("\n").split("\t")[-1]
+            if owners[cwd] != str(root):
+                continue
+        out.append(pid)
+    return out
+
+
+_servers = []
+
+
+def servers():
+    if not _servers:
+        _servers.append(deja_servers())   # one /proc scan for all projects
+    return _servers[0]
 
 
 def status(root, target=None):
@@ -811,7 +832,8 @@ def status(root, target=None):
             print(f"  {root}: Claude lead guards on")
         else:
             print(f"  warning: Claude lead guards missing at {root}; run lonca init {shlex.quote(str(root))}")
-    for pid in unscoped_deja(root, project.data.get("policy")) if project.file.exists() and project.data.get("policy") else []:
+    # lane start (target set) doesn't need the scan
+    for pid in unscoped_deja(servers(), root, project.data["policy"]) if not target and project.data.get("policy") else []:
         print(f"  warning: deja MCP server {pid} runs without this project's deja policy and may return other projects' sessions; restart its session")
     ready = False
     for repo, common in candidates:

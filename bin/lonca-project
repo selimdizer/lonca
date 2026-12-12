@@ -4,12 +4,17 @@
 Like mise/EditorConfig/direnv: a lane worktree counts as its main repo; from there walk up to / and the closest
 `.lonca.toml` (or `lonca.toml`) marks the project root, so one marker in a parent folder groups several repos.
 Its `name = "..."` names the project (memory group, Kanzo slug); default: the folder's name in lower case.
-No marker: exit 1 (--lane-env: nothing, exit 0). LONCA_PROJECT overrides the name.
+No marker: exit 1 (--lane-env: nothing, exit 0). A marker it can't read, or a bad project name: a message on stderr, exit 2. LONCA_PROJECT overrides the name.
 
   lonca-project --lane-env <dir>   the marker's [lane.env] table as shell `export` lines (`lane` gives them to every
                                    lane); exits with an error rather than skip an entry it cannot apply.
 """
 import json, os, re, shlex, subprocess, sys
+
+def fail(message):
+    """A project we can't read (exit 2), as opposed to no project at all (exit 1)."""
+    print(message, file=sys.stderr)
+    sys.exit(2)
 
 def marker_name(path):
     try:
@@ -19,14 +24,14 @@ def marker_name(path):
                 return tomllib.load(f).get("name")
             except tomllib.TOMLDecodeError as e:
                 table = "[lane.env] in " if "lane.env" in open(path, errors="replace").read() else ""
-                sys.exit(f"lonca-project: {table}{path}: {e}")
+                fail(f"lonca-project: {table}{path}: {e}")
     except ImportError:  # older Python (macOS ships 3.9): the one key Lonca reads
         m = re.search(r'^\s*name\s*=\s*["\']([^"\']+)["\']', open(path).read(), re.M)
         return m.group(1) if m else None
 
 def lane_env(path):
     def bad(why):
-        sys.exit(f"lonca-project: [lane.env] in {path}: {why}")
+        fail(f"lonca-project: [lane.env] in {path}: {why}")
     text = open(path, encoding="utf-8").read()
     try:
         import tomllib
@@ -84,7 +89,7 @@ while True:
         if os.path.isfile(os.path.join(d, n)):
             name = os.environ.get("LONCA_PROJECT") or marker_name(os.path.join(d, n)) or os.path.basename(d).lower()
             if not isinstance(name, str) or not name or name in (".", "..") or os.path.basename(name) != name or not name.isprintable():
-                sys.exit("invalid Lonca project name")
+                fail("invalid Lonca project name")
             if want_env:
                 lane_env(os.path.join(d, n))
                 sys.exit(0)
