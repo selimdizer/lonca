@@ -7,9 +7,11 @@ set -eu
 role=$1 brief=$2; shift 2
 case $role in verifier|reviewer|security-auditor) ;; *) echo "lonca-role: unknown role $role" >&2; exit 2 ;; esac
 [ -f "$brief" ] || { echo "lonca-role: no brief file $brief" >&2; exit 2; }
-agent=$("$(dirname "$(realpath "$0")")/lonca-project" --claude-agent "$role" "$PWD") || agent=
+rc=0; agent=$("$(dirname "$(realpath "$0")")/lonca-project" --claude-agent "$role" "$PWD") || rc=$?
+# lonca-project: 3 = no project here; any other failure = it could not tell (not "no project")
+[ "$rc" != 3 ] || agent=
+[ "$rc" = 0 ] || [ "$rc" = 3 ] || { echo "lonca-role: could not tell which project $PWD belongs to (lonca-project exit $rc)" >&2; exit 1; }
 [ -n "$agent" ] || { echo "lonca-role: agent not found: the roles are only visible from a Lonca project folder; run from the project's repo or a \`lane --check\` copy, not from $PWD" >&2; exit 1; }
-export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"   # Lonca's guards first, as in `lane`
 # nobody can answer a prompt in a headless run (dispatch skill); the deny rules still apply. Your own --permission-mode wins.
 case " $* " in *" --permission-mode"*) ;; *) set -- --permission-mode bypassPermissions "$@" ;; esac
 exec claude -p --agent "$agent" "$@" "Read the brief at $(realpath "$brief") and do it. Your final answer is the report."
