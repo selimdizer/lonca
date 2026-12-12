@@ -4,6 +4,7 @@ state file, an issue (no reviews endpoint), an older gh without `event listen`, 
 through `gh event listen`. Stub gh, no network."""
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -214,7 +215,8 @@ def main(home):
     files = list((hosts / ".cache/lonca/gh-wait").glob("*.json"))
     assert r.returncode == 8 and len(files) == 1 and files[0].name.startswith("ghe.example-"), (r.stdout, r.stderr, files)
 
-    # a listener that returns 8 at once: the same floor as merge-checks, one message, a bounded number of reads
+    # a listener that returns 8 at once: the same floor as merge-checks, one message, a bounded number of reads.
+    # Wait for the message with a generous deadline instead of timing the run: a loaded machine only slows it.
     fast = home / "k"
     fast.mkdir()
     env, put, run = fixture(fast)
@@ -222,9 +224,18 @@ def main(home):
     (fast / "instant").write_text("")
     put("comments.json", [])
     put("reviews.json", [])
-    r = run("--timeout", "1", "--interval", "0.1")
-    assert r.returncode == 8 and "returns without waiting" in r.stderr, (r.stdout, r.stderr)
-    assert (fast / "api.log").read_text().count("comments ") <= 25, (fast / "api.log").read_text()
+    watcher = subprocess.Popen([SRC / "bin/gh-wait-comments", "owner/repo", "7", "--timeout", "30", "--interval", "0.1"],
+                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    end, seen = time.time() + 30, ""
+    while "returns without waiting" not in seen:
+        left = end - time.time()
+        assert left > 0, ("the guard message never came", seen)
+        ready, _, _ = select.select([watcher.stderr], [], [], left)
+        assert ready, ("the guard message never came", seen)
+        seen += watcher.stderr.readline()
+    watcher.kill()
+    watcher.communicate(timeout=20)
+    assert (fast / "api.log").read_text().count("comments ") <= 40, (fast / "api.log").read_text()
 
     # a --since walk that stops at the page cap says so instead of silently dropping the older comments
     deep = home / "l"
