@@ -702,6 +702,21 @@ if sys.argv[1] == "get":
         assert any("MemoryMax=8G" in arg for arg in argv) and not any("MemoryMax=16G" in arg for arg in argv), argv
     finally:
         marker.write_text(saved_marker)
+    # A read lane's DONE line: the report path and the report's first line are data, never shell code.
+    evil = home / ".cache/ai-runs/fixture/run" / f"it's $(touch {home}/pwned) `touch {home}/pwned2`.result"
+    os.environ["HC_TERMINAL_ID"] = "t1"
+    try:
+        run(SRC / "bin/lane", "--read", repo, "read-evil", "omp:example/small", brief, evil, main)
+    finally:
+        del os.environ["HC_TERMINAL_ID"]
+    stub = base / "bin/omp"
+    stub.write_text(f"#!/bin/sh\necho '$(touch {home}/pwned3) first line'\n")
+    stub.chmod(0o755)
+    (home / "hc-sent").unlink(missing_ok=True)
+    run("sh", "-c", json.loads((home / "terminal.json").read_bytes())[-1])
+    sent = (home / "hc-sent").read_text()
+    assert "DONE: [read lane" in sent and "first line" in sent and evil.exists(), sent
+    assert not list(home.glob("pwned*")), "report path or first line ran as code"
     # opencode, pi, Grok and Antigravity lanes copy the opted-in project files; Copilot lanes get MCP per run.
     result = home / ".cache/ai-runs/fixture/run/pi.result"
     refused = subprocess.run([SRC / "bin/lane", repo, "feat/pi", "pi:x/y", brief, result, main], capture_output=True, text=True)
@@ -777,10 +792,10 @@ if sys.argv[1] == "get":
                        env=dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}"))
         sent = (home / "hc-sent").read_text().splitlines()[-1]
         if code:
-            assert sent.startswith("lead-fixture DONE: [read lane fixture-read3] read lane failed (exit 3)") and not result.exists(), sent
+            assert sent.startswith("lead-fixture -- DONE: [read lane fixture-read3] read lane failed (exit 3)") and not result.exists(), sent
             assert Path(str(result) + ".part").read_text() == "answer-3\n"
         else:
-            assert sent == f"lead-fixture DONE: [read lane fixture-read0] answer-0 — {result}" and result.read_text() == "answer-0\n", sent
+            assert sent == f"lead-fixture -- DONE: [read lane fixture-read0] answer-0 — {result}" and result.read_text() == "answer-0\n", sent
     # A read lane on a temp copy outside Git: its own marker is the project.
     copy = base / "read-copy"
     copy.mkdir()
