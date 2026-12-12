@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Machine load: one test slot at a time, merge-pr waiting out UNKNOWN mergeability, closed lanes' containers."""
-import os, secrets, select, signal, subprocess, sys, tempfile, time
+import os, secrets, select, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -242,15 +242,34 @@ def named_slots(home):
         lock = home / ".local/state/lonca/test-slots/resources" / b"shared".hex() / "slot-0"
         hold.kill()
         assert hold.wait(10) == -signal.SIGKILL and "first-lane" in lock.read_text()
-        # The child still has an open pipe, but no lock. The next holder replaces the stale record.
-        subprocess.run([*named, "--", "true"], env=env, check=True, timeout=10)
-        assert not lock.read_text()
+        # The command still runs, so it still holds the lock; the wrapper's death must not free the resource.
+        r = subprocess.run([*named, "--", "true"], env=env, capture_output=True, text=True, timeout=10)
+        assert r.returncode == 75 and "first-lane" in r.stderr, r
     finally:
         hold.stdin.close()
         if hold.poll() is None:
             hold.terminate()
         hold.wait(10)
     assert read_line(hold.stderr) == ""   # the child closed the inherited pipe after stdin EOF
+    # Once the command has ended the next holder replaces the stale record.
+    for _ in range(100):
+        if subprocess.run([*named, "--", "true"], env=env, timeout=10).returncode == 0:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("the lock was not released after the command ended")
+    # A background child keeps the lock after the command returns, and its holder text stays true.
+    r = subprocess.run([*named, "--", "sh", "-c", "sleep 3 >/dev/null 2>&1 &"], env=dict(env, LONCA_LANE="bg-lane"),
+                       capture_output=True, text=True, timeout=10)
+    assert r.returncode == 0, r
+    r = subprocess.run([*named, "--", "true"], env=env, capture_output=True, text=True, timeout=10)
+    assert r.returncode == 75 and "bg-lane" in r.stderr and "held by: none" not in r.stderr, r
+    for _ in range(100):   # the background child ends, the lock is free again
+        if subprocess.run([*named, "--", "true"], env=env, timeout=10).returncode == 0:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("the lock was not released after the background child ended")
     subprocess.run([*named, "--", "true"], env=env, check=True, timeout=10)
     bad = subprocess.run([*slot, "--resource", "../shared", "--", "true"], env=env, capture_output=True, timeout=10)
     assert bad.returncode and b"resource name" in bad.stderr, bad
@@ -346,6 +365,22 @@ def resource_setup(home):
     assert r.returncode == 126 and "needs resource one" in r.stderr, r.stderr
     subprocess.run([sys.executable, "-I", installed / "test-slot", "--resource", "one", "--", *guard],
                    env=env, check=True, timeout=10)
+    # A missing command (also on re-entry) is a message, not a traceback.
+    slot = [sys.executable, "-I", installed / "test-slot", "--resource", "one", "--"]
+    for argv in ([*slot, "no-such-command-x"], [*slot, installed / "test-slot", "--resource", "one", "--", "no-such-command-x"]):
+        r = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=10)
+        assert r.returncode and "cannot run" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    # A failing `gh alias list` does not make every gh call need every resource.
+    (installed / "gh").write_text('#!/bin/sh\nif [ "$1" = alias ]; then exit 1; fi\nexit 0\n')
+    (installed / "gh").chmod(0o700)
+    marker.write_text('[resources.one]\ncommands = ["gh workflow run x.yml", "gh workflow run"]\n')
+    shutil.rmtree(shims)
+    subprocess.run(setup, env=env, check=True, timeout=10)
+    gh = [sys.executable, "-I", installed / "lonca-resource-guard", shims / "gh"]
+    r = subprocess.run([*gh, "pr", "list"], env=env, capture_output=True, text=True, timeout=10)
+    assert r.returncode == 0 and "aliases unknown" in r.stderr, r.stderr
+    r = subprocess.run([*gh, "workflow", "run", "x.yml"], env=env, capture_output=True, text=True, timeout=10)
+    assert r.returncode == 126 and "needs resource one" in r.stderr, r.stderr
 
 
 def docker(*a, **kw):

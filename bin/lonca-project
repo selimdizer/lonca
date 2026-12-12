@@ -267,11 +267,16 @@ while True:
         if role:
             enabled = False
             for sf in ("settings.local.json", "settings.json"):   # as Claude: the personal file decides when it names the plugin, else the tracked one
+                sp = os.path.join(repo or start, ".claude", sf)
                 try:
-                    with open(os.path.join(repo or start, ".claude", sf)) as f:
+                    with open(sp) as f:
                         plugins = json.load(f).get("enabledPlugins", {})
                 except FileNotFoundError:
                     continue
+                except (OSError, ValueError, AttributeError) as e:   # unreadable, malformed, or not an object (null, a list)
+                    fail(f"lonca-project: {sp} is not a readable JSON object: {getattr(e, 'strerror', None) or e}")
+                if not isinstance(plugins, dict):
+                    fail(f"lonca-project: enabledPlugins in {sp} must be an object")
                 if "lonca@lonca" in plugins:
                     enabled = plugins["lonca@lonca"]
                     break
