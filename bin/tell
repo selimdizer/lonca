@@ -73,7 +73,7 @@ def notify(text):
 def retire(f, why, m=None):
     dead = f.with_suffix(".undeliverable")
     f.rename(dead)
-    if not (m or {}).get("notice"):   # a lost notice is not announced again: --list still shows it
+    if not any((m or {}).get(k) for k in ("notice", "noticed")):   # said once already, or a lost notice: --list still shows it
         notify(f"a queued message could not be delivered ({why}); kept at {dead}")
 
 
@@ -126,6 +126,8 @@ def flush_one(f, now):
             if now - m.get("at", now) > STUCK:
                 return retire(claim, "its terminal could not be identified", m)
             return claim.rename(f)
+        if who == []:   # no such terminal when it was queued: nothing to send to
+            return retire(claim, "the terminal it was for did not exist", m)
         now_is = identity(to)
         if now_is is None:   # hc cannot say who is there: not now
             return claim.rename(f)
@@ -153,7 +155,7 @@ def main():
     who, end = identity(to), time.monotonic() + WAIT
     while True:
         r, why = send(to, text)
-        if r == BLOCKED and time.monotonic() < end:
+        if r == BLOCKED and who and time.monotonic() < end:   # only a known terminal is waited for: a name could be anyone's later
             time.sleep(STEP)
             if who and identity(to) not in (None, who):   # a dialog answered, the terminal replaced meanwhile
                 sys.exit(f"tell: not delivered to {to}: the terminal was replaced while it waited")

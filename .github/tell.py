@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """`tell`: a message is never forced into a blocked terminal, never typed twice by two flushers, never silently lost (fake hc)."""
+import json
 import os
 import subprocess
 import tempfile
@@ -140,12 +141,30 @@ def main():
         (home / "absent").write_text(""); state("blocked")
         tell("t1", "DONE: i")
         (home / "absent").unlink(); state("ok")
-        assert "replaced" in tell("--flush").stderr and "DONE: i" not in typed()
+        assert "did not exist" in tell("--flush").stderr and "DONE: i" not in typed()
         # the wait loop stops when the terminal is replaced under it
         (home / "flip").write_text(""); state("blocked")
         flipped = subprocess.run([BIN / "tell", "t1", "DONE: j"], env=dict(env, LONCA_TELL_WAIT="3"), text=True, capture_output=True)
         (home / "flip").unlink(); (home / "ident").write_text("1"); state("ok")
         assert flipped.returncode != 0 and "replaced" in flipped.stderr and not [f for f in queued() if "DONE: j" in f.read_text()], flipped
+        # identity unknown ([] or None) at the first attempt: no waiting for whatever appears under the name
+        for mode in ("nofields", "absent"):
+            (home / mode).write_text(""); state("blocked")
+            slow = subprocess.run([BIN / "tell", "t1", "DONE: k"], env=dict(env, LONCA_TELL_WAIT="3"), text=True, capture_output=True)
+            (home / mode).unlink(); state("ok")
+            assert "DONE: k" not in typed(), mode
+            assert len([f for f in queued() if "DONE: k" in f.read_text()]) <= 1 and slow.returncode in (0, 1) and (slow.returncode or "queued" in slow.stdout)
+            for f in queued():
+                f.unlink()
+        # one notice per item: a "cannot be matched" item that gives up is not announced a second time
+        old = queue / "1-2.json"
+        queue.mkdir(parents=True, exist_ok=True)
+        old.write_text(json.dumps({"to": "t1", "text": "DONE: l", "who": None, "noticed": True, "at": time.time() - 2 * 86400}))
+        before = len(typed())
+        given_up = tell("--flush")
+        assert len(typed()) == before and "could not be delivered" not in given_up.stderr and queued(".undeliverable"), given_up
+        for f in queued(".undeliverable"):
+            f.unlink()
         # a flusher whose next item vanishes (another flusher took it) goes on
         (home / "ident").write_text("2"); state("blocked")
         for n in "fg":
