@@ -31,7 +31,7 @@
 # The branch starts from a fresh origin/<base> (default: the remote's default branch); an existing branch, local or on
 # origin (a Dependabot or teammate PR head), is reused as it is.
 # Needs herdr-core (hc): no silent headless fallback.
-# Refuses to start with less than min_free_gb (config.toml, default 20; 0 = off) free for TMPDIR or the worktrees.
+# Checks min_free_gb and btrfs metadata pressure for TMPDIR and the worktrees before starting.
 set -eu
 [ "${1:-}" = --check ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-check" "$@"; }
 [ "${1:-}" = --close ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-close" "$@"; }
@@ -78,19 +78,7 @@ export TMPDIR="$("$HOME/lonca/bin/lonca-config" tmpdir "$HOME/.cache/lonca/tmp")
 # what a lane writes (worktree, dependencies, build output: a few GB each, several at once) does not grow with the disk.
 min=$("$HOME/lonca/bin/lonca-config" min_free_gb 20)
 mkdir -p "$HOME/.herdr/worktrees"
-python3 -I - "$min" "$TMPDIR" "$HOME/.herdr/worktrees" <<'PY' || exit 1
-import shutil, sys
-try:
-    need = float(sys.argv[1])
-except ValueError:
-    sys.exit(f"lane: min_free_gb in ~/.config/lonca/config.toml is not a number: {sys.argv[1]!r}")
-for path in sys.argv[2:]:
-    free = shutil.disk_usage(path).free / 1e9
-    if free < need:
-        sys.exit(f"lane: only {free:.1f} GB free on the disk of {path}, need {need:g} GB (min_free_gb); not starting a lane.\n"
-                 "Free space: close finished lanes (lane --close <name>), run ai-cleanup, remove old worktrees under "
-                 "~/.herdr/worktrees, check `docker system df`.")
-PY
+python3 -I "$(dirname "$(realpath "$0")")/lonca_disk.py" "$min" "$TMPDIR" "$HOME/.herdr/worktrees" || exit 1
 command -v hc >/dev/null 2>&1 && hc server status >/dev/null 2>&1 || { echo "lane: herdr-core (hc) is not running; not starting a lane" >&2; exit 1; }
 mkdir -p "$(dirname "$result")"; result="$(cd "$(dirname "$result")" && pwd -P)/$(basename "$result")"
 # deja recall limited to this project's own sessions (deja-scope); every lane agent passes it to its deja MCP server
