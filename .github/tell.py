@@ -142,7 +142,7 @@ def main():
         before = len(typed())
         first = tell("--flush"); again = tell("--flush")
         assert "DONE: h" not in typed() and "cannot be matched" in first.stderr and "cannot be matched" not in again.stderr, (first, again)
-        assert len(typed()) == before + 1 and "DONE: h" in tell("--list").stdout
+        assert len(typed()) == before + 1 and "DONE: h" in tell("--list").stdout and "[LONCA" not in tell("--list").stdout
         for f in queued():
             f.unlink()
         (home / "absent").write_text(""); state("blocked")

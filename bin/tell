@@ -15,7 +15,7 @@ what could not be delivered (the notice about such a message is queued like any 
 Residual risk: when hc does not answer in time it may have typed the text already; the retry then starts with "[repeat?]".
 The text goes after `--`, so a message that starts with `-` is text, not a flag.
 """
-import json, os, subprocess, sys, time, uuid
+import json, os, re, subprocess, sys, time, uuid
 from pathlib import Path
 from lonca_registry import framed, hc_call, hc_term
 
@@ -84,7 +84,7 @@ def listing():
         if f.suffix in (".json", ".sending", ".undeliverable"):
             try:
                 m = json.loads(f.read_text())
-                print(f"{f.suffix[1:]}\t{f}\tto {m['to']}\t{m['text'][:100]}")
+                print(f"{f.suffix[1:]}\t{f}\tto {m['to']}\t{re.sub(r'\[LONCA [^\]]*\] ', '', m['text'])[:100]}")
             except (OSError, ValueError, KeyError, TypeError):
                 print(f"{f.suffix[1:]}\t{f}\tunreadable")
 

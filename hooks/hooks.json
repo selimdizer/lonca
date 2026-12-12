@@ -26,6 +26,16 @@
           }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/lonca/bin/leads\" --notices --new"
+          }
+        ]
+      }
     ]
   }
 }
