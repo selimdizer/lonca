@@ -84,7 +84,8 @@ def listing():
         if f.suffix in (".json", ".sending", ".undeliverable"):
             try:
                 m = json.loads(f.read_text())
-                print(f"{f.suffix[1:]}\t{f}\tto {m['to']}\t{re.sub(r'\[LONCA [^\]]*\] ', '', m['text'])[:100]}")
+                text = re.sub(r"\[LONCA [^\]]*\] ", "", m["text"])[:100]   # the sender line is not what the message says
+                print(f"{f.suffix[1:]}\t{f}\tto {m['to']}\t{text}")
             except (OSError, ValueError, KeyError, TypeError):
                 print(f"{f.suffix[1:]}\t{f}\tunreadable")
 

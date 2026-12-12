@@ -79,7 +79,12 @@ def main():
         p, sent = run("--notice", "idle one", "--affects", "idle", "--id", "idle1")
         assert p.returncode == 0 and ids("idle") == ["idle1"] and not sent, p
         # a declared resource, plain table, quoted name and inline form
-        for res, owner in (("test-vm", "ganbitera"), ("other", "ganbitera"), ("solo", "inline")):
+        try:
+            import tomllib  # noqa: F401
+            forms = (("solo", "inline"),)   # the inline table needs the real TOML parser
+        except ImportError:
+            forms = ()
+        for res, owner in (("test-vm", "ganbitera"), ("other", "ganbitera")) + forms:
             p, sent = run("--notice", "res " + res, "--affects", res, "--id", "r-" + res)
             assert p.returncode == 0 and ids(owner)[-1] == "r-" + res and not sent, (res, p)
         assert not entries("dhl") and "r-solo" not in ids("ganbitera")
