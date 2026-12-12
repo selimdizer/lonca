@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Machine load: one test slot at a time, merge-pr waiting out UNKNOWN mergeability, closed lanes' containers."""
-import os, secrets, signal, subprocess, sys, tempfile, time
+import os, secrets, select, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -14,6 +14,11 @@ def fixture_env(home):
     env.pop("LONCA_TEST_RESOURCE", None)
     env.pop("LONCA_TEST_SLOT", None)   # inside a held slot, test-slot would skip the slots under test
     return env
+
+
+def read_line(stream):
+    assert select.select([stream], [], [], 15)[0], "process never reported"
+    return stream.readline()
 
 
 LIMITS_OFF = "test_slot_max_load_per_core = 0\ntest_slot_min_available_mib = 0\n"
@@ -57,8 +62,8 @@ def test_slot_pressure(home):
             enough_mem = low_mem.replace("524288", "1048576")
         else:
             low_mem = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
-                       "Pages free: 8192.\nPages inactive: 16384.\nPages speculative: 8192.\n")
-            enough_mem = low_mem.replace("16384.\n", "49152.\n")
+                       "Pages free: 24576.\nPages inactive: 524288.\nPages speculative: 8192.\n")
+            enough_mem = low_mem.replace("24576.", "57344.")
         slot = [sys.executable, "-c", FAKE_MACHINE, SRC / "bin/test-slot", system]
         config.write_text("")
         for load_text, mem_text, detail in ((high_load, enough_mem, "load 2.00/core"),
@@ -83,20 +88,17 @@ def test_slot_pressure(home):
             assert ran.exists()
             ran.unlink()
         config.write_text("test_slot_max_load_per_core = 1.5\n")
-        waiting = subprocess.Popen([*slot, "--max-wait", "5", "--", "touch", ran], env=env,
-                                   stderr=subprocess.PIPE, text=True)
-        # Give the waiter a chance to sample pressure before freeing the machine.
-        for _ in range(100):
-            if list((home / ".local/state/lonca/test-slots/queue").glob("*")):
-                break
-            if waiting.poll() is not None:
-                break
-            time.sleep(0.02)
-        assert waiting.poll() is None and not ran.exists()
-        load.write_text(low_load)
-        memory.write_text(enough_mem)
-        _, stderr = waiting.communicate(timeout=10)
-        assert waiting.returncode == 0 and ran.exists() and "waiting for a test slot" in stderr, stderr
+        with subprocess.Popen([*slot, "--max-wait", "30", "--", "touch", ran], env=env,
+                              stderr=subprocess.PIPE, text=True) as waiting:
+            try:
+                stderr = read_line(waiting.stderr)
+                assert "waiting for a test slot" in stderr and not ran.exists(), stderr
+                load.write_text(low_load)
+                memory.write_text(enough_mem)
+                assert waiting.wait(15) == 0 and ran.exists()
+            finally:
+                if waiting.poll() is None:
+                    waiting.terminate()
         ran.unlink()
 
 
@@ -106,12 +108,18 @@ def test_slot(home):
     (home / ".config/lonca/config.toml").write_text(LIMITS_OFF + "test_slots = 1\n")
     log = home / "order"
     slot = [str(SRC / "bin/test-slot"), "--"]
-    a = subprocess.Popen(slot + ["sh", "-c", f"echo a-start >> {log}; sleep 2; echo a-end >> {log}"],
-                         env=dict(env, LONCA_LANE="lane-a"), stderr=subprocess.PIPE, text=True)
-    time.sleep(0.5)
-    b = subprocess.Popen(slot + ["sh", "-c", f"echo b-start >> {log}; exit 7"], env=env, stderr=subprocess.PIPE, text=True)
+    a = subprocess.Popen(slot + ["sh", "-c", f"echo a-start >> {log}; echo ready; cat >/dev/null; echo a-end >> {log}"],
+                         env=dict(env, LONCA_LANE="lane-a"), stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert read_line(a.stdout) == "ready\n"
+        b = subprocess.Popen(slot + ["sh", "-c", f"echo b-start >> {log}; exit 7"],
+                             env=env, stderr=subprocess.PIPE, text=True)
+        waited = read_line(b.stderr)
+    finally:
+        a.stdin.close()
     assert a.wait(30) == 0 and b.wait(30) == 7, "exit codes are passed through"
-    waited = b.stderr.read()
+    waited += b.stderr.read()
     assert log.read_text().split() == ["a-start", "a-end", "b-start"], log.read_text()
     assert waited.count("waiting for a test slot (queue position 1)") == 1 and "lane-a: sh -c" in waited, waited
     assert not a.stderr.read()
@@ -120,21 +128,19 @@ def test_slot(home):
     queue = home / ".local/state/lonca/test-slots/queue"
     (queue / f"{0:020d}-1").write_text("")   # unlocked: its waiter is gone
     log.write_text("")
-    a = subprocess.Popen(slot + ["sh", "-c", f"echo a >> {log}; sleep 2"], env=env)
-    held = home / ".local/state/lonca/test-slots/slot-0"
-    for _ in range(100):
-        if held.exists() and "echo a" in held.read_text():
-            break
-        time.sleep(0.05)
-    else:
-        raise AssertionError("first holder did not acquire the slot")
-    b = subprocess.Popen(slot + ["sh", "-c", f"echo b >> {log}"], env=env, stderr=subprocess.PIPE, text=True)
-    assert "(queue position 1)" in b.stderr.readline()   # printed after b joined the line
-    (queue / "0-dir").mkdir()
-    os.mkfifo(queue / "0-fifo")
-    c = subprocess.Popen(slot + ["sh", "-c", f"echo c >> {log}"], env=env, stderr=subprocess.PIPE, text=True)
-    assert "(queue position 2)" in c.stderr.readline()
-    b.send_signal(signal.SIGSTOP)
+    a = subprocess.Popen(slot + ["sh", "-c", f"echo a >> {log}; echo ready; cat >/dev/null"],
+                         env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert read_line(a.stdout) == "ready\n"
+        b = subprocess.Popen(slot + ["sh", "-c", f"echo b >> {log}"], env=env, stderr=subprocess.PIPE, text=True)
+        assert "(queue position 1)" in read_line(b.stderr)
+        (queue / "0-dir").mkdir()
+        os.mkfifo(queue / "0-fifo")
+        c = subprocess.Popen(slot + ["sh", "-c", f"echo c >> {log}"], env=env, stderr=subprocess.PIPE, text=True)
+        assert "(queue position 2)" in read_line(c.stderr)
+        b.send_signal(signal.SIGSTOP)
+    finally:
+        a.stdin.close()
     try:
         assert a.wait(30) == c.wait(30) == 0, "c takes the free slot although b is ahead"
         assert log.read_text().split() == ["a", "c"], log.read_text()
@@ -179,6 +185,12 @@ def test_slot(home):
     nested = subprocess.run([SRC / "bin/test-slot", "--", SRC / "bin/test-slot", "--", "sh", "-c", "exit 5"],
                             env=env, capture_output=True, text=True, timeout=10)
     assert nested.returncode == 5 and not nested.stderr, nested.stderr
+    config = home / ".config/lonca/config.toml"
+    config.write_text("test_slots = [\n")
+    r = subprocess.run([SRC / "bin/test-slot", "--max-wait", "0", "--", "true"], env=env,
+                       capture_output=True, text=True, timeout=10)
+    assert r.returncode and len(r.stderr.splitlines()) == 1 and "invalid TOML" in r.stderr, r.stderr
+    config.write_text(LIMITS_OFF + "test_slots = 1\n")
     # a slot file that is a symlink is refused, its target untouched
     slots = home / ".local/state/lonca/test-slots"
     (slots / "slot-0").unlink()
@@ -203,11 +215,14 @@ def named_slots(home):
     config.write_text(LIMITS_OFF + "test_slots = 1\n")
     slot = [SRC / "bin/test-slot", "--max-wait", "0"]
     named = [*slot, "--resource", "shared"]
+    nested = subprocess.run([*named, "--", *slot, "--resource", "other", "--", *named, "--",
+                             "sh", "-c", "exit 7"], env=env, capture_output=True, text=True, timeout=10)
+    assert nested.returncode == 7 and not nested.stderr, nested
     ready = home / "ready"
     hold = subprocess.Popen([*named, "--", sys.executable, "-c",
-                             "import pathlib, sys, time; pathlib.Path(sys.argv[1]).touch(); time.sleep(30)", ready],
+                             "import pathlib, sys; pathlib.Path(sys.argv[1]).touch(); sys.stdin.read()", ready],
                             env=dict(env, LONCA_LANE="first-lane", LONCA_PROJECT="first-project"),
-                            stderr=subprocess.PIPE, text=True)
+                            stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         for _ in range(100):
             if ready.exists() or hold.poll() is not None:
@@ -218,16 +233,24 @@ def named_slots(home):
                            capture_output=True, text=True, timeout=10)
         assert r.returncode == 75 and not (home / "second").exists(), r
         assert r.stdout.startswith("NOT RUN: test-slot FAILED"), r
-        for part in ("shared", "first-project", "first-lane", "since", "load", "memory", "time.sleep(30)"):
+        for part in ("shared", "first-project", "first-lane", "since", "load", "memory", "sys.stdin.read()"):
             assert part in r.stderr, r.stderr
         subprocess.run([*slot, "--resource", "other", "--", "true"], env=env, check=True, timeout=10)
         nested = subprocess.run([*slot, "--", *named, "--", "true"], env=env, capture_output=True, timeout=10)
         assert nested.returncode == 75, nested
         subprocess.run([*slot, "--", "true"], env=env, check=True, timeout=10)
+        lock = home / ".local/state/lonca/test-slots/resources" / b"shared".hex() / "slot-0"
+        hold.kill()
+        assert hold.wait(10) == -signal.SIGKILL and "first-lane" in lock.read_text()
+        # The child still has an open pipe, but no lock. The next holder replaces the stale record.
+        subprocess.run([*named, "--", "true"], env=env, check=True, timeout=10)
+        assert not lock.read_text()
     finally:
+        hold.stdin.close()
         if hold.poll() is None:
             hold.terminate()
         hold.wait(10)
+    assert read_line(hold.stderr) == ""   # the child closed the inherited pipe after stdin EOF
     subprocess.run([*named, "--", "true"], env=env, check=True, timeout=10)
     bad = subprocess.run([*slot, "--resource", "../shared", "--", "true"], env=env, capture_output=True, timeout=10)
     assert bad.returncode and b"resource name" in bad.stderr, bad
@@ -291,6 +314,38 @@ def lane_env_fallback(home):
     assert r.returncode == 0 and (home / "shims/gh").is_file(), (r.stdout, r.stderr)
 
 
+def resource_setup(home):
+    env = fixture_env(home)
+    marker = home / ".lonca.toml"
+    shims = home / "resource-shims"
+    installed = home / ".local/bin"
+    installed.mkdir(parents=True)
+    for name in ("lonca-project", "test-slot", "lonca-resource-guard"):
+        (installed / name).symlink_to(SRC / "bin" / name)
+    # In isolated mode Python omits the script directory, even via an installation symlink.
+    setup = [sys.executable, "-I", installed / "lonca-project", "--resource-shims", shims, home]
+    for spec, detail in (
+        ('resources = "bad"\n', "expected [resources.NAME]"),
+        ("[resources.one]\ncommands = []\n", "nonempty commands array"),
+        ('[resources.one]\ncommands = ["gh workflow run deploy.yml"]\n'
+         '[resources.two]\ncommands = ["/usr/bin/gh workflow run deploy.yml"]\n', "same command prefix"),
+    ):
+        marker.write_text(spec)
+        r = subprocess.run(setup, env=env, capture_output=True, text=True, timeout=10)
+        assert r.returncode == 2 and detail in r.stderr and not shims.exists(), r.stderr
+    marker.write_text('[resources.one]\ncommands = ["deploy-cli run"]\n')
+    subprocess.run(setup, env=env, check=True, timeout=10)
+    cli = installed / "deploy-cli"
+    cli.write_text("#!/bin/sh\nexit 0\n")
+    cli.chmod(0o700)
+    env["PATH"] = os.pathsep.join((str(shims), str(installed), env["PATH"]))
+    guard = [sys.executable, "-I", installed / "lonca-resource-guard", shims / "deploy-cli", "run"]
+    r = subprocess.run(guard, env=env, capture_output=True, text=True, timeout=10)
+    assert r.returncode == 126 and "needs resource one" in r.stderr, r.stderr
+    subprocess.run([sys.executable, "-I", installed / "test-slot", "--resource", "one", "--", *guard],
+                   env=env, check=True, timeout=10)
+
+
 def docker(*a, **kw):
     return subprocess.run(["docker", *a], capture_output=True, text=True, **kw)
 
@@ -341,7 +396,7 @@ def lane_containers(home):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as base:
-        for t in (test_slot_pressure, named_slots, test_slot, merge_pr_unknown, lane_env_fallback, lane_containers):
+        for t in (test_slot_pressure, named_slots, test_slot, merge_pr_unknown, lane_env_fallback, resource_setup, lane_containers):
             home = Path(base) / t.__name__
             home.mkdir()
             t(home)

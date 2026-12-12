@@ -6,8 +6,8 @@ from -n, test_slots in ~/.config/lonca/config.toml, or 2. See lonca-config --hel
 --resource NAME waits for one named lock, independent of the heavy test slots.
 
 Locks are shared across projects (flock). Waiters register for queue position display; any
-waiter can take a free lock. A command inside a heavy slot can reuse it. A named resource
-needs its own lock even when called from inside a heavy slot.
+waiter can take a free lock. Nested commands can reuse their heavy slot or the same live
+named lock. A named resource needs its own lock even when called from inside a heavy slot.
 
 The command's exit code is passed through. After --max-wait seconds (test_slot_max_wait
 in the config, default 1800), exit 75 and print NOT RUN on stdout without starting it.
@@ -24,9 +24,9 @@ import sys
 import time
 from pathlib import Path
 
-from lonca_test_resource import RESOURCE_NAME, resource_dir, slots_dir
-
 BIN = Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN))
+from lonca_test_resource import RESOURCE_NAME, resource_dir, resource_held, slots_dir
 
 args = sys.argv[1:]
 n = max_wait = resource = None
@@ -55,8 +55,10 @@ def seconds(value, name):
 
 
 def config(key, default):
-    return subprocess.run([BIN / "lonca-config", key, default], check=True,
-                          capture_output=True, text=True).stdout.strip()
+    result = subprocess.run([BIN / "lonca-config", key, default], capture_output=True, text=True)
+    if result.returncode:
+        sys.exit(result.stderr.strip() or f"test-slot: could not read {key} from lonca-config")
+    return result.stdout.strip()
 
 
 def limit(key, default):
@@ -86,8 +88,8 @@ def available_mib():
     if sys.platform == "darwin":
         raw = darwin("/usr/bin/vm_stat")
         size = int(re.search(r"page size of (\d+) bytes", raw)[1])
-        counts = dict(re.findall(r"^Pages (free|inactive|speculative):\s*(\d+)\.", raw, re.M))
-        return size * sum(int(counts[key]) for key in ("free", "inactive", "speculative")) / 1024**2
+        counts = dict(re.findall(r"^Pages (free|speculative):\s*(\d+)\.", raw, re.M))
+        return size * (int(counts["free"]) + int(counts["speculative"])) / 1024**2
     raw = Path("/proc/meminfo").read_text()
     return int(re.search(r"^MemAvailable:\s*(\d+) kB", raw, re.M)[1]) / 1024
 
@@ -113,6 +115,8 @@ if resource is not None:
         sys.exit("test-slot: resource name must be 1–64 letters, digits, underscores or hyphens, starting with a letter or digit")
     if n is not None:
         sys.exit("test-slot: -n applies only to heavy test slots")
+    if resource_held(resource):
+        os.execvp(cmd[0], cmd)
     n, load_limit, mem_limit = 1, 0, 0
     folder = resource_dir(resource)
 else:
@@ -231,7 +235,8 @@ def run(fd, i):
         env["LONCA_TEST_SLOT"] = str(folder / f"slot-{i}")
     else:
         marker = f"{resource}:{os.getpid()}:{time.time_ns()}"
-        env["LONCA_TEST_RESOURCE"] = marker
+        inherited = env.get("LONCA_TEST_RESOURCE")
+        env["LONCA_TEST_RESOURCE"] = f"{inherited},{marker}" if inherited else marker
         prefix = marker + "\n"
     os.ftruncate(fd, 0)
     os.pwrite(fd, f"{prefix}since {stamp} {holder}\n".encode(), 0)

@@ -304,8 +304,9 @@ Run heavy suites with `~/lonca/bin/test-slot -- <command>`. The default is two c
 per logical CPU, allowing bursts while deferring work during sustained saturation). Available memory
 must be at least `test_slot_min_available_mib` (default `1024`, leaving 1 GiB for other system activity).
 Set either threshold to `0` to disable it. Linux uses `/proc/loadavg` and `MemAvailable` in `/proc/meminfo`.
-macOS uses `sysctl vm.loadavg` and estimates available memory from free, inactive and speculative pages
-reported by `vm_stat`. An unreadable measurement holds a heavy suite in the queue while its limit is enabled.
+macOS uses `sysctl vm.loadavg` and estimates available memory from free and speculative pages in
+`vm_stat`. This conservative estimate leaves inactive pages out because reclaiming them can require
+work under pressure. An unreadable measurement holds a heavy suite in the queue while its limit is enabled.
 
 Use `~/lonca/bin/test-slot --resource <name> -- <command>` for exclusive use of a shared resource.
 Each name has its own lock across projects running under the same account on the machine. Named locks
@@ -313,6 +314,7 @@ operate independently of heavy slots and their pressure limits. Both modes use `
 `test_slot_max_wait` (default 1800 seconds). If admission times out, the command never starts, stdout
 contains a `NOT RUN` line and the exit code is 75. The wait message includes each holder's project, lane,
 command and UTC start time. Pass credentials over stdin so they stay out of the displayed command.
+A nested call for the same resource reuses its live lock.
 
 Declare the command prefixes a project uses for a resource in its `.lonca.toml`:
 
@@ -322,10 +324,16 @@ commands = ["gh workflow run deploy-test.yml"]
 ```
 
 Use letters, digits, dashes or underscores for the resource name, and start it with a letter or digit.
-Each command string starts with an executable name. Quotes can group arguments with spaces. New lanes
-use PATH shims for the declared executables and require the matching live resource lock. Matching is by
-leading argv elements, with the longest matching prefix winning. List each command form your lanes
-use to reach the shared resource. Leads should name the resource and include its wrapper in the brief.
+Each command string starts with an executable name or path. Quotes can group arguments with spaces.
+New lanes install PATH shims by executable basename. The shims match leading positional arguments
+after skipping options and their known values. For `gh workflow run` those include repo, ref and field
+options. An unknown option makes the shim require the lock if the declared words appear in order.
+The shim checks configured `gh` aliases too. Shell aliases and other opaque expansions require the
+locks declared for `gh`. Leads should name the resource and include its wrapper in the brief.
+
+These shims are guardrails for lane commands resolved through PATH. Calling the real executable
+directly by absolute path, using another binary or calling the API directly falls outside their
+coverage. Unsetting `LONCA_LANE` does not remove a resource shim already on PATH.
 
 For a deploy, keep the lock through dispatch, the exact workflow run and any checks against its deployment.
 For example, put the dispatch below, tracking that run to completion and exercising the deployment, in

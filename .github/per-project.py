@@ -128,6 +128,18 @@ def lane_resources(home, base, repo, brief, main):
         cli = fake / name
         cli.write_text('#!/bin/sh\nprintf "ran %s\\n" "$*"\n')
         cli.chmod(0o755)
+    (fake / "gh").write_text("""#!/bin/sh
+if [ "$*" = 'alias list' ]; then
+    cat <<'ALIASES'
+ship: workflow run --ref=main deploy.yml
+dynamic: workflow run '$1'
+elsewhere: workflow run other.yml
+shortcut: '!gh workflow run deploy.yml'
+ALIASES
+else
+    printf 'ran %s\\n' "$*"
+fi
+""")
     (fake / "omp").write_text("""#!/bin/sh
 set -eu
 cd "$HOME"   # declarations belong to the lane's project, even outside its worktree
@@ -144,10 +156,31 @@ if [ -z "$PROTECTED" ]; then
     exit
 fi
 expect_blocked gh workflow run deploy.yml --ref branch
+expect_blocked gh -R o/r workflow run deploy.yml
+expect_blocked gh -Ro/r workflow run deploy.yml
+expect_blocked gh --repo=o/r workflow run deploy.yml
+expect_blocked gh workflow run --ref branch deploy.yml
+expect_blocked gh workflow run -f a=b deploy.yml
+expect_blocked gh workflow run -Fa=b deploy.yml
+expect_blocked gh --unknown value workflow run deploy.yml
+expect_blocked gh workflow --unknown variable run deploy.yml
+expect_blocked gh ship
+expect_blocked gh dynamic deploy.yml
+expect_blocked gh shortcut
+expect_blocked env -u LONCA_LANE gh workflow run deploy.yml
+gh workflow run --ref deploy.yml other.yml
+gh workflow run -f deploy.yml other.yml
+gh pr view --repo o/r
+gh elsewhere
+gh dynamic other.yml
+# Direct invocation of the real executable is outside a PATH shim's coverage.
+"$FAKE_CLI/gh" workflow run deploy.yml --ref absolute
+"$(command -v gh)" workflow run other.yml
+expect_blocked "$(command -v gh)" workflow run deploy.yml
 expect_blocked deploy-cli create 'test env'
 expect_blocked docker run fixture
 expect_blocked "$HOME/lonca/bin/test-slot" --resource unrelated -- gh workflow run deploy.yml
-"$HOME/lonca/bin/test-slot" --resource demo-test -- sh -c 'gh workflow run deploy.yml && deploy-cli create "test env" && docker run fixture'
+"$HOME/lonca/bin/test-slot" --resource demo-test -- sh -c 'gh workflow run deploy.yml && gh ship && gh shortcut && deploy-cli create "test env" && docker run fixture'
 stale=$("$HOME/lonca/bin/test-slot" --resource demo-test -- sh -c 'printf "%s" "$LONCA_TEST_RESOURCE"')
 LONCA_TEST_RESOURCE=$stale expect_blocked gh workflow run deploy.yml
 """)
@@ -157,18 +190,19 @@ LONCA_TEST_RESOURCE=$stale expect_blocked gh workflow run deploy.yml
             if label == "protected":
                 marker.write_bytes(original + b"""
 [resources.demo-test]
-commands = ["gh workflow run deploy.yml", "deploy-cli create 'test env'", "docker run fixture"]
+commands = ["/usr/bin/gh workflow run deploy.yml", "deploy-cli create 'test env'", "docker run fixture"]
 """)
             result = home / f".cache/ai-runs/fixture/run/resources-{label}.result"
             run(SRC / "bin/lane", repo, f"feat/resources-{label}", "omp:example/small", brief, result, main)
             argv = json.loads((home / "terminal.json").read_bytes())
             command = argv[argv.index("--") + 1:]
-            env = dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}",
+            env = dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", FAKE_CLI=str(fake),
                        PROTECTED="yes" if label == "protected" else "")
             out = run(*command, env=env, timeout=20)
             assert "ran workflow list" in out and out.splitlines().count("ran workflow run deploy.yml") == 1, out
             if label == "protected":
                 assert "ran create test env" in out and "ran run --label lonca.lane=" in out, out
+                assert "ran workflow run deploy.yml --ref absolute" in out, out
     finally:
         marker.write_bytes(original)
 

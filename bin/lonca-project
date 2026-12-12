@@ -99,10 +99,11 @@ def lane_env(path):
         print(f"export {name}={shlex.quote(value)}")
 
 def resource_shims(path, target):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from lonca_test_resource import COMMAND_NAME, RESOURCE_NAME
 
     def bad(why):
-        sys.exit(f"lonca-project: resources in {path}: {why}")
+        fail(f"lonca-project: resources in {path}: {why}")
 
     text = Path(path).read_text(encoding="utf-8")
     try:
@@ -148,9 +149,10 @@ def resource_shims(path, target):
                 argv = shlex.split(command)
             except ValueError as e:
                 bad(f"{name} command: {e}")
-            if not argv or not COMMAND_NAME.fullmatch(argv[0]):
-                bad(f"{name} commands must start with a bare executable name")
-            prefixes = rules.setdefault(argv[0], {})
+            program = os.path.basename(argv[0]) if argv else ""
+            if not COMMAND_NAME.fullmatch(program):
+                bad(f"{name} commands must start with an executable name or path")
+            prefixes = rules.setdefault(program, {})
             previous = prefixes.setdefault(tuple(argv[1:]), name)
             if previous != name:
                 bad(f"{name} and {previous} cover the same command prefix")

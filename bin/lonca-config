@@ -30,8 +30,12 @@ try:
             if m:
                 v = m.group(1).replace("true", "True").replace("false", "False")
                 val = ast.literal_eval(v)
-except OSError:
+except FileNotFoundError:
     pass
+except (SyntaxError, ValueError):
+    sys.exit(f"lonca-config: invalid TOML in {path}")
+except OSError as e:
+    sys.exit(f"lonca-config: cannot read {path}: {e.strerror}")
 if val is None:
     val = sys.argv[2] if len(sys.argv) > 2 else None
 if val is None:
