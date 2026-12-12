@@ -460,5 +460,4 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
 lead_shell()   # merge-pr is the lead's; its cleanup step refuses a lane above it
 with tempfile.TemporaryDirectory() as dirname:
     main(Path(dirname).resolve())
-print("merge gate passed")
 print("ok merge gate")

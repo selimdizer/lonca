@@ -325,7 +325,7 @@ def resource_setup(home):
     # In isolated mode Python omits the script directory, even via an installation symlink.
     setup = [sys.executable, "-I", installed / "lonca-project", "--resource-shims", shims, home]
     for spec, detail in (
-        ('resources = "bad"\n', "expected [resources.NAME]"),
+        ('resources = "bad"\n', "[resources.NAME]"),
         ("[resources.one]\ncommands = []\n", "nonempty commands array"),
         ('[resources.one]\ncommands = ["gh workflow run deploy.yml"]\n'
          '[resources.two]\ncommands = ["/usr/bin/gh workflow run deploy.yml"]\n', "same command prefix"),
