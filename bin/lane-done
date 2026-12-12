@@ -6,7 +6,7 @@
   lane-done --round <result-file> <fix-file>   the lead, before sending a fix round: remembers the lane's HEAD and the numbered items; the next DONE
                                         says so when there is no new commit since (the lead decides)
 lane-watch runs the same check for a result nobody ran it for (10 min after the report), so it cannot be skipped."""
-import json, os, re, sys
+import json, os, re, sys, time
 from pathlib import Path
 import subprocess
 from lonca_done import line, update_state, _git
@@ -35,7 +35,7 @@ def main(argv):
             sys.exit(f"lane-done: cannot read the fix file: {e}")
         if not items:
             sys.exit(f"lane-done: no numbered items (1. …) in {argv[2]}")
-        update_state(rec, round_head=head, round_items=items)
+        update_state(rec, round_head=head, round_items=items, round_at=time.time())  # the backstop ignores a report older than this
         print(f"fix round for {rec['name']} starts at {head[:9]}, {len(items)} numbered item(s): its next DONE says when there is no new commit")
         return
     if not 1 <= len(argv) <= 2 or argv[0].startswith("--"):
