@@ -94,6 +94,10 @@ with patch('lonca_disk._btrfs_mount', return_value=Path.home() if sys.argv[2] ==
     usage(20 * 2**30, high)
     raised = run("lane", "0")
     assert raised.returncode == 1 and "min_unallocated_gb 25" in raised.stderr, raised
+    config.write_text('min_unallocated_gb = "many"\n')   # a bad value is reported everywhere, not ignored by some
+    for args in (("lane", "0"), ("lonca", "status"), ("ai-cleanup",)):
+        bad = subprocess.run(["python3", "-c", script, str(BIN), "btrfs", *args], cwd=home, env=env, text=True, capture_output=True)
+        assert "min_unallocated_gb" in bad.stdout + bad.stderr, (args, bad)
     config.write_text("min_unallocated_gb = 0\n")
     for args in (("lane", "0"), ("lonca", "status"), ("ai-cleanup",)):
         disabled = run(*args)
@@ -1751,9 +1755,10 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
 
 if __name__ == "__main__":
     lead_shell()
-    with tempfile.TemporaryDirectory(prefix="disk pressure ") as folder:
-        disk_pressure(Path(folder).resolve())
-    print("btrfs disk pressure passed")
+    if hasattr(os, "O_PATH"):   # btrfs_warning needs O_PATH (Linux); macOS has none and skips btrfs checks
+        with tempfile.TemporaryDirectory(prefix="disk pressure ") as folder:
+            disk_pressure(Path(folder).resolve())
+        print("btrfs disk pressure passed")
     with tempfile.TemporaryDirectory() as folder:
         check(Path(folder).resolve())
     print("project job boundaries passed")

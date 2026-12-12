@@ -15,7 +15,9 @@
 #   to <run-dir>/<lane>.pre_merge.log and the screen, the merge log gets one status line.
 # --hold <reason> [<repo-dir>] / --unhold [<repo-dir>]: pause or resume merges for the project (default: here).
 # --wait <seconds>: first wait up to that long for the project's required_checks (by name; all checks when none are set
-#   and wait_for_ci is on) to finish, polled every 15 s. A push during the wait refuses. On timeout: "still waiting, nothing merged" on
+#   and wait_for_ci is on) to finish. It wakes on a check-suite event (`gh event listen`, github.com with the preview),
+#   keeps at least LONCA_WAIT_INTERVAL seconds between reads, and falls back to polling when the listener fails or
+#   returns at once. A push during the wait refuses. On timeout: "still waiting, nothing merged" on
 #   stdout, exit 75, no merge. Run it with a tool timeout longer than <seconds>: the merge itself comes only after the wait.
 # The lead runs it; a lane (LONCA_LANE set, or a Lonca lane worktree as the working folder) is refused.
 # The merge method follows the repo (merge commit, else squash, else rebase; `git config lonca.mergeMethod` overrides)
