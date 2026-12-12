@@ -294,6 +294,20 @@ def main():
     assert "diff was not scanned" in out, out
     lane_json.write_text(json.dumps({**rec, "start_head": start}))
 
+    # fix round 2: bare names and YAML hit again; paths and well-known placeholder credentials do not; a non-UTF-8 report warns
+    for l in ("PASSWORD=Zq8x7Lm2Pw9Rt4", "SECRET=Zq8x7Lm2Pw9Rt4", "TOKEN=Zq8x7Lm2Pw9Rt4", "password: Zq8x7Lm2Pw9Rt4", "  token: Zq8x7Lm2Pw9Rt4",
+              "DB_PASSWORD=Zq8x7Lm2Pw9Rt4", "API_KEY=Zq8x7Lm2Pw9Rt4"):
+        assert "generic-secret-assignment" in ls.scan_line(l), l
+    for l in ("ssh_key = ~/.ssh/id_ed25519.pub", 'key: "~/.ssh/id_ed25519.pub"', "SSH_KEY=/home/u/.ssh/id_ed25519", "key_file: server.pem",
+              "DATABASE_URL=postgres://user:password@localhost/app", "url = postgres://postgres:postgres@db:5432/x", "u = redis://app:example@h/0",
+              "u = mysql://root:root@127.0.0.1/db"):
+        assert ls.scan_line(l) == [], l
+    (run_dir / "latin.result.md").write_bytes(b"pushed \xe9\xff\n")
+    rec2 = {**rec, "result": str(run_dir / "latin.result.md")}
+    r2 = Path(rec2["result"] + ".lane.json")
+    r2.write_text(json.dumps(rec2))
+    out = run(BIN / "lane-done", rec2["result"])
+    assert "not valid UTF-8" in out and "Traceback" not in out, out
     # ack: `lane` waits for this file
     run(BIN / "lane-done", "--ack", result)
     assert Path(str(result) + ".ack").exists()

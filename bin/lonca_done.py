@@ -57,6 +57,8 @@ def check(rec):
         return ["no result file"], []
     state = read_state(state_path(rec))
     temp = rec.get("temp") or os.environ.get("TMPDIR", "")   # the lane's own TMPDIR is its record's temp folder
+    if "\ufffd" in text:
+        warns.append("the result is not valid UTF-8: scanned with replacement characters")
     ours = [p for p in (wt, temp, str(Path(rec["result"]).parent)) if p]
     words = text.replace("${TMPDIR}", temp).replace("$TMPDIR", temp)
     cited = [w.strip("`'\"()[]<>,;:.") for w in re.split(r"[\s`'\"()\[\]<>,;]+", words) if "://" not in w]   # a URL is not a file

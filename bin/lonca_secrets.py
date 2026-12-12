@@ -22,10 +22,14 @@ RULES = {
 # a name holding key/secret/token/password, then = or :, then a quoted literal, or (a .env-style line) an unquoted NAME=value at the
 # line start. Calls, lookups and identifiers are not literals. Group 1 is the quoted value, group 2 the unquoted one.
 GENERIC = re.compile(r"""(?ix)(?:\b[\w.-]*(?:key|secret|token|passw(?:or)?d|pwd)[\w.-]*["']?\s*[:=]\s*["']([^"'\s]{8,})["']
-    |^\s*(?:export\s+)?[A-Z][A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PWD)[A-Z0-9_]*=([^\s"'`$(){}\[\]]{8,})\s*$)""")
+    |^\s*(?:export\s+)?(?:[\w.-]*[^A-Za-z])?(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|PWD)[\w.-]*\s*[=:]\s*([^\s"'`$(){}\[\]]{8,})\s*$)""")
 # a URI with a password inline: scheme://user:password@host
-DB_URI = re.compile(r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?)://[^\s:/@]+:([^\s@/]{6,})@")
+DB_URI = re.compile(r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?)://([^\s:/@]+):([^\s@/]{4,})@")
 PLACEHOLDER = re.compile(r"(?i)^[$<{%(]|example|changeme|placeholder|redacted|xxxx|your[_-]|\.\.\.|\*\*\*|^(?:none|null|true|false)$")
+
+# a path or file name is not a secret; neither is a well-known placeholder credential in a URI
+PATH = re.compile(r"(?i)^(?:~|\.{0,2})/|^[\w.-]+\.(?:pub|pem|key|crt|txt|json|env|toml|ya?ml|conf|cfg|log|sh|py)$")
+WELL_KNOWN = {"password", "passwd", "postgres", "root", "admin", "secret", "example", "test", "pass", "mysql", "redis", "guest", "user", "dummy", "changeme"}
 
 
 def _entropy(s):
@@ -34,7 +38,7 @@ def _entropy(s):
 
 def _looks_secret(v):
     """A literal, not a variable or a word: a letter plus a digit or a symbol other than . _ -; entropy over 2.5."""
-    if PLACEHOLDER.search(v) or _entropy(v) < 2.5:
+    if PLACEHOLDER.search(v) or PATH.search(v) or _entropy(v) < 2.5:
         return False
     return bool(re.search(r"[A-Za-z]", v) and re.search(r"[\d]|[^\w.-]", v))
 
@@ -74,7 +78,7 @@ def scan_line(line, literals=()):
     hits = [n for n, rx in RULES.items() if re.search(rx, line)]
     if any(_looks_secret(m.group(1) or m.group(2)) for m in GENERIC.finditer(line)):
         hits.append("generic-secret-assignment")
-    if any(not PLACEHOLDER.search(m.group(1)) for m in DB_URI.finditer(line)):
+    if any(not PLACEHOLDER.search(m.group(2)) and m.group(2).lower() not in WELL_KNOWN and m.group(2) != m.group(1) for m in DB_URI.finditer(line)):
         hits.append("db-uri-password")
     hits += list(dict.fromkeys(r for r, v in literals if v in line))
     return hits
@@ -127,7 +131,7 @@ def redact(path, name, project="."):
     if want("generic-secret-assignment"):
         new = GENERIC.sub(lambda m: m.group(0).replace(m.group(1) or m.group(2), "[REDACTED:generic-secret-assignment]") if _looks_secret(m.group(1) or m.group(2)) else m.group(0), new)
     if want("db-uri-password"):
-        new = DB_URI.sub(lambda m: m.group(0).replace(m.group(1), "[REDACTED:db-uri-password]") if not PLACEHOLDER.search(m.group(1)) else m.group(0), new)
+        new = DB_URI.sub(lambda m: m.group(0).replace(":" + m.group(2) + "@", ":[REDACTED:db-uri-password]@") if not PLACEHOLDER.search(m.group(2)) and m.group(2).lower() not in WELL_KNOWN and m.group(2) != m.group(1) else m.group(0), new)
     for r, v in lits:
         if want(r):
             new = new.replace(v, f"[REDACTED:{r}]")
