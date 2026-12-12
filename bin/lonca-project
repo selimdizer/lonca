@@ -31,7 +31,7 @@ def toml_error(path, e):
     line = getattr(e, "lineno", None)   # Python 3.14+
     if line is None:   # older versions keep the position only in the message ("at line N, column M")
         m = re.search(r"\(at line (\d+)", str(e))
-        line = int(m[1]) if m else 0
+        line = int(m[1]) if m else len(lines)   # "at end of document": the last table is the one it stopped in
     table = ""
     for l in lines[:max(line, 0)]:
         s = l.strip().split("#", 1)[0].strip()
