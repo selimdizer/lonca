@@ -100,11 +100,17 @@ def hc_terminals():
         return [], False
 
 
+def cache_roots():
+    """The user's cache folders (resolved): a temp root, but not a general deletion target (see refuse_sweep)."""
+    home = os.path.expanduser("~")
+    return sorted({os.path.realpath(r) for r in (os.environ.get("XDG_CACHE_HOME") or home + "/.cache",
+                                                 home + "/Library/Caches")})
+
+
 def temp_roots():
     """Shared temp and cache folders (resolved). Fixed system dirs, never $TMPDIR: `lane` points TMPDIR at Lonca's own tmpdir."""
     home = os.path.expanduser("~")
-    roots = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", os.environ.get("XDG_CACHE_HOME") or home + "/.cache",
-             home + "/Library/Caches"]
+    roots = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", *cache_roots()]
     if sys.platform == "darwin":   # the per-user temp dir under /var/folders
         got = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True)
         roots += [got.stdout.strip()] * (got.returncode == 0 and bool(got.stdout.strip()))
@@ -288,12 +294,14 @@ def mount_points():
         return None
 
 
-def in_use_paths(proc=Path("/proc")):
+def in_use_paths(proc=Path("/proc"), skip_named=()):
     """Resolved paths open, mapped, used as cwd, or named by any process; None where /proc is missing (macOS): then
     nothing counts as free.
-    Also None when no process could be read at all."""
+    Also None when no process could be read at all. `skip_named` pids still count for their cwd, open files and maps,
+    but not for paths named in their environment or command line: the command that runs a remover names its target."""
     if not proc.is_dir():
         return None
+    skip_named = {str(p) for p in skip_named}
     used, read = set(), False
     for p in proc.iterdir():
         if not p.name.isdigit():
@@ -313,15 +321,16 @@ def in_use_paths(proc=Path("/proc")):
         except OSError:
             pass
         # a path only named in a process's env or args (a server's config dir) counts as in use too
-        for f in ("environ", "cmdline"):
-            try:
-                data = (p / f).read_bytes()
-                read = True
-                for part in data.decode(errors="ignore").replace("=", "\0").replace(":", "\0").split("\0"):
-                    if part.startswith("/"):
-                        used.add(part.rstrip("/"))
-            except OSError:
-                pass
+        if p.name not in skip_named:
+            for f in ("environ", "cmdline"):
+                try:
+                    data = (p / f).read_bytes()
+                    read = True
+                    for part in data.decode(errors="ignore").replace("=", "\0").replace(":", "\0").split("\0"):
+                        if part.startswith("/"):
+                            used.add(part.rstrip("/"))
+                except OSError:
+                    pass
     # symlinks resolved on every side of a compare: a process may name a path through a link
     return {os.path.realpath(u) for u in used if u.startswith("/")} if read else None
 

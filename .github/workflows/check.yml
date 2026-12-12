@@ -38,6 +38,8 @@ jobs:
       # Owner-shell operations. Lane shims deliberately block init, migrate and remove.
       - name: Project setup, migration preview, migration and uninstall (disposable HOME)
         run: python3 .github/per-project.py
+      - name: Survey fixes (card slug, memory group, rmtemp, lane memory cap)
+        run: python3 .github/small-fixes.py
       - name: Project job boundaries
         run: python3 .github/project-jobs.py
       - name: Questions ledger (ids, answer, drop, concurrent adds)
