@@ -937,7 +937,7 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
         (home / "containers").write_text("")
         out = run(BIN / "lane-watch")
         assert "closed lane-demo" not in out and wt.is_dir(), out
-        assert "CHECK: lane-demo — OK (the lane did not run lane-done)" in out, out   # nobody ran lane-done for this old report
+        assert "CHECK: lane-demo — FAIL: branch feat/demo is not on origin" in out and "(the lane did not run lane-done)" in out, out   # nobody ran lane-done; its commit after the record was never pushed
         assert "CHECK: lane-demo" not in run(BIN / "lane-watch"), "told twice"
         (home / "containers").unlink()
         terms.write_text(json.dumps({"lead-cwd": str(root), "lane-demo": live, "extra": [
