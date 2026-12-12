@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 HOME = Path.home().resolve()
 STATE = HOME / ".local/state/lonca"
@@ -521,6 +522,40 @@ def lane_work(name, fg_pid, shell_tools=True):
     found = sorted({prog for pid, (ppid, start, prog) in info.items()
                     if pid not in helpers and not (shell_tools and ppid == fg_pid and prog in shells)})
     return found + lane_containers(name)
+
+
+def stale_shells(agent_pid, min_age, proc=Path("/proc")):
+    """(pid, program name) of the tool shells a session's agent (pid agent_pid) started min_age seconds ago or earlier, and of
+    what runs below them; [] when none, None where /proc is missing (macOS) or unreadable.
+    Claude Code runs each background command in its own shell child of the agent, so a shell child that old is a forgotten
+    background job. Never command lines (they may hold tokens). The agent's non-shell children are its helpers (MCP and
+    language servers) and may live for days: not reported.
+    shortcut: a background command the shell exec'd into directly looks like a helper and is missed; fix when Claude Code tags its jobs."""
+    if not proc.is_dir():
+        return None
+    try:
+        btime = next(int(l.split()[1]) for l in (proc / "stat").read_text().splitlines() if l.startswith("btime "))
+    except (OSError, StopIteration, ValueError, IndexError):
+        return None
+    tick, info = os.sysconf("SC_CLK_TCK"), {}
+    for p in proc.iterdir():
+        try:
+            rest = (p / "stat").read_text(errors="replace").rpartition(")")[2].split()
+            argv0 = (p / "cmdline").read_bytes().split(b"\0")[0].decode(errors="replace")
+            if p.name.isdigit() and rest[0] not in "ZX" and argv0:
+                info[int(p.name)] = (int(rest[1]), btime + int(rest[19]) / tick, os.path.basename(argv0).lstrip("-"))
+        except (OSError, IndexError, ValueError):
+            continue
+    shells = {"sh", "bash", "zsh", "fish", "dash", "ash", "ksh"}
+    old = {pid for pid, (ppid, start, prog) in info.items() if ppid == agent_pid and prog in shells and time.time() - start >= min_age}
+    found, grew = set(old), True
+    while grew:   # what runs below those shells
+        grew = False
+        for pid, (ppid, _, _) in info.items():
+            if ppid in found and pid not in found:
+                found.add(pid)
+                grew = True
+    return [(pid, info[pid][2]) for pid in sorted(found)]
 
 
 def lane_containers(name):

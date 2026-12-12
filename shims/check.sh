@@ -29,4 +29,10 @@ d "mine compose up -d" env LONCA_LANE=ml-x COMPOSE_PROJECT_NAME=mine docker comp
 d "- run busybox" env LONCA_LANE=1 docker run busybox
 d "- run busybox" env -u LONCA_LANE docker run busybox
 d "- compose up" env -u LONCA_LANE docker compose up
+# pgrep -f never lists the shell that runs it (its command line holds the pattern), but finds another process
+sh -c 'sleep 30; : zzmarker-other' & other=$!
+sleep 1
+d "$other" sh -c "$S/pgrep -f zzmarker-other"
+d "" sh -c "$S/pgrep -f zzmarker-other-none; true"
+kill $other
 [ $fail -eq 0 ] && echo "all shim cases pass"; exit $fail

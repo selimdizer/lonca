@@ -1,6 +1,6 @@
 #!/bin/sh
 # Command guard for agents started with full permissions (Codex bypass mode skips its own rules).
-# Symlinked as pkill, killall, lonca, docker in ~/lonca/shims; agent launches put that dir first in PATH.
+# Symlinked as pkill, killall, pgrep, lonca, docker in ~/lonca/shims; agent launches put that dir first in PATH.
 # What it still enforces: no pkill/killall, no lonca init/remove/migrate or questions answer/drop in a lane, docker
 # lane labels. The git rules (push to main, force-push, hook skips ...) are written rules in ~/lonca/AGENTS.md.
 name=$(basename "$0")
@@ -14,6 +14,17 @@ real_path=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx "$here" | grep -vx "$(d
 
 case $name in
   pkill|killall) deny "stop only processes you started, by PID" ;;
+  pgrep)
+    # `pgrep -f <pattern>` also matches the shell that runs it (its command line holds the pattern): drop this process's
+    # ancestors from the list, so `kill $(pgrep -f x)` cannot stop the caller. -c (a count) is left alone.
+    case $args in *" -c "*|*" --count "*|*" -fc "*|*" -cf "*) exec env PATH="$real_path" pgrep "$@" ;; esac
+    skip=" $$ "; p=$PPID; n=0
+    while [ "${p:-0}" -gt 1 ] && [ $n -lt 64 ]; do skip="$skip$p "; n=$((n + 1)); p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); done
+    # also its own forks (the subshell below has the shim's command line, pattern included): their command line starts with the shim's path
+    out=$(env PATH="$real_path" pgrep "$@" | awk -v skip="$skip" 'index(skip, " " $1 " ") == 0' | while read -r pid rest; do
+      case $(ps -o args= -p "$pid" 2>/dev/null) in *"$0"*) ;; *) echo "$pid${rest:+ $rest}" ;; esac; done)
+    [ -n "$out" ] && { printf '%s\n' "$out"; exit 0; }
+    exit 1 ;;
   docker)
     # In a lane (LONCA_LANE carries its name; 1 = a lane started before names), its containers carry the lane's label
     # so closing the lane removes them. shortcut: knows the global flags that take a value, not every plugin's.
