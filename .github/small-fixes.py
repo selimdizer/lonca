@@ -2,7 +2,7 @@
 """The 12 Dec survey's small fixes (lonca#1556): `kanzo-sync set` takes the card's Kanzo slug, not the Lonca project
 name; memory-context follows the group the memory index assigns to the folder; `bin/rmtemp` removes only a directory it
 is allowed to remove; a project's `lane_memory_max` reaches the lane's systemd scope."""
-import hashlib, json, os, shutil, subprocess, sys, tempfile, time
+import hashlib, json, os, select, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -129,7 +129,7 @@ def rmtemp(home):
     """`bin/rmtemp` removes a directory only when it is a temp, ours, no mount point and unused, and only where
     ai-cleanup may sweep: a cache folder is not a deletion target except Lonca's own tmpdir."""
     # Fixture homes live under TMPDIR, itself a temp root: the temp root here is its own, outside every fixed one.
-    outside_root = Path(tempfile.mkdtemp(dir=os.path.expanduser("~")))
+    outside_root = Path(tempfile.mkdtemp(dir=os.path.expanduser("~"))).resolve()
     try:
         temp = outside_root / "cache"
         tmpdir = temp / "lonca/tmp"
@@ -177,20 +177,16 @@ def rmtemp(home):
         assert r.returncode and plain.is_file(), r.stderr
         busy = tmpdir / "busy"
         busy.mkdir()
-        holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=busy)
+        holder = subprocess.Popen([sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.read()"],
+                                  cwd=busy, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         try:
-            for _ in range(50):
-                try:
-                    if os.readlink(f"/proc/{holder.pid}/cwd") == str(busy):
-                        break
-                except OSError:
-                    pass
-                time.sleep(0.1)
+            assert select.select([holder.stdout], [], [], 10)[0] and holder.stdout.readline().strip() == "ready"
             r = run(SRC / "bin/rmtemp", str(busy), env=env, ok=False)
             assert r.returncode and "process uses it" in r.stderr and busy.is_dir(), r.stderr
         finally:
-            holder.kill()
-            holder.wait()
+            holder.stdin.close()
+            holder.wait(timeout=10)
+            holder.stdout.close()
     finally:
         shutil.rmtree(outside_root)
 
@@ -225,7 +221,7 @@ def lane_memory_max(home):
     assert r.returncode == 0 and r.stdout.strip() == "8G", (r.stdout, r.stderr)
 
 
-base = Path(tempfile.mkdtemp())
+base = Path(tempfile.mkdtemp()).resolve()
 try:
     for t in (kanzo_set, memory_group, rmtemp, lane_memory_max):
         home = base / t.__name__

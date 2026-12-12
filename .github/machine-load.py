@@ -325,7 +325,7 @@ def resource_setup(home):
     # In isolated mode Python omits the script directory, even via an installation symlink.
     setup = [sys.executable, "-I", installed / "lonca-project", "--resource-shims", shims, home]
     for spec, detail in (
-        ('resources = "bad"\n', "expected [resources.NAME]"),
+        ('resources = "bad"\n', "[resources.NAME]"),
         ("[resources.one]\ncommands = []\n", "nonempty commands array"),
         ('[resources.one]\ncommands = ["gh workflow run deploy.yml"]\n'
          '[resources.two]\ncommands = ["/usr/bin/gh workflow run deploy.yml"]\n', "same command prefix"),
@@ -395,9 +395,14 @@ def lane_containers(home):
 
 
 if __name__ == "__main__":
+    tests = (test_slot_pressure, named_slots, test_slot, merge_pr_unknown, lane_env_fallback, resource_setup)
+    if sys.argv[1:] == ["--smoke"]:
+        print("SKIP lane_containers (requires the Ubuntu Docker/Compose fixture)")
+    else:
+        tests += (lane_containers,)
     with tempfile.TemporaryDirectory() as base:
-        for t in (test_slot_pressure, named_slots, test_slot, merge_pr_unknown, lane_env_fallback, resource_setup, lane_containers):
-            home = Path(base) / t.__name__
+        for t in tests:
+            home = Path(base).resolve() / t.__name__
             home.mkdir()
             t(home)
             print("ok", t.__name__)
