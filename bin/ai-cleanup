@@ -7,7 +7,7 @@ import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 from pathlib import Path
 from lonca_legacy import Legacy
 from lonca_registry import registered, records, lane_worktree, resources, identity, names, forget_resource
-from lonca_registry import remove_check_copies, remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep, mount_points, release_temp, in_use_paths, path_in_use
+from lonca_registry import remove_check_copies, path_busy, remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep, mount_points, release_temp, in_use_paths, path_in_use
 
 DRY = "--dry-run" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
@@ -50,6 +50,8 @@ def mounts():
     return MOUNTS
 
 def busy(path):
+    if not Path("/proc").is_dir():
+        return path_busy(path)   # macOS: lsof per path
     global USED
     if USED is UNREAD:
         USED = in_use_paths()

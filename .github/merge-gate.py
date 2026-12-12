@@ -211,7 +211,7 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     try:
         r = subprocess.run([SRC / "bin/merge-pr", repo, "5", run, "x5"], env={**env, "LONCA_CLOSE_WAIT": "1"}, cwd=home,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        assert r.returncode == 0 and wt5.exists() and "a process still uses it" in r.stdout, r.stdout + r.stderr
+        assert r.returncode == 0 and wt5.exists() and "a process uses it" in r.stdout, r.stdout + r.stderr
     finally:
         user.kill(); user.wait()
 

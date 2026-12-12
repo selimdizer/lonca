@@ -190,7 +190,7 @@ for t in json.load(sys.stdin).get("terminals", []):
     else echo "$me: could not close terminal $t ($n) after PR #$pr merged"; fi
   done
   # a worktree some process still uses (a checker reading it) stays: the registry's busy scan, as in ai-cleanup, which removes it later
-  printf '%s\n' "$wt" | python3 "$L/lane-close" --free || { echo "$me: left $wt (a process still uses it, or cannot tell); ai-cleanup takes it later"; continue; }
+  why=$(printf '%s\n' "$wt" | python3 "$L/lane-close" --free 2>&1) || { echo "$me: left $wt ($why); ai-cleanup takes it later"; continue; }
   if git -C "$repo" worktree remove "$wt" 2>/dev/null; then git -C "$repo" update-ref -d "refs/heads/$branch" "$head" 2>/dev/null
     echo "$me: removed $wt"
     echo "$(date -Iseconds) removed worktree $wt + branch $branch after merging $repo #$pr" >> "$LOG"

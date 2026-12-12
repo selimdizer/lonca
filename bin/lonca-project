@@ -89,12 +89,13 @@ while True:
                 lane_env(os.path.join(d, n))
                 sys.exit(0)
             if role:
-                local = os.path.join(repo or start, ".claude/settings.local.json")
-                try:
-                    with open(local) as f:
-                        enabled = json.load(f).get("enabledPlugins", {}).get("lonca@lonca")
-                except FileNotFoundError:
-                    enabled = False
+                enabled = False
+                for n in ("settings.local.json", "settings.json"):   # the personal file, or the tracked one a team repo may use
+                    try:
+                        with open(os.path.join(repo or start, ".claude", n)) as f:
+                            enabled = enabled or json.load(f).get("enabledPlugins", {}).get("lonca@lonca")
+                    except FileNotFoundError:
+                        pass
                 print(("lonca:" if enabled else "") + role)
                 sys.exit(0)
             print(f"{name}\t{d}")

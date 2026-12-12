@@ -321,16 +321,27 @@ def path_in_use(path, used):
     return used is None or any(u == s or u.startswith(s + "/") for u in used)
 
 
-def path_busy(path, proc=Path("/proc")):
-    """True when a process uses `path`, or that cannot be told. /proc where there is one; else (macOS) `lsof`, bounded;
-    no lsof, a timeout or any error of it is unknown, so busy."""
+def busy_reason(path, proc=Path("/proc")):
+    """Why `path` cannot be called free: "a process uses it", or why that cannot be told; None when no process uses it.
+    /proc where there is one; else (macOS) one bounded `lsof` call. lsof exiting 1 with output only about a missing path
+    is "nothing open"; any other stderr, another exit code, a timeout or no lsof is unknown, so busy."""
     if proc.is_dir():
-        return path_in_use(path, in_use_paths(proc))
+        return "a process uses it, or cannot tell" if path_in_use(path, in_use_paths(proc)) else None
     try:
         r = subprocess.run(["lsof", "-t", "+D", str(path)], capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return True
-    return bool(r.stdout.strip()) or r.returncode not in (0, 1)   # 1 with no output: nothing open there
+    except subprocess.TimeoutExpired:
+        return "the process scan (lsof) timed out"
+    except OSError:
+        return "cannot tell: no /proc and no lsof"
+    if r.stdout.strip():
+        return "a process uses it"
+    if r.returncode == 0 or (r.returncode == 1 and (not r.stderr.strip() or "no such file" in r.stderr.lower())):
+        return None
+    return f"cannot tell: lsof failed ({r.returncode}: {r.stderr.strip()[:80]})"
+
+
+def path_busy(path, proc=Path("/proc")):
+    return busy_reason(path, proc) is not None
 
 
 def release_temp(rec, dry=False):
@@ -382,8 +393,8 @@ def remove_check_copies(lane, project, dry=False):
         if (wt.resolve() != wt or wt.parent != HOME / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}"
                 or not wt.name.startswith("read-check-") or identity(wt) != rec.get("worktree_id")):
             continue
-        if path_busy(wt):
-            out.append(f"kept check copy {wt}: a process uses it, or cannot tell (no /proc and no usable lsof)")
+        if reason := busy_reason(wt):
+            out.append(f"kept check copy {wt}: {reason}")
         elif dry:
             out.append(f"would remove check copy {wt}")
         else:

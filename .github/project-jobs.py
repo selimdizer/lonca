@@ -1071,12 +1071,25 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     out = run(BIN / "lane-watch")
     assert all(c.is_dir() for c in checks) and "check-" not in out, out
     # without /proc the busy scan asks lsof: output = in use, none = free, no lsof = cannot tell = in use
-    for body, want in (("echo 123", True), ("exit 1", False), ("exit 2", True)):
+    for body, want in (("echo 123", True), ("exit 1", False), ("exit 2", True), ("echo \"lsof: WARNING: can't stat\" >&2; exit 1", True),
+                       ("echo 'lsof: No such file or directory' >&2; exit 1", False)):
         (stubs / "lsof").write_text("#!/bin/sh\n" + body + "\n"); (stubs / "lsof").chmod(0o755)
         got = run("python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from lonca_registry import path_busy; print(path_busy(sys.argv[2], Path(sys.argv[3])))",
                   str(BIN), str(home), str(home / "no-proc")).strip()
         assert got == str(want), (body, got)
     (stubs / "lsof").unlink()
+    nolsof = run("python3", "-c", "import subprocess, sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; import lonca_registry as r; "
+                 "subprocess.run = lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError('lsof')); print(r.busy_reason(sys.argv[2], Path(sys.argv[3])))",
+                 str(BIN), str(home), str(home / "no-proc")).strip()
+    assert "no lsof" in nolsof, nolsof   # no lsof at all: unknown, so kept
+    # lonca-role from a check copy: headless permission mode by default, the agent the project resolves to, the brief
+    (stubs / "claude").write_text('#!/bin/sh\necho "$@" > "$HOME/claude.args"\n'); (stubs / "claude").chmod(0o755)
+    r = subprocess.run([BIN / "lonca-role", "verifier", home / "brief.md"], cwd=checks[0], env=env, text=True, capture_output=True)
+    args = (home / "claude.args").read_text()
+    assert r.returncode == 0 and "-p --agent " in args and "verifier" in args and "--permission-mode bypassPermissions" in args and "brief.md" in args, (r.stderr, args)
+    r = subprocess.run([BIN / "lonca-role", "verifier", home / "brief.md", "--permission-mode", "plan"], cwd=checks[0], env=env, text=True, capture_output=True)
+    assert "bypassPermissions" not in (home / "claude.args").read_text() and "--permission-mode plan" in (home / "claude.args").read_text()
+    (stubs / "claude").unlink()
     r = subprocess.run([BIN / "lane", "--check", "nope", "verifier"], cwd=home, env=env, text=True, capture_output=True)
     assert r.returncode != 0 and "no registered lane" in r.stderr, r.stderr
     r = subprocess.run([BIN / "lane", "--check", "close-chk", "lead"], cwd=home, env=env, text=True, capture_output=True)
