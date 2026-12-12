@@ -1371,13 +1371,20 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     # ai-cleanup: a paused lane whose PR was closed (not merged) or has none keeps its worktree; a merged PR frees it
     oid = run("git", "-C", cwt, "rev-parse", "HEAD").strip()
     gh_old = gh.read_text()
+    (home / ".config/lonca").mkdir(parents=True, exist_ok=True)
+    (home / ".config/lonca/config.toml").write_text("worktree_age_hours = 0\n")
     for state, goes in (("CLOSED", False), ("MERGED", True)):
-        gh.write_text("#!/bin/sh\necho '" + json.dumps([{"headRefName": "close/pause", "headRefOid": oid, "number": 7, "state": state}]) + "'\n")
+        gh.write_text("#!/bin/sh\necho '" + json.dumps([{"headRefName": "close/pause", "headRefOid": oid, "number": 7, "state": state, "isCrossRepository": False}]) + "'\n")
         dry = run(BIN / "ai-cleanup", "--dry-run")
-        assert (str(cwt) in dry) == goes, (state, dry)
+        assert (f"would remove worktree {cwt}" in dry) == goes, (state, dry)
     gh.write_text("#!/bin/sh\necho '[]'\n")
-    assert str(cwt) not in run(BIN / "ai-cleanup", "--dry-run")   # no PR, head is on main: an idle lane would go, a paused one stays
+    run("git", "init", "-q", "--bare", home / "pause.git")
+    run("git", "-C", root, "remote", "add", "pausetest", home / "pause.git")
+    run("git", "-C", cwt, "push", "-q", "pausetest", "close/pause")   # pushed, no PR: any other idle worktree would be removed, a paused lane's stays
+    dry = run(BIN / "ai-cleanup", "--dry-run")
+    assert f"would remove worktree {cwt}" not in dry and "close-pause: paused lane: kept until its PR is merged" in dry, dry
     gh.write_text(gh_old)
+    (home / ".config/lonca/config.toml").unlink()
     # `lane --close` closes a paused lane normally
     r = subprocess.run([BIN / "lane", "--close", "close-pause", "done"], cwd=home, env=env, text=True, capture_output=True)
     assert r.returncode == 0 and f"closed close-pause" in r.stdout and not cwt.exists() and not ctemp.exists(), r.stdout + r.stderr

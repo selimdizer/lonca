@@ -185,7 +185,7 @@ else
 wt="$HOME/.herdr/worktrees/$rkey/$(printf '%s' "$branch" | tr '/' '-')"
 mkdir -p "$(dirname "$wt")"
 [ $resume = 0 ] || [ -d "$wt" ] || { echo "lane --resume: the worktree $wt of $name is gone" >&2; exit 1; }
-git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin
+[ $resume = 1 ] || git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin   # a resumed lane has its worktree; no new branch to start
 [ -n "$base" ] || base=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD | sed 's|^origin/||')
 [ -n "$base" ] || base=main
 if [ -d "$wt" ] && git -C "$wt" rev-parse -q --verify HEAD >/dev/null 2>&1; then
