@@ -11,7 +11,7 @@ from lonca_legacy import Legacy
 from lonca_registry import STATE, registered, records, resources, identity, names, forget_resource
 from lonca_registry import read_state, save, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
-from lonca_registry import remove_check_copies, path_busy
+from lonca_registry import remove_check_copies, path_busy, legacy_lane_resources
 
 DRY = "--dry-run" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
@@ -383,7 +383,7 @@ for repo, entries in inventories.items():
 
 # A run's containers go once its worktree is gone (or would be removed in this dry run).
 closed = [rec for _, rec in lanes if rec["temp"] in ended or rec.get("base") != "-" and not Path(rec["worktree"]).exists()]
-for msg in remove_lane_containers(closed, DRY):
+for msg in remove_lane_containers(closed, DRY) + legacy_lane_resources({rec["name"] for rec in closed}):
     say(msg)
 # Checker receipts still refer to their parent by project and name. Keep them if that name has a current worktree.
 live = {(rec["name"], rec["project"]) for _, rec in lanes if rec["temp"] not in ended and Path(rec["worktree"]).exists()}

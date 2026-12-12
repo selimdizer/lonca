@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Machine load: one test slot at a time, merge-pr waiting out UNKNOWN mergeability, closed lanes' containers."""
-import os, secrets, select, signal, subprocess, sys, tempfile, time
+import os, secrets, select, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -354,10 +354,12 @@ def docker(*a, **kw):
 
 def lane_containers(home):
     """Closing one run keeps a same-named run's containers, Compose volumes and networks."""
-    if docker("info").returncode:
+    if not shutil.which("docker"):
         assert not os.environ.get("CI"), "docker is needed in CI"
-        print("docker not running: container cleanup not checked")
+        print("docker absent: container cleanup not checked")
         return
+    info = docker("info")
+    assert not info.returncode, info.stderr
     tag = "ml-" + secrets.token_hex(4)
     closed = {"name": tag, "lane_id": secrets.token_hex(16)}
     other = {"name": tag, "lane_id": secrets.token_hex(16)}
@@ -365,7 +367,7 @@ def lane_containers(home):
     env = fixture_env(home)
     run = lambda lane, *a: subprocess.run([shim, *a], env=dict(env, LONCA_LANE=lane["name"], LONCA_LANE_ID=lane["lane_id"]),
                                           capture_output=True, text=True, cwd=home)
-    names = [tag + "-a", tag + "-b", tag + "-free"]
+    names = [tag + "-a", tag + "-b", tag + "-legacy"]
     project = "lonca-run-" + closed["lane_id"]
     other_project = "lonca-run-" + other["lane_id"]
     volume = project + "_data"
@@ -374,7 +376,7 @@ def lane_containers(home):
     try:
         assert not run(closed, "run", "-d", "--name", names[0], "busybox", "sleep", "300").returncode
         assert not run(other, "run", "-d", "--name", names[1], "busybox", "sleep", "300").returncode
-        assert not docker("run", "-d", "--name", names[2], "busybox", "sleep", "300").returncode
+        assert not docker("run", "-d", "--name", names[2], "--label", f"lonca.lane={tag}", "busybox", "sleep", "300").returncode
         (home / "compose.yaml").write_text("services:\n  s:\n    image: busybox\n    command: sleep 300\n"
                                            "    volumes: [data:/data]\nvolumes:\n  data: {}\n")
         for lane in (closed, other):
@@ -383,16 +385,19 @@ def lane_containers(home):
         (owners / "compose.yaml").write_text("services:\n  s:\n    image: busybox\n    command: sleep 300\n")
         assert not docker("compose", "-p", tag, "up", "-d", cwd=owners).returncode
         sys.path.insert(0, str(SRC / "bin"))
-        from lonca_registry import lane_containers, remove_lane_containers, stop_lane_containers
+        from lonca_registry import lane_containers, legacy_lane_resources, remove_lane_containers, stop_lane_containers
         assert set(lane_containers(closed)) == {f"container {names[0]}", f"container {project}-s-1"}
         legacy = {"name": tag}
         assert not lane_containers(legacy) and not stop_lane_containers(legacy) and not remove_lane_containers([legacy])
         assert set(stop_lane_containers(closed)) == {f"stopped container {n} of lane {tag}" for n in (names[0], project + "-s-1")}
+        assert docker("inspect", "-f", "{{.State.Running}}", names[2]).stdout.strip() == "true"
         assert not lane_containers(closed)
         assert set(lane_containers(other)) == {f"container {names[1]}", f"container {other_project}-s-1"}
         assert remove_lane_containers([closed], dry=True) and docker("inspect", names[0]).returncode == 0
         log = remove_lane_containers([closed])
         assert len(log) == 4 and all("closed lane " + tag in line for line in log), log
+        assert docker("inspect", "-f", "{{.State.Running}}", names[2]).stdout.strip() == "true"
+        assert legacy_lane_resources({tag}) == [f"legacy resources of {tag} left for manual cleanup: container {names[2]}"]
         assert any("removed volume " + volume in line for line in log), log
         left = docker("ps", "-a", "--format", "{{.Names}}").stdout.split()
         assert names[0] not in left and project + "-s-1" not in left, left

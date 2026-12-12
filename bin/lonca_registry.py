@@ -270,14 +270,18 @@ def records(projects):
             yield file, rec
 
 
+def lane_watch_path(rec):
+    return STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
+
+
 def lane_paused(rec):
     """True while `lane --pause` has the lane's agent stopped (its worktree and record stay for `lane --resume`)."""
-    return bool(read_state(STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")).get("paused"))
+    return bool(read_state(lane_watch_path(rec)).get("paused"))
 
 
 def clear_paused(rec):
     """The lane's worktree is gone with its merged PR: nothing is left to resume."""
-    path = STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
+    path = lane_watch_path(rec)
     with state_lock(path):
         cur = read_state(path)
         if cur.get("paused"):
@@ -584,11 +588,18 @@ def stop_lane_containers(rec):
 
 
 COMPOSE_RUN_PREFIX = "lonca-run-"
+LEGACY_COMPOSE_PREFIX = "lonca-lane-"
 CONTAINER_FORMAT = '{{.ID}}\t{{.Names}}\t{{.Label "lonca.lane.id"}}\t{{.Label "com.docker.compose.project"}}'
+COMPOSE_RESOURCE_FORMAT = '{{.Name}}\t{{.Label "com.docker.compose.project"}}'
 
 
 def lane_id(rec):
     value = rec.get("lane_id")
+    if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value):
+        return value
+    if rec.get("project") and rec.get("temp"):
+        # A pre-upgrade run gets its ID on resume. Its launch record is pinned by inode.
+        value = read_state(lane_watch_path(rec)).get("resumed_lane_id")
     return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
 
 
@@ -600,6 +611,35 @@ def container_rows(result):
     for row in result.stdout.splitlines():
         cid, name, label, project = (row.split("\t") + ["", "", ""])[:4]
         yield cid, name, label or compose_lane_id(project), project
+
+
+def legacy_lane_resources(names):
+    """Report name-only resources as manual cleanup candidates, without attributing them to an individual run."""
+    if not names or docker_absent():
+        return []
+    found = {name: set() for name in names}
+    projects = {LEGACY_COMPOSE_PREFIX + name: name for name in names}
+    try:
+        ps = subprocess.run(["docker", "ps", "-a", "--format",
+                             '{{.Names}}\t{{.Label "lonca.lane"}}\t{{.Label "lonca.lane.id"}}\t{{.Label "com.docker.compose.project"}}'],
+                            capture_output=True, text=True)
+        if not ps.returncode:
+            for row in ps.stdout.splitlines():
+                name, label, run_id, project = (row.split("\t") + ["", "", ""])[:4]
+                if not run_id and not compose_lane_id(project):
+                    for lane in {label, projects.get(project)} & found.keys():
+                        found[lane].add(f"container {name}")
+        for kind in ("volume", "network"):
+            ls = subprocess.run(["docker", kind, "ls", "--format", COMPOSE_RESOURCE_FORMAT], capture_output=True, text=True)
+            if not ls.returncode:
+                for row in ls.stdout.splitlines():
+                    name, _, project = row.partition("\t")
+                    if project in projects:
+                        found[projects[project]].add(f"{kind} {name}")
+    except FileNotFoundError:
+        pass
+    return [f"legacy resources of {lane} left for manual cleanup: {', '.join(sorted(items))}"
+            for lane, items in sorted(found.items()) if items]
 
 
 def remove_lane_containers(closed, dry=False):
@@ -631,7 +671,7 @@ def remove_lane_containers(closed, dry=False):
             out.append(f"removed container {cname} of closed lane {lane}{kept}")
         else:
             out.append(f"could not remove container {cname} of closed lane {lane}")
-    ls = subprocess.run(["docker", "volume", "ls", "--format", '{{.Name}}\t{{.Label "com.docker.compose.project"}}'],
+    ls = subprocess.run(["docker", "volume", "ls", "--format", COMPOSE_RESOURCE_FORMAT],
                         capture_output=True, text=True)
     if ls.returncode:
         out.append(f"could not list volumes for lane {', '.join(sorted(closed.values()))}")
@@ -685,8 +725,9 @@ def lane_work(rec, fg_pid, shell_tools=True):
     if not proc.is_dir():
         return None
     run_id = lane_id(rec)
-    marker = f"LONCA_LANE_ID={run_id}" if run_id else f"LONCA_LANE_ENV={rec['temp']}/lane.env"
-    mark = b"\0" + os.fsencode(marker) + b"\0"
+    marks = [b"\0" + os.fsencode(f"LONCA_LANE_ID={run_id}") + b"\0"] if run_id else []
+    if not run_id or not rec.get("lane_id"):
+        marks.append(b"\0" + os.fsencode(f"LONCA_LANE_ENV={rec['temp']}/lane.env") + b"\0")
     pids = set()
     try:   # the lane's scope: run-<id>.scope (a shared unit such as Herdr's own is not the lane's)
         line = (proc / str(fg_pid) / "cgroup").read_text().strip().splitlines()[0]
@@ -697,8 +738,10 @@ def lane_work(rec, fg_pid, shell_tools=True):
         pass
     for p in proc.iterdir():
         try:
-            if p.name.isdigit() and mark in b"\0" + (p / "environ").read_bytes() + b"\0":
-                pids.add(int(p.name))
+            if p.name.isdigit():
+                environ = b"\0" + (p / "environ").read_bytes() + b"\0"
+                if any(mark in environ for mark in marks):
+                    pids.add(int(p.name))
         except OSError:
             pass   # gone meanwhile, or not ours to read
     info = {}   # pid -> (ppid, start tick, program name)

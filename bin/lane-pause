@@ -13,10 +13,10 @@ resumed agent runs; keep it paused; refuse a second lane on a paused lane's bran
 and after the mark), and only an idle agent is stopped, by the pid and terminal that second look saw (the residual is the few
 tens of milliseconds between that look and `hc kill`; `tell` queues what is sent to a blocked lane, a message to a paused one fails: `lane --resume`); a paused mark with a live agent (a crashed pause) is finished or taken back.
 """
-import datetime, json, os, shlex, subprocess, sys, time
+import datetime, json, os, secrets, shlex, subprocess, sys, time
 from pathlib import Path
-from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_work, in_lane, hc_term,
-                            hc_terminals, lane_worktree, stop_lane_terminal)
+from lonca_registry import (save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
+                            hc_terminals, lane_worktree, stop_lane_terminal, lane_watch_path as state_path)
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 WAIT = float(os.environ.get("LONCA_CLOSE_WAIT", 20))   # seconds a stop may take to land
@@ -82,10 +82,6 @@ def find(name):
     if rec.get("base") == "-":
         sys.exit(f"lane: {name} is a read lane: it has no worktree to keep")
     return rec
-
-
-def state_path(rec):
-    return STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
 
 
 def project_of(path):
@@ -187,18 +183,21 @@ def pause(name, auto):
 def info(name):
     rec = find(name)
     path = state_path(rec)
-    st = read_state(path)
-    if st.get("closed"):
-        sys.exit(f"lane --resume: {name} was closed")
-    if not st.get("paused"):
-        sys.exit(f"lane --resume: {name} is not paused")
     term, known = hc_term(name)
-    if not known or alive(term):
-        sys.exit(f"lane --resume: terminal {name} runs or hc did not answer: lane --pause {name} finishes a stopped-halfway pause")
     with state_lock(path):   # lane-watch leaves a lane being resumed alone for a while
-        save(path, {**read_state(path), "resuming_at": time.time()})
+        st = read_state(path)
+        if st.get("closed"):
+            sys.exit(f"lane --resume: {name} was closed")
+        if not st.get("paused"):
+            sys.exit(f"lane --resume: {name} is not paused")
+        if not known or alive(term):
+            sys.exit(f"lane --resume: terminal {name} runs or hc did not answer: lane --pause {name} finishes a stopped-halfway pause")
+        run_id = lane_id(rec)
+        if not run_id:
+            run_id = st["resumed_lane_id"] = secrets.token_hex(16)
+        save(path, {**st, "resuming_at": time.time()})
     fields = {"r_repo": rec["repo"], "r_branch": rec.get("branch", ""), "r_agent": rec.get("agent", ""), "r_brief": rec.get("brief", ""),
-              "r_result": rec["result"], "r_base": rec.get("base", ""), "r_name": name, "r_temp": rec["temp"], "r_lane_id": rec.get("lane_id") or "",
+              "r_result": rec["result"], "r_base": rec.get("base", ""), "r_name": name, "r_temp": rec["temp"], "r_lane_id": run_id,
               "r_session": st.get("session") or "", "r_card": rec.get("card", ""), "r_worktree": rec["worktree"], "r_browser": "1" if rec.get("browser") else "0"}
     for k, v in fields.items():
         print(f"{k}={shlex.quote(str(v))}")

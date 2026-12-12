@@ -13,10 +13,10 @@ containers and temp folder of the lanes that ran there.
 """
 import json, os, subprocess, sys, time
 from pathlib import Path
-from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, remove_lane_containers,
+from lonca_registry import (save, read_state, state_lock, registered, records, remove_lane_containers,
                             lane_work, identity, in_lane, stop_lane_containers, stop_lane_terminal, clear_paused, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use, HC_TIMEOUT, hc_call, hc_term, hc_terminals, worktree_removal_reason,
-                            remove_check_copies, path_busy, busy_reason)
+                            remove_check_copies, path_busy, busy_reason, legacy_lane_resources, lane_watch_path)
 
 merged = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--merged" else None
 if len(sys.argv) < 2 or sys.argv[1].startswith("-") and not merged and sys.argv[1:] != ["--free"]:
@@ -64,9 +64,11 @@ if sys.argv[1:] == ["--free"]:   # merge-pr: the worktree path on stdin (not in 
 
 if merged:
     lanes = list(records(registered()))
+    names = set()
     for _, rec in lanes:
         if rec["worktree"] != merged or rec.get("base") == "-" or Path(merged).exists():
             continue
+        names.add(rec["name"])
         for line in remove_check_copies(rec["name"], rec["project"]):
             print(line)
         clear_paused(rec)   # merged and removed: nothing to resume
@@ -82,6 +84,8 @@ if merged:
         lines = remove_lane_containers([rec])
         for line in lines + release_temp(rec):
             print(line)
+    for line in legacy_lane_resources(names):
+        print(line)
     sys.exit(0)
 
 found = [rec for _, rec in records(registered()) if rec["name"] == name]
@@ -90,7 +94,7 @@ if len(found) != 1:
 rec = found[0]
 if caller and caller != project_of(rec["repo"]):
     sys.exit(f"lane --close: {name} belongs to another project than {caller}")
-state_path = STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
+state_path = lane_watch_path(rec)
 MARKS = ("closed", "closed_by", "close_reason", "closed_at")
 with state_lock(state_path):
     previous = read_state(state_path)
@@ -147,4 +151,6 @@ if left is not None:   # cannot tell what runs: remove nothing
     # the temp folder is scratch, also where the worktree stays
     for line in gone + release_temp(rec):
         print(line)
+for line in legacy_lane_resources({name}):
+    print(line)
 print(f"closed {name}: {reason}" + (" (not checked: whether anything of the lane still runs, there is no /proc here)" if left is None else ""))
