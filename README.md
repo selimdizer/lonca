@@ -434,6 +434,8 @@ stop an agent you can't see.
 
 Issues and PRs are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately: [SECURITY.md](SECURITY.md).
 
+CI runs the full suite on Ubuntu and a parallel macOS smoke suite on Python 3.9 and the latest stable Python.
+
 ## License
 
 MIT © 2026 Ahmet Selim Dizer. Vendored skills keep their own licences (MIT, CC-BY-SA-4.0): see [`skills/VENDOR.md`](skills/VENDOR.md).

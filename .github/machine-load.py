@@ -395,9 +395,14 @@ def lane_containers(home):
 
 
 if __name__ == "__main__":
+    tests = (test_slot_pressure, named_slots, test_slot, merge_pr_unknown, lane_env_fallback, resource_setup)
+    if sys.argv[1:] == ["--smoke"]:
+        print("SKIP lane_containers (requires the Ubuntu Docker/Compose fixture)")
+    else:
+        tests += (lane_containers,)
     with tempfile.TemporaryDirectory() as base:
-        for t in (test_slot_pressure, named_slots, test_slot, merge_pr_unknown, lane_env_fallback, resource_setup, lane_containers):
-            home = Path(base) / t.__name__
+        for t in tests:
+            home = Path(base).resolve() / t.__name__
             home.mkdir()
             t(home)
             print("ok", t.__name__)

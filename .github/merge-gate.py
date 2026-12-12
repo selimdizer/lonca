@@ -37,7 +37,10 @@ PY
   api*"repos/{owner}/{repo}/pulls/$pr/files"*)   # GitHub sends 100 files per page; later pages only with --paginate
     case " $* " in *" --paginate "*) cat "$HOME/files_$pr" ;; *) head -100 "$HOME/files_$pr" ;; esac ;;
   "pr view $pr --json statusCheckRollup")   # the wait: seq_<pr> holds one rollup per line, each call takes the next (the last stays)
-    f="$HOME/seq_$pr"; head -1 "$f"; [ "$(wc -l < "$f")" -le 1 ] || sed -i 1d "$f"
+    f="$HOME/seq_$pr"; head -n 1 "$f"
+    if [ "$(wc -l < "$f")" -gt 1 ]; then
+      sed '1d' "$f" > "$f.next" && mv "$f.next" "$f" || exit 1
+    fi
     [ ! -e "$HOME/move_head_$pr" ] || { echo moved0000000000000000000000000000000000000 > "$HOME/head_$pr"; rm "$HOME/move_head_$pr"; } ;;
   "pr view "*" --json headRefOid -q .headRefOid") cat "$HOME/head_${3#lane-}" ;;
   "pr merge $pr --merge --match-head-commit "*)
@@ -201,7 +204,11 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     assert not wt3.exists() and not git("branch", "--list", "lane-3", cwd=repo), "merged lane left behind"
     assert wt4.exists() and git("branch", "--list", "lane-4", cwd=repo), "unpushed commits removed"
     assert "not the merged head" in r.stdout, r.stdout
-    assert not ltemp.exists(), "merged lane's temp folder left behind"
+    if Path("/proc").is_dir():
+        assert not ltemp.exists(), "merged lane's temp folder left behind"
+    else:
+        assert ltemp.is_dir(), "lane temp removed without a process scan"
+        print("SKIP merged lane temp deletion (requires /proc); checked that it is kept")
     # terminals closed only for the removed worktree and below it: not lane-30's, not the kept lane-4's
     assert (home / "killed").read_text().split() == ["t3", "t3sub"], (home / "killed").read_text()
     _, wt20 = pr(20)
@@ -453,4 +460,5 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
 lead_shell()   # merge-pr is the lead's; its cleanup step refuses a lane above it
 with tempfile.TemporaryDirectory() as dirname:
     main(Path(dirname).resolve())
+print("merge gate passed")
 print("ok merge gate")

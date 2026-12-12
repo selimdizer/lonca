@@ -129,7 +129,7 @@ def rmtemp(home):
     """`bin/rmtemp` removes a directory only when it is a temp, ours, no mount point and unused, and only where
     ai-cleanup may sweep: a cache folder is not a deletion target except Lonca's own tmpdir."""
     # Fixture homes live under TMPDIR, itself a temp root: the temp root here is its own, outside every fixed one.
-    outside_root = Path(tempfile.mkdtemp(dir=os.path.expanduser("~")))
+    outside_root = Path(tempfile.mkdtemp(dir=os.path.expanduser("~"))).resolve()
     try:
         temp = outside_root / "cache"
         tmpdir = temp / "lonca/tmp"
@@ -142,7 +142,12 @@ def rmtemp(home):
         doomed.mkdir()
         (doomed / "file").write_text("x")
         r = run(SRC / "bin/rmtemp", str(doomed), env=env, ok=False)
-        assert r.returncode == 0 and not doomed.exists(), r.stderr
+        has_proc = Path("/proc").is_dir()
+        if has_proc:
+            assert r.returncode == 0 and not doomed.exists(), r.stderr
+        else:
+            assert r.returncode and "that cannot be told" in r.stderr and doomed.is_dir(), r.stderr
+            print("SKIP rmtemp successful deletion and live /proc/cwd fixture (process scan unavailable)")
         outside = outside_root / "keep"
         outside.mkdir()
         r = run(SRC / "bin/rmtemp", str(outside), env=env, ok=False)
@@ -175,6 +180,8 @@ def rmtemp(home):
         plain.write_text("x")
         r = run(SRC / "bin/rmtemp", str(plain), env=env, ok=False)
         assert r.returncode and plain.is_file(), r.stderr
+        if not has_proc:
+            return
         busy = tmpdir / "busy"
         busy.mkdir()
         holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=busy)
@@ -225,7 +232,7 @@ def lane_memory_max(home):
     assert r.returncode == 0 and r.stdout.strip() == "8G", (r.stdout, r.stderr)
 
 
-base = Path(tempfile.mkdtemp())
+base = Path(tempfile.mkdtemp()).resolve()
 try:
     for t in (kanzo_set, memory_group, rmtemp, lane_memory_max):
         home = base / t.__name__

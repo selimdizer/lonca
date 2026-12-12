@@ -3,14 +3,17 @@
 # Symlinked as pkill, killall, pgrep, lonca, docker, hc in ~/lonca/shims; agent launches put that dir first in PATH.
 # What it still enforces: no pkill/killall, no `hc send --force` in a lane, no lonca init/remove/migrate or questions answer/drop in a lane, docker
 # lane labels. The git rules (push to main, force-push, hook skips ...) are written rules in ~/lonca/AGENTS.md.
-name=$(basename "$0")
-L=$(dirname "$(dirname "$(readlink -f "$0")")")   # the Lonca checkout this shim belongs to
+name=${0##*/}
+entry=$(dirname "$0")
+. "$entry/realpath.sh" || exit 126
+shim=$(lonca_realpath "$0") || exit 126
+here=${shim%/*}
+L=${here%/*}   # the Lonca checkout this shim belongs to
 args=" $* "
 deny() { echo "lonca guard: blocked '$name$args'— $1. Stop and report to the owner." >&2; exit 126; }
 
 # run the real binary: PATH without this shims dir
-here=$(dirname "$(readlink -f "$0")")
-real_path=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx "$here" | grep -vx "$(dirname "$0")" | paste -sd: -)
+real_path=$(printf '%s' "$PATH" | tr ':' '\n' | grep -Fvx -e "$here" -e "$entry" | paste -sd: -)
 
 case $name in
   pkill|killall) deny "stop only processes you started, by PID" ;;
