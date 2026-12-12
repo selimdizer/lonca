@@ -308,6 +308,21 @@ def main():
     r2.write_text(json.dumps(rec2))
     out = run(BIN / "lane-done", rec2["result"])
     assert "not valid UTF-8" in out and "Traceback" not in out, out
+    # fix round 2, addendum: re.M for whole-text redact, path-valued names, whole-word keywords, URI passwords by entropy, file limits, spans
+    (home / "m.txt").write_text("PASSWORD=Zq8x7Lm2Pw9Rt4\nok\n  secret: Zq8x7Lm2Pw9Rt4\nTOKEN_FILE=/etc/x/tok\n")
+    assert run(BIN / "lonca", "redact", home / "m.txt", "generic-secret-assignment").strip() == "2 replacement(s)"
+    assert (home / "m.txt").read_text().count("[REDACTED:generic-secret-assignment]") == 2
+    for l in ("TOKEN_FILE=Zq8x7Lm2Pw9Rt4", "KEY_PATH=Zq8x7Lm2Pw9Rt4", "TOKEN_ENDPOINT: Zq8x7Lm2Pw9Rt4", 'token_file = "Zq8x7Lm2Pw9Rt4"',
+              'keyboard_layout = "Zq8x7Lm2Pw9Rt4"', "KEYBOARD_LAYOUT=Zq8x7Lm2Pw9Rt4", 'monkeyId = "Zq8x7Lm2Pw9Rt4"',
+              "postgres://user:pass@h/x", "postgres://u:changeme@h/x", "postgres://app:hunter@h/x"):
+        assert ls.scan_line(l) == [], l
+    for l in ('apiKey = "Zq8x7Lm2Pw9Rt4"', "passwords: Zq8x7Lm2Pw9Rt4", 'client_secret = "Zq8x7Lm2Pw9Rt4"', "postgres://app:S3cr3tPw9@h/x"):
+        assert ls.scan_line(l), l
+    (home / "proj/adir").mkdir()
+    (home / "proj/big.txt").write_text("PW=" + "x" * (2 << 20))
+    (home / "proj/.lonca.toml").write_text('secrets = ["adir/", "big.txt"]\n')
+    w = []
+    assert ls.declared(home / "proj", w) == [] and len(w) == 2, w
     # ack: `lane` waits for this file
     run(BIN / "lane-done", "--ack", result)
     assert Path(str(result) + ".ack").exists()

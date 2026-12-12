@@ -19,17 +19,18 @@ RULES = {
     "webhook-secret": r"\bwhsec_[A-Za-z0-9]{24,}",
     "jwt": r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
 }
-# a name holding key/secret/token/password, then = or :, then a quoted literal, or (a .env-style line) an unquoted NAME=value at the
-# line start. Calls, lookups and identifiers are not literals. Group 1 is the quoted value, group 2 the unquoted one.
-GENERIC = re.compile(r"""(?ix)(?:\b[\w.-]*(?:key|secret|token|passw(?:or)?d|pwd)[\w.-]*["']?\s*[:=]\s*["']([^"'\s]{8,})["']
-    |^\s*(?:export\s+)?(?:[\w.-]*[^A-Za-z])?(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|PWD)[\w.-]*\s*[=:]\s*([^\s"'`$(){}\[\]]{8,})\s*$)""")
+# a name holding key/secret/token/password as a whole word or name segment (not `keyboard`, `monkey`; `apiKey` and `passwords` count), then
+# = or :, then a quoted literal, or (a .env-style line) an unquoted NAME=value on its own line. Calls, lookups and identifiers are not
+# literals. Group 1 is the quoted value, group 2 the unquoted one. re.M: the same pattern runs over a whole file in `redact`.
+_KW = r"(?:(?<![A-Za-z])|(?<=(?-i:[a-z]))(?=(?-i:[A-Z])))(?:key|secret|token|passw(?:or)?d|pwd)s?(?:(?![A-Za-z])|(?=(?-i:[A-Z][a-z])))"
+GENERIC = re.compile(r"""(?imx)(?:\b[\w.-]*""" + _KW + r"""[\w.-]*["']?\s*[:=]\s*["']([^"'\s]{8,})["']
+    |^[ \t]*(?:export[ \t]+)?[\w.-]*?""" + _KW + r"""[\w.-]*[ \t]*[=:][ \t]*([^\s"'`$(){}\[\]]{8,})[ \t]*$)""")
 # a URI with a password inline: scheme://user:password@host
 DB_URI = re.compile(r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?)://([^\s:/@]+):([^\s@/]{4,})@")
 PLACEHOLDER = re.compile(r"(?i)^[$<{%(]|example|changeme|placeholder|redacted|xxxx|your[_-]|\.\.\.|\*\*\*|^(?:none|null|true|false)$")
 
-# a path or file name is not a secret; neither is a well-known placeholder credential in a URI
+# a path or file name is not a secret
 PATH = re.compile(r"(?i)^(?:~|\.{0,2})/|^[\w.-]+\.(?:pub|pem|key|crt|txt|json|env|toml|ya?ml|conf|cfg|log|sh|py)$")
-WELL_KNOWN = {"password", "passwd", "postgres", "root", "admin", "secret", "example", "test", "pass", "mysql", "redis", "guest", "user", "dummy", "changeme"}
 
 
 def _entropy(s):
@@ -41,6 +42,21 @@ def _looks_secret(v):
     if PLACEHOLDER.search(v) or PATH.search(v) or _entropy(v) < 2.5:
         return False
     return bool(re.search(r"[A-Za-z]", v) and re.search(r"[\d]|[^\w.-]", v))
+
+
+MAX_SECRETS_FILE = 1 << 20
+
+
+def _generic_value(m):
+    """The matched value when it looks like a secret, else None: a name ending in file/path/endpoint holds a location, not a secret."""
+    name = re.split(r"[=:]", m.group(0), 1)[0].strip(" \t\"'")
+    v = m.group(1) or m.group(2)
+    return None if re.search(r"(?i)(?:file|path|endpoint)s?$", name) or not _looks_secret(v) else v
+
+
+def _uri_password(m):
+    """The password of a DB URI match when it is not a placeholder (the same entropy rule as any literal), else None."""
+    return m.group(2) if _looks_secret(m.group(2)) and m.group(2) != m.group(1) else None
 
 
 def declared(project, warns=None):
@@ -59,7 +75,10 @@ def declared(project, warns=None):
                 out.append((f"project-secret:{item}", os.environ.get(item, "")))
             else:
                 try:
-                    lines = (Path(project) / os.path.expanduser(item)).read_text().splitlines()
+                    f = Path(project) / os.path.expanduser(item)
+                    if not f.is_file() or f.stat().st_size > MAX_SECRETS_FILE:
+                        raise ValueError("not a regular file, or over 1 MiB")
+                    lines = f.read_text().splitlines()
                 except (OSError, ValueError) as e:
                     if warns is not None:
                         warns.append(f"declared secrets file {item} was not scanned for: {type(e).__name__}")
@@ -76,9 +95,9 @@ def scan_line(line, literals=()):
     if "lonca:allow-secret" in line:
         return []
     hits = [n for n, rx in RULES.items() if re.search(rx, line)]
-    if any(_looks_secret(m.group(1) or m.group(2)) for m in GENERIC.finditer(line)):
+    if any(_generic_value(m) for m in GENERIC.finditer(line)):
         hits.append("generic-secret-assignment")
-    if any(not PLACEHOLDER.search(m.group(2)) and m.group(2).lower() not in WELL_KNOWN and m.group(2) != m.group(1) for m in DB_URI.finditer(line)):
+    if any(_uri_password(m) for m in DB_URI.finditer(line)):
         hits.append("db-uri-password")
     hits += list(dict.fromkeys(r for r, v in literals if v in line))
     return hits
@@ -122,20 +141,32 @@ def redact(path, name, project="."):
     except UnicodeDecodeError:
         raise ValueError(f"{path} is not UTF-8 text")
     want = lambda n: name in ("all", n)
-    new = text
+    new, count = text, 0
+
+    def sub(rx, repl, rule):   # repl(match) -> the text to cut out of the match (None: leave it); `count` is the matched spans
+        nonlocal new, count
+
+        def one(m):
+            nonlocal count
+            v = repl(m)
+            if v is None:
+                return m.group(0)
+            count += 1
+            return m.group(0).replace(v, f"[REDACTED:{rule}]", 1)
+        new = rx.sub(one, new)
     if want("private-key"):
-        new = PRIVATE_BLOCK.sub("[REDACTED:private-key]", new)
+        sub(PRIVATE_BLOCK, lambda m: m.group(0), "private-key")
     for n, rx in RULES.items():
         if want(n):
-            new = re.sub(rx, f"[REDACTED:{n}]", new)
+            sub(re.compile(rx), lambda m: m.group(0), n)
     if want("generic-secret-assignment"):
-        new = GENERIC.sub(lambda m: m.group(0).replace(m.group(1) or m.group(2), "[REDACTED:generic-secret-assignment]") if _looks_secret(m.group(1) or m.group(2)) else m.group(0), new)
+        sub(GENERIC, _generic_value, "generic-secret-assignment")
     if want("db-uri-password"):
-        new = DB_URI.sub(lambda m: m.group(0).replace(":" + m.group(2) + "@", ":[REDACTED:db-uri-password]@") if not PLACEHOLDER.search(m.group(2)) and m.group(2).lower() not in WELL_KNOWN and m.group(2) != m.group(1) else m.group(0), new)
+        sub(DB_URI, _uri_password, "db-uri-password")
     for r, v in lits:
         if want(r):
-            new = new.replace(v, f"[REDACTED:{r}]")
+            sub(re.compile(re.escape(v)), lambda m: m.group(0), r)
     tmp = Path(str(path) + ".redact.tmp")
     tmp.write_text(new)
     os.replace(tmp, path)
-    return new.count("[REDACTED:") - text.count("[REDACTED:")
+    return count
