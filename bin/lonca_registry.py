@@ -466,7 +466,7 @@ def remove_pushed_worktree(rec, dry=False):
     return done.returncode == 0, f"removed worktree {wt}" if done.returncode == 0 else f"kept worktree {wt}: {done.stderr.strip()}"
 
 
-def stop_lane_terminal(name, rec, wait_s):
+def stop_lane_terminal(name, rec, wait_s, term=None):
     """Stop a lane's agent: its own systemd scope (holds everything it started), the hc terminals it started and its own
     terminal; waits up to wait_s for each stop to land. Returns what could not be stopped (empty: all stopped). Shared by
     `lane --close` and `lane --pause`."""
@@ -481,7 +481,7 @@ def stop_lane_terminal(name, rec, wait_s):
         return done()
 
     bad = []
-    term, known = hc_term(name)
+    term, known = (term, True) if term is not None else hc_term(name)   # `lane --pause` hands over what its last look saw
     if not known:
         bad.append(f"hc did not answer about terminal {name} (timeout or unreadable): cannot tell whether it runs")
     elif term:

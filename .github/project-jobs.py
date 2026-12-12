@@ -1518,6 +1518,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     assert "would pause close-auto" in run(BIN / "lane-watch", "--dry-run") and "paused" not in stat(state_of(ctemp))
     out = run(BIN / "lane-watch")
     assert "paused close-auto" in out and stat(state_of(ctemp))["paused"] and "kill close-auto" in calls.read_text().splitlines(), out
+    assert "send lead-1 -- paused close-auto: lane --resume close-auto <fix-file>" in calls.read_text().splitlines(), calls.read_text()   # the lead hears of it once
     put()
     assert cwt.is_dir() and "removed" not in run(BIN / "lane-watch") and cwt.is_dir()
     cwt, ctemp, _ = paused_lane("nosid", agent="codex:gpt", session="")   # no session to find: not paused on its own
@@ -1626,6 +1627,48 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     calls.write_text("")
     arrive("br", cwt, ctemp)
     assert resuming("br").returncode == 0 and "chrome-devtools.json" in calls.read_text()
+    # round 2. a stale session (the CLI exits at once on --resume): a new session, not paused for ever
+    cwt, ctemp, _ = paused_lane("stale")
+    put(**{"close-stale": at("stale", cwt, ctemp)})
+    assert pausing("stale").returncode == 0
+    put()
+    assert f"r_worktree={cwt}" in run(BIN / "lane-pause", "info", "close-stale")   # the recorded path
+    live_now = at("stale", cwt, ctemp)
+    dead = dict(live_now, state="finished")
+    nxt = {"lead-cwd": str(root), "close-stale": live_now, "extra": [live_now]}
+    (home / "run.py").write_text("(home / 'terms.json').write_text(json.dumps(%r)); (home / 'run.py').write_text(%r)" % (
+        {"lead-cwd": str(root), "close-stale": dead, "extra": [dead]},
+        "(home / 'terms.json').write_text(json.dumps(%r))" % nxt))
+    calls.write_text("")
+    r = resuming("stale")
+    log_ = calls.read_text()
+    assert r.returncode == 0 and "NEW session" in r.stderr, r.stdout + r.stderr
+    assert log_.index(f"--resume '{sid}'") < log_.index("rm close-stale") < log_.index("--session-id"), log_
+    assert "paused" not in stat(state_of(ctemp)), stat(state_of(ctemp))
+    # round 2. a resumed agent that runs but never reports ready: stays paused, the fix request is not typed
+    cwt, ctemp, _ = paused_lane("nr")
+    put(**{"close-nr": at("nr", cwt, ctemp)})
+    assert pausing("nr").returncode == 0
+    silent = dict(at("nr", cwt, ctemp), status=None, agent="claude")
+    put()
+    (home / "run.py").write_text("(home / 'terms.json').write_text(json.dumps(%r))" % {"lead-cwd": str(root), "close-nr": silent, "extra": [silent]})
+    calls.write_text("")
+    r = subprocess.run([BIN / "lane", "--resume", "close-nr", str(fix)], cwd=home, env={**env, "LONCA_READY_WAIT": "3"}, text=True, capture_output=True)
+    assert r.returncode == 1 and "has not reported ready" in r.stderr and stat(state_of(ctemp))["paused"], r.stdout + r.stderr
+    assert "send close-nr" not in calls.read_text()
+    # round 2. ai-cleanup removing a merged paused lane's worktree takes the paused state with it
+    cwt, ctemp, _ = paused_lane("mrg")
+    put(**{"close-mrg": at("mrg", cwt, ctemp)})
+    assert pausing("mrg").returncode == 0
+    put()
+    (home / ".config/lonca").mkdir(parents=True, exist_ok=True)
+    (home / ".config/lonca/config.toml").write_text("worktree_age_hours = 0\n")
+    oid = run("git", "-C", cwt, "rev-parse", "HEAD").strip()
+    gh_old = gh.read_text()
+    gh.write_text("#!/bin/sh\necho '" + json.dumps([{"headRefName": "close/mrg", "headRefOid": oid, "number": 9, "state": "MERGED", "isCrossRepository": False}]) + "'\n")
+    run(BIN / "ai-cleanup")
+    gh.write_text(gh_old); (home / ".config/lonca/config.toml").unlink()
+    assert not cwt.exists() and "paused" not in stat(state_of(ctemp)), (cwt.exists(), stat(state_of(ctemp)))
     # 8. a pause that stopped halfway (mark set, agent alive): lane-watch finishes it when idle, takes the mark back when working,
     # and leaves a lane being resumed alone
     for tag, status, extra_state in (("crash1", "done", {}), ("crash2", "working", {}), ("crash3", "done", {"resuming_at": time.time()})):

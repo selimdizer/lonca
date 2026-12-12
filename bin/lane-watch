@@ -346,6 +346,9 @@ def pause_if_idle(rec):
     msg = msg if r.returncode == 0 else f"could not pause {name}: {(r.stderr or r.stdout).strip()[:200]}"
     print(msg)
     log([msg])
+    if r.returncode == 0 and (lead := lead_of(rec)) and not any(c < " " for c in name):   # once per pause: the lead learns the lane waits
+        subprocess.run([os.path.join(HERE, "tell"), lead, f"paused {name}: lane --resume {name} <fix-file>"],
+                       env={**os.environ, "LONCA_TELL_WAIT": "0"})   # queued for a blocked lead, never typed into a dialog
     return r.returncode == 0
 
 

@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from lonca_disk import btrfs_warning
 from lonca_legacy import Legacy
 from lonca_registry import STATE, registered, records, resources, identity, names, forget_resource
-from lonca_registry import read_state, save, read_worktree_owner, worktree_removal_reason, lane_paused
+from lonca_registry import read_state, save, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
 from lonca_registry import remove_check_copies, path_busy
 
@@ -348,6 +348,8 @@ for repo, entries in inventories.items():
             removed = run("git", "worktree", "remove", "--", str(wt), cwd=repo)
             if removed.returncode:
                 reason = "Git refused removal: " + " ".join(removed.stderr.splitlines())
+            elif lane and lane_paused(lane):
+                clear_paused(lane)   # merged and removed: nothing left to resume
         if reason:
             say(f"kept worktree {wt}: {reason}{unowned}")
             continue

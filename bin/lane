@@ -172,6 +172,7 @@ else
 # Worktrees live under ~/.herdr/worktrees: Claude already trusts that folder (no trust prompt in lanes).
 # <parent>-<repo> keeps same-named repos of different projects apart
 wt="$HOME/.herdr/worktrees/$rkey/$(printf '%s' "$branch" | tr '/' '-')"
+[ $resume = 0 ] || wt=$r_worktree   # the recorded path, not a recomputed one
 mkdir -p "$(dirname "$wt")"
 [ $resume = 1 ] || python3 "$(dirname "$(realpath "$0")")/lane-pause" held "$repo" "$branch" || exit 1   # a paused lane has this branch
 [ $resume = 0 ] || [ -d "$wt" ] || { echo "lane --resume: the worktree $wt of $name is gone" >&2; exit 1; }
@@ -324,30 +325,36 @@ PY
         git -C "$repo" worktree remove -- "$wt" 2>/dev/null || true
       fi
       echo "lane: hc could not start terminal $name; left for cleanup: $ltmp and $result.lane.json" >&2; exit 1; }
-  # a new terminal runs: the lane is no longer paused (a new session, Claude's only, has a new id)
   # An agent reads what hc types into it only once it runs: wait for its first status report (a lead's first send was lost).
-  # An agent hc does not recognise never reports one: after 15 s it is not waited for.
+  # An agent hc does not recognise never reports one: after 15 s it is not waited for (ready=2).
+  ready=0
   if [ $ro = 0 ]; then
     i=0; while :; do
       hc ls --json 2>/dev/null | python3 -I -c 'import json,sys
 for t in json.load(sys.stdin).get("terminals", []):
     if t.get("name") == sys.argv[1]: sys.exit(3 if t.get("state") == "finished" else 0 if t.get("status") else 2 if t.get("agent") in (None, "", "sh", "bash", "zsh", "env") else 1)
-sys.exit(1)' "$name" && break
+sys.exit(1)' "$name" && { ready=1; break; }
       rc=$?; i=$((i+1))
-      [ $rc = 2 ] && [ $i -gt 15 ] && break
+      [ $rc = 2 ] && [ $i -gt 15 ] && { ready=2; break; }
       [ $rc = 3 ] && break   # the agent ended already
-      [ $i -le 90 ] || { echo "lane: $name has not reported ready after 90 s; a message sent now may be lost" >&2; break; }
+      [ $i -le "${LONCA_READY_WAIT:-90}" ] || { echo "lane: $name has not reported ready after ${LONCA_READY_WAIT:-90} s; a message sent now may be lost" >&2; break; }   # LONCA_READY_WAIT is for tests
       sleep 1
     done
   fi
-  if [ $resume = 1 ]; then   # the mark is cleared only once the agent runs; an agent that ended at once keeps the lane paused
-    if hc get "$name" --json 2>/dev/null | python3 -I -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("state") == "live" else 1)'; then
-      { if [ -n "$r_session" ]; then python3 "$HOME/lonca/bin/lane-pause" resumed "$name"; else python3 "$HOME/lonca/bin/lane-pause" resumed "$name" "$sid" new; fi; } ||
-        echo "lane: could not clear the paused mark of $name" >&2
-    else
-      python3 "$HOME/lonca/bin/lane-pause" abort "$name"
+  if [ $resume = 1 ]; then   # the paused mark goes only once the agent reports ready; the fix request is typed after that
+    pause=$HOME/lonca/bin/lane-pause
+    if ! hc get "$name" --json 2>/dev/null | python3 -I -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("state") == "live" else 1)'; then
+      if [ -n "$r_session" ]; then   # the CLI ended at once: its session is gone or stale; the documented fallback is a new session
+        echo "lane --resume: $name ended at once: session $r_session could not be resumed; starting a NEW session" >&2
+        hc rm "$name" >/dev/null 2>&1; python3 "$pause" forget "$name"
+        exec "$0" --resume "$name" ${fix:+"$fix"}
+      fi
+      python3 "$pause" abort "$name"
       echo "lane: $name ended before it was ready: it stays paused (hc read $name; lane --resume $name tries again)" >&2; exit 1
     fi
+    [ $ready != 0 ] || { echo "lane: $name runs but has not reported ready: it stays paused (lane-watch settles it; lane --pause $name stops it). The fix request was not typed." >&2; exit 1; }
+    { if [ -n "$r_session" ]; then python3 "$pause" resumed "$name"; else python3 "$pause" resumed "$name" "$sid" new; fi; } ||
+      echo "lane: could not clear the paused mark of $name" >&2
     if [ -n "$fix" ]; then msg="Your lead resumed you for a fix round. Read $fix and fix what it lists in this worktree. Then update your report at $result and send DONE as before."
     else msg="Your lead resumed you. Continue the lane; when you are done update your report at $result and send DONE as before."; fi
     "$HOME/lonca/bin/tell" "$name" "$msg" || echo "lane: could not type the fix request into $name; send it yourself" >&2
