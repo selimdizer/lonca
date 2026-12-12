@@ -727,7 +727,7 @@ if sys.argv[1] == "get":
     assert not (home / "hc-sent").exists(), "starting a lane sent an hc message"
     # The prompt and launcher strings are double-quoted shell: a backquote there runs at lane start.
     for n, line in enumerate((SRC / "bin/lane").read_text().splitlines(), 1):
-        assert not (re.match(r'\s*(prompt|run|ok|failed|quoted)="', line) and "`" in line), f"bin/lane:{n}: backquote in a double-quoted string"
+        assert not (re.search(r'\b(prompt|run|ok|failed|quoted)="', line) and "`" in line), f"bin/lane:{n}: backquote in a double-quoted string"
     # opencode, pi, Grok and Antigravity lanes copy the opted-in project files; Copilot lanes get MCP per run.
     result = home / ".cache/ai-runs/fixture/run/pi.result"
     refused = subprocess.run([SRC / "bin/lane", repo, "feat/pi", "pi:x/y", brief, result, main], capture_output=True, text=True)
