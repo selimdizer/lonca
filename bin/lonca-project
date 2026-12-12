@@ -8,6 +8,7 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
 
   lonca-project --lane-env <dir>   the marker's [lane.env] table as shell `export` lines (`lane` gives them to every
                                    lane); exits with an error rather than skip an entry it cannot apply.
+  lonca-project --resources <dir>  the names of the marker's `[resources.<name>]` tables, one per line (test-slot resources).
   lonca-project --memory-max <dir> the marker's `lane_memory_max` (e.g. "8G"); nothing when unset. `lane` uses it
                                    for its systemd scope instead of 16G.
   lonca-project --resource-shims <folder> <dir> makes PATH shims for the marker's [resources.<name>] commands.
@@ -55,6 +56,25 @@ def lane_memory_max(path):
     if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*[KMGTP]?", value):
         fail(f"lonca-project: lane_memory_max in {path}: {value!r} is not a systemd size such as \"8G\" (a positive number, optional K/M/G/T/P)")
     return value
+
+
+def resource_names(path):
+    text = open(path, encoding="utf-8").read()
+    try:
+        import tomllib
+    except ImportError:   # shortcut: Python < 3.11 (macOS 3.9) sees only [resources.<name>] headers, not inline or dotted forms; fix when 3.11 is the floor
+        header = r"\s*\[\s*resources\s*\.\s*[\"']?([^\]\"'\s]+)[\"']?\s*\]\s*(?:#.*)?"
+        for line in text.splitlines():
+            if re.match(r"\s*\[*\s*[\"']?resources\b", line) and not re.fullmatch(header, line):
+                fail(f"lonca-project: [resources] in {path}: this form needs Python 3.11; use one [resources.NAME] table per resource")
+        return re.findall(header, text, re.M)
+    try:
+        table = tomllib.loads(text).get("resources", {})
+    except tomllib.TOMLDecodeError as e:
+        fail(f"lonca-project: [resources] in {path}: {e}")
+    if not isinstance(table, dict):
+        fail(f"lonca-project: [resources] in {path} must be a table")
+    return list(table)
 
 
 def lane_env(path):
@@ -173,12 +193,13 @@ args = sys.argv[1:]
 role = None
 want_env = args[:1] == ["--lane-env"]
 want_mem = args[:1] == ["--memory-max"]
+want_res = args[:1] == ["--resources"]
 shims = None
 if args[:1] == ["--resource-shims"]:
     if len(args) != 3:
         sys.exit("usage: lonca-project --resource-shims <folder> <dir>")
     shims, args = Path(args[1]), args[2:]
-if want_env or want_mem:
+if want_env or want_mem or want_res:
     args = args[1:]
 if args[:1] == ["--claude-agent"] and len(args) >= 2:
     role, args = args[1], args[2:]
@@ -211,6 +232,9 @@ while True:
         if want_env:
             lane_env(os.path.join(d, n))
             sys.exit(0)
+        if want_res:
+            print("\n".join(resource_names(os.path.join(d, n))))
+            sys.exit(0)
         if want_mem:
             value = lane_memory_max(os.path.join(d, n))
             if value:
@@ -237,4 +261,4 @@ while True:
     if d == "/":
         break
     d = os.path.dirname(d)
-sys.exit(0 if want_env or want_mem else NONE)
+sys.exit(0 if want_env or want_mem or want_res else NONE)

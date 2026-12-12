@@ -48,6 +48,8 @@ jobs:
         run: python3 .github/questions.py
       - name: leads --ask (fake hc)
         run: python3 .github/leads-ask.py
+      - name: leads --notice (only affected leads, FYI file, --act typed, --done folds)
+        run: python3 .github/notices.py
       - name: Test slot, merge-pr UNKNOWN retry, closed lanes' containers
         run: python3 .github/machine-load.py
       - name: tell (blocked terminal waits, then queues; never forced)

@@ -869,7 +869,7 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
         terms.write_text(json.dumps({"lead-cwd": str(root), "sess-1": {"address": "sess-1", "foreground": {"pid": agent.pid}},
                                      "extra": [{"address": "sess-1", "agent": "claude", "state": "live", "cwd": str(home)}]}))
         try:
-            sent = lambda: [l for l in calls.read_text().splitlines() if l.startswith("send sess-1 STALE:")]
+            sent = lambda: [l for l in calls.read_text().splitlines() if l.startswith("send sess-1 [LONCA lane-watch") and " STALE:" in l]
             run(BIN / "lane-watch")
             assert not sent(), "a young shell was reported"
             lw_env = dict(env, LONCA_STALE_HOURS="0")

@@ -1,0 +1,36 @@
+#!/bin/sh
+# SessionStart (`notices-hook start`) and every prompt: show the notices this terminal has not seen (`leads --notices --new`).
+# It must never slow or fail a prompt. Lanes and terminals without an id exit at once; a folder under no marker has no notices.
+# On a prompt, while the log of the folder's project is no newer than this terminal's mark for it, nothing is started; no
+# mark, an odd mark, an unknown or changed marker, or SessionStart: a full look. Every error ends in exit 0 without output.
+[ -z "$LONCA_LANE" ] && [ -n "$HC_TERMINAL_ID" ] || exit 0
+case "$HC_TERMINAL_ID" in *[!A-Za-z0-9._-]* | .*) exit 0 ;; esac
+d="$HOME/.local/state/lonca/notices"
+[ -d "$d" ] || exit 0
+dir=$(pwd -P 2>/dev/null) || exit 0   # absolute and physical: the walk below ends at /, whatever $PWD says
+case "$dir" in /*) ;; *) exit 0 ;; esac
+marker= gitfile=
+while :; do   # the nearest marker above here, looked for again on every prompt
+    for m in .lonca.toml lonca.toml; do
+        [ -f "$dir/$m" ] && { marker="$dir/$m"; break 2; }
+    done
+    [ -f "$dir/.git" ] && gitfile=1   # a linked worktree: lonca-project maps it to its main repo's project
+    [ "$dir" != / ] || break
+    dir="${dir%/*}"
+    [ -n "$dir" ] || dir=/
+done
+if [ -z "$marker" ]; then
+    [ -n "$gitfile" ] || exit 0
+    "${0%/*}/leads" --notices --new 2>/dev/null   # no marker here: only the Python look can say, every prompt
+    exit 0
+fi
+if [ "$1" != start ] && [ -f "$d/.roots$dir/log" ] && [ -z "$(find "$marker" -newer "$d/.roots$dir/log" 2>/dev/null)" ]; then
+    read -r log < "$d/.roots$dir/log"
+    case "$log" in "" | */* | .*) log= ;; esac
+    if [ -n "$log" ]; then
+        [ -e "$d/$log" ] || exit 0
+        [ -f "$d/.seen/$HC_TERMINAL_ID/$log" ] && [ -z "$(find "$d/$log" -newer "$d/.seen/$HC_TERMINAL_ID/$log" 2>/dev/null)" ] && exit 0
+    fi
+fi
+LONCA_MARKER_DIR="$dir" "${0%/*}/leads" --notices --new 2>/dev/null
+exit 0

@@ -24,7 +24,7 @@ It also delivers the messages `tell` queued for a blocked terminal, and refreshe
 import json, os, shlex, subprocess, sys, time
 from pathlib import Path
 import lonca_done
-from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
+from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use, name_has_worktree,
                             lane_work, identity, hc_call, hc_term, hc_terminals, stale_shells, worktree_removal_reason)
 
@@ -207,7 +207,7 @@ def ready(rec):
            f"Run: {shlex.join(['merge-pr', repo, str(pr['number']), run_dir, lane])}")
     print(msg)
     if not DRY:
-        if hc("send", lead, msg)[0] != 0:
+        if hc("send", lead, framed("lane-watch", msg))[0] != 0:
             return  # not delivered: try again next run
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         with open(LOG, "a") as f:
@@ -234,7 +234,7 @@ def check_unrun(rec):
     print(msg)
     # tell queues it for a blocked lead (no wait here); a raw hc send would type into a dialog
     if not DRY and subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "tell"), lead, msg],
-                                  env={**os.environ, "LONCA_TELL_WAIT": "0"}).returncode == 0:
+                                  env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
         rec["checked"] = sig   # not delivered: try again next run
 
 
@@ -468,7 +468,7 @@ for _, rec in lanes:
                 check = f"partial output {rec['result']}.part; {check}"
             msg = f"STALLED: {rec['name']} — {why}. Check: {check}"
             print(msg)
-            if not DRY and hc("send", lead, msg)[0] == 0:   # not delivered: try again next run
+            if not DRY and hc("send", lead, framed("lane-watch", msg))[0] == 0:   # not delivered: try again next run
                 notified.add(cause)
                 rec["notified_causes"] = sorted(notified)
                 delivery = msg
@@ -524,7 +524,7 @@ def tell_stale_shells():
                f"Check with ps -o pid,etime,args -p <pid>; stop the ones you no longer need, by PID (kill <pid>). "
                f"If they should run (a dev server), silence this: hc label {address} lonca.keep-shells=1")
         print(f"{address}: {msg}")
-        if DRY or hc("send", address, msg)[0] != 0:
+        if DRY or hc("send", address, framed("lane-watch", msg))[0] != 0:
             now_told[address] = told.get(address, [])   # not delivered: try again next run
             if not now_told[address]:
                 del now_told[address]
