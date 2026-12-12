@@ -24,6 +24,24 @@ def fail(message):
 # any other failure (an unreadable or non-UTF-8 marker, ...) is "can't read", never "no project" (exit 3)
 sys.excepthook = lambda kind, error, tb: (print(f"lonca-project: {kind.__name__}: {error}", file=sys.stderr), os._exit(2))
 
+def toml_error(path, e):
+    """A parse error as a message: it names the table the parser stopped in (an error on the header line itself counts
+    as that table), never a fixed one and never from a word elsewhere in the file."""
+    lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+    line = getattr(e, "lineno", None)   # Python 3.14+
+    if line is None:   # older versions keep the position only in the message ("at line N, column M")
+        m = re.search(r"\(at line (\d+)", str(e))
+        line = int(m[1]) if m else len(lines)   # "at end of document": the last table is the one it stopped in
+    table = ""
+    for l in lines[:max(line, 0)]:
+        s = l.strip().split("#", 1)[0].strip()
+        if re.match(r"\[{1,2}\s*[A-Za-z_\"']", s) and not re.search(r"[,=]", s):   # not an array continuation
+            m = re.match(r"\[{1,2}\s*(.*?)\s*\]{0,2}$", s)   # a half-written header still names its table
+            if m:
+                table = ".".join(p.strip().strip("\"'") for p in m[1].split("."))
+    return f"{f'[{table}] in ' if table else ''}{path}: {e}"
+
+
 def marker_value(path, key):
     """A top-level string key of the marker, or None when it is absent (Python < 3.11: a simple quoted line)."""
     try:
@@ -32,8 +50,7 @@ def marker_value(path, key):
             try:
                 return tomllib.load(f).get(key)
             except tomllib.TOMLDecodeError as e:
-                table = "[lane.env] in " if "lane.env" in open(path, errors="replace").read() else ""
-                fail(f"lonca-project: {table}{path}: {e}")
+                fail(f"lonca-project: {toml_error(path, e)}")
     except ImportError:  # older Python (macOS ships 3.9): the one key Lonca reads
         m = re.search(r"^\s*" + re.escape(key) + r"\s*=\s*[\"']([^\"']*)[\"']", open(path).read(), re.M)
         return m.group(1) if m else None
@@ -71,7 +88,7 @@ def resource_names(path):
     try:
         table = tomllib.loads(text).get("resources", {})
     except tomllib.TOMLDecodeError as e:
-        fail(f"lonca-project: [resources] in {path}: {e}")
+        fail(f"lonca-project: {toml_error(path, e)}")
     if not isinstance(table, dict):
         fail(f"lonca-project: [resources] in {path} must be a table")
     return list(table)
@@ -86,7 +103,7 @@ def lane_env(path):
         try:
             lane = tomllib.loads(text).get("lane", {})
         except tomllib.TOMLDecodeError as e:
-            bad(e)
+            fail(f"lonca-project: {toml_error(path, e)}")
         table = lane.get("env", {}) if isinstance(lane, dict) else None
         if not isinstance(table, dict):
             bad("lane.env must be a table")
@@ -110,10 +127,14 @@ def lane_env(path):
             bad(f"{name!r} is not a variable name")
         if name in ("PATH", "HOME", "TMPDIR", "BASH_ENV", "DEJA_POLICY_FILE", "PI_SHELL_PREFIX") or name.startswith("LONCA"):
             bad(f"{name} is set by lane itself")
-        # these change what every lane command runs, not which service it reaches
-        if name in ("LD_PRELOAD", "LD_LIBRARY_PATH", "IFS", "CDPATH", "ENV", "SHELLOPTS", "BASHOPTS", "PS4",
-                    "PROMPT_COMMAND") or name.startswith("DYLD_"):
-            bad(f"{name} changes how the lane's shells run; not allowed here")
+        # the boundary: anything that makes a shell, loader or interpreter run other code, or changes which command a
+        # shell picks, changes what every lane command does, not which service it reaches
+        if (name in ("LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "IFS", "CDPATH", "ENV", "SHELLOPTS", "BASHOPTS",
+                     "PS4", "PROMPT_COMMAND", "BASH_XTRACEFD", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "NODE_OPTIONS",
+                     "GCONV_PATH", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PERL5OPT", "PERL5LIB", "PERLLIB",
+                     "RUBYOPT", "RUBYLIB", "NODE_PATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS")
+                or name.startswith(("DYLD_", "BASH_FUNC_"))):
+            bad(f"{name} changes how the lane's shells or programs run; not allowed here")
         if not isinstance(value, str) or "\0" in value:
             bad(f"{name} must be a string")
         print(f"export {name}={shlex.quote(value)}")
@@ -150,8 +171,8 @@ def resource_shims(path, target):
                     bad("commands must be quoted strings")
             elif re.match(r"[\"']?resources[\"']?\s*[.=]", s):
                 bad("use [resources.NAME] sections")
-    except ValueError as e:
-        bad(e)
+    except ValueError as e:   # tomllib's parse error; the table it stopped in names itself
+        fail(f"lonca-project: {toml_error(path, e)}")
     if not isinstance(resources, dict):
         bad("expected [resources.NAME] tables")
 
