@@ -80,7 +80,7 @@ printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
                 if not link.exists():
                     link.symlink_to(shell)
                 (home / "seen").unlink(missing_ok=True)
-                env = {k: v for k, v in os.environ.items() if k not in ("SHLVL", "BASH_ENV")}
+                env = {k: v for k, v in os.environ.items() if k not in ("SHLVL", "BASH_ENV", "PI_SHELL_PREFIX")}
                 env["PATH"] = f"{link.parent}{os.pathsep}{env['PATH']}"
                 env["BASH_ENV"] = str(mine)   # the user's own, kept, even with shell characters in its name
                 (fake / name_of[kind]).write_text(agent.replace("#!/bin/sh", f"#!{link}"))
@@ -689,6 +689,19 @@ if sys.argv[1] == "get":
         assert not any(arg.startswith("GIT_CONFIG_") for arg in argv)   # lanes no longer carry a hooks path
         rec = json.loads(Path(str(result) + ".lane.json").read_bytes())
         assert Path(rec["temp"]).is_dir() and Path(rec["project"]) == repo
+    # lonca#1556: the project's lane_memory_max reaches the lane's own memory-capped scope; default stays 16G
+    argv = json.loads((home / "terminal.json").read_bytes())
+    assert any("MemoryMax=16G" in arg for arg in argv), argv
+    marker = repo / ".lonca.toml"
+    saved_marker = marker.read_text()
+    marker.write_text(saved_marker + ("" if saved_marker.endswith("\n") else "\n") + 'lane_memory_max = "8G"\n')
+    try:
+        result = home / ".cache/ai-runs/fixture/run/mem.result"
+        run(SRC / "bin/lane", repo, "feat/mem", "omp:example/small", brief, result, main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert any("MemoryMax=8G" in arg for arg in argv) and not any("MemoryMax=16G" in arg for arg in argv), argv
+    finally:
+        marker.write_text(saved_marker)
     # A read lane's DONE line: the report path and the report's first line are data, never shell code.
     evil = home / ".cache/ai-runs/fixture/run" / f"it's $(touch {home}/pwned) `touch {home}/pwned2`.result"
     os.environ["HC_TERMINAL_ID"] = "t1"
