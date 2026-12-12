@@ -147,7 +147,7 @@ def pause(name, auto):
             sys.exit(f"lane --pause: {name} runs again ({status_of(term) or 'no status'}): paused mark taken back")
         sys.exit(f"lane --pause: {name} is {status_of(term) or 'without a status'}, not idle: not pausing (work would be lost)")
     kind = str(rec.get("agent", "")).split(":")[0]
-    work = lane_work(name, (term.get("foreground") or {}).get("pid"), shell_tools=kind == "claude")
+    work = lane_work(rec, (term.get("foreground") or {}).get("pid"), shell_tools=kind == "claude")
     rows, ok = hc_terminals()
     if not ok:
         sys.exit(f"lane --pause: hc did not answer about its terminals: cannot tell whether {name} started any: not pausing")
@@ -172,7 +172,7 @@ def pause(name, auto):
         unmark(path, paused_at, prior)
         sys.exit(f"lane --pause: {name} changed while pausing ({status_of(term2) or 'no status'}): not paused")
     bad = stop_lane_terminal(name, rec, WAIT, term2)   # the terminal and pid of the second look: no lookup between check and stop
-    left = lane_work(name, None, shell_tools=kind == "claude")
+    left = lane_work(rec, None, shell_tools=kind == "claude")
     if left:
         bad.append(f"still running for {name}: {', '.join(left[:5])}")
     if bad:   # the agent may still be alive: take the mark back
@@ -198,7 +198,7 @@ def info(name):
     with state_lock(path):   # lane-watch leaves a lane being resumed alone for a while
         save(path, {**read_state(path), "resuming_at": time.time()})
     fields = {"r_repo": rec["repo"], "r_branch": rec.get("branch", ""), "r_agent": rec.get("agent", ""), "r_brief": rec.get("brief", ""),
-              "r_result": rec["result"], "r_base": rec.get("base", ""), "r_name": name, "r_temp": rec["temp"],
+              "r_result": rec["result"], "r_base": rec.get("base", ""), "r_name": name, "r_temp": rec["temp"], "r_lane_id": rec.get("lane_id") or "",
               "r_session": st.get("session") or "", "r_card": rec.get("card", ""), "r_worktree": rec["worktree"], "r_browser": "1" if rec.get("browser") else "0"}
     for k, v in fields.items():
         print(f"{k}={shlex.quote(str(v))}")

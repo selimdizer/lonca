@@ -40,13 +40,16 @@ t ok env LONCA_LANE=ml-x hc send t1 hi
 t ok env LONCA_LANE=ml-x hc ls --force
 t ok env -u LONCA_LANE hc send --force t1 hi
 # docker in a lane: run/create get the lane's label, compose gets the lane as its project; outside lanes nothing changes
+unset LONCA_LANE_ID COMPOSE_PROJECT_NAME
 d() { want=$1; shift; got=$(PATH="$S:$stubs:$PATH" "$@" 2>&1); [ "$got" = "$want" ] || { echo "FAIL: $* -> '$got' (want '$want')"; fail=1; }; }
-d "- run --label lonca.lane=ml-x --rm -e A=1 busybox true" env LONCA_LANE=ml-x docker run --rm -e A=1 busybox true
-d "- --context c container create --label lonca.lane=ml-x busybox" env LONCA_LANE=ml-x docker --context c container create busybox
-d "- -H unix:///x run --label lonca.lane=ml-x busybox run" env LONCA_LANE=ml-x docker -H unix:///x run busybox run
+d "- run --label lonca.lane.id=fixture-id --rm -e A=1 busybox true" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id docker run --rm -e A=1 busybox true
+d "- --context c container create --label lonca.lane.id=fixture-id busybox" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id docker --context c container create busybox
+d "- -H unix:///x run --label lonca.lane.id=fixture-id busybox run" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id docker -H unix:///x run busybox run
 d "- ps -a --filter name=run" env LONCA_LANE=ml-x docker ps -a --filter name=run
+d "lonca-run-fixture-id compose up -d" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id docker compose up -d
+d "mine compose up -d" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id COMPOSE_PROJECT_NAME=mine docker compose up -d
+d "- run --label lonca.lane=ml-x busybox" env LONCA_LANE=ml-x docker run busybox
 d "lonca-lane-ml-x compose up -d" env LONCA_LANE=ml-x docker compose up -d
-d "mine compose up -d" env LONCA_LANE=ml-x COMPOSE_PROJECT_NAME=mine docker compose up -d
 d "- run busybox" env LONCA_LANE=1 docker run busybox
 d "- run busybox" env -u LONCA_LANE docker run busybox
 d "- compose up" env -u LONCA_LANE docker compose up

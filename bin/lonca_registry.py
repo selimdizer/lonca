@@ -570,47 +570,59 @@ def docker_absent():
     return True
 
 
-def stop_lane_containers(name):
+def stop_lane_containers(rec):
     """Stop (keep) a lane's running containers. Returns log lines; "could not ..." ones mean some may still run."""
+    name = rec["name"]
+    containers, error = running_lane_containers(rec)
+    if error:
+        return [f"could not list containers ({error}) for lane {name}"]
     out = []
-    for item in lane_containers(name):
-        if not item.startswith("container "):
-            return [f"could not list containers ({item}) for lane {name}"]
-        cname = item.split(" ", 1)[1]
-        stopped = subprocess.run(["docker", "stop", cname], capture_output=True).returncode == 0
+    for cid, cname in containers:
+        stopped = subprocess.run(["docker", "stop", cid], capture_output=True).returncode == 0
         out.append(f"{'stopped' if stopped else 'could not stop'} container {cname} of lane {name}")
     return out
 
 
-def name_has_worktree(name, lanes):
-    """A lane of this name still has its worktree: the name's compose project may be its own (ai-cleanup's gone - live)."""
-    return any(rec["name"] == name and Path(rec["worktree"]).exists() for _, rec in lanes)
+COMPOSE_RUN_PREFIX = "lonca-run-"
+CONTAINER_FORMAT = '{{.ID}}\t{{.Names}}\t{{.Label "lonca.lane.id"}}\t{{.Label "com.docker.compose.project"}}'
+
+
+def lane_id(rec):
+    value = rec.get("lane_id")
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
+
+
+def compose_lane_id(project):
+    return project[len(COMPOSE_RUN_PREFIX):] if project.startswith(COMPOSE_RUN_PREFIX) else None
+
+
+def container_rows(result):
+    for row in result.stdout.splitlines():
+        cid, name, label, project = (row.split("\t") + ["", "", ""])[:4]
+        yield cid, name, label or compose_lane_id(project), project
 
 
 def remove_lane_containers(closed, dry=False):
-    """Remove the containers (and compose networks) of closed lanes: label lonca.lane=<lane> or the reserved compose
-    project lonca-lane-<lane> (both set by the docker shim), and the volumes of that compose project (`down -v`).
-    Nothing else is touched: other volumes, images and build cache stay. Returns log lines."""
-    closed = {n for n in closed if n}
+    """Remove closed runs' containers and their Compose volumes and networks. Legacy name-only resources stay:
+    Docker has no information that can tell two runs with the same name apart. Returns log lines."""
+    closed = {run_id: rec["name"] for rec in closed if (run_id := lane_id(rec))}
     if not closed or docker_absent():
         return []
-    fmt = '{{.ID}}\t{{.Names}}\t{{.Label "lonca.lane"}}\t{{.Label "com.docker.compose.project"}}'
     try:
-        ps = subprocess.run(["docker", "ps", "-a", "--no-trunc", "--format", fmt], capture_output=True, text=True)
+        ps = subprocess.run(["docker", "ps", "-a", "--no-trunc", "--format", CONTAINER_FORMAT], capture_output=True, text=True)
     except FileNotFoundError:
-        return [f"could not list containers (a docker daemon, but no docker command) for lane {', '.join(sorted(closed))}"]
+        return [f"could not list containers (a docker daemon, but no docker command) for lane {', '.join(sorted(closed.values()))}"]
     if ps.returncode:
-        return [f"could not list containers (docker ps failed) for lane {', '.join(sorted(closed))}"]
+        return [f"could not list containers (docker ps failed) for lane {', '.join(sorted(closed.values()))}"]
     out = []
-    for row in ps.stdout.splitlines():
-        cid, cname, label, project = (row.split("\t") + ["", "", ""])[:4]
-        lane = label if label in closed else project[len("lonca-lane-"):] if project.startswith("lonca-lane-") else None
-        if lane not in closed:
+    for cid, cname, run_id, project in container_rows(ps):
+        if run_id not in closed:
             continue
+        lane = closed[run_id]
         inspect = subprocess.run(["docker", "inspect", "-f",
                                   '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', cid],
                                  capture_output=True, text=True)
-        own = project == "lonca-lane-" + lane   # its compose volumes go below, its anonymous ones with `rm -v`
+        own = project == COMPOSE_RUN_PREFIX + run_id   # its compose volumes go below, its anonymous ones with `rm -v`
         volumes = [] if own else inspect.stdout.split()
         kept = f"; kept volumes: {' '.join(volumes)}" if volumes else ""
         if dry:
@@ -622,12 +634,13 @@ def remove_lane_containers(closed, dry=False):
     ls = subprocess.run(["docker", "volume", "ls", "--format", '{{.Name}}\t{{.Label "com.docker.compose.project"}}'],
                         capture_output=True, text=True)
     if ls.returncode:
-        out.append(f"could not list volumes for lane {', '.join(sorted(closed))}")
+        out.append(f"could not list volumes for lane {', '.join(sorted(closed.values()))}")
     for row in ls.stdout.splitlines():
         volume, _, project = row.partition("\t")
-        lane = project[len("lonca-lane-"):] if project.startswith("lonca-lane-") else None
-        if lane not in closed:
+        run_id = compose_lane_id(project)
+        if run_id not in closed:
             continue
+        lane = closed[run_id]
         if dry:
             out.append(f"would remove volume {volume} of closed lane {lane}")
         elif subprocess.run(["docker", "volume", "rm", volume], capture_output=True).returncode == 0:
@@ -635,9 +648,9 @@ def remove_lane_containers(closed, dry=False):
         else:
             out.append(f"could not remove volume {volume} of closed lane {lane}")
     # compose networks hold no data, but each takes one of docker's few address pools
-    for lane in sorted(closed):
+    for run_id, lane in sorted(closed.items(), key=lambda item: item[1]):
         ls = subprocess.run(["docker", "network", "ls", "--format", "{{.Name}}",
-                             "--filter", "label=com.docker.compose.project=lonca-lane-" + lane], capture_output=True, text=True)
+                             "--filter", "label=com.docker.compose.project=" + COMPOSE_RUN_PREFIX + run_id], capture_output=True, text=True)
         if ls.returncode:
             out.append(f"could not list networks of closed lane {lane}")
             continue
@@ -651,15 +664,15 @@ def remove_lane_containers(closed, dry=False):
     return out
 
 
-def lane_work(name, fg_pid, shell_tools=True):
+def lane_work(rec, fg_pid, shell_tools=True):
     """What a lane still runs besides its idle agent: short labels (program names and container names, never command
     lines: they may hold tokens), or None where /proc is missing (macOS).
 
     Root cause of the earlier misses: "is the lane working?" was asked of one trace (an environment variable), and then
     helpers were told from work by name. The lane's work is everything its own records and process structure tie to it:
-    - host processes carrying LONCA_LANE=<name> (also detached ones) or in the lane's own systemd scope (`lane` starts each
-      lane in one), so `env -i`, tmux or setsid started from the lane are found too;
-    - running containers labelled lonca.lane=<name> or in the compose project lonca-lane-<name> (the docker shim sets both).
+    - host processes carrying LONCA_LANE_ID (including detached ones) or in the verified terminal's own systemd scope,
+      so `env -i`, tmux or setsid started from the lane are found too. Older launches carry their private lane.env path.
+    - running containers labelled lonca.lane.id or in the matching lonca-run-<id> Compose project.
     Not work: the agent, and its helpers. The agent starts its helpers (MCP and language servers) itself, as direct children
     that are not shells; work comes from the shell it runs tool commands in (shell_tools, e.g. Claude's bash), so
     a shell child of the agent is not work by itself, whatever its descendants run. An agent that runs tool commands as direct
@@ -671,7 +684,9 @@ def lane_work(name, fg_pid, shell_tools=True):
     proc = Path("/proc")
     if not proc.is_dir():
         return None
-    mark = b"LONCA_LANE=" + str(name).encode() + b"\0"
+    run_id = lane_id(rec)
+    marker = f"LONCA_LANE_ID={run_id}" if run_id else f"LONCA_LANE_ENV={rec['temp']}/lane.env"
+    mark = b"\0" + os.fsencode(marker) + b"\0"
     pids = set()
     try:   # the lane's scope: run-<id>.scope (a shared unit such as Herdr's own is not the lane's)
         line = (proc / str(fg_pid) / "cgroup").read_text().strip().splitlines()[0]
@@ -682,7 +697,7 @@ def lane_work(name, fg_pid, shell_tools=True):
         pass
     for p in proc.iterdir():
         try:
-            if p.name.isdigit() and mark in (p / "environ").read_bytes() + b"\0":
+            if p.name.isdigit() and mark in b"\0" + (p / "environ").read_bytes() + b"\0":
                 pids.add(int(p.name))
         except OSError:
             pass   # gone meanwhile, or not ours to read
@@ -714,7 +729,7 @@ def lane_work(name, fg_pid, shell_tools=True):
     # an idle tool shell is not work by itself: only what runs below it or beside it
     found = sorted({prog for pid, (ppid, start, prog) in info.items()
                     if pid not in helpers and not (shell_tools and ppid == fg_pid and prog in shells)})
-    return found + lane_containers(name)
+    return found + lane_containers(rec)
 
 
 def stale_shells(agent_pids, min_age, proc=Path("/proc")):
@@ -756,19 +771,23 @@ def stale_shells(agent_pids, min_age, proc=Path("/proc")):
     return out
 
 
-def lane_containers(name):
-    """Names of the running containers of a lane (label lonca.lane or compose project lonca-lane-<name>)."""
-    if docker_absent():
-        return []
-    fmt = '{{.Names}}\t{{.Label "lonca.lane"}}\t{{.Label "com.docker.compose.project"}}'
+def running_lane_containers(rec):
+    run_id = lane_id(rec)
+    if not run_id or docker_absent():
+        return [], None
     try:
-        ps = subprocess.run(["docker", "ps", "--format", fmt], capture_output=True, text=True)
+        ps = subprocess.run(["docker", "ps", "--no-trunc", "--format", CONTAINER_FORMAT], capture_output=True, text=True)
     except FileNotFoundError:
-        return ["docker command not found: containers unknown"]
+        return [], "docker command not found: containers unknown"
     if ps.returncode:
-        return ["docker ps failed: containers unknown"]   # not "nothing runs": the caller must not close on it
-    rows = [(row.split("\t") + ["", ""])[:3] for row in ps.stdout.splitlines()]
-    return [f"container {n}" for n, label, project in rows if name in (label, project[len("lonca-lane-"):] if project.startswith("lonca-lane-") else None)]
+        return [], "docker ps failed: containers unknown"   # not "nothing runs": the caller must not close on it
+    return [(cid, name) for cid, name, owner, _ in container_rows(ps) if owner == run_id], None
+
+
+def lane_containers(rec):
+    """Names of a lane's running containers or the reason the Docker inventory was unavailable."""
+    containers, error = running_lane_containers(rec)
+    return [error] if error else [f"container {name}" for _, name in containers]
 
 
 if __name__ == "__main__":

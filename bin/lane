@@ -303,8 +303,12 @@ PY
     [ -d "$wt" ] || add_worktree -q --detach "$wt" "$rcopy"
   fi
   # Record ownership before the terminal starts (a failed launch is still recoverable).
-  [ $resume = 1 ] || python3 "$HOME/lonca/bin/lane-record" "$name" "$wt" "${HC_TERMINAL_ID:-}" "$agent" "$base" "$result" "$card" \
-    "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief" "$sid" "$browser"
+  if [ $resume = 1 ]; then
+    lane_id=$r_lane_id
+  else
+    lane_id=$(python3 "$HOME/lonca/bin/lane-record" "$name" "$wt" "${HC_TERMINAL_ID:-}" "$agent" "$base" "$result" "$card" \
+      "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief" "$sid" "$browser") || exit 1
+  fi
   [ $resume = 1 ] || rm -f "$result.ack"   # an earlier run's confirmation must not count
   set -- "$@" --label "lonca.run=$ltmp"
   # --outlive-parent: a lane keeps running if the lead's session ends; its exit is noted in the lead's input
@@ -313,7 +317,7 @@ PY
   # only this lane is killed, not every terminal in Herdr's unit (lonca#336). $c splits into its words on purpose.
   # shellcheck disable=SC2016
   hc run --bg --outlive-parent --name "$name" --cwd "$wt" "$@" \
-    -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" "LONCA_PROJECT=${project%%	*}" \
+    -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" "LONCA_LANE_ID=$lane_id" "LONCA_PROJECT=${project%%	*}" \
        "TMPDIR=$ltmp" "DEJA_POLICY_FILE=$DEJA_POLICY_FILE" "LONCA_LANE_ENV=$lenv" ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} sh -c 'export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"
       [ ! -d "$TMPDIR/resource-shims" ] || export PATH="$TMPDIR/resource-shims:$PATH"
       . "$LONCA_LANE_ENV"

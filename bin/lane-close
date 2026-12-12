@@ -14,7 +14,7 @@ containers and temp folder of the lanes that ran there.
 import json, os, subprocess, sys, time
 from pathlib import Path
 from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, remove_lane_containers,
-                            lane_work, identity, in_lane, stop_lane_containers, stop_lane_terminal, clear_paused, name_has_worktree, release_temp, remove_pushed_worktree,
+                            lane_work, identity, in_lane, stop_lane_containers, stop_lane_terminal, clear_paused, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use, HC_TIMEOUT, hc_call, hc_term, hc_terminals, worktree_removal_reason,
                             remove_check_copies, path_busy, busy_reason)
 
@@ -72,14 +72,14 @@ if merged:
         clear_paused(rec)   # merged and removed: nothing to resume
         claude = str(rec.get("agent", "")).startswith("claude:")
         def idle():   # nothing of the lane runs (its containers go below); cannot tell is not idle
-            work = lane_work(rec["name"], None, shell_tools=claude)
+            work = lane_work(rec, None, shell_tools=claude)
             return (work is not None and all(w.startswith("container ") for w in work)
                     and not path_in_use(rec["temp"], in_use_paths()))
         # None (no /proc) will not change by waiting
-        if lane_work(rec["name"], None, shell_tools=claude) is None or not wait(idle):   # killed terminals exit async
+        if lane_work(rec, None, shell_tools=claude) is None or not wait(idle):   # killed terminals exit async
             print(f"kept temp and containers of lane {rec['name']}: something still uses them, or cannot tell")
             continue
-        lines = [] if name_has_worktree(rec["name"], lanes) else remove_lane_containers({rec["name"]})
+        lines = remove_lane_containers([rec])
         for line in lines + release_temp(rec):
             print(line)
     sys.exit(0)
@@ -99,13 +99,13 @@ with state_lock(state_path):
     save(state_path, {**previous, "closed": True, "closed_by": "lead", "close_reason": reason, "closed_at": closed_at})
 
 bad = stop_lane_terminal(name, rec, WAIT)   # what could not be stopped
-lines = stop_lane_containers(name)   # stopped, not removed: whether their data goes depends on the worktree
+lines = stop_lane_containers(rec)   # stopped, not removed: whether their data goes depends on the worktree
 for line in lines:
     print(line)
 bad += [l for l in lines if l.startswith("could not")]
 def work():
     global left
-    left = lane_work(name, None, shell_tools=str(rec.get("agent", "")).startswith("claude:"))
+    left = lane_work(rec, None, shell_tools=str(rec.get("agent", "")).startswith("claude:"))
     return not left   # None (no /proc) ends the wait too
 wait(work)   # the stopped processes need a moment to exit
 if left:
@@ -143,7 +143,7 @@ for line in remove_check_copies(name, rec["project"]):   # the checkers' copies 
     print(line)
 # a failure from here on is only logged: ai-cleanup retries the containers and volumes of a lane without a worktree
 if left is not None:   # cannot tell what runs: remove nothing
-    gone = [] if wt.exists() else remove_lane_containers({name})
+    gone = [] if wt.exists() else remove_lane_containers([rec])
     # the temp folder is scratch, also where the worktree stays
     for line in gone + release_temp(rec):
         print(line)
