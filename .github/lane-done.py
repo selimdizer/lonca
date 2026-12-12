@@ -166,6 +166,14 @@ def main():
     assert "build.log" not in out and "~/tmp/gone2.log" in out, out
     (home / "tmp/gone2.log").write_text("x")
     assert done().startswith("check: OK"), done()
+    # a relative log the lane wrote next to its report (the run folder) is found there, not only in the worktree
+    result.write_text(f"pushed {head[:9]}; live-data/admin.log and live-data/none.log")
+    (run_dir / "live-data").mkdir()
+    (run_dir / "live-data/admin.log").write_text("x")
+    out = done()
+    assert "none.log" in out and "admin.log" not in out, out
+    (run_dir / "live-data/none.log").write_text("x")
+    assert done().startswith("check: OK"), done()
     # item 4: `Push: no` while the remote branch sits at another head is a warning, not a failure
     run("git", "-C", wt, "push", "-q", "origin", f"{head}:refs/heads/lane")
     (wt / "z.txt").write_text("z")

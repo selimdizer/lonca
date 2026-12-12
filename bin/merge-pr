@@ -32,7 +32,8 @@ lane_wt=$(realpath "$HOME/.herdr/worktrees" 2>/dev/null || echo "$HOME/.herdr/wo
 case $PWD:$repo in "$lane_wt"/*|*:"$lane_wt"/*) in_lane=1 ;; *) in_lane=${LONCA_LANE:+1} ;; esac
 [ -z "${in_lane:-}" ] || [ "$dry" = 1 ] || { echo "$me: refused in a lane: the lead merges" >&2; exit 1; }
 LOG=$HOME/.local/state/lonca/merge.log   # the audit trail: kept, unlike the run folders in ~/.cache
-no() { echo "$me: refused PR #$pr: $*" >&2; [ "$dry" = 1 ] || echo "$(date -Iseconds) refused $repo #$pr: $(printf '%s' "$*" | tr '\n' ' ')" >> "$LOG" 2>/dev/null || true; exit 1; }   # one log line, whatever the text holds; a dry run (lane-watch, every 10 min) leaves the audit log alone
+timestamp() { date -u '+%Y-%m-%dT%H:%M:%SZ'; }
+no() { echo "$me: refused PR #$pr: $*" >&2; [ "$dry" = 1 ] || echo "$(timestamp) refused $repo #$pr: $(printf '%s' "$*" | tr '\n' ' ')" >> "$LOG" 2>/dev/null || true; exit 1; }   # one log line, whatever the text holds; a dry run (lane-watch, every 10 min) leaves the audit log alone
 REALPATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -v "lonca/shims" | paste -sd: -)
 GH=$(PATH=$REALPATH command -v gh)   # the real gh, found without the lane shims dir
 GIT=$(PATH=$REALPATH command -v git)   # the pre-merge checkout turns the repo's hooks off
@@ -168,16 +169,16 @@ if [ -n "$pre_merge" ]; then   # right before the merge, under the merge lock; t
     fi
   done
   rmdir "$pm" 2>/dev/null || true   # keep scratch the check left behind if Git did not remove it
-  if [ "$pmc" = 0 ]; then echo "$(date -Iseconds) pre_merge_check passed $repo #$pr" >> "$LOG"
-  else echo "$(date -Iseconds) pre_merge_check failed $repo #$pr" >> "$LOG"; tail -n 20 "$pmlog" >&2
+  if [ "$pmc" = 0 ]; then echo "$(timestamp) pre_merge_check passed $repo #$pr" >> "$LOG"
+  else echo "$(timestamp) pre_merge_check failed $repo #$pr" >> "$LOG"; tail -n 20 "$pmlog" >&2
     no "pre_merge_check failed for #$pr on $base (output above, all of it in $pmlog)"; fi
 fi
 method=$(git -C "$repo" config lonca.mergeMethod || true)
 [ -n "$method" ] || method=$(cd "$repo" && "$GH" repo view --json mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed \
   -q 'if .mergeCommitAllowed then "merge" elif .squashMergeAllowed then "squash" else "rebase" end' 2>/dev/null) || method=merge
-echo "$(date -Iseconds) merging [auto:$auto] $repo #$pr" >> "$LOG"
-(cd "$repo" && "$GH" pr merge "$pr" "--$method" --match-head-commit "$head") || { echo "$(date -Iseconds) merge-failed [auto:$auto] $repo #$pr" >> "$LOG"; no "gh merge ($method) failed"; }
-printf '%s\n' "$(date -Iseconds) merged [auto:$auto] $repo #$pr -> $base (lane $lane, tier $tier)" >> "$LOG"
+echo "$(timestamp) merging [auto:$auto] $repo #$pr" >> "$LOG"
+(cd "$repo" && "$GH" pr merge "$pr" "--$method" --match-head-commit "$head") || { echo "$(timestamp) merge-failed [auto:$auto] $repo #$pr" >> "$LOG"; no "gh merge ($method) failed"; }
+printf '%s\n' "$(timestamp) merged [auto:$auto] $repo #$pr -> $base (lane $lane, tier $tier)" >> "$LOG"
 exec 9>&-   # release the merge lock
 "$L/kanzo-sync" >/dev/null 2>&1 || true   # its card -> done now, not at the next timer run
 # the lane that built it is done: close its terminal, remove its worktree and local branch now 
@@ -200,7 +201,7 @@ for t in json.load(sys.stdin).get("terminals", []):
     # hc types its own "exited (signal ...)" note into the lead for this kill: say here what it is
     if env -u CLAUDECODE hc kill "$t" >/dev/null 2>&1; then
       echo "$me: closed $n after PR #$pr merged (an 'exited' note from hc for it is expected, not a failure)"
-      echo "$(date -Iseconds) merge-pr closed terminal $t ($n) after merging $repo #$pr" >> "$LOG"
+      echo "$(timestamp) merge-pr closed terminal $t ($n) after merging $repo #$pr" >> "$LOG"
     else echo "$me: could not close terminal $t ($n) after PR #$pr merged"; fi
   done
   # a worktree some process still uses (a checker reading it) stays: the registry's busy scan, as in ai-cleanup, which removes it later
@@ -208,7 +209,7 @@ for t in json.load(sys.stdin).get("terminals", []):
   removal_safe "$wt" || continue
   if git -C "$repo" worktree remove -- "$wt" 2>/dev/null; then git -C "$repo" update-ref -d "refs/heads/$branch" "$head" 2>/dev/null
     echo "$me: removed $wt"
-    echo "$(date -Iseconds) removed worktree $wt + branch $branch after merging $repo #$pr" >> "$LOG"
+    echo "$(timestamp) removed worktree $wt + branch $branch after merging $repo #$pr" >> "$LOG"
     python3 "$L/lane-close" --merged "$wt" || echo "$me: could not clean up the lane of $wt; ai-cleanup takes it later"
   else echo "$me: left $wt (could not remove it); ai-cleanup takes it later"; fi
 done

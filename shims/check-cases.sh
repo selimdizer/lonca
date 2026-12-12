@@ -1,0 +1,94 @@
+#!/bin/sh
+# Invoked by shims/check.sh with the resolved directory.
+S=$1; fail=0
+exec </dev/null   # a case that reads stdin gets a file of its own
+# A regression should fail the test without forwarding a mutating test case to a real CLI.
+stubs=$(mktemp -d) repo=$(mktemp -d)
+trap 'rm -f "$stubs/pkill" "$stubs/hc" "$stubs/docker" && rmdir "$stubs"; rm -rf "$repo"' EXIT
+ln -s "$S" "$repo/shim link"
+ln -s 'shim link/hc' "$repo/hc"
+ln -s cycle "$repo/cycle"
+[ "$("$S/guard" --realpath "$repo/hc")" = "$S/guard" ] &&
+  ! "$S/guard" --realpath "$repo/cycle" || { echo "FAIL: shim path resolution"; fail=1; }
+for n in pkill hc; do
+  echo '#!/bin/sh' > "$stubs/$n"
+  echo 'exit 0' >> "$stubs/$n"
+  chmod +x "$stubs/$n"
+done
+printf '#!/bin/sh\necho "${COMPOSE_PROJECT_NAME:--}" "$@"\n' > "$stubs/docker"; chmod +x "$stubs/docker"
+t() { want=$1; shift; PATH="$S:$stubs:$PATH" "$@" >/dev/null 2>&1; rc=$?; got=ok; [ $rc -eq 126 ] && got=blocked; [ "$got" = "$want" ] || { echo "FAIL: $* -> $got (want $want)"; fail=1; }; }
+t blocked lonca migrate
+t blocked lonca init fixture
+t blocked lonca remove fixture
+t blocked lonca questions answer Q-1 fixture
+t blocked lonca questions drop Q-1 fixture
+t blocked pkill -f nothing-xyz
+# hc send --force is refused in a lane only
+t blocked env LONCA_LANE=ml-x hc send t1 hi --force
+t blocked env LONCA_LANE=ml-x hc send --force t1 hi
+t blocked env LONCA_LANE=ml-x hc --json send t1 hi --force
+t blocked env LONCA_LANE=ml-x hc send --if idle t1 hi --force
+t ok env LONCA_LANE=ml-x hc send --if idle t1 hi
+PATH="$repo/shim link:$stubs:$PATH" hc send t1 hi || { echo "FAIL: forwarding through a shim directory symlink"; fail=1; }
+PATH="$repo:$stubs:$PATH" hc send t1 hi || { echo "FAIL: forwarding through an external shim symlink"; fail=1; }
+t ok env LONCA_LANE=ml-x hc send t1 'text with --force inside'
+t ok env LONCA_LANE=ml-x hc send t1 -- --force
+t blocked env LONCA_LANE=ml-x hc --session s send t1 hi --force
+t blocked env LONCA_LANE=ml-x hc --session=s send --force t1 hi
+t ok env LONCA_LANE=ml-x hc --session s send t1 hi
+t ok env LONCA_LANE=ml-x hc send t1 hi
+t ok env LONCA_LANE=ml-x hc ls --force
+t ok env -u LONCA_LANE hc send --force t1 hi
+# docker in a lane: run/create get the lane's label, compose gets the lane as its project; outside lanes nothing changes
+d() { want=$1; shift; got=$(PATH="$S:$stubs:$PATH" "$@" 2>&1); [ "$got" = "$want" ] || { echo "FAIL: $* -> '$got' (want '$want')"; fail=1; }; }
+d "- run --label lonca.lane=ml-x --rm -e A=1 busybox true" env LONCA_LANE=ml-x docker run --rm -e A=1 busybox true
+d "- --context c container create --label lonca.lane=ml-x busybox" env LONCA_LANE=ml-x docker --context c container create busybox
+d "- -H unix:///x run --label lonca.lane=ml-x busybox run" env LONCA_LANE=ml-x docker -H unix:///x run busybox run
+d "- ps -a --filter name=run" env LONCA_LANE=ml-x docker ps -a --filter name=run
+d "lonca-lane-ml-x compose up -d" env LONCA_LANE=ml-x docker compose up -d
+d "mine compose up -d" env LONCA_LANE=ml-x COMPOSE_PROJECT_NAME=mine docker compose up -d
+d "- run busybox" env LONCA_LANE=1 docker run busybox
+d "- run busybox" env -u LONCA_LANE docker run busybox
+d "- compose up" env -u LONCA_LANE docker compose up
+# pgrep -f never lists the shell that runs it (its command line holds the pattern), finds other processes, and otherwise
+# behaves like the real one: exit codes, -c, -d, -n, -o, and a flag-looking word inside the pattern
+sh -c 'sleep 30; : zzm-other' & o1=$!
+sh -c 'sleep 30; : zzm-other' & o2=$!
+sleep 1
+d "$o1
+$o2" sh -c "$S/pgrep -f zzm-other 2>/dev/null"
+d "" sh -c "$S/pgrep -f 'zzm-other -c y' 2>/dev/null; true"        # -c inside a pattern is not the flag
+d "2" sh -c "$S/pgrep -f '(' >/dev/null 2>&1; echo \$?"            # the real pgrep's error code
+d "1" sh -c "$S/pgrep -f zzm-nobody >/dev/null 2>&1; echo \$?"
+d "$o1,$o2" sh -c "$S/pgrep -d, -f zzm-other 2>/dev/null"
+d "$o1,$o2" sh -c "$S/pgrep -fd, zzm-other 2>/dev/null"
+d "2" sh -c "$S/pgrep -c -f zzm-other 2>/dev/null"
+d "$o2" sh -c "$S/pgrep -n -f zzm-other 2>/dev/null"                # the caller is the newest, but not a candidate
+d "$o1" sh -c "$S/pgrep -o -f zzm-other 2>/dev/null"
+# Give both commands the same matching ancestor. Test the diagnostic whenever the native pgrep includes it.
+probe_ancestor() {
+  PATH="$(command -p getconf PATH)" sh -c '
+    guard=$1 diag=$2 pattern=$3 expected=$4
+    shift 4
+    native=$(pgrep "$@" -f "$pattern")
+    [ "$?" -le 1 ] || exit 1
+    seen=excludes
+    printf "%s\n" "$native" | grep -Fxq "$$" && seen=includes
+    printf "native pgrep %s %s its matching ancestor\n" "${1:-default}" "$seen"
+    [ "$seen" = "$expected" ] || exit 1
+    filtered=$("$guard" "$@" -f "$pattern" 2>"$diag")
+    [ "$?" -eq 1 ] && [ -z "$filtered" ] || exit 1
+    if [ "$seen" = includes ]; then
+      grep -q "left out" "$diag"
+    else
+      [ ! -s "$diag" ]
+    fi
+  ' sh "$S/pgrep" "$repo/pgrep.stderr" "lonca-pgrep-${repo##*/}" "$@"
+}
+if [ "$(uname -s)" = Darwin ]; then
+  probe_ancestor excludes && probe_ancestor includes -a || fail=1
+else
+  probe_ancestor includes || fail=1
+fi
+kill $o1 $o2
+[ $fail -eq 0 ] && echo "all shim cases pass"; exit $fail
