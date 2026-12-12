@@ -1,9 +1,9 @@
 """What makes a live lane stuck (lonca#1006, lonca#1555): pure functions for lane-watch, tested in .github/stuck-lanes.py.
 
 Nothing here classifies screen text (a screen cannot tell an error from quoted text). The signals are structured:
-  permission prompt or dialog: hc status `blocked`; the last screen lines go along as context (redacted).
+  permission prompt or dialog: hc status `blocked`; one redacted screen line goes along.
   quota / credit / usage limit: the lane's own session log, tail only: Claude transcript entry `isApiErrorMessage`, Codex rollout
-    `token_count.rate_limits.rate_limit_reached_type` (or a used_percent of 100) and the error of a failed `task_complete`, omp session message with
+    `token_count.rate_limits.rate_limit_reached_type` and the error of a failed `task_complete`, omp session message with
     `stopReason: error` and a 402/429 status or quota wording. A later real output of the agent ends the episode.
   PR CONFLICTING / UNKNOWN without checks (gh), a 3rd NEEDS_WORK round (verdict files)."""
 import glob, json, os, re
@@ -33,8 +33,9 @@ def safe(text, literals=()):
 
 
 def blocked_context(screen, n=8, literals=()):
-    """The last n lines of a blocked terminal's screen, each redacted, as one line for the lead."""
-    return " | ".join(safe(l, literals) for l in [l for l in _lines(screen) if l][-n:])
+    """One short line for the lead: the first of the last n screen lines, redacted and at most 200 characters (hc read shows the rest)."""
+    last = [l for l in _lines(screen) if l][-n:]
+    return safe(last[0], literals)[:200] if last else ""
 
 
 def tail_entries(path, size=TAIL_BYTES):
@@ -117,9 +118,7 @@ def limit_message(kind, entries):
                 continue
             if p.get("type") == "token_count":
                 r = p.get("rate_limits") or {}
-                full = [w for w in (r.get("primary"), r.get("secondary")) if isinstance(w, dict) and (w.get("used_percent") or 0) >= 100]
-                state = (f"rate limit reached ({r.get('rate_limit_reached_type') or 'a window is at 100%'})"
-                         if r.get("rate_limit_reached_type") or full else None)
+                state = f"rate limit reached ({r['rate_limit_reached_type']})" if r.get("rate_limit_reached_type") else None   # a window at 100% alone is not a stop
             elif p.get("type") == "task_complete":   # a failed turn ends with its error here
                 msg = str((p.get("error") or {}).get("message") or "")
                 state = msg if _QUOTA.search(msg) else None

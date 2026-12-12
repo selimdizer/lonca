@@ -29,7 +29,7 @@ def tc(**r):
             "credits": {"has_credits": False, "balance": "0"}, "rate_limit_reached_type": None, **r}}}
 assert s.limit_message("codex", j(tc())) is None                               # credits balance 0 alone is not a stop
 assert "workspace_member_usage_limit_reached" in s.limit_message("codex", j(tc(rate_limit_reached_type="workspace_member_usage_limit_reached")))
-assert s.limit_message("codex", j(tc(primary={"used_percent": 100.0})))
+assert s.limit_message("codex", j(tc(primary={"used_percent": 100.0}))) is None   # a full window while the agent keeps working (real rollouts)
 assert s.limit_message("codex", j(tc(rate_limit_reached_type="x"), {"type": "event_msg", "payload": {"type": "agent_message", "message": "hi"}})) is None
 def tcomplete(msg):   # shape captured from a real rollout: a failed turn ends with its error here
     return {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t1", "last_agent_message": None,
@@ -50,8 +50,9 @@ assert s.limit_message("grok", j(omp_err)) is None
 
 # a blocked lane: the screen end goes along as context, redacted, control characters gone
 secret = "export STRIPE_SECRET_KEY=" + "sk_" + "live_" + "a1B2c3D4e5F6g7H8i9J0k1L2"
-ctx = s.blocked_context(f"│ $ ls \x1b[2J\x07 │\n│ {secret} │\n│ Do you want to proceed? │\n│ ❯ 1. Yes │\n")
-assert "Do you want to proceed?" in ctx and "sk_" not in ctx and "\x1b" not in ctx and "withheld" in ctx, ctx
+ctx = s.blocked_context(f"│ {secret} \x1b[2J\x07 │\n│ Do you want to proceed? │\n│ ❯ 1. Yes │\n")
+assert s.blocked_context("│ $ ls \x1b[2J\x07 -la │\n│ Do you want to proceed? │\n") .startswith("$ ls")
+assert len(ctx) <= 200 and "sk_" not in ctx and "\x1b" not in ctx and "withheld" in ctx, ctx
 assert "plain-declared-value" not in s.blocked_context("echo plain-declared-value\nProceed?\n", literals=[("project-secret:X", "plain-declared-value")])
 
 # tail reading: bounded, tolerant of a cut first line, a bad line and a missing file
@@ -159,4 +160,19 @@ assert rec["pr_bad"] == {"id": "7:abc", "since": 1} and len(sent) == 3          
 gh["hang"] = False; gh["prs"] = [{"number": 7, "headRefOid": "abc", "isCrossRepository": False, "mergeable": "CONFLICTING", "statusCheckRollup": []}]
 env["stuck"](rec)
 assert len(sent) == 4 and "CONFLICTING" in sent[3], sent
+# a lane whose terminal is gone (or not its own) gets no repeated-finding notice, even with three NEEDS_WORK rounds on file
+nd = tempfile.mkdtemp(prefix="stuck-")
+try:
+    Path(nd, "z.verify.md").write_text("".join(f"VERDICT: NEEDS_WORK\nHEAD: {c * 7}\n" for c in "abc"))
+    n_before = len(sent)
+    mk = lambda: dict(name="gone", base="main", agent="claude:x", temp="/t", result=f"{nd}/z.result.md", worktree="/nowhere")
+    TERM["state"] = "finished"
+    env["stuck"](mk())
+    assert len(sent) == n_before                        # terminal gone: nothing
+    TERM["state"] = "live"
+    env["stuck"](mk())
+    assert len(sent) == n_before + 1 and "NEEDS_WORK" in sent[-1], sent[n_before:]
+    TERM["state"] = "live"
+finally:
+    shutil.rmtree(nd)
 print("stuck-lanes: OK")

@@ -770,6 +770,21 @@ elif sys.argv[1] == "get":
     assert "removed the finished terminal of read lane copy-ours" in out and "READY" not in out
     assert "rm copy-ours" in calls.read_text().splitlines() and "copy-stranger" not in calls.read_text()
     assert "pr list --head" not in logs.read_text()[len(gh_before):]   # a read lane has no PR to check
+    # STUCK notices through the real lane-watch and its state file: blocked, clear, blocked again = two notices (a nested value shared with
+    # the saved state once made the reset invisible and the second notice never came)
+    sres = home / ".cache/ai-runs/test/stuck-read/result"
+    sres.parent.mkdir(parents=True)
+    stemp = temp / "lane-stuck-read"
+    stemp.mkdir()
+    run(BIN / "lane-record", "stuck-read", root, "lead-1", "codex:fixture", "-", sres, "", "", root, root, stemp)
+    def tick(status):
+        terms.write_text(json.dumps({"lead-cwd": str(root), LANE: working, "stuck-read": {
+            "state": "live", "status": status, "address": "t-stuck", "cwd": str(root), "labels": {"lonca.run": str(stemp)}}}))
+        return run(BIN / "lane-watch").count("STUCK: stuck-read")
+    assert [tick("blocked"), tick("blocked"), tick("working"), tick("blocked")] == [1, 0, 0, 1]
+    assert [tick("blocked"), tick("working"), tick("working")] == [0, 0, 0]
+    terms.write_text(json.dumps({"lead-cwd": str(root), LANE: working}))
+    run(BIN / "lane-watch")   # the lane's terminal is gone: STALLED is another notice, the STUCK state is not needed any more
     dead = home / ".cache/ai-runs/test/dead/result"
     dead.parent.mkdir(parents=True)
     dead_temp = temp / "lane-dead-read"
