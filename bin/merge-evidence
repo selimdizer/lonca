@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Two forms.
   merge-evidence <run-dir> <lane> <verify|review|security> [file|-] [--pr <n>] [-R <repo-dir>]   WRITE: store a checker's text, add its result lines
-  merge-evidence <run-dir> <lane> <pr-head-sha> [low|medium|high] [-R <repo-dir> --base <branch>]   CHECK
+  merge-evidence <run-dir> <lane> <pr-head-sha> [low|medium|high] [-R <repo-dir> --base <branch> --pr <n>]   CHECK
 
 WRITE: appends the checker's text verbatim (a re-check appends: history stays, and the last verdict is the one that
 counts) plus the final lines merge-pr reads: VERDICT/SECURITY, HEAD, and for verify also PERF, HEAD. Only bare result lines count (a whole line in ** is allowed; quoted, listed or fenced lines are ignored): the
@@ -17,17 +17,19 @@ head, as the tier asks (default medium): verify PASS, review SHIP and a security
 (for low the security result may come from the scanners alone); PERF: OK required for high, and for medium whenever a
 PERF line exists (perf runs on hot paths); low ignores PERF.
 
-Files (written by the lead from each checker's own result; verdict words ignore case, PERF and SECURITY allow notes):
+Files (written by the lead from each checker's own result; verdict words ignore case, PERF and SECURITY allow
+parenthesized notes free of verdict words):
   <lane>.verify.md    a VERDICT: line (PASS or NEEDS_WORK), a PERF: line (OK, REGRESSION or RISK), each with HEAD: <sha>
   <lane>.review.md    a VERDICT: line (SHIP, NEEDS_WORK or MAJOR_RETHINK), then HEAD: <sha>
   <lane>.security.md  "SECURITY: CLEAN" or "SECURITY: FINDINGS (<n>), highest: <LOW, MEDIUM or HIGH>", then HEAD: <sha>
 The last line of each kind counts (a re-check appends), and it counts only for the commit in the first HEAD: line
 after it, which must be the PR head (at least 7 characters of it). So a PASS judged on commit A never passes for B,
 even when a later check appends HEAD: B to the same file.
-When -R and --base are given, the first parent of a locally verified clean merge of the base also counts.
+When -R, --base and --pr are given, the first parent of a locally verified clean merge of a base ancestor also counts.
 
 """
 import argparse, json, os, re, subprocess, sys
+from uuid import uuid4
 
 KINDS = {
     "verify": {"VERDICT": ("PASS", "NEEDS_WORK"), "PERF": ("OK", "REGRESSION", "RISK")},
@@ -45,12 +47,15 @@ def verdict(kind, key, line):
     words = "|".join(KINDS[kind][key])
     if key == "SECURITY":
         words = r"CLEAN|FINDINGS \(\d+\), highest: (?:LOW|MEDIUM|HIGH)"
-    # Keep rejecting copy-pasted alternatives such as CLEAN or FINDINGS and OK followed by a pipe.
-    note = r"(?:\s+(?!(?i:or\s+FINDINGS\b)|\|)\S.*)?" if key in ("PERF", "SECURITY") else ""
+    note = r"(?:\s+\(([^()]*)\))?" if key in ("PERF", "SECURITY") else ""
     match = re.fullmatch(rf"{key}:\s+((?i:{words})){note}", line)
-    if match:
-        return re.sub(r", HIGHEST: ", ", highest: ", match[1].upper())
-    return None
+    if not match:
+        return None
+    if note and match[2]:
+        forbidden = "CLEAN|FINDINGS|HIGH|MEDIUM|LOW" if key == "SECURITY" else words
+        if re.search(rf"(?<![A-Za-z0-9])(?:{forbidden})(?![A-Za-z0-9])", match[2], re.IGNORECASE):
+            return None
+    return re.sub(r", HIGHEST: ", ", highest: ", match[1].upper())
 
 
 def expected(key, *values):
@@ -196,27 +201,35 @@ def check(run, lane, head, kind, key, *accepted, optional=False):
     return name, line, judged
 
 
-def clean_base_merge(repo, base, head, stale):
+def clean_base_merge(repo, base, pr, head, stale):
     """Prove the current head is exactly Git's clean merge of its first parent with a commit on the base."""
     def git(*args):
         return subprocess.run(["git", "--no-replace-objects", "-C", repo, "-c", "gc.worktreePruneExpire=never",
                                *args], capture_output=True, text=True)
 
-    base_ref = f"refs/remotes/origin/{base}"
-    if git("fetch", "-q", "origin", f"+refs/heads/{base}:{base_ref}", head).returncode:
+    scratch = f"refs/lonca/merge-evidence/{uuid4().hex}"
+    base_ref, pr_ref = f"{scratch}/base", f"{scratch}/head"
+    try:
+        fetch = git("fetch", "-q", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin",
+                    f"refs/heads/{base}:{base_ref}", f"refs/pull/{pr}/head:{pr_ref}")
+        if fetch.returncode or git("rev-parse", pr_ref).stdout.strip() != head:
+            return None
+        base_head = git("rev-parse", base_ref).stdout.strip()
+        parents = git("show", "-s", "--format=%P", head).stdout.split()
+        if len(parents) != 2:
+            return None
+        first, second = parents
+        if any(not first.startswith(judged) for _, _, judged in stale):
+            return None
+        if git("merge-base", "--is-ancestor", second, base_head).returncode:
+            return None
+        merged = git("merge-tree", "--write-tree", first, second)
+        if merged.returncode == 0 and merged.stdout.strip() == git("rev-parse", f"{head}^{{tree}}").stdout.strip():
+            return f"verified clean merge of {second[:12]} (an ancestor of {base}@{base_head[:12]}) onto checked head {first[:12]}"
         return None
-    parents = git("show", "-s", "--format=%P", head).stdout.split()
-    if len(parents) != 2:
-        return None
-    first, second = parents
-    if any(not first.startswith(judged) for _, _, judged in stale):
-        return None
-    if git("merge-base", "--is-ancestor", second, base_ref).returncode:
-        return None
-    merged = git("merge-tree", "--write-tree", first, second)
-    if merged.returncode == 0 and merged.stdout.strip() == git("rev-parse", f"{head}^{{tree}}").stdout.strip():
-        return f"verified clean merge of {base}@{second[:12]} onto checked head {first[:12]}"
-    return None
+    finally:
+        git("update-ref", "-d", pr_ref)
+        git("update-ref", "-d", base_ref)
 
 
 if len(sys.argv) > 3 and sys.argv[3] in KINDS:
@@ -228,6 +241,7 @@ parser.add_argument("head")
 parser.add_argument("tier", nargs="?", choices=["low", "medium", "high"], default="medium")
 parser.add_argument("-R", dest="repo")
 parser.add_argument("--base")
+parser.add_argument("--pr", type=int)
 args = parser.parse_args()
 run, lane, head, tier = args.run, args.lane, args.head, args.tier
 results = [check(run, lane, head, "verify", "VERDICT", "PASS")]
@@ -239,8 +253,8 @@ results += [check(run, lane, head, "review", "VERDICT", "SHIP"),
 stale = [item for item in results if item and not head.startswith(item[2])]
 proof = None
 if stale:
-    if args.repo and args.base and SHA.fullmatch(head):
-        proof = clean_base_merge(args.repo, args.base, head, stale)
+    if args.repo and args.base and args.pr and SHA.fullmatch(head):
+        proof = clean_base_merge(args.repo, args.base, args.pr, head, stale)
     if not proof:
         name, line, judged = stale[0]
         sys.exit(f"{name}: '{line}' judged {judged[:12]}, the PR head is {head[:12]}; expected 'HEAD: {head}': re-check")

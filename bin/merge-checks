@@ -68,17 +68,13 @@ def identity(check):
     suite = check.get("checkSuite") or {}
     workflow = ((suite.get("workflowRun") or {}).get("workflow") or {}).get("name")
     app = (suite.get("app") or {}).get("id")
-    if workflow:
-        return ("workflow", workflow, name(check))
-    if app:
-        return ("app", app, name(check))
-    return ("unknown app", name(check))
+    return ("check", app, workflow, name(check))
 
 
 def labels(check):
     key = identity(check)
-    if key[0] == "workflow":
-        return (key[-1], f"{key[1]} / {key[-1]}")
+    if key[0] == "check" and key[2]:
+        return (key[-1], f"{key[2]} / {key[-1]}")
     return (key[-1],)
 
 
@@ -107,7 +103,7 @@ def latest(checks):
     ungrouped = []
     for check in checks:
         key = identity(check)
-        if key[0] in ("status", "unknown app"):
+        if key[0] == "status" or key[1] is None:
             ungrouped.append(check)
         else:
             groups[key].append(check)
@@ -171,7 +167,7 @@ def main():
         sys.exit(75)
 
     try:
-        oid, checks = rollup(gh, nwo, head)
+        oid, checks = rollup(gh, nwo, ref)
     except (KeyError, TypeError, ValueError):
         sys.exit("cannot read checks on the PR head")
     if oid != head:

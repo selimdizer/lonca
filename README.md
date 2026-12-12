@@ -167,15 +167,17 @@ Shall I merge it?
 
 You answer yes (in any language), and the lead runs `merge-pr` from the main checkout. It checks CI and the evidence
 for the PR head before merging. A new push needs fresh evidence. After `gh pr update-branch`, evidence for the old PR
-head still counts if Git can reproduce the clean base merge with the same tree (`git merge-tree --write-tree`, Git 2.38+).
+head still counts if Git can reproduce the same tree by merging an ancestor of the current base into that head
+(`git merge-tree --write-tree`, Git 2.38+).
 The audit log records that check. For GitHub Enterprise, the command takes the host from the origin URL.
 
 Read-only reviewer subagents return their review text to the lead, who passes it verbatim to
 `merge-evidence <run-dir> <lane> review -`. Verdict words are case-insensitive. `PERF: OK (1-2 ms)` and
-`SECURITY: CLEAN (scanned)` can include a note, and each result still needs its `HEAD: <sha>` line.
+`SECURITY: CLEAN (scanned)` can include a parenthesized note free of verdict words. Each result still needs its `HEAD: <sha>` line.
 
 Run `merge-pr --hold "timing the test deployment"` in the main checkout to pause merges for that project, including
-other repositories under the same project marker. Merge attempts show the reason. Run `merge-pr --unhold` to resume.
+other repositories under the same project marker. Merge attempts show the reason, and the merge log records both hold changes.
+Run `merge-pr --unhold` to resume.
 
 **Merge without waiting for the whole CI.** Set `wait_for_ci = false` and leads merge as soon as the evidence is ready:
 checks still running don't block, a failed one still refuses. Name the fast checks that must be green anyway in

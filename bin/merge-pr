@@ -64,20 +64,24 @@ mkdir -p "$STATE"
 hold_dir=$STATE/merge-holds/$(python3 -I -c 'import hashlib,os,sys; print(hashlib.sha256(os.fsencode(sys.argv[1])).hexdigest())' "$project_root")
 hold_file=$hold_dir/HOLD
 
-# fd 9 holds the machine-wide lock. The kernel releases it if the process exits.
 lock() {
-  exec 9>>"$STATE/merge.flock"
   python3 -I -c '
 import fcntl, sys, time
+fd, name = int(sys.argv[1]), sys.argv[2]
 for _ in range(300):
-    try: fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB); sys.exit(0)
+    try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); sys.exit(0)
     except BlockingIOError: time.sleep(1)
-sys.exit("merge-pr: another merge has held the merge lock for 5 min")'
+sys.exit(f"merge-pr: the {name} lock has been held for 5 min")' "$@"
+}
+# A hold can be set during pre-merge checks. Serialize hold changes only with the final merge call.
+lock_hold() {
+  mkdir -p "$hold_dir"
+  exec 8>>"$hold_dir/hold.flock"
+  lock 8 "project hold"
 }
 if [ -n "$hold_mode" ]; then
-  lock
+  lock_hold
   if [ "$hold_mode" = set ]; then
-    mkdir -p "$hold_dir"
     python3 -I -c '
 import os, sys, tempfile
 path, reason = sys.argv[1:]
@@ -85,9 +89,11 @@ with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False) as f:
     f.write(os.fsencode(reason + "\n"))
 os.replace(f.name, path)
 ' "$hold_file" "$hold_reason"
+    printf '%s\n' "$(timestamp) --hold $project_root: $(printf '%s' "$hold_reason" | tr '\n' ' ')" >> "$LOG"
     echo "$me: held $project_root: $hold_reason"
   else
     rm -f -- "$hold_file"
+    printf '%s\n' "$(timestamp) --unhold $project_root" >> "$LOG"
     echo "$me: hold lifted for $project_root"
   fi
   exit 0
@@ -149,7 +155,8 @@ if [ "$wait" -gt 0 ] && { [ "$required" != "[]" ] || [ "$wait_ci" != false ]; };
   now=$(printf '%s' "$info" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["headRefOid"])')
   [ "$now" = "$head" ] || no "the PR head moved during the wait ($short -> ${now%"${now#???????}"}): check the new head and run again"
 fi
-[ "$dry" = 1 ] || lock
+# fd 9 holds the machine-wide lock. The kernel releases it if the process exits.
+[ "$dry" = 1 ] || { exec 9>>"$STATE/merge.flock"; lock 9 merge; }
 check_hold
 
 ci=$(printf '%s' "$info" | python3 -I -c '
@@ -159,7 +166,7 @@ if p["state"] != "OPEN" or p["isDraft"]: sys.exit("not open, or draft")
 if p["mergeable"] != "MERGEABLE": sys.exit("not mergeable: "+p["mergeable"])
 ' 2>&1) || no "$ci"
 ci=$(ci_check 0 2>&1) || no "$ci"
-evd=$("$L/merge-evidence" "$run" "$lane" "$head" "$tier" -R "$repo" --base "$base" 2>&1) || no "$evd"
+evd=$("$L/merge-evidence" "$run" "$lane" "$head" "$tier" -R "$repo" --base "$base" --pr "$pr" 2>&1) || no "$evd"
 auto=no
 LEVEL=$level TIER=$tier python3 -I -c 'import os,sys; r={"low":0,"medium":1,"high":2,"all":2}; sys.exit(0 if r.get(os.environ["LEVEL"],-1) >= r[os.environ["TIER"]] else 1)' && auto=yes
 
@@ -196,10 +203,12 @@ fi
 method=$(git -C "$repo" config lonca.mergeMethod || true)
 [ -n "$method" ] || method=$(cd "$repo" && "$GH" repo view --json mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed \
   -q 'if .mergeCommitAllowed then "merge" elif .squashMergeAllowed then "squash" else "rebase" end' 2>/dev/null) || method=merge
+lock_hold
+check_hold
 echo "$(timestamp) merging [auto:$auto] $repo #$pr" >> "$LOG"
 (cd "$repo" && "$GH" pr merge "$pr" "--$method" --match-head-commit "$head") || { echo "$(timestamp) merge-failed [auto:$auto] $repo #$pr" >> "$LOG"; no "gh merge ($method) failed"; }
 printf '%s\n' "$(timestamp) merged [auto:$auto] $repo #$pr -> $base (lane $lane, tier $tier)" >> "$LOG"
-exec 9>&-   # release the merge lock
+exec 8>&- 9>&-   # release both locks
 "$L/kanzo-sync" >/dev/null 2>&1 || true   # its card -> done now, not at the next timer run
 # Compare the remote branch with the merged head before cleaning up. GitHub may have already deleted it.
 branch=$(printf '%s' "$info" | python3 -I -c 'import json,sys; p=json.load(sys.stdin); print("" if p.get("isCrossRepository") else p["headRefName"])')

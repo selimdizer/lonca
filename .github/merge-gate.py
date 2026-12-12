@@ -56,22 +56,25 @@ elif ref.startswith("refs/pull/"):
         move.unlink()
     oid = head.read_text()
     seq = home / f"seq_{pr}"
-    entries = seq.read_text().splitlines(keepends=True)
-    if len(entries) > 1:
-        seq.write_text("".join(entries[1:]))
-    checks = json.loads(entries[0])["statusCheckRollup"]
-else:
-    oid = ref
-    pr = next(p.name[5:] for p in home.glob("head_*") if p.read_text() == oid)
-    overrides = home / f"pr_{pr}.json"
-    checks = json.loads(overrides.read_text()).get("statusCheckRollup") if overrides.exists() else None
+    if seq.exists():
+        first, _, rest = seq.read_text().partition("\n")
+        checks = json.loads(first)["statusCheckRollup"]
+        if rest:
+            seq.write_text(rest)
+        else:
+            seq.unlink()
+    else:
+        overrides = home / f"pr_{pr}.json"
+        checks = json.loads(overrides.read_text()).get("statusCheckRollup") if overrides.exists() else None
     if checks is None:
         checks = [dict(name="ci", conclusion="SUCCESS")]
+else:
+    sys.exit(f"expected a named ref, got {ref}")
 for c in checks:
     c.setdefault("__typename", "CheckRun")
     c.setdefault("status", "COMPLETED" if c.get("conclusion") else None)
     workflow = c.pop("workflowName", None)
-    app = c.pop("app", None)
+    app = c.pop("app", "github-actions" if workflow else None)
     c["checkSuite"] = dict(app={"id": app} if app else None, workflowRun={"workflow": {"name": workflow}} if workflow else None)
 # Use two pages to exercise pagination in the reader.
 for page in (checks[:1], checks[1:]):
@@ -204,6 +207,7 @@ def main(home):
     assert r.returncode == 0, r.stdout + r.stderr
     r = hold("--unhold")
     assert r.returncode == 0 and merge(1, "--dry-run").returncode == 0, r.stdout + r.stderr
+    assert f"--hold {repo}: timing the test deployment" in log.read_text() and f"--unhold {repo}" in log.read_text()
 
     # a PR that passes the checks merges with no approval code; the dry run says whether auto_merge covers its tier
     cfg = home / ".config/lonca/config.toml"
@@ -312,6 +316,13 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     update(8)
     r = merge(8)
     assert r.returncode == 0 and merged()[-1] == "8", r.stdout + r.stderr
+    pr(28, worktree=False)
+    update(28, isCrossRepository=True)
+    r = merge(28, "--dry-run")
+    assert r.returncode == 0, r.stdout + r.stderr
+    (home / "move_head_28").touch()
+    r = merge(28, "--dry-run")
+    assert r.returncode == 1 and "the PR head moved" in r.stderr, r.stdout + r.stderr
 
     def base_config(text, **files):
         (repo / ".lonca.toml").write_text(text)
@@ -371,12 +382,26 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     ev("e1", "security", f"text\nSECURITY: FINDINGS (2), highest: LOW\nHEAD: {h}\n")
     chk = lambda tier="medium": subprocess.run([SRC / "bin/merge-evidence", run, "e1", h, tier], env=env, capture_output=True, text=True)
     assert chk().returncode == 0, chk().stderr
-    r = ev("e9", "verify", f"VERDICT: pass\nHEAD: {h}\nPERF: ok (1-2 ms)\nHEAD: {h}\n")
+    r = ev("e9", "verify", f"VERDICT: pass\nHEAD: {h}\nPERF: ok (no hot path)\nHEAD: {h}\n")
     assert r.returncode == 0, r.stderr
     (run / "e9.review.md").write_text(f"VERDICT: ship\nHEAD: {h}\n")
     (run / "e9.security.md").write_text(f"SECURITY: clean (scanned)\nHEAD: {h}\n")
     e9 = lambda: subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, "high"], env=env, capture_output=True, text=True)
     assert e9().returncode == 0, e9().stderr
+    for kind, bad, expected in (("verify", "PERF: OK or REGRESSION", "PERF: OK"),
+                                ("verify", "PERF: OK (RiSk unresolved)", "PERF: OK"),
+                                ("security", "SECURITY: CLEAN or HIGH", "SECURITY: CLEAN"),
+                                ("security", "SECURITY: CLEAN (1 HIGH finding unaddressed)", "SECURITY: CLEAN"),
+                                ("security", "SECURITY: FINDINGS (1), highest: LOW (1 MEDIUM open)", "SECURITY: CLEAN")):
+        path = run / f"e9.{kind}.md"
+        saved = path.read_text()
+        report = (f"VERDICT: PASS\nHEAD: {h}\n" if kind == "verify" else "") + f"{bad}\nHEAD: {h}\n"
+        r = ev("bad-note", kind, report)
+        assert r.returncode == 1 and "expected" in r.stderr, r.stderr
+        path.write_text(report)
+        r = e9()
+        assert r.returncode == 1 and expected in r.stderr, r.stderr
+        path.write_text(saved)
     for bad, expected in (("SECURITY: cleaned\nHEAD: " + h, "SECURITY: CLEAN"),
                           ("SECURITY: clean", f"HEAD: {h}")):
         (run / "e9.security.md").write_text(bad)
@@ -483,6 +508,7 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
                        ([blank(databaseId=1), blank(conclusion="CANCELLED", databaseId=2), migrations], False),
                        ([blank(conclusion="CANCELLED", databaseId=1), blank(databaseId=2, app="app-2"), migrations], False),
                        ([blank(conclusion="FAILURE", startedAt=T("10")), blank(startedAt=T("11")), migrations], True),
+                       ([old(conclusion="FAILURE", app="app-1"), new(app="app-2"), migrations], False),
                        ([dict(old(), databaseId=1, status="COMPLETED"),
                          blank(workflowName="ci", conclusion="FAILURE", databaseId=2), migrations], False)):
         pr(19, worktree=False)
@@ -497,10 +523,10 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     assert r.returncode == 1 and "checks not green: ['lint']" in r.stderr, r.stdout + r.stderr
 
     # A GitHub update-branch merge may reuse evidence for its first parent, even with a stale local lane checkout.
-    for n in (23, 24, 25, 26):
+    for n in (23, 24, 25, 26, 27):
         pr(n, extra={"overlap": "PR\n"} if n == 26 else {})
     base_config('name = "fixture"\n', overlap="base\n")
-    for n in (23, 24, 25, 26):
+    for n in (23, 24, 25, 26, 27):
         old_head = (home / f"head_{n}").read_text()
         server = home / "origin.git"
         if n == 26:   # the base merge had a conflict, even if its resolution looks valid
@@ -511,15 +537,23 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
             if n == 24:   # a merge commit containing some other tree
                 tree = git("rev-parse", f"{old_head}^{{tree}}", cwd=repo)
             if n == 25:   # a clean merge with an unrelated second parent
-                git("branch", "fixture-unrelated", "main", cwd=repo)
                 parent = git("commit-tree", git("rev-parse", "main^{tree}", cwd=repo), "-p", "main", "-m", "elsewhere", cwd=repo)
             else:
                 parent = "main"
             new_head = git("commit-tree", tree, "-p", old_head, "-p", parent, "-m", "update branch", cwd=repo)
         git("fetch", "-q", repo, f"{new_head}:refs/heads/lane-{n}", cwd=server)
+        git("update-ref", f"refs/pull/{n}/head", old_head if n == 27 else new_head, cwd=server)
         (home / f"head_{n}").write_text(new_head)
         update(n)
+        if n == 23:
+            # The evidence command must leave a deliberately stale tracking ref untouched.
+            git("update-ref", "refs/remotes/origin/main", old_head, cwd=repo)
+            proof = subprocess.run([SRC / "bin/merge-evidence", run, "x23", new_head, "low",
+                                    "-R", repo, "--base", "main", "--pr", "23"], env=env, capture_output=True, text=True)
+            assert proof.returncode == 0 and "an ancestor of main@" in proof.stdout, proof.stdout + proof.stderr
+            assert git("rev-parse", "refs/remotes/origin/main", cwd=repo) == old_head
         r = merge(n)
+        assert not git("for-each-ref", "refs/lonca/merge-evidence", cwd=repo), "evidence proof left refs"
         if n == 23:
             assert r.returncode == 0 and "removed" in r.stdout and "verified clean merge of" in log.read_text(), r.stdout + r.stderr
         else:
@@ -552,6 +586,11 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     assert not list(home.glob("**/.git/worktrees/base*")) and not list(home.glob("**/.git/worktrees/merged*"))
     assert missing_gitdir.is_dir(), "pre-merge cleanup pruned metadata for a different checkout"
     git("rm", "-q", "BLOCK", cwd=repo)
+    base_config(PM.replace("sh ./check.sh", r'\"$HOME/lonca/bin/merge-pr\" --hold \"set during pre-merge\" \"$LONCA_REPO\"'))
+    r = merge(15)
+    assert r.returncode == 1 and "set during pre-merge" in r.stderr and "15" not in merged(), r.stdout + r.stderr
+    r = hold("--unhold")
+    assert r.returncode == 0, r.stdout + r.stderr
     base_config(PM)
     r = merge(15)
     assert r.returncode == 0 and merged()[-1] == "15", r.stdout + r.stderr
