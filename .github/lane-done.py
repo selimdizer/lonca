@@ -323,6 +323,17 @@ def main():
     (home / "proj/.lonca.toml").write_text('secrets = ["adir/", "big.txt"]\n')
     w = []
     assert ls.declared(home / "proj", w) == [] and len(w) == 2, w
+    # fix round 3: kind-of-value names and locations are quiet, a trailing comment still hits, redact keeps the file mode
+    for l in ('token_url = "https://auth.acme.io/oauth/token"', 'secret_arn = "arn:aws:secretsmanager:eu-west-1:1234:secret:x"',
+              'password_hash = "argon2id"', 'tokenId = "Zq8x7Lm2Pw9Rt4"', "SECRET_REF=Zq8x7Lm2Pw9Rt4", 'auth_header = "Zq8x7Lm2Pw9Rt4"',
+              'key_name = "Zq8x7Lm2Pw9Rt4"', 'token = "https://auth.acme.io/x1"'):
+        assert ls.scan_line(l) == [], l
+    for l in ('API_TOKEN="Zq8x7Lm2Pw9Rt4"', "PASSWORD=hunter2x9  # note", 'secretKey = "Zq8x7Lm2Pw9Rt4"', 'valid_token = "Zq8x7Lm2Pw9Rt4"'):
+        assert "generic-secret-assignment" in ls.scan_line(l), l
+    (home / "mode.txt").write_text("PASSWORD=Zq8x7Lm2Pw9Rt4\n")
+    (home / "mode.txt").chmod(0o600)
+    run(BIN / "lonca", "redact", home / "mode.txt", "all")
+    assert (home / "mode.txt").stat().st_mode & 0o777 == 0o600
     # ack: `lane` waits for this file
     run(BIN / "lane-done", "--ack", result)
     assert Path(str(result) + ".ack").exists()

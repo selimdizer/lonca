@@ -24,7 +24,7 @@ RULES = {
 # literals. Group 1 is the quoted value, group 2 the unquoted one. re.M: the same pattern runs over a whole file in `redact`.
 _KW = r"(?:(?<![A-Za-z])|(?<=(?-i:[a-z]))(?=(?-i:[A-Z])))(?:key|secret|token|passw(?:or)?d|pwd)s?(?:(?![A-Za-z])|(?=(?-i:[A-Z][a-z])))"
 GENERIC = re.compile(r"""(?imx)(?:\b[\w.-]*""" + _KW + r"""[\w.-]*["']?\s*[:=]\s*["']([^"'\s]{8,})["']
-    |^[ \t]*(?:export[ \t]+)?[\w.-]*?""" + _KW + r"""[\w.-]*[ \t]*[=:][ \t]*([^\s"'`$(){}\[\]]{8,})[ \t]*$)""")
+    |^[ \t]*(?:export[ \t]+)?[\w.-]*?""" + _KW + r"""[\w.-]*[ \t]*[=:][ \t]*([^\s"'`$(){}\[\]]{8,})[ \t]*(?:[ \t]\#.*)?$)""")
 # a URI with a password inline: scheme://user:password@host
 DB_URI = re.compile(r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?)://([^\s:/@]+):([^\s@/]{4,})@")
 PLACEHOLDER = re.compile(r"(?i)^[$<{%(]|example|changeme|placeholder|redacted|xxxx|your[_-]|\.\.\.|\*\*\*|^(?:none|null|true|false)$")
@@ -45,13 +45,16 @@ def _looks_secret(v):
 
 
 MAX_SECRETS_FILE = 1 << 20
+NOT_SECRET_KIND = {"file", "path", "endpoint", "url", "uri", "arn", "ref", "id", "hash", "algorithm", "name", "header"}
 
 
 def _generic_value(m):
-    """The matched value when it looks like a secret, else None: a name ending in file/path/endpoint holds a location, not a secret."""
+    """The matched value when it looks like a secret, else None. The last word of the name says what the value is: a location, a
+    reference, an identifier or a hash (`token_url`, `secret_arn`, `password_hash`) is not the secret; neither is a URL or ARN value."""
     name = re.split(r"[=:]", m.group(0), 1)[0].strip(" \t\"'")
+    last = re.split(r"[_.-]|(?<=[a-z])(?=[A-Z])", name)[-1].lower().rstrip("s")
     v = m.group(1) or m.group(2)
-    return None if re.search(r"(?i)(?:file|path|endpoint)s?$", name) or not _looks_secret(v) else v
+    return None if last in NOT_SECRET_KIND or re.match(r"(?i)(?:[a-z][a-z0-9+.-]*://|arn:)", v) or not _looks_secret(v) else v
 
 
 def _uri_password(m):
@@ -168,5 +171,6 @@ def redact(path, name, project="."):
             sub(re.compile(re.escape(v)), lambda m: m.group(0), r)
     tmp = Path(str(path) + ".redact.tmp")
     tmp.write_text(new)
+    tmp.chmod(os.stat(path).st_mode & 0o7777)   # a 0600 transcript stays 0600
     os.replace(tmp, path)
     return count
