@@ -12,7 +12,8 @@ commits stay until their PR is merged (ai-cleanup closes those).
 A lane with a report that is idle (not working, nothing of its own running, nothing changed) for pause_idle_min (config.toml,
 default 15; 0 = off) is paused (`lane --pause`): its agent stops, its worktree stays, the lead resumes it with `lane --resume`.
 A paused lane is never STALLED and its worktree is not removed here.
-A result file 10+ min old that `lane-done` did not check (the lane skipped it) is checked here (lonca_done): the lead gets
+A result file 10+ min old that `lane-done` did not check (the lane skipped it) is checked here (lonca_done), only for an open lane
+with a start_head record, not working, whose report is newer than its last fix round: the lead gets (via tell, once per report)
 one `CHECK: <lane> — OK` or the failures (branch not on origin, result not naming HEAD, scratch files, missing logs, ...).
 A lane with a report and an open PR whose checks are complete for its current head (merge-pr --dry-run passes: CI,
 evidence for the tier) gets one `READY: <repo>#<pr> head <sha> — run merge-pr` per head to its lead.
@@ -215,17 +216,26 @@ def ready(rec):
 
 
 def check_unrun(rec):
-    """Backstop of `lane-done`: a report nobody ran the check for is checked 10 min after it was written."""
+    """Backstop of `lane-done`: a report nobody ran the check for is checked 10 min after it was written.
+    Only a lane started by a lane-done-aware `lane` (start_head), still open, not working, whose report is newer than the
+    last fix-round marker; the same report is checked once."""
     sig = os.stat(rec["result"]).st_mtime_ns
-    if rec.get("checked") == sig or time.time() - sig / 1e9 < 600:
-        return
+    if (rec.get("paused") or not rec.get("start_head") or rec.get("checked") == sig or time.time() - sig / 1e9 < 600
+            or sig / 1e9 <= rec.get("round_at", 0) or not os.path.isdir(rec.get("worktree", ""))):
+        return   # no start_head: an older record, from before lane-done; a worktree that is gone: merged
+    term, known = hc_term(rec["name"])
+    status = (term or {}).get("status")
+    if not known or (status.get("state") if isinstance(status, dict) else status) == "working":
+        return   # still on a fix round, or cannot tell: look again next run
     lead = lead_of(rec)
     if not lead or any(c < " " for c in rec["name"] + rec["result"]):
         return
-    msg = f"CHECK: {rec['name']} — {lonca_done.line(rec)} (the lane did not run lane-done). Report: {rec['result']}"
+    msg = f"CHECK: {rec['name']} — {lonca_done.line(rec)} (backstop: the lane did not run lane-done). Report: {rec['result']}"
     print(msg)
-    if not DRY and hc("send", lead, msg)[0] == 0:   # not delivered: try again next run
-        rec["checked"] = sig
+    # tell queues it for a blocked lead (no wait here); a raw hc send would type into a dialog
+    if not DRY and subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "tell"), lead, msg],
+                                  env={**os.environ, "LONCA_TELL_WAIT": "0"}).returncode == 0:
+        rec["checked"] = sig   # not delivered: try again next run
 
 
 def close_if_empty(rec):

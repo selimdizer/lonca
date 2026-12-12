@@ -398,12 +398,16 @@ def worktree_removal_reason(worktree, *, scratch=False):
     return None
 
 
-def busy_reason(path, proc=Path("/proc")):
+def busy_reason(path, proc=Path("/proc"), *, skip_named=()):
     """Why `path` cannot be called free: "a process uses it", or why that cannot be told; None when no process uses it.
     /proc where there is one; else (macOS) one bounded `lsof` call. lsof exiting 1 with output only about a missing path
     is "nothing open"; any other stderr, another exit code, a timeout or no lsof is unknown, so busy."""
     if proc.is_dir():
-        return "a process uses it, or cannot tell" if path_in_use(path, in_use_paths() if proc == Path("/proc") else in_use_paths(proc)) else None
+        if skip_named:
+            used = in_use_paths(proc, skip_named=skip_named)
+        else:
+            used = in_use_paths() if proc == Path("/proc") else in_use_paths(proc)
+        return "a process uses it, or cannot tell" if path_in_use(path, used) else None
     try:
         r = subprocess.run(["lsof", "-t", "+D", str(path)], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
