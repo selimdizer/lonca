@@ -149,7 +149,7 @@ add_worktree() { git -C "$repo" -c gc.worktreePruneExpire=never worktree add "$@
 if [ $resume = 1 ] && [ -z "$r_session" ]; then   # no session to pick up: a new one, told what happened
   [ -f "$brief" ] || { echo "lane --resume: its session cannot be resumed and the brief $brief is gone" >&2; exit 1; }
   echo "lane --resume: no session id for $name ($agent): starting a NEW session with the brief, the last report and the commits" >&2
-  commits=$(git -C "$HOME/.herdr/worktrees/$rkey/$(printf '%s' "$branch" | tr '/' '-')" log --oneline "origin/$base..HEAD" 2>/dev/null | head -20 | cut -c1-100 | LC_ALL=C tr -c '[:print:]\n' '?' | tr '\n' ';')
+  commits=$(git -C "$r_worktree" log --oneline "origin/$base..HEAD" 2>/dev/null | head -20 | cut -c1-100 | LC_ALL=C tr -c '[:print:]\n' '?' | tr '\n' ';')
   prompt="$prompt This lane was paused and is resumed as a NEW session: your earlier session could not be picked up. Your earlier work is in this worktree; your last report is $result (read it). Commits on this branch so far: $commits Your lead's fix request follows in your input."
   quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
 fi
@@ -343,7 +343,18 @@ sys.exit(1)' "$name" && { ready=1; break; }
   fi
   if [ $resume = 1 ]; then   # the paused mark goes only once the agent reports ready; the fix request is typed after that
     pause=$HOME/lonca/bin/lane-pause
-    if ! hc get "$name" --json 2>/dev/null | python3 -I -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("state") == "live" else 1)'; then
+    # live (0), really finished (1), or hc did not say (2: failure, timeout, unreadable): only "finished" may start a new session
+    state=0; python3 -I -c 'import json,os,subprocess,sys
+try:
+    r = subprocess.run(["hc", "get", sys.argv[1], "--json"], capture_output=True, text=True, timeout=float(os.environ.get("LONCA_HC_TIMEOUT", 30)))
+    st = json.loads(r.stdout).get("state") if r.returncode == 0 else None
+except (OSError, ValueError, subprocess.TimeoutExpired, AttributeError):
+    st = None
+sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=$?
+    if [ $state = 2 ]; then   # unknown: nothing is forgotten, the lane stays paused and can be resumed again
+      python3 "$pause" abort "$name"
+      echo "lane: hc did not say whether $name runs: it stays paused with its session kept (hc get $name; lane --pause $name or lane --resume $name)" >&2; exit 1
+    elif [ $state = 1 ]; then
       if [ -n "$r_session" ]; then   # the CLI ended at once: its session is gone or stale; the documented fallback is a new session
         echo "lane --resume: $name ended at once: session $r_session could not be resumed; starting a NEW session" >&2
         hc rm "$name" >/dev/null 2>&1; python3 "$pause" forget "$name"

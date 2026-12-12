@@ -1645,6 +1645,19 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     assert r.returncode == 0 and "NEW session" in r.stderr, r.stdout + r.stderr
     assert log_.index(f"--resume '{sid}'") < log_.index("rm close-stale") < log_.index("--session-id"), log_
     assert "paused" not in stat(state_of(ctemp)), stat(state_of(ctemp))
+    # round 3. hc does not answer after the start: unknown is not "ended": nothing forgotten, still paused with its session
+    cwt, ctemp, _ = paused_lane("hiccup")
+    put(**{"close-hiccup": at("hiccup", cwt, ctemp)})
+    assert pausing("hiccup").returncode == 0
+    put()
+    up = at("hiccup", cwt, ctemp)
+    (home / "run.py").write_text("(home / 'terms.json').write_text(json.dumps(%r)); (home / 'hang').write_text('get close-hiccup')" % {"lead-cwd": str(root), "close-hiccup": up, "extra": [up]})
+    calls.write_text("")
+    r = subprocess.run([BIN / "lane", "--resume", "close-hiccup"], cwd=home, env={**env, "LONCA_HC_TIMEOUT": "2"}, text=True, capture_output=True)
+    (home / "hang").unlink()
+    st = stat(state_of(ctemp))
+    assert r.returncode == 1 and "did not say whether" in r.stderr and st["paused"] and st["session"] == sid, (r.stderr, st)
+    assert "rm close-hiccup" not in calls.read_text().splitlines()
     # round 2. a resumed agent that runs but never reports ready: stays paused, the fix request is not typed
     cwt, ctemp, _ = paused_lane("nr")
     put(**{"close-nr": at("nr", cwt, ctemp)})
