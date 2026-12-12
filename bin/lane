@@ -9,6 +9,14 @@
 #     the lead ends a lane on purpose: lane-watch will not report it STALLED; stops its terminal and work, removes its
 #     worktree (a read copy too) unless that has uncommitted changes or unpushed commits (then it is kept and says so),
 #     its temp folder when no process uses it; containers and compose volumes only once the worktree is gone (else stopped)
+#   lane --pause <name>
+#     stops the lane's agent and what it started, keeps its worktree, branch, temp folder and record, and stores the agent's
+#     session id; lane-watch does this by itself for a lane idle past pause_idle_min (default 15) after its report. Refused
+#     while the lane runs something of its own. A paused lane is not STALLED; `lanes` shows it as paused
+#   lane --resume <name> [<fix-file>]
+#     starts the paused lane's same session again in its worktree, as a new hc terminal with the same name in your space, and
+#     types the fix request. An agent that cannot resume (or whose session was not found) starts a new session with the brief,
+#     the last report and the branch's commits as context
 #   lane --browser <repo-dir> <branch> claude:<role> <brief-file> <result-file> [base-branch]
 #     a Claude lane with a browser: chrome-devtools MCP from ~/lonca-local/mcp/chrome-devtools.json (Codex/omp: not needed now)
 #   agent: claude:<role>[:<model>] (role: implementer|reviewer|verifier|security-auditor; model: e.g. sonnet, opus;
@@ -27,15 +35,25 @@
 set -eu
 [ "${1:-}" = --check ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-check" "$@"; }
 [ "${1:-}" = --close ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-close" "$@"; }
+[ "${1:-}" = --pause ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-pause" pause "$@"; }
 # Drop the calling agent's session variables: a lane is its own session (else Claude skips its transcript),
 # and an hc core started from here must not carry them (they include the caller's messaging token).
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*)$'); do unset "$v"; done
 # Agents run with full permissions; ~/lonca/shims (docker, pkill, killall, pgrep, lonca guards) go first in PATH.
 export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"   # Lonca's guards, then your own shims
-ro=0 browser=0 from= branch_created=0; case ${1:-} in --read) ro=1; shift ;; --browser) browser=1; shift ;; esac
+ro=0 browser=0 from= branch_created=0 resume=0 fix= sid=; case ${1:-} in --read) ro=1; shift ;; --browser) browser=1; shift ;; esac
 case ${1:-} in -h|--help|"") sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; esac
+if [ "${1:-}" = --resume ]; then
+  [ $# -eq 2 ] || [ $# -eq 3 ] || { echo "usage: lane --resume <name> [<fix-file>]   (lane --help)" >&2; exit 2; }
+  [ -z "${3:-}" ] || [ -f "$3" ] || { echo "lane --resume: no fix file $3" >&2; exit 1; }
+  [ -z "${3:-}" ] || fix=$(realpath "$3")
+  info=$(python3 "$(dirname "$(realpath "$0")")/lane-pause" info "$2") || exit 1
+  eval "$info"   # r_*: the lane's record, shell-quoted by lane-pause
+  resume=1 browser=$r_browser repo=$r_repo branch=$r_branch agent=$r_agent brief=$r_brief result=$r_result base=$r_base name=$r_name
+else
 [ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--browser] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }
 repo=$1 branch=$2 agent=$3 brief=$(realpath "$4") result=$5 base=${6:-}
+fi
 if [ $browser = 1 ]; then
   case $agent in claude:*) ;; *) echo "lane --browser: Claude lanes only (Codex/omp: not needed now)" >&2; exit 2 ;; esac
   [ -f "$HOME/lonca-local/mcp/chrome-devtools.json" ] || { echo "lane --browser: no $HOME/lonca-local/mcp/chrome-devtools.json" >&2; exit 1; }
@@ -70,7 +88,7 @@ prompt="Read ~/lonca/AGENTS.md for the project rules. Read the brief at $brief a
 psk="$proot/.claude/skills"
 [ -n "$proot" ] && [ "$proot" != "$(realpath "$repo")" ] && [ -d "$psk" ] && prompt="$prompt This project's own skills (follow the one that fits, e.g. its verify skill before you report done): $(ls -d "$psk"/*/SKILL.md 2>/dev/null | tr '\n' ' ')"
 # The brief's "Card:" line (Kanzo task, e.g. shop#44): the lane keeps that card current itself
-card=$(sed -n 's/^Card:[[:space:]]*\([A-Za-z0-9_-]*#[0-9][0-9]*\).*/\1/p' "$brief" | head -1)
+if [ $resume = 1 ]; then card=$r_card; else card=$(sed -n 's/^Card:[[:space:]]*\([A-Za-z0-9_-]*#[0-9][0-9]*\).*/\1/p' "$brief" | head -1); fi
 [ -n "$card" ] && prompt="$prompt Your Kanzo card is $card (kanzo MCP tools; in Claude load them with ToolSearch first): set it to doing now, add a short comment on what you did at each milestone, set its url to your PR when you open it, and move it to review when you finish or get stuck."
 [ $ro = 1 ] || prompt="$prompt Right after you have read the brief, run: ~/lonca/bin/lane-done --ack '$result' (the lead's lane start waits for it)."
 prompt="$prompt Stay inside this project: no other project's Kanzo cards (never project \"all\" or another slug) and no other project's files or past sessions."
@@ -85,6 +103,9 @@ case $agent in
             case $cm in *[!]A-Za-z0-9._[-]*) echo "lane: bad Claude model '$cm'" >&2; exit 2 ;; esac
             role=$("$HOME/lonca/bin/lonca-project" --claude-agent "$r" "$repo")
             cmd="claude --agent $role${cm:+ --model '$cm'} --permission-mode bypassPermissions"
+            # a session id we choose: a paused lane is resumed by it (claude --resume)
+            if [ $resume = 1 ] && [ -n "$r_session" ]; then sid=$r_session; cmd="$cmd --resume '$sid'"
+            else sid=$(python3 -I -c 'import uuid; print(uuid.uuid4())'); cmd="$cmd --session-id $sid"; fi
             [ $browser = 1 ] && cmd="$cmd"' --mcp-config "$HOME/lonca-local/mcp/chrome-devtools.json"' ;;
   # codex: full permissions; its own rules don't apply in that mode, the shims below do
   # interactive (not exec) so the Herdr app shows its status; --no-daemon is required under hc
@@ -115,10 +136,23 @@ case $agent in
   *) echo "unknown agent: $agent" >&2; exit 2 ;;
 esac
 quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
+# A resumed Codex or omp session: the id goes after the options (claude's went into its command above)
+rarg=
+if [ $resume = 1 ] && [ -n "$r_session" ]; then
+  case $r_session in *[!0-9A-Za-z._-]*) echo "lane --resume: odd session id" >&2; exit 1 ;; esac
+  case $agent in codex:*) cmd="codex resume ${cmd#codex }"; rarg=" '$r_session'" ;; omp:*) cmd="$cmd --resume='$r_session'" ;; esac
+fi
 
 rkey="$(basename "$(dirname "$repo")")-$(basename "$repo")"
 # Git can prune missing checkouts when adding a worktree. Leave their metadata intact.
 add_worktree() { git -C "$repo" -c gc.worktreePruneExpire=never worktree add "$@"; }
+if [ $resume = 1 ] && [ -z "$r_session" ]; then   # no session to pick up: a new one, told what happened
+  [ -f "$brief" ] || { echo "lane --resume: its session cannot be resumed and the brief $brief is gone" >&2; exit 1; }
+  echo "lane --resume: no session id for $name ($agent): starting a NEW session with the brief, the last report and the commits" >&2
+  commits=$(git -C "$r_worktree" log --oneline "origin/$base..HEAD" 2>/dev/null | head -20 | cut -c1-100 | LC_ALL=C tr -c '[:print:]\n' '?' | tr '\n' ';')
+  prompt="$prompt This lane was paused and is resumed as a NEW session: your earlier session could not be picked up. Your earlier work is in this worktree; your last report is $result (read it). Commits on this branch so far: $commits Your lead's fix request follows in your input."
+  quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
+fi
 if [ $ro = 1 ]; then
   case $agent in omp:*) ;; *) echo "lane --read: omp agents only (Claude read-only roles are subagents)" >&2; exit 2 ;; esac
   wt=$(realpath "$repo") ref=$base base=-
@@ -138,8 +172,11 @@ else
 # Worktrees live under ~/.herdr/worktrees: Claude already trusts that folder (no trust prompt in lanes).
 # <parent>-<repo> keeps same-named repos of different projects apart
 wt="$HOME/.herdr/worktrees/$rkey/$(printf '%s' "$branch" | tr '/' '-')"
+[ $resume = 0 ] || wt=$r_worktree   # the recorded path, not a recomputed one
 mkdir -p "$(dirname "$wt")"
-git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin
+[ $resume = 1 ] || python3 "$(dirname "$(realpath "$0")")/lane-pause" held "$repo" "$branch" || exit 1   # a paused lane has this branch
+[ $resume = 0 ] || [ -d "$wt" ] || { echo "lane --resume: the worktree $wt of $name is gone" >&2; exit 1; }
+[ $resume = 1 ] || git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin   # a resumed lane has its worktree; no new branch to start
 [ -n "$base" ] || base=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD | sed 's|^origin/||')
 [ -n "$base" ] || base=main
 if [ -d "$wt" ] && git -C "$wt" rev-parse -q --verify HEAD >/dev/null 2>&1; then
@@ -183,25 +220,30 @@ fi
 
   # hc names are unique among live terminals: repo prefix + branch, then a short hash if it had to be cut
 # prefix: the project's name (lonca-project above), not the folder: a read lane may run in a temp copy named src
+if [ $resume = 0 ]; then
 name=$(printf '%s-%s' "$(printf '%s' "${project%%	*}" | cut -c1-8)" "$branch" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_-' '-')
 h=$(printf '%s' "$rkey/$branch" | { sha1sum 2>/dev/null || shasum; } | cut -c1-6)
 [ ${#name} -gt 32 ] && name="$(printf '%s' "$name" | cut -c1-25)-$h"
+fi
 # the folder of the live terminal holding a name, if any
 live_cwd() { hc get "$1" --json 2>/dev/null | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d.get("state") == "live" and print(d["cwd"])' 2>/dev/null || true; }
 # Another repo of this project runs the same branch: its hash keeps the two apart (lonca#410)
-c=$(live_cwd "$name"); [ -n "$c" ] && [ "$c" != "$wt" ] && name="$(printf '%s' "$name" | cut -c1-25)-$h" && c=$(live_cwd "$name")
+c=$(live_cwd "$name"); [ $resume = 0 ] && [ -n "$c" ] && [ "$c" != "$wt" ] && name="$(printf '%s' "$name" | cut -c1-25)-$h" && c=$(live_cwd "$name")
 [ -z "$c" ] || { echo "lane: hc terminal $name already runs in $c; not starting a second one" >&2; exit 1; }
 # its own temp folder, so a cleanup inside it can't reach another lane's files (ai-cleanup removes it once idle);
 # Claude's and Codex's own settings may pin TMPDIR for their tools, so they get it through their override flags too
-ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX")
-"$HOME/lonca/bin/lonca-project" --resource-shims "$ltmp/resource-shims" "$repo" || exit 1
+if [ $resume = 1 ]; then ltmp=$r_temp; [ -d "$ltmp" ] || { echo "lane --resume: the temp folder $ltmp of $name is gone" >&2; exit 1; }   # the lane's own env file in it keeps what the lane appended
+else ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX")
+"$HOME/lonca/bin/lonca-project" --resource-shims "$ltmp/resource-shims" "$repo" || exit 1; fi
 # The lane's own env: the project's [lane.env] first, then what the lane appends (later lines win). Sourced by the
 # launcher and again before each shell call: Claude through CLAUDE_ENV_FILE (hook below), omp through its command
 # prefix, other bash `-c` calls through BASH_ENV (unset there, so scripts they start keep per-command overrides).
 lenv="$ltmp/lane.env" benv="$ltmp/bash_env"
+if [ $resume = 0 ]; then
 printf '%s\n' "$lane_env" > "$lenv"
 printf '%s\n' 'if [ -n "${BASH_EXECUTION_STRING+x}" ]; then unset BASH_ENV; [ ! -f "$LONCA_LANE_ENV" ] || . "$LONCA_LANE_ENV"; fi' > "$benv"
-printf '%s\n' '[ -z "${LONCA_USER_BASH_ENV:-}" ] || . "$LONCA_USER_BASH_ENV"' >> "$benv"   # your own BASH_ENV, by value: never re-expanded
+printf '%s\n' '[ -z "${LONCA_USER_BASH_ENV:-}" ] || . "$LONCA_USER_BASH_ENV"' >> "$benv"
+fi   # your own BASH_ENV, by value: never re-expanded
 case $agent in
   omp:*) cmd="$cmd"' --extension "$HOME/lonca/config/omp-lane"' ;;
   opencode:*) export OPENCODE_CONFIG_DIR="$HOME/lonca/config/opencode" ;;
@@ -227,7 +269,9 @@ esac
     prompt="$prompt Talk to your lead (hc terminal $HC_TERMINAL_ID; hc adds your name itself) only in two cases: a question the brief does not answer -> $HOME/lonca/bin/tell $HC_TERMINAL_ID 'QUESTION: <question>' and wait, the answer is typed into your input; after writing the report -> run ~/lonca/bin/lane-done '$result' '<one plain line for the owner: the outcome, e.g. PR #N opened, tests pass / 3 findings, 1 high / blocked on X>' (it checks your branch is pushed and named in the report, the files you changed, scratch files and the logs you cite, then sends DONE to the lead with that result; fix what it reports FAIL first, and a fix round is checked for a new commit). Never use hc send with --force: it types into a dialog. No progress or status messages: those go in the report."
     quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
   fi
-  [ $ro = 1 ] || run="exec $cmd '$quoted'"
+  if [ $ro = 1 ]; then :
+  elif [ $resume = 1 ] && [ -n "$r_session" ]; then run="exec $cmd$rarg"   # the session has its prompt already
+  else run="exec $cmd '$quoted'"; fi
   case $ro$agent in 0omp:*) run="export PI_SHELL_PREFIX=\"[ ! -f \\\"\\\$LONCA_LANE_ENV\\\" ] || . \\\"\\\$LONCA_LANE_ENV\\\"; \${PI_SHELL_PREFIX:-}\"; $run" ;; esac
   set -- --label "repo=$(basename "$(realpath "$repo")")"
   [ -n "$space" ] && set -- "$@" --label "herdr.space=$space" --label "herdr.tab=lane-$name"
@@ -258,9 +302,9 @@ PY
     [ -d "$wt" ] || add_worktree -q --detach "$wt" "$rcopy"
   fi
   # Record ownership before the terminal starts (a failed launch is still recoverable).
-  python3 "$HOME/lonca/bin/lane-record" "$name" "$wt" "${HC_TERMINAL_ID:-}" "$agent" "$base" "$result" "$card" \
-    "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief"
-  rm -f "$result.ack"   # an earlier run's confirmation must not count
+  [ $resume = 1 ] || python3 "$HOME/lonca/bin/lane-record" "$name" "$wt" "${HC_TERMINAL_ID:-}" "$agent" "$base" "$result" "$card" \
+    "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief" "$sid" "$browser"
+  [ $resume = 1 ] || rm -f "$result.ack"   # an earlier run's confirmation must not count
   set -- "$@" --label "lonca.run=$ltmp"
   # --outlive-parent: a lane keeps running if the lead's session ends; its exit is noted in the lead's input
   # Expand the child shell's PATH and positional argument inside hc.
@@ -282,25 +326,57 @@ PY
       fi
       echo "lane: hc could not start terminal $name; left for cleanup: $ltmp and $result.lane.json" >&2; exit 1; }
   # An agent reads what hc types into it only once it runs: wait for its first status report (a lead's first send was lost).
-  # An agent hc does not recognise never reports one: after 15 s it is not waited for.
+  # An agent hc does not recognise never reports one: after 15 s it is not waited for (ready=2).
+  ready=0
   if [ $ro = 0 ]; then
     i=0; while :; do
       hc ls --json 2>/dev/null | python3 -I -c 'import json,sys
 for t in json.load(sys.stdin).get("terminals", []):
-    if t.get("name") == sys.argv[1]: sys.exit(0 if t.get("status") else 2 if t.get("agent") in (None, "", "sh", "bash", "zsh", "env") else 1)
-sys.exit(1)' "$name" && break
+    if t.get("name") == sys.argv[1]: sys.exit(3 if t.get("state") == "finished" else 0 if t.get("status") else 2 if t.get("agent") in (None, "", "sh", "bash", "zsh", "env") else 1)
+sys.exit(1)' "$name" && { ready=1; break; }
       rc=$?; i=$((i+1))
-      [ $rc = 2 ] && [ $i -gt 15 ] && break
-      [ $i -le 90 ] || { echo "lane: $name has not reported ready after 90 s; a message sent now may be lost" >&2; break; }
+      [ $rc = 2 ] && [ $i -gt 15 ] && { ready=2; break; }
+      [ $rc = 3 ] && break   # the agent ended already
+      [ $i -le "${LONCA_READY_WAIT:-90}" ] || { echo "lane: $name has not reported ready after ${LONCA_READY_WAIT:-90} s; a message sent now may be lost" >&2; break; }   # LONCA_READY_WAIT is for tests
       sleep 1
     done
   fi
+  if [ $resume = 1 ]; then   # the paused mark goes only once the agent reports ready; the fix request is typed after that
+    pause=$HOME/lonca/bin/lane-pause
+    # live (0), really finished (1), or hc did not say (2: failure, timeout, unreadable): only "finished" may start a new session
+    state=0; python3 -I -c 'import json,os,subprocess,sys
+try:
+    r = subprocess.run(["hc", "get", sys.argv[1], "--json"], capture_output=True, text=True, timeout=float(os.environ.get("LONCA_HC_TIMEOUT", 30)))
+    st = json.loads(r.stdout).get("state") if r.returncode == 0 else None
+except (OSError, ValueError, subprocess.TimeoutExpired, AttributeError):
+    st = None
+sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=$?
+    if [ $state = 2 ]; then   # unknown: nothing is forgotten, the lane stays paused and can be resumed again
+      python3 "$pause" abort "$name"
+      echo "lane: hc did not say whether $name runs: it stays paused with its session kept (hc get $name; lane --pause $name or lane --resume $name)" >&2; exit 1
+    elif [ $state = 1 ]; then
+      if [ -n "$r_session" ]; then   # the CLI ended at once: its session is gone or stale; the documented fallback is a new session
+        echo "lane --resume: $name ended at once: session $r_session could not be resumed; starting a NEW session" >&2
+        hc rm "$name" >/dev/null 2>&1; python3 "$pause" forget "$name"
+        exec "$0" --resume "$name" ${fix:+"$fix"}
+      fi
+      python3 "$pause" abort "$name"
+      echo "lane: $name ended before it was ready: it stays paused (hc read $name; lane --resume $name tries again)" >&2; exit 1
+    fi
+    [ $ready != 0 ] || { echo "lane: $name runs but has not reported ready: it stays paused (lane-watch settles it; lane --pause $name stops it). The fix request was not typed." >&2; exit 1; }
+    { if [ -n "$r_session" ]; then python3 "$pause" resumed "$name"; else python3 "$pause" resumed "$name" "$sid" new; fi; } ||
+      echo "lane: could not clear the paused mark of $name" >&2
+    if [ -n "$fix" ]; then msg="Your lead resumed you for a fix round. Read $fix and fix what it lists in this worktree. Then update your report at $result and send DONE as before."
+    else msg="Your lead resumed you. Continue the lane; when you are done update your report at $result and send DONE as before."; fi
+    "$HOME/lonca/bin/tell" "$name" "$msg" || echo "lane: could not type the fix request into $name; send it yourself" >&2
+  fi
   # The agent runs `lane-done --ack` once it has read the brief (its prompt says so): say when it did not, within what is left of 90 s
-  if [ $ro = 0 ]; then
+  if [ $ro = 0 ] && [ $resume = 0 ]; then
     j=$i; while [ ! -e "$result.ack" ] && [ $j -le "${LONCA_ACK_WAIT:-90}" ]; do sleep 1; j=$((j+1)); done   # LONCA_ACK_WAIT is for tests
     [ -e "$result.ack" ] && echo "lane: $name read the brief" ||
       echo "lane: WARNING: $name has not confirmed reading the brief (no lane-done --ack in time); check: hc read $name --lines 40" >&2
   fi
   [ -n "$card" ] && { "$HOME/lonca/bin/kanzo-sync" set "$card" doing >/dev/null 2>&1 || echo "lane: could not set $card to doing" >&2; }
   [ $ro = 1 ] && { echo "lane: read-only $name in $wt (hc terminal $name) -> $result"; exit 0; }
+  [ $resume = 0 ] || { echo "lane: resumed $name in $wt (hc terminal $name, ${r_session:+session $r_session}${r_session:-NEW session}) -> $result"; exit 0; }
   echo "lane: $branch in $wt from ${from:-origin/$base} (hc terminal $name) -> $result"
