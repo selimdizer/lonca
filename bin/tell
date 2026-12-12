@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""tell <terminal> <text>: the one way a lane or checker messages its lead (or any terminal). tell --flush: deliver the queue.
+
+Never `hc send --force`: it types into a blocked program and answers its dialog. A plain `hc send` to a blocked terminal
+(status `blocked`: a permission prompt or question; hc exit code 9) is refused and types nothing. tell then retries for
+LONCA_TELL_WAIT seconds (default 120, every LONCA_TELL_STEP, default 5), and if the terminal is still blocked or hc did not
+answer, queues the message in ~/.cache/ai-runs/setup/tell-queue; lane-watch (every 10 min) delivers the queue later.
+A terminal that does not exist (3) or has finished (11) is an error, nothing is queued.
+"""
+import json, os, sys, time, uuid
+from pathlib import Path
+from lonca_registry import hc_call
+
+QUEUE = Path.home() / ".cache/ai-runs/setup/tell-queue"
+WAIT, STEP = float(os.environ.get("LONCA_TELL_WAIT", 120)), float(os.environ.get("LONCA_TELL_STEP", 5))
+GONE = (3, 11)
+
+
+def send(to, text):
+    """0 delivered, 1 never deliverable (no such terminal, finished, hc missing), 2 not now (blocked, no answer, other failure)."""
+    code = hc_call("send", to, text)[0]
+    return 0 if code == 0 else 1 if code in GONE + (127,) else 2
+
+
+def queue(to, text):
+    QUEUE.mkdir(parents=True, exist_ok=True)
+    tmp = QUEUE / f".{uuid.uuid4().hex}"
+    tmp.write_text(json.dumps({"to": to, "text": text}))
+    tmp.rename(QUEUE / f"{time.time_ns()}-{os.getpid()}.json")   # name order = send order
+
+
+def flush():
+    for f in sorted(QUEUE.glob("*.json")) if QUEUE.is_dir() else []:
+        try:
+            m = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        r = send(m["to"], m["text"])
+        if r == 2:
+            continue   # still blocked: the next run tries again
+        if r == 1:   # not deliverable: keep the text where the owner can read it
+            f.rename(f.with_suffix(".undeliverable"))
+            print(f"tell: {m['to']} cannot be reached, kept {f.with_suffix('.undeliverable')}", file=sys.stderr)
+        else:
+            f.unlink()
+
+
+def main():
+    if sys.argv[1:] == ["--flush"]:
+        return flush()
+    if len(sys.argv) < 3:
+        sys.exit("usage: tell <terminal> <text> | tell --flush")
+    to, text = sys.argv[1], " ".join(sys.argv[2:])
+    end = time.monotonic() + WAIT
+    while True:
+        r = send(to, text)
+        if r != 2 or time.monotonic() >= end:
+            break
+        time.sleep(STEP)
+    if r == 1:
+        sys.exit(f"tell: {to} cannot be reached (no such terminal, finished, or hc missing)")
+    if r == 2:
+        queue(to, text)
+        print(f"tell: {to} is blocked or silent; queued, lane-watch delivers it when it is free")
+
+
+if __name__ == "__main__":
+    main()

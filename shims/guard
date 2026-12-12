@@ -1,7 +1,7 @@
 #!/bin/sh
 # Command guard for agents started with full permissions (Codex bypass mode skips its own rules).
-# Symlinked as pkill, killall, lonca, docker in ~/lonca/shims; agent launches put that dir first in PATH.
-# What it still enforces: no pkill/killall, no lonca init/remove/migrate or questions answer/drop in a lane, docker
+# Symlinked as pkill, killall, lonca, docker, hc in ~/lonca/shims; agent launches put that dir first in PATH.
+# What it still enforces: no pkill/killall, no `hc send --force` in a lane, no lonca init/remove/migrate or questions answer/drop in a lane, docker
 # lane labels. The git rules (push to main, force-push, hook skips ...) are written rules in ~/lonca/AGENTS.md.
 name=$(basename "$0")
 L=$(dirname "$(dirname "$(readlink -f "$0")")")   # the Lonca checkout this shim belongs to
@@ -14,6 +14,8 @@ real_path=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx "$here" | grep -vx "$(d
 
 case $name in
   pkill|killall) deny "stop only processes you started, by PID" ;;
+  hc)   # --force types into a blocked program and answers its dialog; `lonca/bin/tell` waits and queues instead
+    case ${LONCA_LANE:+lane}:${1:-}:$args in lane:send:*" --force "*) deny "use ~/lonca/bin/tell <terminal> <text>: it never types into a dialog and never loses the message" ;; esac ;;
   docker)
     # In a lane (LONCA_LANE carries its name; 1 = a lane started before names), its containers carry the lane's label
     # so closing the lane removes them. shortcut: knows the global flags that take a value, not every plugin's.

@@ -11,6 +11,7 @@
 - No AI traces in any PR, issue, comment or commit message, in any project: no AI tool or model names as authors or reviewers, no "Generated with", no co-author lines. Describe checks without naming the tools ("independent review: approved").
 - A permission rule or hook blocked you: don't get the same thing done another way (another agent, another tool, editing the rule). Tell the owner what was blocked and let them decide.
 - Parallel work on the same repo: every agent uses its own `git worktree` and branch. Never edit a working tree another agent or the owner is using.
+- Message a lead or the owner's terminal with `~/lonca/bin/tell <terminal> <text>`, never `hc send --force` (it types into a dialog and answers it; the guard refuses it in lanes). `tell` waits while the terminal is blocked, then queues the message for `lane-watch`.
 - Never `pkill`/`killall` by name pattern; stop only processes you started, by PID.
 - Delete only what you created, by the exact path you created (the one `mktemp` printed), written out in the command: `rm -r /var/tmp/agents/x.Ab12`. A path given as `$VAR` or `$(…)` makes Claude ask the owner even in bypass mode, and the run waits. Never `rm` with a glob or pattern in a folder others use (temp folders, `~/.herdr/worktrees`, run folders).
 - Use only containers, databases and services you started yourself, named after your lane or run (`<lane>-pg`), even when one with the name you need is already running: its owner may remove it mid-test.
