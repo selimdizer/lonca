@@ -262,7 +262,7 @@ def main():
     for rule, v in fake.items():
         assert rule in ls.scan_line("x " + v + " y"), rule
     assert "generic-secret-assignment" in ls.scan_line("DB_PASSWORD=hunter2-not-real")
-    key = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nAAAA\nBBBB\n-----END PGP PRIVATE KEY BLOCK-----"
+    key = "-----" + "BEGIN PGP PRIVATE KEY BLOCK-----\nAAAA\nBBBB\n-----END PGP PRIVATE KEY BLOCK-----"   # built, so this file scans clean
     assert "private-key" in ls.scan_line(key.splitlines()[0])
     (home / "k.txt").write_text(f"before\n{key}\nafter\n")
     assert run(BIN / "lonca", "redact", home / "k.txt", "private-key").strip() == "1 replacement(s)"
@@ -316,7 +316,8 @@ def main():
               'keyboard_layout = "Zq8x7Lm2Pw9Rt4"', "KEYBOARD_LAYOUT=Zq8x7Lm2Pw9Rt4", 'monkeyId = "Zq8x7Lm2Pw9Rt4"',
               "postgres://user:pass@h/x", "postgres://u:changeme@h/x", "postgres://app:hunter@h/x"):
         assert ls.scan_line(l) == [], l
-    for l in ('apiKey = "Zq8x7Lm2Pw9Rt4"', "passwords: Zq8x7Lm2Pw9Rt4", 'client_secret = "Zq8x7Lm2Pw9Rt4"', "postgres://app:S3cr3tPw9@h/x"):
+    V = "Zq8" + "x7Lm2Pw9Rt4"
+    for l in (f'apiKey = "{V}"', f"passwords: {V}", f'client_secret = "{V}"', "postgres://app:" + "S3cr3t" + "Pw9@h/x"):
         assert ls.scan_line(l), l
     (home / "proj/adir").mkdir()
     (home / "proj/big.txt").write_text("PW=" + "x" * (2 << 20))
@@ -328,12 +329,20 @@ def main():
               'password_hash = "argon2id"', 'tokenId = "Zq8x7Lm2Pw9Rt4"', "SECRET_REF=Zq8x7Lm2Pw9Rt4", 'auth_header = "Zq8x7Lm2Pw9Rt4"',
               'key_name = "Zq8x7Lm2Pw9Rt4"', 'token = "https://auth.acme.io/x1"'):
         assert ls.scan_line(l) == [], l
-    for l in ('API_TOKEN="Zq8x7Lm2Pw9Rt4"', "PASSWORD=hunter2x9  # note", 'secretKey = "Zq8x7Lm2Pw9Rt4"', 'valid_token = "Zq8x7Lm2Pw9Rt4"'):
+    for l in (f'API_TOKEN="{V}"', "PASSWORD=" + "hunter2" + "x9  # note", f'secretKey = "{V}"', f'valid_token = "{V}"'):
         assert "generic-secret-assignment" in ls.scan_line(l), l
     (home / "mode.txt").write_text("PASSWORD=Zq8x7Lm2Pw9Rt4\n")
     (home / "mode.txt").chmod(0o600)
     run(BIN / "lonca", "redact", home / "mode.txt", "all")
     assert (home / "mode.txt").stat().st_mode & 0o777 == 0o600
+    # fix round 4: id/ref are quiet for a UUID or a short value; a long random one hits; the test file itself scans clean
+    uuid, rnd = "123e4567-e89b-12d3-a456-426614174000", "Zq8x7Lm2Pw9Rt4Vb5Nc6X" + "d3Fg1Hj0Kl9Mn8Bq7Ws"
+    for l in (f'secret_id = "{uuid}"', f"TOKEN_REF={uuid}", f'token_id = "{V}"'):
+        assert ls.scan_line(l) == [], l
+    for l in (f'secret_id = "{rnd}"', f"TOKEN_REF={rnd}"):
+        assert "generic-secret-assignment" in ls.scan_line(l), l
+    own = Path(__file__).read_text()
+    assert ls.scan_text(own, "lane-done.py") == [], ls.scan_text(own, "lane-done.py")
     # ack: `lane` waits for this file
     run(BIN / "lane-done", "--ack", result)
     assert Path(str(result) + ".ack").exists()
