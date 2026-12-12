@@ -11,7 +11,7 @@ Plain Markdown in git. Every agent (Claude, Codex, omp, opencode) loads `MEMORY.
 | `personal/` | Everything else | other |
 
 A group can own several folders: add a line under its heading in `MEMORY.md`, for example
-`- 24 notes; index `dhl/INDEX.md` (loaded automatically in `~/Work/DHL/**` sessions)`. The SessionStart hook reads the
+``- 24 notes; index `dhl/INDEX.md` (loaded automatically in `~/Work/DHL/**` sessions)``. The SessionStart hook reads the
 closest `.lonca.toml`'s project, and when that project has no `<project>/INDEX.md` it loads the group whose `~/…/**`
 claim covers the project root. The deepest claim wins; a folder claimed by two groups prints a warning naming both.
 The memory root is `~/ai-memory`, the fixed default Lonca installs.
