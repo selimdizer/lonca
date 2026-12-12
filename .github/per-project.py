@@ -111,7 +111,7 @@ printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
                     b'[lane.env]\nDATABASE_URL = postgres://unquoted\n',
                     *(f'[lane.env]\n{n} = "x"\n'.encode() for n in ("LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "IFS",
                       "CDPATH", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "LD_AUDIT", "BASH_FUNC_x",
-                      "BASH_XTRACEFD", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "NODE_OPTIONS"))):
+                      "BASH_XTRACEFD", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "NODE_OPTIONS", "PYTHONPATH"))):
             marker.write_bytes(original + b"\n" + bad)
             refused = subprocess.run([SRC / "bin/lane", repo, "feat/env-bad", "omp:example/small", brief,
                                       home / ".cache/ai-runs/fixture/run/env-bad.result", main], capture_output=True, text=True)
@@ -129,6 +129,24 @@ printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
         r = subprocess.run([SRC / "bin/lonca-project", broken], capture_output=True, text=True,
                            env={k: v for k, v in os.environ.items() if k != "LONCA_PROJECT"})
         assert r.returncode == 2 and "[lane.env]" not in r.stderr and str(broken / ".lonca.toml") in r.stderr, r.stderr
+        # a parse error names the table it stopped in, an error on a header line included; never a fixed one
+        clean = {k: v for k, v in os.environ.items() if k != "LONCA_PROJECT"}
+        for name, text, flag, want in (
+                ("resources-value", '[resources.demo]\ncommands = [\n', "--resources", "[resources.demo] in "),
+                ("resources-header", '[[resources.demo]\ncommands = ["x"]\n', "--resources", "[resources.demo] in "),
+                ("lane-value", '[lane.env]\nA = \n', "--lane-env", "[lane.env] in "),
+                ("lane-header", '[lane.env\nA = "x"\n', "--lane-env", "[lane.env] in "),
+                ("other-table", '[lane.env]\nA = "x"\n[other]\nB = \n', "--lane-env", "[other] in ")):
+            d = base / ("marker-" + name)
+            d.mkdir()
+            (d / ".lonca.toml").write_text(text)
+            r = subprocess.run([SRC / "bin/lonca-project", flag, d], capture_output=True, text=True,
+                               env=clean if flag == "--lane-env" else dict(clean, LONCA_PROJECT="x"))
+            assert r.returncode == 2 and want in r.stderr and "Traceback" not in r.stderr, (name, r.stderr)
+        shims = base / "label-shims"
+        r = subprocess.run([SRC / "bin/lonca-project", "--resource-shims", shims, base / "marker-resources-value"],
+                           capture_output=True, text=True, env=dict(clean, LONCA_PROJECT="x"))
+        assert r.returncode == 2 and "[resources.demo] in " in r.stderr and not shims.exists(), r.stderr
     finally:
         marker.write_bytes(original)
         (home / ".bash_profile").unlink()

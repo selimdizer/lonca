@@ -306,16 +306,17 @@ if "--ask" in args or "--ask-file" in args:
         sys.exit(f"leads: {flag} needs a value")
     q = args[i + 1]
     if flag == "--ask-file":
+        path = q
         try:
-            data = open(q, "rb").read()
+            data = open(path, "rb").read()
         except OSError as e:
-            sys.exit(f"leads: cannot read {q}: {e.strerror}")
+            sys.exit(f"leads: cannot read {path}: {e.strerror}")
         try:
             q = data.decode("utf-8")
         except UnicodeDecodeError:
-            sys.exit(f"leads: {q} is not UTF-8 text")
+            sys.exit(f"leads: {path} is not UTF-8 text")
         if "\0" in q:
-            sys.exit(f"leads: {q} contains a NUL byte, not a question")
+            sys.exit(f"leads: {path} contains a NUL byte, not a question")
     q, wanted = q.strip(), args[:i] + args[i + 2:]
     if any(w.startswith("-") for w in wanted):
         sys.exit(f"leads: unknown option {next(w for w in wanted if w.startswith('-'))}")

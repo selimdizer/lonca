@@ -91,12 +91,14 @@ def main():
         assert "the owner's setup session" in sent[0][1] and "> line one" in sent[0][1] and "$(x)" in sent[0][1]
         p, _ = run("--ask-file", str(d / "missing"))
         assert p.returncode != 0 and "cannot read" in p.stderr
-        (d / "nul.txt").write_bytes(b"question\0with NUL\n")
-        p, sent = run("--ask-file", str(d / "nul.txt"))
-        assert p.returncode != 0 and not sent and "NUL" in p.stderr and "Traceback" not in p.stderr, p.stderr
-        (d / "latin1.txt").write_bytes(b"caf\xe9 au lait\n")
-        p, _ = run("--ask-file", str(d / "latin1.txt"))
-        assert p.returncode != 0 and not sent and "UTF-8" in p.stderr and "Traceback" not in p.stderr, p.stderr
+        nul = d / "nul.txt"
+        nul.write_bytes(b"secret-body\0with NUL\n")
+        p, sent = run("--ask-file", str(nul))
+        assert p.returncode != 0 and not sent and "NUL" in p.stderr and str(nul) in p.stderr and "secret-body" not in p.stderr and "Traceback" not in p.stderr, p.stderr
+        latin = d / "latin1.txt"
+        latin.write_bytes(b"caf\xe9 au lait\n")
+        p, sent = run("--ask-file", str(latin))
+        assert p.returncode != 0 and not sent and "UTF-8" in p.stderr and str(latin) in p.stderr and "caf" not in p.stderr and "Traceback" not in p.stderr, p.stderr
         p, sent = run("--ask", "q", "solo", me="t5")                                 # own project, asker is its lead
         assert p.returncode == 1 and not sent and "your own project solo" in p.stdout and "no live lead for solo" not in p.stdout, p.stdout
         p, sent = run("--ask", "q", "tebli", me="t4", HIDE="t1,t3")                  # own project, no lead of it live
