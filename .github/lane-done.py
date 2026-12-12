@@ -87,7 +87,7 @@ def main():
     assert out.startswith("check: OK; WARN: 1 file(s) outside the brief's Paths: other.txt"), out
     assert not calls.exists()
     out = done("PR #1 opened")
-    assert calls.read_text().strip() == f"send lead-1 DONE: PR #1 opened [check: {out.split('check: ', 1)[1].strip()}] — {result}"
+    assert calls.read_text().strip().splitlines()[-1] == f"send lead-1 -- DONE: PR #1 opened [check: {out.split('check: ', 1)[1].strip()}] — {result}"
 
     # fix round: the lead marks HEAD; a DONE without a new commit says so, a new commit clears it
     fix = run_dir / "x.fix1.md"

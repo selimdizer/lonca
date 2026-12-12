@@ -8,7 +8,7 @@
 lane-watch runs the same check for a result nobody ran it for (10 min after the report), so it cannot be skipped."""
 import json, os, re, sys
 from pathlib import Path
-from lonca_registry import hc_call
+import subprocess
 from lonca_done import line, update_state, _git
 
 
@@ -44,8 +44,10 @@ def main(argv):
     out = line(rec)
     print("check: " + out)
     if len(argv) == 2 and rec.get("lead"):
-        code, _, _ = hc_call("send", rec["lead"], f"DONE: {argv[1]} [check: {out}] — {rec['result']}")
-        if code != 0:
+        # `tell`: waits for a lead in a dialog, queues the message, never types into it
+        sent = subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "tell"), rec["lead"],
+                               f"DONE: {argv[1]} [check: {out}] — {rec['result']}"])
+        if sent.returncode != 0:
             sys.exit("lane-done: could not send DONE to the lead; send it yourself")
         update_state(rec, checked=os.stat(rec["result"]).st_mtime_ns)
 
