@@ -396,6 +396,7 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
             (f"{two} (lonca#12, lonca#13, other#7)", "high", True, ""),
             (f"{two} (lonca#12)", "high", False, "2 findings, 1 distinct cards"),
             (f"{two} (lonca#12, Lonca#12)", "high", False, "2 findings, 1 distinct cards"),
+            (f"{two} (straße#1, STRASSE#1)", "high", False, "2 findings, 1 distinct cards"),   # only casefold() joins these
             (two, "high", False, "0 distinct cards"),
             ("SECURITY: FINDINGS (0), highest: LOW", "high", False, "expected"),   # no findings is CLEAN
             (f"Card: lonca#12, other#7\nlonca#1 lonca#2\n{two}", "high", False, "0 distinct cards"),
