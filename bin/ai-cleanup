@@ -7,7 +7,7 @@ import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 from pathlib import Path
 from lonca_legacy import Legacy
 from lonca_registry import registered, records, lane_worktree, resources, identity, names, forget_resource
-from lonca_registry import remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep, mount_points, release_temp, in_use_paths, path_in_use
+from lonca_registry import remove_check_copies, path_busy, remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep, mount_points, release_temp, in_use_paths, path_in_use
 
 DRY = "--dry-run" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
@@ -50,6 +50,8 @@ def mounts():
     return MOUNTS
 
 def busy(path):
+    if not Path("/proc").is_dir():
+        return path_busy(path)   # macOS: lsof per path
     global USED
     if USED is UNREAD:
         USED = in_use_paths()
@@ -161,11 +163,14 @@ live = {rec["name"] for _, rec in lanes if Path(rec["worktree"]).exists()}
 gone = {rec["name"] for _, rec in lanes if rec.get("base") != "-" and not Path(rec["worktree"]).exists()}
 for msg in remove_lane_containers(ended | (gone - live), DRY):
     say(msg)
+for lane in sorted(ended | (gone - live)):   # the checkers' copies end with their lane (kept while a process uses one)
+    for msg in remove_check_copies(lane, next(r["project"] for _, r in lanes if r["name"] == lane), DRY):
+        say(msg)
 
 for root in projects:
     for folder in resources(root, "temp"):
         if (folder.name.startswith(("lane-", "session-")) and folder.is_dir() and folder.stat().st_uid == UID
-                and not busy(folder) and not touched_within(folder, AGE_H)):
+                and not touched_within(folder, AGE_H) and not busy(folder)):
             if remove(folder, f"recorded temp, unused for {AGE_H:g}h") and not DRY:
                 forget_resource(root, "temp", folder)
 
@@ -203,7 +208,7 @@ for entry in entries:
     except OSError:
         continue
     if (owned and entry.name not in (f"claude-{UID}", ".lonca-tmpdir") and str(entry) not in keep
-            and not busy(entry) and not touched_within(entry, AGE_H)):
+            and not touched_within(entry, AGE_H) and not busy(entry)):
         remove(entry, f"unused for {AGE_H:g}h in the temp dir")
 
 base = HOME / ".cache/ai-runs"
@@ -213,7 +218,7 @@ for folder, members in runs.items():
             or any(rec["run_id"] != identity(folder) or rec.get("base") != "-" and Path(rec["worktree"]).exists() for rec in members)
             or set(folder.glob("*.lane.json")) != {Path(rec["result"] + ".lane.json") for rec in members}):
         continue
-    if not busy(folder) and not touched_within(folder, 30 * 24):
+    if not touched_within(folder, 30 * 24) and not busy(folder):
         if remove(folder, "recorded run unused for 30 days") and not DRY:
             for rec in members:
                 forget_resource(rec["project"], "lane", rec["result"] + ".lane.json")
