@@ -76,17 +76,35 @@ assert s.pr_issue([dict(prs()[0], mergeable="UNKNOWN")]) is None          # UNKN
 assert "no checks" in s.pr_issue([dict(prs()[0], mergeable="UNKNOWN", statusCheckRollup=[])])[1]
 assert s.pr_issue([dict(prs()[0], mergeable="CONFLICTING", isCrossRepository=True)]) is None   # a fork's PR is not the lane's
 
+# the model comes from the lines around the hit, then the agent spec; another model named far above is not used
+far = "Reviewing gpt-5 notes\n" + "x\n" * 3 + "Error: usage limit reached for opus\n"
+assert "opus" in one(far, "claude", "quota")[2]
+assert "model unknown" in one("Reviewing gpt-5 notes\n" + "x\n" * 6 + "Error: usage limit reached\n", "claude", "quota")[2]
+assert "gpt-6.2-sol" in s.screen_issues("Error: usage limit reached\n", "codex", "codex:gpt-6.2-sol")[0][2]
+
+# a command that looks like a secret is withheld from the message
+secret = "export STRIPE_SECRET_KEY=" + "sk_" + "live_" + "a1B2c3D4e5F6g7H8i9J0k1L2"
+assert "sk_" not in one(f"  $ {secret}\n  Would you like to run the following command?\n", "codex", "prompt")[2]
+
+# a lane that only prints such words is quiet while it works; a blocked or idle one, or the same hit at the next run, is told
+hit = s.screen_issues("grep usage limit src\nsrc/a.py: usage limit reached\n", "claude")
+assert hit and s.confirmed(hit, "working", {})[0] == []
+told, seen = s.confirmed(hit, "working", {})
+assert s.confirmed(hit, "working", seen)[0] == hit
+assert s.confirmed(hit, "blocked", {})[0] == hit and s.confirmed(hit, "idle", {})[0] == hit
+assert s.confirmed(hit, "working", {"quota": "other"})[0] == []
+
+import shutil
 d = tempfile.mkdtemp(prefix="stuck-")
-w = lambda name, v, h: Path(d, name).write_text(f"VERDICT: {v}\nHEAD: {h}\n")
-w("l.verify.md", "NEEDS_WORK", "aaa1111")
-assert s.needs_work_heads(d, "l") == ["verify:aaa1111"]
-w("l.review.md", "NEEDS_WORK", "aaa1111")
-seen = s.needs_work_heads(d, "l")
-assert len(seen) == 2 and s.rounds(seen) == 1        # verify + review of one head: one round
-w("l.verify.md", "NEEDS_WORK", "bbb2222"); w("l.review.md", "SHIP", "bbb2222")
-seen = sorted(set(seen) | set(s.needs_work_heads(d, "l")))
-assert s.rounds(seen) == 2
-w("l.verify.md", "PASS", "ccc3333"); w("l.review.md", "NEEDS_WORK", "ccc3333")
-assert s.rounds(sorted(set(seen) | set(s.needs_work_heads(d, "l")))) == 3
-assert s.needs_work_heads(d, "none") == []
+try:
+    # merge-evidence appends a block per check: the file holds every round, short and full heads alike
+    Path(d, "l.verify.md").write_text("VERDICT: NEEDS_WORK\nPERF: OK\nHEAD: aaa1111\n\nVERDICT: NEEDS_WORK\nPERF: OK\nHEAD: bbb2222\n\n**VERDICT: PASS**\nHEAD: ccc3333\n")
+    Path(d, "l.review.md").write_text("VERDICT: NEEDS_WORK\nHEAD: aaa1111deadbeef\nVERDICT: NEEDS_WORK\nHEAD: ddd4444\n")
+    heads = s.needs_work_heads(d, "l")
+    assert heads == ["aaa1111", "bbb2222", "aaa1111deadbeef", "ddd4444"], heads
+    assert s.rounds(heads) == 4
+    assert s.rounds(heads, lambda h: h[:7]) == 3      # a short and a whole sha of one commit are one round
+    assert s.needs_work_heads(d, "none") == []
+finally:
+    shutil.rmtree(d)
 print("stuck-lanes: OK")

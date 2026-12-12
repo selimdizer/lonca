@@ -3,9 +3,10 @@
 The per-harness screen patterns live in one table (SCREEN). A screen issue is (kind, signature, text): the signature
 stays the same while the same thing is on screen (digits such as "Reconnecting... 2/5" are left out), so lane-watch
 tells the lead once per episode."""
-import json, re
+import re
+from lonca_secrets import scan_line
 
-TAIL = 14   # a message counts only in the last non-empty lines of the screen: older ones are history, or the lane's own text
+TAIL = 14   # a message counts only in the last non-empty lines of the screen: older ones are history
 
 _PROMPT_Q = {   # a permission question the lane waits on; a bypass-mode lane should never show one
     "claude": r"Do you want to (proceed|make this edit|create|run|allow)|can'?t be sure it read this command|requires approval",
@@ -36,8 +37,23 @@ def _lines(text):
     return [_BOX.sub(" ", l).strip() for l in text.splitlines()]
 
 
-def screen_issues(text, harness):
-    """[(kind, signature, text)] for what the screen shows now: kind is prompt, dialog or quota."""
+def safe(text):
+    """Screen text goes to the lead's input and a log: a line that looks like a secret (KEY=..., token=...) is withheld."""
+    return "(withheld: looks like a secret)" if scan_line(text) else text
+
+
+def model_near(lines, i, agent=""):
+    """The model named on the hit line, else the nearest line around it (a footer or status line), else in the agent spec."""
+    for d in (0, 1, -1, 2, -2, 3, -3):
+        if 0 <= i + d < len(lines) and (m := _MODEL.search(lines[i + d])):
+            return m.group(1)
+    m = _MODEL.search(str(agent))
+    return m.group(1) if m else "model unknown"
+
+
+def screen_issues(text, harness, agent=""):
+    """[(kind, signature, text)] for what the screen shows now: kind is prompt, dialog or quota. Whether the lane is really
+    stuck (not just printing such words) is decided by `confirmed`."""
     lines = _lines(text)
     tail = [l for l in lines if l][-TAIL:]
     out = []
@@ -47,22 +63,23 @@ def screen_issues(text, harness):
             around = [x for x in lines[max(0, i - 8):i + 8] if x]
             cmd = next((x[2:].strip() for x in around if x.startswith("$ ")), "") or " ".join([x for x in lines[max(0, i - 6):i] if x][-3:])
             cmd = re.sub(r"\s+", " ", cmd)[:300] or "(command text not on screen)"
+            cmd = safe(cmd)
             out.append(("prompt", "prompt:" + cmd, f"permission prompt on screen ({l[:80]}); command: {cmd}"))
             break
     for pat in _DIALOG.get(harness, []):
         hit = next((l for l in tail if re.search(pat, l, re.I)), None)
         if hit and not any(k == "prompt" for k, _, _ in out):
-            out.append(("dialog", f"dialog:{pat}", f"dialog on screen: {hit[:120]}"))
+            out.append(("dialog", f"dialog:{pat}", f"dialog on screen: {safe(hit[:120])}"))
             break
     for pat in _QUOTA:
         hit = next((l for l in tail if re.search(pat, l, re.I)), None)
         if hit:
-            model = _MODEL.search(text)
-            model = model.group(1) if model else "model unknown"
+            nz = [l for l in lines if l]
+            model = model_near(nz, len(nz) - len(tail) + tail.index(hit), agent)
             retry = _RETRY.search("\n".join(tail))
             how = (f"; {harness} is retrying itself ({retry.group(1)} {retry.group(2)}/{retry.group(3)})" if retry
                    else f"; {harness} is not retrying")
-            out.append(("quota", f"quota:{harness}:{model}:{pat}", f"quota/limit message on screen for {model} ({harness}): {hit[:140]}{how}"))
+            out.append(("quota", f"quota:{harness}:{model}:{pat}", f"quota/limit message on screen for {model} ({harness}): {safe(hit[:140])}{how}"))
             break
     return out
 
@@ -81,19 +98,33 @@ def pr_issue(prs):
 
 
 def needs_work_heads(run_dir, lane):
-    """['kind:head'] for each verify/review file whose verdict is NEEDS_WORK: the file holds the latest round, lane-watch keeps the history."""
+    """Every head with a NEEDS_WORK verdict in the lane's verify and review files. merge-evidence appends a block per check, so the
+    file holds the whole history: each VERDICT line pairs with the first HEAD line after it."""
     out = []
     for kind in ("verify", "review"):
         try:
-            rows = [l.split(":", 1) for l in open(f"{run_dir}/{lane}.{kind}.md") if ":" in l]
+            with open(f"{run_dir}/{lane}.{kind}.md") as f:
+                lines = [l.strip().strip("*").strip() for l in f]
         except OSError:
             continue
-        got = {k.strip(): v.strip() for k, v in rows if k.strip() in ("VERDICT", "HEAD")}
-        if got.get("VERDICT") == "NEEDS_WORK" and got.get("HEAD"):
-            out.append(f"{kind}:{got['HEAD']}")
+        verdict = None
+        for l in lines:
+            if l.startswith("VERDICT:"):
+                verdict = l[8:].strip()
+            elif l.startswith("HEAD:") and verdict:
+                if verdict == "NEEDS_WORK" and l[5:].strip():
+                    out.append(l[5:].strip())
+                verdict = None
     return out
 
 
-def rounds(seen):
-    """Distinct heads with a NEEDS_WORK verdict (a verify and a review of one head are one round)."""
-    return len({s.split(":", 1)[1] for s in seen})
+def confirmed(issues, status, seen):
+    """(issues to tell, signatures seen now). A screen with such words may be the lane's own output (a grep, a cat, a diff), so a hit
+    counts when the harness is not producing output (status blocked or idle) or the same hit was already on screen at the last run."""
+    now = {k: sig for k, sig, _ in issues}
+    return [i for i in issues if status in ("blocked", "idle") or seen.get(i[0]) == i[1]], now
+
+
+def rounds(heads, full=lambda h: h):
+    """Distinct commits with a NEEDS_WORK verdict (a verify and a review of one commit are one round); full() makes a short sha whole."""
+    return len({full(h) for h in heads})

@@ -29,7 +29,7 @@ from pathlib import Path
 import lonca_done, lonca_stuck
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use, name_has_worktree,
-                            lane_work, identity, hc_call, hc_term, hc_terminals, stale_shells, worktree_removal_reason)
+                            lane_work, identity, hc_call, HC_TIMEOUT, hc_term, hc_terminals, stale_shells, worktree_removal_reason)
 
 DRY = "--dry-run" in sys.argv
 IDLE_MIN = 30
@@ -359,8 +359,9 @@ PR_MIN = 300   # a PR that cannot go on for this long (seconds) while the lane w
 
 
 def stuck(rec):
-    """Tell the lead once per episode what holds a lane up (lonca_stuck). State in rec: screen_told, pr_bad, pr_told, nw_seen, nw_told."""
-    if rec.get("base") == "-" or rec.get("paused") or rec.get("closed"):
+    """Tell the lead once per episode what holds a lane up (lonca_stuck). State in rec: screen_told (episode key -> signature,
+    also "pr" and "nw"), screen_seen (hits of the last run), pr_bad (PR id and when first seen), nw_seen (NEEDS_WORK heads kept as history)."""
+    if rec.get("paused") or rec.get("closed"):
         return
     lane = os.path.basename(rec["result"])
     lane = lane[:-len(".result.md")] if lane.endswith(".result.md") else os.path.splitext(lane)[0]
@@ -369,30 +370,41 @@ def stuck(rec):
     if known and term and term.get("state") == "live" and (term.get("labels") or {}).get("lonca.run") == rec["temp"]:
         code, screen, _ = hc_call("read", rec["name"])
         if code == 0:
-            found = lonca_stuck.screen_issues(screen, lonca_stuck.harness_of(rec.get("agent")))
-            problems += [(f"screen:{k}", sig, text) for k, sig, text in found]
+            found = lonca_stuck.screen_issues(screen, lonca_stuck.harness_of(rec.get("agent")), rec.get("agent"))
+            status = term.get("status")
+            status = status.get("state") if isinstance(status, dict) else status
+            report, rec["screen_seen"] = lonca_stuck.confirmed(found, status, rec.get("screen_seen", {}))
+            problems += [(f"screen:{k}", sig, text) for k, sig, text in report]
             for k in ("prompt", "dialog", "quota"):   # a gone episode is forgotten, so the next one is told again
-                if not any(f == f"screen:{k}" for f, _, _ in problems):
+                if not any(f == k for f, _, _ in found):
                     rec.get("screen_told", {}).pop(f"screen:{k}", None)
-        if rec.get("branch") and os.path.isdir(rec.get("repo", "")):
-            r = subprocess.run(["gh", "pr", "list", "--head", rec["branch"], *(["--base", rec["base"]] if rec.get("base") else []), "--state", "open",
-                                "--json", "number,mergeable,statusCheckRollup,headRefOid,isCrossRepository"], cwd=rec["repo"], capture_output=True, text=True)
+        if rec.get("branch") and rec.get("base") != "-" and os.path.isdir(rec.get("repo", "")):
             try:
-                bad = lonca_stuck.pr_issue(json.loads(r.stdout)) if r.returncode == 0 else None
+                r = subprocess.run(["gh", "pr", "list", "--head", rec["branch"], *(["--base", rec["base"]] if rec.get("base") else []), "--state", "open",
+                                    "--json", "number,mergeable,statusCheckRollup,headRefOid,isCrossRepository"],
+                                   cwd=rec["repo"], capture_output=True, text=True, timeout=HC_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                r = None   # gh did not answer: the PR state stays as it was
+            try:
+                bad = lonca_stuck.pr_issue(json.loads(r.stdout)) if r and r.returncode == 0 else None
             except (ValueError, TypeError, AttributeError):
                 bad = None
-            if r.returncode == 0:
+            if r and r.returncode == 0:
                 if not bad:
                     rec.pop("pr_bad", None)
                 elif rec.get("pr_bad", {}).get("id") != bad[0]:
                     rec["pr_bad"] = {"id": bad[0], "since": time.time()}
                 elif time.time() - rec["pr_bad"]["since"] >= PR_MIN:
                     problems.append(("pr", bad[0], f"{bad[1]} for {int((time.time() - rec['pr_bad']['since']) // 60)}+ min while the lane waits"))
-    seen = sorted(set(rec.get("nw_seen", [])) | set(lonca_stuck.needs_work_heads(os.path.dirname(rec["result"]), lane)))
-    if seen != rec.get("nw_seen", []):
-        rec["nw_seen"] = seen
-    if lonca_stuck.rounds(seen) >= 3:
-        problems.append(("nw", "nw", f"{lonca_stuck.rounds(seen)} rounds ended in NEEDS_WORK: repeated finding, change approach (name the root cause; a design choice goes to the owner)"))
+    heads = set(rec.get("nw_seen", [])) | set(lonca_stuck.needs_work_heads(os.path.dirname(rec["result"]), lane))
+    def full(h):   # a short sha and the whole one are one commit
+        r = git(rec["worktree"], "rev-parse", "--verify", "-q", f"{h}^{{commit}}") if os.path.isdir(rec.get("worktree", "")) else None
+        return r.stdout.strip() if r and r.returncode == 0 and r.stdout.strip() else h
+    heads = {full(h) for h in heads}
+    if sorted(heads) != rec.get("nw_seen", []):
+        rec["nw_seen"] = sorted(heads)   # history kept in case a file is overwritten
+    if lonca_stuck.rounds(heads) >= 3:
+        problems.append(("nw", "nw", f"{len(heads)} rounds ended in NEEDS_WORK: repeated finding, change approach (name the root cause; a design choice goes to the owner)"))
     told = rec.setdefault("screen_told", {})
     if not any(f == "pr" for f, _, _ in problems):
         told.pop("pr", None)
@@ -530,7 +542,7 @@ for _, rec in lanes:
                 notified.add(cause)
                 rec["notified_causes"] = sorted(notified)
                 delivery = msg
-        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "lead", "checked", "screen_told", "pr_bad", "nw_seen") if k in rec}
+        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "lead", "checked", "screen_told", "screen_seen", "pr_bad", "nw_seen") if k in rec}
         if not DRY and state != previous:
             save(state_path, {**current, **state})
         if delivery:
