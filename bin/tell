@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tell <terminal> <text>: the one way a lane or checker messages its lead (or any terminal). tell --flush: deliver the queue.
+"""tell <terminal> <text>: the one way a lane or checker messages its lead (or any terminal). tell --flush: deliver the queue. tell --list: show it.
 
 Never `hc send --force`: it types into a blocked program and answers its dialog. A plain `hc send` to a blocked terminal
 (status `blocked`: a permission prompt or question; hc exit code 9) is refused and types nothing. Only that case waits:
@@ -8,12 +8,15 @@ tell retries for LONCA_TELL_WAIT seconds (default 120, every LONCA_TELL_STEP, de
 Every other failure is reported, never retried: no such terminal (3), finished (11), needs_target, status_mismatch, usage,
 hc missing or crashed. In the queue such an item becomes `.undeliverable` and the owner's setup session hears of it once;
 so does an item still blocked after a day.
+A queued message records the target's identity (pid and creation time from `hc get`); it is delivered only to that same
+terminal, so a reused name or address never gets another session's DONE/QUESTION. `tell --list` shows what waits and
+what could not be delivered (the notice about such a message is queued like any other, to the owner's setup session).
 Residual risk: when hc does not answer in time it may have typed the text already; the retry then starts with "[repeat?]".
 The text goes after `--`, so a message that starts with `-` is text, not a flag.
 """
 import json, os, subprocess, sys, time, uuid
 from pathlib import Path
-from lonca_registry import hc_call
+from lonca_registry import hc_call, hc_term
 
 QUEUE = Path.home() / ".cache/ai-runs/setup/tell-queue"
 WAIT, STEP = float(os.environ.get("LONCA_TELL_WAIT", 120)), float(os.environ.get("LONCA_TELL_STEP", 5))
@@ -37,15 +40,22 @@ def send(to, text):
     return FAIL, reason
 
 
-def queue(to, text, unsure=False):
+def identity(to):
+    """[pid, created_ms] of the terminal now; [] when it does not exist; None when hc cannot say."""
+    term, known = hc_term(to)
+    return ([term.get("pid"), term.get("created_ms")] if term else []) if known else None
+
+
+def queue(to, text, who, unsure=False, notice=False):
     QUEUE.mkdir(parents=True, exist_ok=True)
     tmp = QUEUE / f".{uuid.uuid4().hex}.tmp"
-    tmp.write_text(json.dumps({"to": to, "text": text, "unsure": unsure, "at": time.time()}))
+    tmp.write_text(json.dumps({"to": to, "text": text, "who": who, "unsure": unsure, "notice": notice, "at": time.time()}))
     tmp.rename(QUEUE / f"{time.time_ns()}-{os.getpid()}.json")   # name order = send order
 
 
 def notify(text):
-    """Tell the owner's setup session (the one live session outside every project); said once, the caller renames the item."""
+    """Tell the owner's setup session (the one live session outside every project) once. Queued like any message when it
+    is busy; `tell --list` shows the same item whatever happens to the notice."""
     here = os.path.dirname(os.path.realpath(__file__))
     r = subprocess.run([os.path.join(here, "leads"), "--json"], capture_output=True, text=True)
     try:
@@ -53,62 +63,85 @@ def notify(text):
     except (ValueError, TypeError, KeyError):
         rows = []
     print(f"tell: {text}", file=sys.stderr)
-    if len(rows) == 1:
-        send(rows[0], f"tell: {text}")
+    if len(rows) == 1 and send(rows[0], f"tell: {text}")[0] != OK:
+        queue(rows[0], f"tell: {text}", identity(rows[0]), notice=True)
 
 
-def retire(f, why):
+def retire(f, why, m=None):
     dead = f.with_suffix(".undeliverable")
     f.rename(dead)
-    notify(f"a queued message could not be delivered ({why}); kept at {dead}")
+    if not (m or {}).get("notice"):   # a lost notice is not announced again: --list still shows it
+        notify(f"a queued message could not be delivered ({why}); kept at {dead}")
+
+
+def listing():
+    for f in sorted(QUEUE.iterdir()) if QUEUE.is_dir() else []:
+        if f.suffix in (".json", ".sending", ".undeliverable"):
+            try:
+                m = json.loads(f.read_text())
+                print(f"{f.suffix[1:]}\t{f}\tto {m['to']}\t{m['text'][:100]}")
+            except (OSError, ValueError, KeyError, TypeError):
+                print(f"{f.suffix[1:]}\t{f}\tunreadable")
 
 
 def flush():
     if not QUEUE.is_dir():
         return
-    now = time.time()
     for f in sorted(QUEUE.iterdir()):
-        age = now - f.stat().st_mtime if f.exists() else 0
-        if f.suffix == ".tmp" and age > ORPHAN:
-            f.unlink(missing_ok=True); print(f"tell: removed stale {f.name}", file=sys.stderr)
-        elif f.suffix == ".undeliverable" and age > KEEP:
-            f.unlink(missing_ok=True); print(f"tell: removed old {f.name}", file=sys.stderr)
-        elif f.suffix == ".sending" and age > ORPHAN:   # a flusher died holding it: it may have been typed
-            try:
-                m = json.loads(f.read_text()); m["unsure"] = True
-                f.write_text(json.dumps(m)); f.rename(f.with_suffix(".json"))
-            except (OSError, ValueError):
-                pass
-        elif f.suffix == ".json":
-            claim = f.with_suffix(".sending")
-            try:
-                f.rename(claim)   # atomic: of two flushers one wins, the other skips
-            except FileNotFoundError:
-                continue
-            try:
-                m = json.loads(claim.read_text()); to, text = m["to"], m["text"]
-            except (OSError, ValueError, KeyError, TypeError):
-                retire_to = claim.with_suffix(".undeliverable"); claim.rename(retire_to)
-                notify(f"unreadable queued message, kept at {retire_to}")
-                continue
-            r, why = send(to, ("[repeat?] " if m.get("unsure") else "") + text)
-            if r == OK:
-                claim.unlink(missing_ok=True)
-            elif r == FAIL or (r == BLOCKED and now - m.get("at", now) > STUCK):
-                retire(claim, why or f"still blocked after {STUCK // 3600} h")
-            else:   # still blocked, or hc silent (it may have typed): back in the queue
-                if r == UNSURE:
-                    m["unsure"] = True; claim.write_text(json.dumps(m))
+        try:
+            flush_one(f, time.time())
+        except FileNotFoundError:   # another flusher took or removed it meanwhile
+            pass
+
+
+def flush_one(f, now):
+    age = now - f.stat().st_mtime
+    if f.suffix == ".tmp" and age > ORPHAN:
+        f.unlink(); print(f"tell: removed stale {f.name}", file=sys.stderr)
+    elif f.suffix == ".undeliverable" and age > KEEP:
+        f.unlink(); print(f"tell: removed old {f.name}", file=sys.stderr)
+    elif f.suffix == ".sending" and age > ORPHAN:   # a flusher died holding it: it may have been typed
+        try:
+            m = json.loads(f.read_text()); m["unsure"] = True
+            f.write_text(json.dumps(m))
+        except (OSError, ValueError):
+            pass
+        f.rename(f.with_suffix(".json"))
+    elif f.suffix == ".json":
+        claim = f.with_suffix(".sending")
+        f.rename(claim)   # atomic: of two flushers one wins, the other gets FileNotFoundError
+        try:
+            m = json.loads(claim.read_text()); to, text = m["to"], m["text"]
+        except (OSError, ValueError, KeyError, TypeError):
+            dead = claim.with_suffix(".undeliverable"); claim.rename(dead)
+            return notify(f"unreadable queued message, kept at {dead}")
+        if m.get("who"):   # recorded at queue time; unknown then (hc silent) means no check
+            now_is = identity(to)
+            if now_is is None:   # hc cannot say who is there: not now
                 claim.rename(f)
+                return
+            if now_is != m["who"]:   # the terminal it was meant for is gone, or the name is another one now
+                return retire(claim, "the terminal it was for is gone or replaced", m)
+        r, why = send(to, ("[repeat?] " if m.get("unsure") else "") + text)
+        if r == OK:
+            claim.unlink()
+        elif r == FAIL or (r == BLOCKED and now - m.get("at", now) > STUCK):
+            retire(claim, why or f"still blocked after {STUCK // 3600} h", m)
+        else:   # still blocked, or hc silent (it may have typed): back in the queue
+            if r == UNSURE:
+                m["unsure"] = True; claim.write_text(json.dumps(m))
+            claim.rename(f)
 
 
 def main():
     if sys.argv[1:] == ["--flush"]:
         return flush()
+    if sys.argv[1:] == ["--list"]:
+        return listing()
     if len(sys.argv) < 3:
-        sys.exit("usage: tell <terminal> <text> | tell --flush")
+        sys.exit("usage: tell <terminal> <text> | tell --flush | tell --list")
     to, text = sys.argv[1], " ".join(sys.argv[2:])
-    end = time.monotonic() + WAIT
+    who, end = identity(to), time.monotonic() + WAIT
     while True:
         r, why = send(to, text)
         if r == BLOCKED and time.monotonic() < end:
@@ -118,7 +151,7 @@ def main():
     if r == FAIL:
         sys.exit(f"tell: not delivered to {to}: {why}")
     if r != OK:
-        queue(to, text, unsure=r == UNSURE)
+        queue(to, text, who, unsure=r == UNSURE)
         print(f"tell: {to} is blocked or silent; queued, lane-watch delivers it when it is free")
 
 

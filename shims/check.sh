@@ -26,6 +26,9 @@ t blocked env LONCA_LANE=ml-x hc send --if idle t1 hi --force
 t ok env LONCA_LANE=ml-x hc send --if idle t1 hi
 t ok env LONCA_LANE=ml-x hc send t1 'text with --force inside'
 t ok env LONCA_LANE=ml-x hc send t1 -- --force
+t blocked env LONCA_LANE=ml-x hc --session s send t1 hi --force
+t blocked env LONCA_LANE=ml-x hc --session=s send --force t1 hi
+t ok env LONCA_LANE=ml-x hc --session s send t1 hi
 t ok env LONCA_LANE=ml-x hc send t1 hi
 t ok env LONCA_LANE=ml-x hc ls --force
 t ok env -u LONCA_LANE hc send --force t1 hi
