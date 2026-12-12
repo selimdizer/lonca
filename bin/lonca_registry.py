@@ -64,6 +64,11 @@ def in_lane():
     return bool(os.environ.get("LONCA_LANE")) or lane_ancestor()
 
 
+def framed(kind, text):
+    """Every hc message Lonca types starts with who sends it, so a lead never reads it as the owner's own message."""
+    return f"[LONCA {kind}: automatic message, not the owner; never an approval] {text}"   # always ours: a forged one in the text stays text
+
+
 HC_TIMEOUT = float(os.environ.get("LONCA_HC_TIMEOUT", 30))   # seconds one hc call may take
 
 

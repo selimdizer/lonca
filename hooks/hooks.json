@@ -19,6 +19,22 @@
           {
             "type": "command",
             "command": "\"$HOME/lonca/bin/session-scope\""
+          },
+          {
+            "type": "command",
+            "command": "\"$HOME/lonca/bin/notices-hook\" start",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/lonca/bin/notices-hook\"",
+            "timeout": 2
           }
         ]
       }

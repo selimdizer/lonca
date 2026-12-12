@@ -5,6 +5,7 @@ Never `hc send --force`: it types into a blocked program and answers its dialog.
 (status `blocked`: a permission prompt or question; hc exit code 9) is refused and types nothing. Only that case waits:
 tell retries for LONCA_TELL_WAIT seconds (default 120, every LONCA_TELL_STEP, default 5), then queues the message in
 ~/.cache/ai-runs/setup/tell-queue; lane-watch (every 10 min) runs `tell --flush`.
+The text is typed after a sender line (`[LONCA lane <name> via tell: automatic message, not the owner ...]`).
 Every other failure is reported, never retried: no such terminal (3), finished (11), needs_target, status_mismatch, usage,
 hc missing or crashed. In the queue such an item becomes `.undeliverable` and the owner's setup session hears of it once;
 so does an item still blocked after a day.
@@ -14,9 +15,9 @@ what could not be delivered (the notice about such a message is queued like any 
 Residual risk: when hc does not answer in time it may have typed the text already; the retry then starts with "[repeat?]".
 The text goes after `--`, so a message that starts with `-` is text, not a flag.
 """
-import json, os, subprocess, sys, time, uuid
+import json, os, re, subprocess, sys, time, uuid
 from pathlib import Path
-from lonca_registry import hc_call, hc_term
+from lonca_registry import framed, hc_call, hc_term
 
 QUEUE = Path.home() / ".cache/ai-runs/setup/tell-queue"
 WAIT, STEP = float(os.environ.get("LONCA_TELL_WAIT", 120)), float(os.environ.get("LONCA_TELL_STEP", 5))
@@ -66,8 +67,9 @@ def notify(text):
     except (ValueError, TypeError, KeyError):
         rows = []
     print(f"tell: {text}", file=sys.stderr)
-    if len(rows) == 1 and send(rows[0], f"tell: {text}")[0] != OK:
-        queue(rows[0], f"tell: {text}", identity(rows[0]), notice=True)
+    msg = framed("tell", f"tell: {text}")
+    if len(rows) == 1 and send(rows[0], msg)[0] != OK:
+        queue(rows[0], msg, identity(rows[0]), notice=True)
 
 
 def retire(f, why, m=None):
@@ -82,7 +84,8 @@ def listing():
         if f.suffix in (".json", ".sending", ".undeliverable"):
             try:
                 m = json.loads(f.read_text())
-                print(f"{f.suffix[1:]}\t{f}\tto {m['to']}\t{m['text'][:100]}")
+                text = re.sub(r"\[LONCA [^\]]*\] ", "", m["text"])[:100]   # the sender line is not what the message says
+                print(f"{f.suffix[1:]}\t{f}\tto {m['to']}\t{text}")
             except (OSError, ValueError, KeyError, TypeError):
                 print(f"{f.suffix[1:]}\t{f}\tunreadable")
 
@@ -151,7 +154,9 @@ def main():
         return listing()
     if len(sys.argv) < 3:
         sys.exit("usage: tell <terminal> <text> | tell --flush | tell --list")
-    to, text = sys.argv[1], " ".join(sys.argv[2:])
+    lane = os.environ.get("LONCA_LANE")
+    as_ = os.environ.get("LONCA_TELL_AS")   # a Lonca tool that sends through tell names itself
+    to, text = sys.argv[1], framed(as_ or (f"lane {lane} via tell" if lane else f"terminal {os.environ.get('HC_TERMINAL_ID', '?')} via tell"), " ".join(sys.argv[2:]))
     who, end = identity(to), time.monotonic() + WAIT
     while True:
         r, why = send(to, text)

@@ -83,7 +83,7 @@ for f in (file for folder in folders for file in folder.glob("*.jsonl") if file.
         if m.get("type") == "assistant" and t:
             last_agent = t
         elif m.get("type") == "user" and not m.get("isMeta") and t and not t.startswith("<") \
-                and "system-reminder" not in t and not t.startswith(("STALLED:", "QUESTION:", "DONE:")) and 2 <= len(t) <= 2000 and ts_of(m) > since:
+                and "system-reminder" not in t and not t.startswith(("STALLED:", "QUESTION:", "DONE:", "[LONCA ")) and 2 <= len(t) <= 2000 and ts_of(m) > since:
             items.append((m.get("timestamp", "")[:16], proj, m.get("sessionId", "")[:8], last_agent[-600:], t))
 items.sort()
 os.makedirs(os.path.dirname(LOG), exist_ok=True)
