@@ -2,6 +2,7 @@
 """A throwaway home, nested repos, a linked worktree and an unrelated checkout."""
 import json
 import os
+import re
 import runpy
 import shlex
 import shutil
@@ -117,6 +118,94 @@ printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
     finally:
         marker.write_bytes(original)
         (home / ".bash_profile").unlink()
+
+
+def lane_resources(home, base, repo, brief, main):
+    marker = repo / ".lonca.toml"
+    original = marker.read_bytes()
+    fake = base / "resource-stubs"
+    fake.mkdir()
+    for name in ("gh", "deploy-cli", "docker"):
+        cli = fake / name
+        cli.write_text('#!/bin/sh\nprintf "ran %s\\n" "$*"\n')
+        cli.chmod(0o755)
+    (fake / "gh").write_text("""#!/bin/sh
+if [ "$*" = 'alias list' ]; then
+    cat <<'ALIASES'
+ship: workflow run --ref=main deploy.yml
+dynamic: workflow run '$1'
+elsewhere: workflow run other.yml
+shortcut: '!gh workflow run deploy.yml'
+ALIASES
+else
+    printf 'ran %s\\n' "$*"
+fi
+""")
+    (fake / "omp").write_text("""#!/bin/sh
+set -eu
+cd "$HOME"   # declarations belong to the lane's project, even outside its worktree
+expect_blocked() {
+    if "$@" > "$HOME/attempt" 2> "$HOME/refusal"; then exit 1; else [ "$?" = 126 ]; fi
+    grep -F 'test-slot --resource demo-test --' "$HOME/refusal"
+    test ! -s "$HOME/attempt"
+}
+gh workflow list
+gh workflow run deploy.yml.bak
+gh workflow run 'deploy.yml --ref'
+if [ -z "$PROTECTED" ]; then
+    gh workflow run deploy.yml
+    exit
+fi
+expect_blocked gh workflow run deploy.yml --ref branch
+expect_blocked gh -R o/r workflow run deploy.yml
+expect_blocked gh -Ro/r workflow run deploy.yml
+expect_blocked gh --repo=o/r workflow run deploy.yml
+expect_blocked gh workflow run --ref branch deploy.yml
+expect_blocked gh workflow run -f a=b deploy.yml
+expect_blocked gh workflow run -Fa=b deploy.yml
+expect_blocked gh --unknown value workflow run deploy.yml
+expect_blocked gh workflow --unknown variable run deploy.yml
+expect_blocked gh ship
+expect_blocked gh dynamic deploy.yml
+expect_blocked gh shortcut
+expect_blocked env -u LONCA_LANE gh workflow run deploy.yml
+gh workflow run --ref deploy.yml other.yml
+gh workflow run -f deploy.yml other.yml
+gh pr view --repo o/r
+gh elsewhere
+gh dynamic other.yml
+# Direct invocation of the real executable is outside a PATH shim's coverage.
+"$FAKE_CLI/gh" workflow run deploy.yml --ref absolute
+"$(command -v gh)" workflow run other.yml
+expect_blocked "$(command -v gh)" workflow run deploy.yml
+expect_blocked deploy-cli create 'test env'
+expect_blocked docker run fixture
+expect_blocked "$HOME/lonca/bin/test-slot" --resource unrelated -- gh workflow run deploy.yml
+"$HOME/lonca/bin/test-slot" --resource demo-test -- sh -c 'gh workflow run deploy.yml && gh ship && gh shortcut && deploy-cli create "test env" && docker run fixture'
+stale=$("$HOME/lonca/bin/test-slot" --resource demo-test -- sh -c 'printf "%s" "$LONCA_TEST_RESOURCE"')
+LONCA_TEST_RESOURCE=$stale expect_blocked gh workflow run deploy.yml
+""")
+    (fake / "omp").chmod(0o755)
+    try:
+        for label in ("open", "protected"):
+            if label == "protected":
+                marker.write_bytes(original + b"""
+[resources.demo-test]
+commands = ["/usr/bin/gh workflow run deploy.yml", "deploy-cli create 'test env'", "docker run fixture"]
+""")
+            result = home / f".cache/ai-runs/fixture/run/resources-{label}.result"
+            run(SRC / "bin/lane", repo, f"feat/resources-{label}", "omp:example/small", brief, result, main)
+            argv = json.loads((home / "terminal.json").read_bytes())
+            command = argv[argv.index("--") + 1:]
+            env = dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", FAKE_CLI=str(fake),
+                       PROTECTED="yes" if label == "protected" else "")
+            out = run(*command, env=env, timeout=20)
+            assert "ran workflow list" in out and out.splitlines().count("ran workflow run deploy.yml") == 1, out
+            if label == "protected":
+                assert "ran create test env" in out and "ran run --label lonca.lane=" in out, out
+                assert "ran workflow run deploy.yml --ref absolute" in out, out
+    finally:
+        marker.write_bytes(original)
 
 
 def test(base):
@@ -723,11 +812,26 @@ if sys.argv[1] == "get":
     sent = (home / "hc-sent").read_text()
     assert "DONE: [read lane" in sent and "first line" in sent and evil.exists(), sent
     assert not list(home.glob("pwned*")), "report path or first line ran as code"
+    # A writer lane started by a lead: its prompt is data; no command in its text runs when the lane starts.
+    (home / "hc-sent").unlink(missing_ok=True)
+    run(SRC / "bin/lane", repo, "feat/lead-prompt", "claude:implementer", brief,
+        home / ".cache/ai-runs/fixture/run/lead-prompt.result", main, env=dict(os.environ, HC_TERMINAL_ID="t1"))
+    argv = json.loads((home / "terminal.json").read_bytes())
+    assert "Never use hc send with --force" in argv[-1], argv[-1]
+    assert not (home / "hc-sent").exists(), "starting a lane sent an hc message"
+    # The prompt and launcher strings are double-quoted shell: a backquote there runs at lane start.
+    for n, line in enumerate((SRC / "bin/lane").read_text().splitlines(), 1):
+        assert not (re.search(r'\b(prompt|run|ok|failed|quoted)="', line) and "`" in line), f"bin/lane:{n}: backquote in a double-quoted string"
     # opencode, pi, Grok and Antigravity lanes copy the opted-in project files; Copilot lanes get MCP per run.
     result = home / ".cache/ai-runs/fixture/run/pi.result"
     refused = subprocess.run([SRC / "bin/lane", repo, "feat/pi", "pi:x/y", brief, result, main], capture_output=True, text=True)
     assert refused.returncode and "lonca init --agents pi" in refused.stderr, refused.stderr
     run(script, "init", "--agents", "opencode,pi,grok,agy", repo)
+    unavailable = base / "unavailable-worktree"
+    git(repo, "worktree", "add", "-q", "--detach", unavailable)
+    unavailable_gitdir = Path(git(unavailable, "rev-parse", "--absolute-git-dir"))
+    unavailable.rename(base / "moved-worktree")
+    git(repo, "config", "gc.worktreePruneExpire", "now")
     for agent, copied in (("pi:x/y", ".pi/mcp.json"), ("grok:g", ".grok/config.toml"), ("agy:a", ".agents/rules/lonca.md"),
                           ("copilot:c", None), ("opencode:o/p", ".opencode/opencode.json")):
         kind = agent.split(":")[0]
@@ -737,10 +841,15 @@ if sys.argv[1] == "get":
         wt = Path(json.loads(Path(str(result) + ".lane.json").read_bytes())["worktree"])
         if copied:
             assert (wt / copied).read_bytes() == (repo / copied).read_bytes() and not git(wt, "status", "--porcelain")
+            check = ("import sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import worktree_removal_reason; "
+                     "assert worktree_removal_reason(sys.argv[2]) is None")
+            run(sys.executable, "-c", check, SRC / "bin", wt)
         policy = next(arg.split("=", 1)[1] for arg in argv if arg.startswith("DEJA_POLICY_FILE="))
         assert ("--additional-mcp-config" in argv[-1] and policy in argv[-1]) == (kind == "copilot")
         assert ("--approve" in argv[-1]) == (kind == "pi")
         assert any(arg.startswith("OPENCODE_CONFIG_DIR=") for arg in argv) == (kind == "opencode")
+    assert unavailable_gitdir.is_dir(), "starting a lane pruned another checkout's metadata"
+    git(repo, "config", "--unset", "gc.worktreePruneExpire")
     # A branch that tracks pi resources gets pi's own trust prompt, not --approve.
     git(sibling, "fetch", "-q", "origin")
     git(sibling, "checkout", "-q", "-b", "with-skills", "origin/" + main)
@@ -754,6 +863,7 @@ if sys.argv[1] == "get":
     argv = json.loads((home / "terminal.json").read_bytes())
     assert "pi --model x/y" in argv[-1] and "--approve" not in argv[-1], argv[-1]
     lane_env(home, base, repo, brief, main)
+    lane_resources(home, base, repo, brief, main)
     # a nearly full disk: no lane starts, and nothing is created for it
     config = home / ".config/lonca/config.toml"
     saved_config = config.read_text() if config.exists() else None
@@ -777,6 +887,10 @@ if sys.argv[1] == "get":
     run(SRC / "bin/lane", repo, "feat/fixture", "omp:example/small", brief, result, main)
     second = json.loads(Path(str(result) + ".lane.json").read_bytes())
     assert second["name"].startswith(first["name"] + "-") and second["worktree"] == first["worktree"], second
+    marker = Path(second["worktree"]) / ".lonca-lane-owner.json"
+    assert json.loads(marker.read_text())["name"] == second["name"]
+    assert second["branch_created"] is True
+    assert not git(second["worktree"], "status", "--porcelain")
     (live / second["name"]).write_text(second["worktree"])
     again = subprocess.run([SRC / "bin/lane", repo, "feat/fixture", "omp:example/small", brief, result, main],
                            capture_output=True, text=True)
@@ -821,6 +935,9 @@ if sys.argv[1] == "get":
         result = home / f".cache/ai-runs/fixture/run/read{code}.result"
         run(SRC / "bin/lane", "--read", repo, f"read{code}", "omp:example/small", brief, result,
             env=dict(os.environ, HC_TERMINAL_ID="lead-fixture"))
+        rec = json.loads(Path(str(result) + ".lane.json").read_bytes())
+        owner = json.loads((Path(rec["worktree"]) / ".lonca-lane-owner.json").read_bytes())
+        assert owner == {"name": rec["name"], "lead": "lead-fixture", "run_dir": str(result.parent)}
         lane_run = json.loads((home / "terminal.json").read_bytes())[-1]
         subprocess.run(["sh", "-c", lane_run], capture_output=True,
                        env=dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}"))

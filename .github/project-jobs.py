@@ -444,20 +444,36 @@ with patch("shutil.rmtree", remove):
     lane_temp.mkdir()
     run(BIN / "lane-record", "lane-demo", wt, "", "fixture", "main", result, "", "feat/demo", root, root, lane_temp)
     oid = run("git", "-C", wt, "rev-parse", "HEAD").strip()
-    prs = [{"headRefName": branch, "headRefOid": oid, "number": 1, "state": "CLOSED"}
-           for branch in ("feat/demo", "personal")]
+    # A merged PR can have a newer head than this checkout, with neither commit on main (e.g. a squash).
+    run("git", "-C", root, "update-ref", "refs/heads/main", oid)
+    revisions = []
+    for _ in range(2):
+        run("git", "-C", wt, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "commit", "--allow-empty", "-m", "Review revision")
+        revisions.append(run("git", "-C", wt, "rev-parse", "HEAD").strip())
+    run("git", "-C", wt, "reset", "--keep", revisions[0])
+    prs = [{"headRefName": "feat/demo", "headRefOid": "f" * 40, "number": 1, "state": "MERGED",
+            "baseRefName": "main", "isCrossRepository": False, "url": "https://github.example/own/repo/pull/1"}]
     gh = stubs / "gh"
-    gh.write_text("#!/bin/sh\necho '" + json.dumps(prs) + "'\n")
+    gh.write_text("#!/bin/sh\n"
+                  f'test "$*" = "api --hostname github.example repos/own/repo/compare/{revisions[0]}...{"f" * 40} --jq .merge_base_commit.sha" '
+                  f'&& {{ echo "{revisions[0]}"; exit 0; }}\n'
+                  "echo '" + json.dumps(prs) + "'\n")
     # docker ps rows: ID, name, lonca.lane label, compose project label
     (stubs / "docker").write_text("#!/bin/sh\n" + 'case "$1" in ps) printf "1\\tc-lane\\tlane-demo\\t\\n'
                                   '2\\tc-other\\tlane-other\\t\\n3\\tc-compose\\t\\tlonca-lane-lane-demo\\n4\\tc-mine\\t\\t\\n'
                                   '5\\tc-owners\\t\\tlane-demo\\n" ;; esac\n')
     (stubs / "docker").chmod(0o755)
+    cleanup_config = home / ".config/lonca/config.toml"
     dry = run(BIN / "ai-cleanup", "--dry-run")
-    assert str(wt) in dry and str(personal) not in dry
+    assert f"kept worktree {wt}:" in dry and "24h" in dry, dry
+    cleanup_config.write_text("worktree_age_hours = 0\n")
+    dry = run(BIN / "ai-cleanup", "--dry-run")
+    assert f"would remove worktree {wt}" in dry and f"kept worktree {personal}" in dry, dry
+    assert "owner record missing" in dry and wt.exists(), dry
     gone = [line.split()[3] for line in dry.splitlines() if line.startswith("would remove container")]
     assert gone == ["c-lane", "c-compose"], dry   # only the closing lane's: its label or its reserved compose project
-    # hc missing while a closed-PR lane's worktree is busy: the closing block asks hc, which is unknown, so it closes nothing and does not crash
+    # A worktree in use by a process is kept, regardless of PR state and hc availability.
     nohc_stubs = home / "stubs-nohc"   # every fake CLI (gh answers the closed PRs) except hc
     nohc_stubs.mkdir()
     for cli in stubs.iterdir():
@@ -471,7 +487,111 @@ with patch("shutil.rmtree", remove):
     finally:
         sitter.terminate(); sitter.wait()
     assert res.returncode == 0 and "Traceback" not in res.stdout + res.stderr and "closed lane" not in res.stdout, res
-    assert f"lane lane-demo not closed: hc is missing" in res.stdout, res   # the run reached the closing block and found hc unknown
+    assert f"kept worktree {wt}: a process uses it" in res.stdout, res
+    assert wt.exists()
+
+    # All linked worktrees are discovered, including detached ones outside ~/.herdr.
+    remote = home / "cleanup.git"
+    run("git", "init", "-q", "--bare", remote)
+    run("git", "-C", remote, "symbolic-ref", "HEAD", "refs/heads/main")
+    run("git", "-C", root, "remote", "add", "cleanup", str(remote))
+    run("git", "-C", root, "push", "cleanup", "main")
+    old_head = run("git", "-C", personal, "rev-parse", "HEAD").strip()
+    copies = {n: temp / n for n in ("detached copy", "detached local", "pushed", "dirty", "locked", "stale",
+                                   "removed", "ignored-env", "ignored-local", "ignored-build", "open-clean")}
+    for name, path in copies.items():
+        run("git", "-C", root, "worktree", "add", "-q",
+            *(["--detach"] if name.startswith("detached ") else ["-b", name]), path, old_head)
+    (common / "info/exclude").write_text(".env*\n/local-settings/\n/node_modules/\n")
+    for worktree, file in (("ignored-env", "node_modules/package/.env.local"),
+                           ("ignored-local", "local-settings/preferences"),
+                           ("ignored-build", "node_modules/package/index.js")):
+        ignored = copies[worktree] / file
+        ignored.parent.mkdir(parents=True)
+        ignored.touch()
+        assert not run("git", "-C", copies[worktree], "status", "--porcelain")
+    run("git", "-C", copies["detached local"], "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "--allow-empty", "-m", "Local-only detached work")
+    run("git", "-C", copies["stale"], "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "--allow-empty", "-m", "Work absent from server")
+    stale_head = run("git", "-C", copies["stale"], "rev-parse", "HEAD").strip()
+    run("git", "-C", root, "push", "cleanup", "pushed", "dirty", "locked", "stale",
+        "ignored-env", "ignored-local", "ignored-build", "open-clean")
+    run("git", "-C", root, "fetch", "cleanup")
+    run("git", "-C", root, "push", "cleanup", "--delete", "stale")
+    run("git", "-C", root, "update-ref", "refs/remotes/cleanup/stale", stale_head)
+    (copies["dirty"] / "untracked").touch()
+    run("git", "-C", root, "worktree", "lock", copies["locked"])
+    missing_admin = Path(run("git", "-C", copies["removed"], "rev-parse", "--absolute-git-dir").strip())
+    copies["removed"].rename(home / "moved-cleanup-fixture")
+    run("git", "-C", root, "config", "gc.worktreePruneExpire", "now")
+    (home / ".config/lonca/config.toml").write_text("worktree_age_hours = 0\n")
+    open_prs = [{**prs[0], "headRefName": name, "headRefOid": old_head, "state": "OPEN"}
+                for name in ("ignored-env", "open-clean")]
+    gh.write_text("#!/bin/sh\necho '" + json.dumps(open_prs) + "'\n")
+    out = run(BIN / "ai-cleanup", "--dry-run")
+    assert f"kept worktree {copies['ignored-env']}: ignored local data" in out, out
+    assert f"kept worktree {copies['ignored-local']}: ignored local data" in out, out
+    assert f"would remove worktree {copies['open-clean']}" in out, out
+
+    unknown = home / "unknown"
+    run("git", "-C", home, "init", "-q", unknown)
+    (unknown / ".lonca.toml").touch()
+    run("git", "-C", unknown, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "--allow-empty", "-m", "Fixture")
+    unknown_tree = temp / "nested" / "unknown-worktree"
+    unknown_tree.parent.mkdir()
+    run("git", "-C", unknown, "worktree", "add", "-qb", "panel", unknown_tree)
+    unknown_common = unknown / ".git"
+    unknown_stat = unknown_common.stat()
+    unknown_receipt = registry / (hashlib.sha256(os.fsencode(unknown)).hexdigest() + ".json")
+    unknown_receipt.write_text(json.dumps({"root": str(unknown), "repos": {str(unknown): {
+        "ready": True, "common": str(unknown_common), "identity": [unknown_stat.st_dev, unknown_stat.st_ino]}}}))
+    git_stub = stubs / "git"
+    git_stub.write_text('#!/bin/sh\nif [ "$PWD" = "$HOME/unknown" ] && [ "$1 $2" = "worktree list" ]; then\n'
+                        '  if [ -f "$HOME/wrong-primary" ]; then\n'
+                        '    printf "worktree %s\\000\\000" "$HOME/not-the-primary"; exit 0\n'
+                        '  fi\n'
+                        '  exit 1\nfi\n'
+                        f'exec "{shutil.which("git", path=env["PATH"])}" "$@"\n')
+    git_stub.chmod(0o755)
+    disposable = temp / "disposable"
+    disposable.mkdir()
+    prunable_state = home / ".local/state/lonca/cleanup-prunable.json"
+    prunable_state.write_text(json.dumps({str(unknown): [str(unknown_tree)], str(home / "unregistered"): []}))
+    # A rate limit removes PR evidence. Independently backed-up clean trees remain eligible.
+    gh.write_text("#!/bin/sh\necho 'HTTP 403: API rate limit exceeded' >&2\nexit 1\n")
+    out = run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
+    assert all(not copies[n].exists() for n in ("detached copy", "pushed", "ignored-build", "open-clean")), out
+    assert all(copies[n].exists() for n in ("dirty", "locked", "stale", "detached local", "ignored-env", "ignored-local")), out
+    assert f"kept worktree {wt}: no merged PR" in out and wt.exists(), out
+    assert missing_admin.is_dir(), out
+    assert f"kept worktree {copies['removed']}: missing or unverified worktree directory" in out, out
+    assert str(copies["removed"]) not in run(BIN / "ai-cleanup"), "missing checkout should be logged only once"
+    assert f"could not list worktrees of {unknown}" in out and unknown_tree.is_dir() and not disposable.exists(), out
+    assert set(json.loads(prunable_state.read_text())) == {str(root), str(unknown)}
+    (home / "wrong-primary").touch()
+    out = run(BIN / "ai-cleanup", "--dry-run")
+    assert f"skipped worktrees of {unknown}: primary checkout does not match" in out, out
+    git_stub.unlink()
+    unknown_receipt.unlink()
+    assert "refs/heads/pushed" in run("git", "-C", root, "show-ref"), out
+    assert "refs/heads/feat/demo" in run("git", "-C", root, "show-ref"), out
+    assert not personal.exists() and "refs/heads/personal" in run("git", "-C", root, "show-ref"), out
+
+    owned_tree = wt_base / "owned"
+    run("git", "-C", root, "worktree", "add", "-qb", "owned", owned_tree, revisions[0])
+    owned_temp = temp / "lane-owned"
+    owned_temp.mkdir()
+    run(BIN / "lane-record", "lane-owned", owned_tree, "lead-1", "fixture", "main",
+        result.parent / "owned", "", "owned", root, root, owned_temp, "1")
+    prs.append({**prs[0], "headRefName": "owned", "headRefOid": revisions[1], "number": 2})
+    gh.write_text("#!/bin/sh\necho '" + json.dumps(prs[1:]) + "'\n")
+    out = run(BIN / "ai-cleanup")
+    assert not owned_tree.exists() and "deleted lane branch owned" in out, out
+    assert set(json.loads(prunable_state.read_text())) == {str(root)}
+    assert "refs/heads/owned" not in run("git", "-C", root, "show-ref"), out
+    run("git", "-C", root, "remote", "remove", "cleanup")
     for bad in (wt, wt / "inside"):   # a worktree, or a folder in one, is not a dedicated temp dir
         (home / ".config/lonca/config.toml").write_text(f'tmpdir = "{bad}"\n')
         assert "not swept" in run(BIN / "ai-cleanup", "--dry-run", "--tmp-age-hours", "0"), bad
@@ -549,19 +669,65 @@ elif sys.argv[1] == "get":
         lanes[lane] = result
     calls = home / "hc.calls"
     gh_before = logs.read_text()
+    working = {"state": "live", "status": "working"}
+    terms.write_text(json.dumps({"lead-cwd": str(root), "copy-ours": working, "lane-demo": working}))
     out = run(BIN / "lane-watch")
-    assert "STALLED: copy-ours" in out and "STALLED: copy-stranger" not in out
-    assert any(line.startswith("send lead-1 STALLED: copy-ours") for line in calls.read_text().splitlines())
+    assert "STALLED: copy-ours" not in out and "STALLED: copy-stranger" not in out
     assert "copy-stranger" not in calls.read_text()
     for result in lanes.values():
         result.write_text("report")
         os.utime(result, (time.time() - 700, time.time() - 700))
-    terms.write_text(json.dumps({"lead-cwd": str(root), "copy-ours": {"state": "finished"},
+    terms.write_text(json.dumps({"lead-cwd": str(root), "copy-ours": {"state": "finished"}, "lane-demo": working,
                                  "copy-stranger": {"state": "finished"}}))
     out = run(BIN / "lane-watch")
     assert "removed the finished terminal of read lane copy-ours" in out and "READY" not in out
     assert "rm copy-ours" in calls.read_text().splitlines() and "copy-stranger" not in calls.read_text()
     assert "pr list --head" not in logs.read_text()[len(gh_before):]   # a read lane has no PR to check
+    dead = home / ".cache/ai-runs/test/dead/result"
+    dead.parent.mkdir(parents=True)
+    dead_temp = temp / "lane-dead-read"
+    dead_temp.mkdir()
+    run(BIN / "lane-record", "dead-read", root, "lead-1", "codex:fixture", "-", dead, "", "", root, root, dead_temp)
+    dead_term = {"state": "finished", "address": "t-dead", "cwd": str(root),
+                 "labels": {"lonca.run": str(dead_temp)}, "exit_code": 1}
+    terms.write_text(json.dumps({"lead-cwd": str(root), "dead-read": dead_term, "lane-demo": working}))
+    assert "STALLED: dead-read" in run(BIN / "lane-watch")
+    dead_state = (home / ".local/state/lonca/activity" / digest / "watch" /
+                  (hashlib.sha256(os.fsencode(dead_temp)).hexdigest() + ".json"))
+    assert not json.loads(dead_state.read_text()).get("closed")
+    assert "rm t-dead" not in calls.read_text().splitlines()
+    no_proc = """import runpy, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
+import lonca_registry
+lonca_registry.lane_work = lambda *a, **kw: None
+is_dir = Path.is_dir
+Path.is_dir = lambda path: path != Path("/proc") and is_dir(path)
+runpy.run_path(sys.argv[1], run_name="__main__")
+"""
+    run("python3", "-c", no_proc, BIN / "lane-watch")
+    assert not json.loads(dead_state.read_text()).get("closed")
+    assert "STALLED: dead-read" not in run(BIN / "lane-watch")
+    assert json.loads(dead_state.read_text())["closed_by"] == "lane-watch"
+    assert "rm t-dead" in calls.read_text().splitlines()
+    terms.write_text(json.dumps({"lead-cwd": str(root), "lane-demo": working}))
+    assert "STALLED: dead-read" not in run(BIN / "lane-watch")
+
+    reported_copy = wt_base / "read-reported-mac"
+    run("git", "-C", root, "worktree", "add", "-q", "--detach", reported_copy)
+    reported = home / ".cache/ai-runs/test/reported-mac/result"
+    reported.parent.mkdir(parents=True)
+    reported.write_text("report")
+    os.utime(reported, (time.time() - 700, time.time() - 700))
+    reported_temp = temp / "lane-reported-mac"
+    reported_temp.mkdir()
+    run(BIN / "lane-record", "reported-mac", reported_copy, "lead-1", "omp:fixture", "-", reported,
+        "", "", root, root, reported_temp)
+    terms.write_text(json.dumps({"lead-cwd": str(root), "reported-mac": dict(dead_term, cwd=str(reported_copy)),
+                                 "lane-demo": working}))
+    out = run("python3", "-c", no_proc, BIN / "lane-watch")
+    assert "rm reported-mac" in calls.read_text().splitlines() and reported_copy.is_dir() and reported_temp.is_dir(), out
+    assert f"kept worktree {reported_copy}: process scan unavailable" in out, out
     # lane_work, by how a process was started: the agent starts its helpers (LSP, MCP servers) itself, work comes from the
     # shell it runs tool commands in. Helpers are the agent's direct non-shell children; the idle tool shell is not work.
     probe = """import json, os, subprocess, sys, time
@@ -602,12 +768,14 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
         f = Path(str(demo) + ".lane.json"); d = json.loads(f.read_text()); d.update(fields); f.write_text(json.dumps(d))
     demo = home / ".cache/ai-runs/test/demo/result"
     secret = "--token=hunter2"
-    running = subprocess.Popen(["sh", "-c", "sleep 600; true # " + secret], env={**env, "LONCA_LANE": "lane-demo"}, start_new_session=True)
+    running = subprocess.Popen(["python3", "-c", "import time; time.sleep(600)", secret],
+                               env={**env, "LONCA_LANE": "lane-demo"}, start_new_session=True)
     try:
         bare = home / "origin.git"
         run("git", "init", "-q", "--bare", bare)
         run("git", "-C", root, "remote", "set-url", "origin", str(bare))
         run("git", "-C", root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        terms.write_text(json.dumps({"lead-cwd": str(root)}))
         out = run(BIN / "lane-watch")   # no report, its terminal is gone: STALLED names what still runs, never its arguments
         assert "STALLED: lane-demo" in out and "still running (" in out and "hunter2" not in out, out
         assert "hunter2" not in (home / ".cache/ai-runs/setup/lane-watch.log").read_text()
@@ -675,6 +843,10 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
         os.killpg(running.pid, 9); running.wait()
         out = run(BIN / "lane-watch")
         assert "STALLED: lane-demo — idle, nothing changed" in out, out
+        for dirpath, _, names in os.walk(wt):
+            for n in names:
+                os.utime(os.path.join(dirpath, n), (old - 120, old - 120), follow_symlinks=False)
+        assert "STALLED: lane-demo" not in run(BIN / "lane-watch")
         # reports now; an old one; containers and hc terminals of the lane keep it open
         demo.write_text("report")
         os.utime(demo, (time.time() - 700, time.time() - 700))
@@ -729,6 +901,11 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
         assert stat(state_of(ctemp))["closed_by"] == "lead"
         out = run(BIN / "lane-watch")   # its terminal finished (killed), no report: still never STALLED
         assert f"STALLED: close-{tag}" not in out, out
+    cwt, ctemp = new_lane("ignored")
+    (cwt / ".env.local").touch()
+    assert not run("git", "-C", cwt, "status", "--porcelain")
+    r = closing("ignored", ctemp=ctemp)
+    assert r.returncode == 0 and (cwt / ".env.local").is_file() and "ignored local data" in r.stdout, r.stdout + r.stderr
     # a lane whose terminal ended by itself: temp folder, pushed worktree and compose volumes go; unsaved work, a fresh
     # start, a shell or process someone has in there and a same-named lane keep them; a report-less lane waits one run
     docker_stub = stubs / "docker"
@@ -1043,8 +1220,102 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     rtemp = temp / "lane-close-read"
     rtemp.mkdir()
     run(BIN / "lane-record", "close-read", rcopy, "", "omp:fixture", "-", rres, "", "", root, root, rtemp)
+    (rcopy / ".env.local").touch()
+    r = closing("read", ctemp=rtemp)
+    assert r.returncode == 0 and (rcopy / ".env.local").is_file() and "ignored local data" in r.stdout, r.stdout + r.stderr
+    assert "closed close-read: review round over" in r.stdout, r.stdout
+    (rcopy / ".env.local").unlink()
     r = closing("read", ctemp=rtemp)
     assert r.returncode == 0 and not rcopy.exists(), r.stdout + r.stderr
+    assert "closed close-read: review round over" in r.stdout, r.stdout
+    # `lane --check`: a checker's own detached worktree at the pushed head, owned by the lane, removed with it unless a process uses it
+    bare = home / "check-origin.git"
+    run("git", "init", "-q", "--bare", bare)
+    run("git", "-C", root, "remote", "set-url", "origin", bare)
+    cwt, ctemp = new_lane("chk")
+    (cwt / "c.txt").write_text("c")
+    run("git", "-C", cwt, "add", "c.txt")
+    run("git", "-C", cwt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "c")
+    run("git", "-C", cwt, "push", "-q", "origin", "close/chk")
+    checks = []
+    for role in ("verifier", "security-auditor"):
+        r = subprocess.run([BIN / "lane", "--check", "close-chk", role], cwd=home, env=env, text=True, capture_output=True)
+        assert r.returncode == 0, r.stderr
+        path, agent = r.stdout.split("\n")[:2]
+        checks.append(Path(path))
+        assert checks[-1].is_dir() and checks[-1].parent == wt_base and checks[-1].name.startswith("read-check-") and checks[-1] != cwt, r.stdout
+        assert run("git", "-C", path, "rev-parse", "HEAD").strip() == run("git", "-C", cwt, "rev-parse", "HEAD").strip()
+        assert not run("git", "-C", path, "branch", "--show-current").strip(), "not detached"
+        assert r.stdout.split("\n")[2].startswith(f"cd {path} && ") and f"lonca-role {role} <brief-file>" in r.stdout, r.stdout
+    # lonca-role refuses from a scratch folder (no project: the plugin's roles are invisible there); from a copy it passes that check
+    scratch = home / "scratch-dir"; scratch.mkdir()
+    (home / "brief.md").write_text("x")
+    r = subprocess.run([BIN / "lonca-role", "verifier", home / "brief.md"], cwd=scratch, env=env, text=True, capture_output=True)
+    assert r.returncode == 1 and "agent not found" in r.stderr, r.stderr
+    # a check record is no lane to lane-watch: it keeps the copy and says nothing about it
+    out = run(BIN / "lane-watch")
+    assert all(c.is_dir() for c in checks) and "check-" not in out, out
+    # without /proc the busy scan asks lsof: output = in use, none = free, no lsof = cannot tell = in use
+    for body, want in (("echo 123", True), ("exit 1", False), ("exit 2", True), ("echo \"lsof: WARNING: can't stat\" >&2; exit 1", True),
+                       ("echo 'lsof: No such file or directory' >&2; exit 1", False),
+                       ("echo 'lsof: No such file' >&2; echo 'lsof: WARNING: can'\\''t stat' >&2; exit 1", True)):   # a mixed stderr is not "nothing open"
+        (stubs / "lsof").write_text("#!/bin/sh\n" + body + "\n"); (stubs / "lsof").chmod(0o755)
+        got = run("python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from lonca_registry import path_busy; print(path_busy(sys.argv[2], Path(sys.argv[3])))",
+                  str(BIN), str(home), str(home / "no-proc")).strip()
+        assert got == str(want), (body, got)
+    (stubs / "lsof").unlink()
+    nolsof = run("python3", "-c", "import subprocess, sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; import lonca_registry as r; "
+                 "subprocess.run = lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError('lsof')); print(r.busy_reason(sys.argv[2], Path(sys.argv[3])))",
+                 str(BIN), str(home), str(home / "no-proc")).strip()
+    assert "no lsof" in nolsof, nolsof   # no lsof at all: unknown, so kept
+    # lonca-role from a check copy: headless permission mode by default, the agent the project resolves to, the brief
+    (stubs / "claude").write_text('#!/bin/sh\necho "$@" > "$HOME/claude.args"\n'); (stubs / "claude").chmod(0o755)
+    r = subprocess.run([BIN / "lonca-role", "verifier", home / "brief.md"], cwd=checks[0], env=env, text=True, capture_output=True)
+    assert r.returncode == 0, r.stderr
+    args = (home / "claude.args").read_text()
+    assert "-p --agent " in args and "verifier" in args and "--permission-mode bypassPermissions" in args and "brief.md" in args, (r.stderr, args)
+    r = subprocess.run([BIN / "lonca-role", "verifier", home / "brief.md", "--permission-mode", "plan"], cwd=checks[0], env=env, text=True, capture_output=True)
+    assert "bypassPermissions" not in (home / "claude.args").read_text() and "--permission-mode plan" in (home / "claude.args").read_text()
+    (stubs / "claude").unlink()
+    # the agent name follows Claude's precedence: the personal settings decide when they name the plugin, else the tracked file
+    rr = home / "role-repo"; (rr / ".claude").mkdir(parents=True)
+    run("git", "-C", rr, "init", "-q"); (rr / ".lonca.toml").write_text('name = "rr"\n')
+    for local, tracked, want in ((None, True, "lonca:verifier"), (False, True, "verifier"), ({}, True, "lonca:verifier"), (True, None, "lonca:verifier"), (None, None, "verifier")):
+        for n, v in (("settings.local.json", local), ("settings.json", tracked)):
+            f = rr / ".claude" / n
+            f.unlink(missing_ok=True)
+            if v is not None:
+                f.write_text(json.dumps({"enabledPlugins": {"lonca@lonca": v} if v != {} else {}}))
+        assert run(BIN / "lonca-project", "--claude-agent", "verifier", rr).strip() == want, (local, tracked, want)
+    # lane-close --free without /proc asks lsof once: in use -> exit 1 and the reason, free -> exit 0
+    wrap = ("import runpy, subprocess, sys, pathlib; sys.path.insert(0, sys.argv[1]); real = pathlib.Path.is_dir\n"
+            "pathlib.Path.is_dir = lambda self: False if str(self) == '/proc' else real(self)\n"
+            "out = sys.argv[2]\n"
+            "subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0 if out else 1, out, '')\n"
+            "sys.argv = ['lane-close', '--free']; runpy.run_path(sys.argv[0] if False else %r, run_name='__main__')" % str(BIN / "lane-close"))
+    for out, code in (("123\n", 1), ("", 0)):
+        r = subprocess.run(["python3", "-c", wrap, str(BIN), out], input=str(home), env=env, text=True, capture_output=True)
+        assert r.returncode == code and (code == 0 or "a process uses it" in r.stderr), (out, r.returncode, r.stderr)
+    r = subprocess.run([BIN / "lane", "--check", "nope", "verifier"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode != 0 and "no registered lane" in r.stderr, r.stderr
+    r = subprocess.run([BIN / "lane", "--check", "close-chk", "lead"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode != 0 and "usage" in r.stderr, r.stderr
+    r = subprocess.run([BIN / "lane", "--check", "close-chk", "verifier"], cwd=home, env={**env, "LONCA_LANE": "x"}, text=True, capture_output=True)
+    assert r.returncode != 0 and "not a lane" in r.stderr, r.stderr
+    user = subprocess.Popen(["sleep", "60"], cwd=checks[0])   # a checker still working in the first copy
+    try:
+        r = closing("chk", ctemp=ctemp)
+        assert r.returncode == 0 and not cwt.exists() and checks[0].is_dir() and not checks[1].exists(), r.stdout + r.stderr
+        assert f"kept check copy {checks[0]}" in r.stdout and f"removed check copy {checks[1]}" in r.stdout, r.stdout
+    finally:
+        user.kill(); user.wait()
+    (checks[0] / ".env.local").touch()
+    out = run(BIN / "ai-cleanup")
+    assert (checks[0] / ".env.local").is_file() and f"kept check copy {checks[0]}: ignored local data" in out, out
+    (checks[0] / ".env.local").unlink()
+    out = run(BIN / "ai-cleanup")   # the lane is gone: the idle copy goes with it
+    assert not checks[0].exists() and f"removed check copy {checks[0]}" in out, out
+    run("git", "-C", root, "remote", "set-url", "origin", "https://example.invalid/own/repo.git")
     # the race: the lead closes between lane-watch's read of the state and its send
     cwt, ctemp = new_lane("race")
     run("git", "-C", root, "worktree", "add", "-q", "--detach", wt_base / "unused")
@@ -1068,6 +1339,13 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     run(BIN / "lane-watch", "--dry-run")
     run(BIN / "ai-cleanup", "--dry-run")   # the other record readers accept the mapped record
     run(BIN / "kanzo-sync", "--dry-run")
+    gone_result = home / ".cache/ai-runs/test/gone/result"
+    gone_result.parent.mkdir()
+    Path(str(gone_result) + ".lane.json").write_text(json.dumps({
+        "name": "gone-fixture", "lead": "lead-1", "result": str(gone_result), "worktree": str(home / "gone-worktree")}))
+    terms.write_text(json.dumps({"lead-cwd": str(root)}))
+    assert "gone-fixture" not in run("env", "HC_TERMINAL_ID=lead-1", BIN / "lanes", "--mine")
+    assert "gone-fixture" in run("env", "HC_TERMINAL_ID=lead-1", BIN / "lanes", "--mine", "--all")
 
 
 if __name__ == "__main__":

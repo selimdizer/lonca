@@ -5,7 +5,8 @@ Reads the <result>.lane.json records `lane` writes. A lane with an empty/missing
 its hc terminal is gone or finished, or when it is not working and its worktree has not changed for IDLE_MIN.
 The lead gets one `STALLED: <lane> — <why>` per lane and reason (hc send): the recorded lead terminal while it runs a
 session of the lane's project, else that project's one live lead; with no such lead the line waits for one.
-A finished read lane's terminal is removed 10 min after its report. A lane that wrote its report 10+ min ago, is not working, and left nothing behind (no commits on its branch, no changed
+A finished read lane's terminal is removed 10 min after its report, or on a later run after its STALLED notice if it died without a report.
+A lane that wrote its report 10+ min ago, is not working, and left nothing behind (no commits on its branch, no changed
 files: a review, council or test lane) is closed, and its worktree and never-pushed branch are removed. Lanes with
 commits stay until their PR is merged (ai-cleanup closes those).
 A result file 10+ min old that `lane-done` did not check (the lane skipped it) is checked here (lonca_done): the lead gets
@@ -19,9 +20,9 @@ It also delivers the messages `tell` queued for a blocked terminal, and refreshe
 import json, os, shlex, subprocess, sys, time
 from pathlib import Path
 import lonca_done
-from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree, hc_terminals,
+from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use, name_has_worktree,
-                            lane_work, identity, hc_call, hc_term, hc_terminals, stale_shells)
+                            lane_work, identity, hc_call, hc_term, hc_terminals, stale_shells, worktree_removal_reason)
 
 DRY = "--dry-run" in sys.argv
 IDLE_MIN = 30
@@ -50,7 +51,7 @@ def work_of(term, rec):
                    if term.get("address") and t.get("parent") == term["address"] and t.get("state") == "live"]
 
 
-def remove_read_copy(rec):
+def remove_read_copy(rec, term):
     """Remove a read lane's detached copy of origin's head: only the exact folder `lane` recorded, and only when clean
     (no --force: git keeps a changed one)."""
     repo, wt = rec.get("repo", ""), Path(rec.get("worktree", "/"))
@@ -58,7 +59,52 @@ def remove_read_copy(rec):
         return
     home = wt.parent == Path.home() / ".herdr/worktrees" / f"{Path(repo).parent.name}-{Path(repo).name}"
     if wt.resolve() == wt and home and wt.name.startswith("read-") and identity(wt) == rec.get("worktree_id"):
-        git(repo, "worktree", "remove", str(wt))
+        running, used = work_of(term, rec), in_use_paths()
+        if running is None or used is None:
+            reason = "process scan unavailable"
+        elif running or path_in_use(wt, used):
+            reason = "a process or terminal uses it"
+        else:
+            reason = worktree_removal_reason(wt)
+        if not reason:
+            result = git(repo, "worktree", "remove", "--", str(wt))
+            if result.returncode:
+                reason = result.stderr.strip() or "Git refused removal"
+        if reason:
+            line = f"kept worktree {wt}: {reason}"
+            print(line)
+            log([line])
+
+
+def close_dead_read(rec):
+    term, known = hc_term(rec["name"])
+    if not known or term and (term.get("state") != "finished" or term.get("cwd") != rec["worktree"]
+                              or term.get("labels", {}).get("lonca.run") != rec["temp"] or not term.get("address")):
+        return False
+    if term and hc("rm", term["address"])[0]:
+        return False
+    wt = rec["worktree"]
+    if wt != rec["repo"] and os.path.isdir(wt):
+        unpushed = git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes")
+        if unpushed.returncode == 0 and unpushed.stdout.strip() == "0":
+            remove_read_copy(rec, term)
+    lines = [f"closed read lane {rec['name']}: its terminal ended without a report", *release_temp(rec)]
+    for line in lines:
+        print(line)
+    log(lines)
+    return True
+
+
+def notified_causes(state):
+    causes = set(state.get("notified_causes", []))
+    old = state.get("notified", "")
+    if old.startswith("its terminal is gone"):
+        causes.add("terminal-gone")
+    elif old.startswith("its terminal finished"):
+        causes.add("terminal-finished")
+    elif ", nothing changed in its worktree for " in old:
+        causes.add("idle")
+    return causes
 
 
 def newest_change(path):
@@ -180,7 +226,7 @@ def close_if_empty(rec):
         if not known:
             return False                 # hc did not answer: not proof the terminal is gone; look again next run
         if not term:
-            remove_read_copy(rec)
+            remove_read_copy(rec, term)
             return True                  # already gone: closed
         if term.get("state") != "finished" or time.time() - os.path.getmtime(rec["result"]) < 600:
             return False                 # look again next run
@@ -189,7 +235,7 @@ def close_if_empty(rec):
             return True
         if hc("rm", name)[0] != 0:
             return False                 # not removed: look again next run
-        remove_read_copy(rec)
+        remove_read_copy(rec, term)
         return True
     if time.time() - os.path.getmtime(rec["result"]) < 600 or not os.path.isdir(wt):
         return not os.path.isdir(wt)
@@ -197,16 +243,29 @@ def close_if_empty(rec):
     if not known:
         return False                     # hc did not answer: look again next run
     st = term.get("status"); st = st.get("state") if isinstance(st, dict) else st
-    if work_of(term, rec) != []:
+    running = work_of(term, rec)
+    if running is None:
+        line = f"kept worktree {wt} and lane temp: process scan unavailable"
+        print(line)
+        if not DRY:
+            log([line])
+        return False
+    if running:
         return False                     # work still runs (a background job, a container, a watch): never close it; None: cannot tell
     if not lane_worktree(rec) or (term and (term.get("cwd") != wt or term.get("labels", {}).get("lonca.run") != rec["temp"])) or st == "working":
         return False
     base, branch = rec.get("base") or "main", rec.get("branch") or git(wt, "branch", "--show-current").stdout.strip()
     ahead = git(wt, "rev-list", "--count", f"origin/{base}..HEAD").stdout.strip()
-    dirty = git(wt, "status", "--porcelain")
     pushed = git(wt, "ls-remote", "--heads", "origin", branch)
-    if ahead != "0" or dirty.returncode or dirty.stdout or pushed.returncode or pushed.stdout:
+    if ahead != "0" or pushed.returncode or pushed.stdout:
         return False                     # it made something: stays until its PR is merged
+    reason = worktree_removal_reason(wt)
+    if reason:
+        line = f"kept worktree {wt}: {reason}"
+        print(line)
+        if not DRY:
+            log([line])
+        return False
     msg = f"closed {name}: report written, no commits or changes (worktree {wt} removed)"
     print(msg)
     if not DRY:
@@ -215,7 +274,7 @@ def close_if_empty(rec):
         if term:
             hc("rm", name)              # a finished terminal would otherwise stay in `hc ls --all` for good
         main = os.path.dirname(git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
-        if git(main, "worktree", "remove", wt).returncode:
+        if git(main, "worktree", "remove", "--", wt).returncode:
             return False
         if branch:
             git(main, "branch", "-D", branch)   # never pushed and empty
@@ -243,7 +302,13 @@ def release_ended(rec, starting, lanes, announced):
     if not known or term and term.get("state") != "finished":
         return
     running = work_of(term, rec)   # containers are leftovers here; a process or child terminal keeps everything
-    if running is None or any(not w.startswith("container ") for w in running):
+    if running is None:
+        line = f"kept worktree {rec['worktree']} and lane temp: process scan unavailable"
+        print(line)
+        if not DRY:
+            log([line])
+        return
+    if any(not w.startswith("container ") for w in running):
         return
     lines, wt, removed = [], rec["worktree"], False
     if os.path.exists(wt):
@@ -267,7 +332,7 @@ now = time.time()
 projects = registered()
 if not projects:
     sys.exit(0)
-lanes = list(records(projects))
+lanes = [(f, r) for f, r in records(projects) if not r.get("check_of")]   # a checker's copy is no lane: it goes with its lane (remove_check_copies)
 starting = {rec["name"] for _, rec in lanes if now - rec.get("started", 0) < 600}
 for _, rec in lanes:
     # The receipt identifies an immutable launch record. Persist watch state
@@ -277,7 +342,7 @@ for _, rec in lanes:
     rec.update(previous)
     if rec.get("closed"):
         continue
-    why = None
+    cause = why = None
     if os.path.exists(rec["result"]) and os.path.getsize(rec["result"]) > 0:
         rec["done"] = True
         check_unrun(rec)
@@ -300,15 +365,17 @@ for _, rec in lanes:
             print(f"{rec['name']}: hc did not answer about its terminals; skipped this run")
             continue
         if not term or state == "finished":
+            if not term and rec.get("base") == "-" and rec["name"] in starting:
+                continue                 # the receipt was written before hc started this read lane
+            cause = "terminal-finished" if term else "terminal-gone"
             how = ", ".join(f"{k} {term[k]}" for k in ("reason", "signal", "exit_code") if term.get(k) is not None)
             why = f"its terminal {'is gone' if not term else 'finished' + (f' ({how})' if how else '')} and there is no report"
             if running:
                 why += f"; still running ({len(running)}): {', '.join(running[:5])}"
-            if rec.get("base") == "-":
-                remove_read_copy(rec)    # nothing will read the copy any more
         elif status != "working" and lane_worktree(rec) and not running:   # waiting on its own background command is not stalled
             idle = (now - newest_change(rec["worktree"])) / 60
             if idle >= IDLE_MIN and (now - rec.get("started", now)) / 60 >= IDLE_MIN:
+                cause = "idle"
                 why = f"{status or 'no status'}, nothing changed in its worktree for {int(idle)} min, no report"
     # Under the state lock, on the file as it is now: a lead that closed the lane while we looked (`lane --close`) is
     # never told it stalled, and its mark is never overwritten by our older copy.
@@ -316,21 +383,36 @@ for _, rec in lanes:
         current = read_state(state_path)
         if current.get("closed") and (not rec.get("closed") or current.get("closed_at") != previous.get("closed_at")):
             rec.update(current)   # a mark written while we looked (`lane --close`) wins over ours, closed_at and all
-            why = None
-        lead = lead_of(rec) if why and rec.get("notified") != why else None
+            cause = None
+        notified = notified_causes(current)
+        lead = lead_of(rec) if cause and cause not in notified else None
+        delivery = None
         if lead:
-            msg = f"STALLED: {rec['name']} — {why}. Check: hc read {rec['name']} --lines 40; worktree {rec['worktree']}"
+            check = f"worktree {rec['worktree']}"
+            if cause != "terminal-gone":
+                check = f"hc read {rec['name']} --lines 40; {check}"
+            elif rec.get("base") == "-" and os.path.isfile(rec["result"] + ".part"):
+                check = f"partial output {rec['result']}.part; {check}"
+            msg = f"STALLED: {rec['name']} — {why}. Check: {check}"
             print(msg)
             if not DRY and hc("send", lead, msg)[0] == 0:   # not delivered: try again next run
-                os.makedirs(os.path.dirname(LOG), exist_ok=True)
-                with open(LOG, "a") as f:
-                    f.write(time.strftime("%Y-%m-%d %H:%M ") + msg + "\n")
-                rec["notified"] = why
-        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified", "ready_head", "lead", "checked") if k in rec}
+                notified.add(cause)
+                rec["notified_causes"] = sorted(notified)
+                delivery = msg
+        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "lead", "checked") if k in rec}
         if not DRY and state != previous:
             save(state_path, {**current, **state})
+        if delivery:
+            log([delivery])
+        if (not DRY and cause in ("terminal-gone", "terminal-finished") and cause in notified_causes(previous)
+                and rec.get("base") == "-" and str(rec.get("agent", "")).startswith(("omp:", "codex:"))
+                and running == [] and close_dead_read(rec)):
+            closed = {"closed": True, "closed_by": "lane-watch", "closed_at": time.time()}
+            rec.update(closed)
+            save(state_path, {**current, **state, **closed})
     if not rec.get("closed"):
-        release_ended(rec, starting, lanes, rec.get("done") or previous.get("notified", "").startswith("its terminal "))
+        release_ended(rec, starting, lanes, rec.get("done") or
+                      bool(notified_causes(previous) & {"terminal-gone", "terminal-finished"}))
 
 def tell_stale_shells():
     """Tell each agent session outside the lanes (lanes are judged by lane_work) once about its background shells older

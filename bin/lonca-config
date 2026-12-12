@@ -6,8 +6,11 @@ Keys (all optional):
   tmpdir            = "~/.cache/lonca/tmp"      agents' TMPDIR in lanes and registered project sessions
   auto_merge        = "off"                     default for projects whose .lonca.toml doesn't say: off|low|medium|all
   test_slots        = 2                         heavy test suites that may run at once on this machine (test-slot)
-  test_slot_max_wait = 1800                     seconds test-slot waits for a slot before it exits 75
+  test_slot_max_wait = 1800                     seconds test-slot waits before it exits 75
+  test_slot_max_load_per_core = 1.5             maximum 1-minute load per logical CPU for a new heavy suite; 0 = off
+  test_slot_min_available_mib = 1024            minimum available MiB for a new heavy suite; 0 = off
   min_free_gb       = 20                        `lane` starts none with less free disk for TMPDIR or the worktrees; 0 = off
+  worktree_age_hours = 24                       `ai-cleanup` keeps linked worktrees with changes newer than this
   go_cache_max_gb   = 50                        `ai-cleanup` trims Go's build cache to 80 % of this, least recently used first; 0 = off
   gocache           = ""                         Go cache folder for that trim; default `go env GOCACHE` (the timer has none of your shell exports)
 """
@@ -28,8 +31,12 @@ try:
             if m:
                 v = m.group(1).replace("true", "True").replace("false", "False")
                 val = ast.literal_eval(v)
-except OSError:
+except FileNotFoundError:
     pass
+except (SyntaxError, ValueError):
+    sys.exit(f"lonca-config: invalid TOML in {path}")
+except OSError as e:
+    sys.exit(f"lonca-config: cannot read {path}: {e.strerror}")
 if val is None:
     val = sys.argv[2] if len(sys.argv) > 2 else None
 if val is None:

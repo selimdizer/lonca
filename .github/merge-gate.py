@@ -204,6 +204,24 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     assert not ltemp.exists(), "merged lane's temp folder left behind"
     # terminals closed only for the removed worktree and below it: not lane-30's, not the kept lane-4's
     assert (home / "killed").read_text().split() == ["t3", "t3sub"], (home / "killed").read_text()
+    _, wt20 = pr(20)
+    with (repo / ".git/info/exclude").open("a") as exclude:
+        exclude.write(".env\n")
+    (wt20 / ".env").touch()
+    assert not git("status", "--porcelain", cwd=wt20)
+    r = merge(20)
+    assert r.returncode == 0 and merged()[-1] == "20", r.stdout + r.stderr
+    assert (wt20 / ".env").is_file() and "ignored local data" in r.stdout, r.stdout
+
+    # a worktree a process still uses (a checker reading it) is kept and reported; ai-cleanup takes it later
+    head5, wt5 = pr(5)
+    user = subprocess.Popen(["sleep", "60"], cwd=wt5)
+    try:
+        r = subprocess.run([SRC / "bin/merge-pr", repo, "5", run, "x5"], env={**env, "LONCA_CLOSE_WAIT": "1"}, cwd=home,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert r.returncode == 0 and wt5.exists() and "a process uses it" in r.stdout, r.stdout + r.stderr
+    finally:
+        user.kill(); user.wait()
 
     def update(n, **info):
         (home / f"pr_{n}.json").write_text(json.dumps(info))
@@ -390,6 +408,10 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     git("add", "BLOCK", cwd=repo)
     base_config(PM)
     leak = dict(env, PM_SECRET="x")
+    _, missing_tree = pr(21)
+    missing_gitdir = Path(git("rev-parse", "--absolute-git-dir", cwd=missing_tree).strip())
+    missing_tree.rename(home / "moved-checkout")
+    git("config", "gc.worktreePruneExpire", "now", cwd=repo)
     r = merge(15, lane_env=leak)   # the check runs with a minimal environment: no PM_SECRET
     assert r.returncode == 1 and "pre_merge_check failed" in r.stderr and "blocked by BLOCK" in r.stderr and "15" not in merged(), (r.returncode, r.stdout, r.stderr, merged())
     assert (home / "pm_ran").read_text() == "pr 15 on main\n" and "leaked" not in r.stderr
@@ -397,6 +419,7 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     lines = log.read_text().splitlines()   # one status line, the output only in the run folder
     assert sum(" pre_merge_check failed /" in l for l in lines) == 1 and not any("blocked by BLOCK" in l for l in lines), lines[-5:]
     assert not list(home.glob("**/.git/worktrees/base*")) and not list(home.glob("**/.git/worktrees/merged*"))
+    assert missing_gitdir.is_dir(), "pre-merge cleanup pruned metadata for a different checkout"
     git("rm", "-q", "BLOCK", cwd=repo)
     base_config(PM)
     r = merge(15)

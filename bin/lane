@@ -15,19 +15,24 @@
 #          default: the role's own model; passed as `claude --model`, it does not change your settings) | codex:<model>[:<effort>] (default xhigh) | omp:<provider/model>
 #          | opencode:<provider/model> | copilot:<model> | agy:<model> (Antigravity) | pi:<provider/model> | grok:<model>
 #          (Crush and Amp take no starting prompt: not lane agents)
+#   lane --check <lane|pr-number> <verifier|reviewer|security-auditor>
+#     the lead's own detached worktree at the PR's pushed head for one checker (two checkers building at once no longer
+#     collide); prints its path for the checker's brief. It belongs to the lane: removed with it (lane --close, merge-pr,
+#     ai-cleanup), each only while no process uses it. It also prints the command that runs the checker from there (`lonca-role`, which refuses outside a Lonca project folder).
 # The agent writes its final report to <result-file>; the lead waits for that file, not for herdr state.
 # The branch starts from a fresh origin/<base> (default: the remote's default branch); an existing branch, local or on
 # origin (a Dependabot or teammate PR head), is reused as it is.
 # Needs herdr-core (hc): no silent headless fallback.
 # Refuses to start with less than min_free_gb (config.toml, default 20; 0 = off) free for TMPDIR or the worktrees.
 set -eu
+[ "${1:-}" = --check ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-check" "$@"; }
 [ "${1:-}" = --close ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-close" "$@"; }
 # Drop the calling agent's session variables: a lane is its own session (else Claude skips its transcript),
 # and an hc core started from here must not carry them (they include the caller's messaging token).
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*)$'); do unset "$v"; done
 # Agents run with full permissions; ~/lonca/shims (docker, pkill, killall, pgrep, lonca guards) go first in PATH.
 export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"   # Lonca's guards, then your own shims
-ro=0 browser=0 from=; case ${1:-} in --read) ro=1; shift ;; --browser) browser=1; shift ;; esac
+ro=0 browser=0 from= branch_created=0; case ${1:-} in --read) ro=1; shift ;; --browser) browser=1; shift ;; esac
 case ${1:-} in -h|--help|"") sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; esac
 [ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--browser] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }
 repo=$1 branch=$2 agent=$3 brief=$(realpath "$4") result=$5 base=${6:-}
@@ -124,11 +129,13 @@ esac
 quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
 
 rkey="$(basename "$(dirname "$repo")")-$(basename "$repo")"
+# Git can prune missing checkouts when adding a worktree. Leave their metadata intact.
+add_worktree() { git -C "$repo" -c gc.worktreePruneExpire=never worktree add "$@"; }
 if [ $ro = 1 ]; then
   case $agent in omp:*) ;; *) echo "lane --read: omp agents only (Claude read-only roles are subagents)" >&2; exit 2 ;; esac
   wt=$(realpath "$repo") ref=$base base=-
   if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then   # a fresh detached copy of origin's state: never the owner's (maybe stale) checkout
-    git -C "$repo" fetch -q origin || echo "lane --read: WARNING: could not fetch origin; reading what this clone already has" >&2
+    git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin || echo "lane --read: WARNING: could not fetch origin; reading what this clone already has" >&2
     [ -n "$ref" ] || ref=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD || true)
     [ -n "$ref" ] || { ref=HEAD; echo "lane --read: WARNING: $repo has no origin/HEAD; reading its local HEAD ($(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo none))" >&2; }
     sha=$(git -C "$repo" rev-parse -q --verify "origin/${ref#origin/}^{commit}" || git -C "$repo" rev-parse -q --verify "$ref^{commit}") ||
@@ -144,7 +151,7 @@ else
 # <parent>-<repo> keeps same-named repos of different projects apart
 wt="$HOME/.herdr/worktrees/$rkey/$(printf '%s' "$branch" | tr '/' '-')"
 mkdir -p "$(dirname "$wt")"
-git -C "$repo" fetch -q origin
+git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin
 [ -n "$base" ] || base=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD | sed 's|^origin/||')
 [ -n "$base" ] || base=main
 if [ -d "$wt" ] && git -C "$wt" rev-parse -q --verify HEAD >/dev/null 2>&1; then
@@ -161,14 +168,15 @@ elif git -C "$repo" show-ref -q --verify "refs/heads/$branch"; then
       { echo "lane: branch $branch is checked out in $other with uncommitted changes; commit or discard them there, or remove it: git -C $repo worktree remove $other" >&2; exit 1; }
     wt=$other                                                 # clean leftover worktree of this branch: reuse it
   else
-    git -C "$repo" worktree add -q "$wt" "$branch"          # rerun of an existing lane branch
+    add_worktree -q "$wt" "$branch"                  # rerun of an existing lane branch
   fi
 elif git -C "$repo" show-ref -q --verify "refs/remotes/origin/$branch"; then
   echo "lane: WARNING: $branch already exists on origin (last commit by $(git -C "$repo" log -1 --format='%an, %ar' "origin/$branch" | LC_ALL=C tr -d '[:cntrl:]' | cut -c1-60)); the lane starts on it and may push to it" >&2
   from=origin/$branch
-  git -C "$repo" worktree add -q "$wt" -b "$branch" "origin/$branch"   # a branch only on origin (a PR head): start on it, not on base
+  add_worktree -q "$wt" -b "$branch" "origin/$branch"     # a branch only on origin (a PR head): start on it, not on base
 else
-  git -C "$repo" worktree add -q "$wt" -b "$branch" "origin/$base"
+  add_worktree -q "$wt" -b "$branch" "origin/$base"
+  branch_created=1
 fi
 # opencode (servers in OPENCODE_CONFIG_DIR did not show up), pi, Grok and Antigravity: no per-run MCP option, so copy their project files (lonca init --agents, OTHER in bin/lonca) from the main checkout.
 # The repo's info/exclude, shared with its worktrees, keeps the copies out of Git.
@@ -198,6 +206,7 @@ c=$(live_cwd "$name"); [ -n "$c" ] && [ "$c" != "$wt" ] && name="$(printf '%s' "
 # its own temp folder, so a cleanup inside it can't reach another lane's files (ai-cleanup removes it once idle);
 # Claude's and Codex's own settings may pin TMPDIR for their tools, so they get it through their override flags too
 ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX")
+"$HOME/lonca/bin/lonca-project" --resource-shims "$ltmp/resource-shims" "$repo" || exit 1
 # The lane's own env: the project's [lane.env] first, then what the lane appends (later lines win). Sourced by the
 # launcher and again before each shell call: Claude through CLAUDE_ENV_FILE (hook below), omp through its command
 # prefix, other bash `-c` calls through BASH_ENV (unset there, so scripts they start keep per-command overrides).
@@ -258,11 +267,11 @@ PY
   # A read lane's copy of origin's head: made only now, and removed again if the terminal does not start
   if [ -n "${rcopy:-}" ]; then
     mkdir -p "$(dirname "$wt")"
-    [ -d "$wt" ] || git -C "$repo" worktree add -q --detach "$wt" "$rcopy"
+    [ -d "$wt" ] || add_worktree -q --detach "$wt" "$rcopy"
   fi
   # Record ownership before the terminal starts (a failed launch is still recoverable).
   python3 "$HOME/lonca/bin/lane-record" "$name" "$wt" "${HC_TERMINAL_ID:-}" "$agent" "$base" "$result" "$card" \
-    "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$brief"
+    "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief"
   rm -f "$result.ack"   # an earlier run's confirmation must not count
   set -- "$@" --label "lonca.run=$ltmp"
   # --outlive-parent: a lane keeps running if the lead's session ends; its exit is noted in the lead's input
@@ -271,15 +280,18 @@ PY
   # only this lane is killed, not every terminal in Herdr's unit (lonca#336). $c splits into its words on purpose.
   # shellcheck disable=SC2016
   hc run --bg --outlive-parent --name "$name" --cwd "$wt" "$@" \
-    -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" \
+    -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" "LONCA_PROJECT=${project%%	*}" \
        "TMPDIR=$ltmp" "DEJA_POLICY_FILE=$DEJA_POLICY_FILE" "LONCA_LANE_ENV=$lenv" ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} sh -c 'export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"
+      [ ! -d "$TMPDIR/resource-shims" ] || export PATH="$TMPDIR/resource-shims:$PATH"
       . "$LONCA_LANE_ENV"
       # SHLVL: unset (dash sets none), a `bash -c` with a socket stdin takes itself for a remote shell and skips BASH_ENV
       export LONCA_USER_BASH_ENV="${BASH_ENV:-}" BASH_ENV="$TMPDIR/bash_env" SHLVL="${SHLVL:-1}"
       # The quote closes here so the outer lane shell substitutes the project validated cap into this single-quoted script.
       c="systemd-run --user --scope --quiet --expand-environment=no -p MemoryMax='"${mmax:-16G}"' -p MemorySwapMax=4G -p OOMPolicy=continue --"; $c true 2>/dev/null || c=
       exec $c sh -c "$1"' sh "$run" >/dev/null ||   # hc passes no env: set it here
-    { [ -z "${rcopy:-}" ] || git -C "$repo" worktree remove "$wt" 2>/dev/null
+    { if [ -n "${rcopy:-}" ] && python3 "$HOME/lonca/bin/lonca_registry.py" "$wt"; then
+        git -C "$repo" worktree remove -- "$wt" 2>/dev/null || true
+      fi
       echo "lane: hc could not start terminal $name; left for cleanup: $ltmp and $result.lane.json" >&2; exit 1; }
   # An agent reads what hc types into it only once it runs: wait for its first status report (a lead's first send was lost).
   # An agent hc does not recognise never reports one: after 15 s it is not waited for.

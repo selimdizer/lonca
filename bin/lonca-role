@@ -1,0 +1,17 @@
+#!/bin/sh
+# lonca-role <role> <brief-file> [claude args...]: run (with --permission-mode bypassPermissions unless you pass one) a checker role (verifier|reviewer|security-auditor) headless from the
+# current folder. The plugin that holds the roles is enabled per project, so the folder must be the project's repo or a
+# `lane --check` copy of it: from a scratch folder Claude cannot see `lonca:<role>` and the run is lost.
+set -eu
+[ $# -ge 2 ] || { echo "usage: lonca-role <verifier|reviewer|security-auditor> <brief-file> [claude args...]" >&2; exit 2; }
+role=$1 brief=$2; shift 2
+case $role in verifier|reviewer|security-auditor) ;; *) echo "lonca-role: unknown role $role" >&2; exit 2 ;; esac
+[ -f "$brief" ] || { echo "lonca-role: no brief file $brief" >&2; exit 2; }
+rc=0; agent=$("$(dirname "$(realpath "$0")")/lonca-project" --claude-agent "$role" "$PWD") || rc=$?
+# lonca-project: 3 = no project here; any other failure = it could not tell (not "no project")
+[ "$rc" != 3 ] || agent=
+[ "$rc" = 0 ] || [ "$rc" = 3 ] || { echo "lonca-role: could not tell which project $PWD belongs to (lonca-project exit $rc)" >&2; exit 1; }
+[ -n "$agent" ] || { echo "lonca-role: agent not found: the roles are only visible from a Lonca project folder; run from the project's repo or a \`lane --check\` copy, not from $PWD" >&2; exit 1; }
+# nobody can answer a prompt in a headless run (dispatch skill); the deny rules still apply. Your own --permission-mode wins.
+case " $* " in *" --permission-mode"*) ;; *) set -- --permission-mode bypassPermissions "$@" ;; esac
+exec claude -p --agent "$agent" "$@" "Read the brief at $(realpath "$brief") and do it. Your final answer is the report."
