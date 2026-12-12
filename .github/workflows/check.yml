@@ -115,7 +115,7 @@ jobs:
       - name: deja scope (this project's sessions only, checked with deja's own match rule)
         run: |
           H=$(mktemp -d)
-          export XDG_CONFIG_HOME="$H/.config" GIT_CONFIG_GLOBAL="$H/.gitconfig" GIT_CONFIG_NOSYSTEM=1
+          export XDG_CONFIG_HOME="$H/.config" XDG_CACHE_HOME="$H/.cache" XDG_DATA_HOME="$H/.local/share" GIT_CONFIG_GLOBAL="$H/.gitconfig" GIT_CONFIG_NOSYSTEM=1
           R=$H/Work/Shop; mkdir -p $R/shop-api/.git $R/shop-wt && touch $R/.lonca.toml
           f=$(HOME="$H" bin/deja-scope "$R") && test -f "${f%.json}.root"
           printf '%s\tin\n' Work/Shop shop-wt/wt-a shop-api/src Shop-shop-api/fix-x Shop/notes > $H/cases
@@ -127,15 +127,30 @@ jobs:
           # the plugin's MCP server takes its policy from the project, whatever env the session started with; A's policy leaves B out
           O=$H/Work/Other; mkdir -p $O/o-api/.git $H/bin && touch $O/.lonca.toml
           printf '#!/bin/sh\necho "$DEJA_POLICY_FILE"\n' > $H/bin/deja && chmod +x $H/bin/deja
-          g=$(cd $O && env -u DEJA_POLICY_FILE HOME="$H" PATH="$H/bin:$PATH" "$GITHUB_WORKSPACE/bin/deja-mcp")
+          mcp() { (cd "$1" && shift && env -u DEJA_POLICY_FILE HOME="$H" PATH="$H/bin:$PATH" "$@" "$GITHUB_WORKSPACE/bin/deja-mcp"); }
+          g=$(mcp $O)
           test "$g" = "$(HOME="$H" bin/deja-scope "$O")" && test "$g" != "$f"
+          test "$(mcp $O DEJA_POLICY_FILE="$f")" = "$g"       # another project's file in the env: the derived one wins
           printf 'Other/o-api\tout\nOther\tout\nWork/Shop\tin\n' | go run .github/deja-match/main.go "$f"
-          # lonca status flags a deja MCP server in a project without a policy (Linux)
+          # inside a project, never without a policy: a marker it can't read, a bad project name; no deja command
+          mkdir -p $H/Work/Bad && echo 'name = [' > $H/Work/Bad/.lonca.toml
+          if mcp $H/Work/Bad 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err
+          mkdir -p $H/Work/Name && printf 'name = "a/b"\n' > $H/Work/Name/.lonca.toml
+          if mcp $H/Work/Name 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err
+          mkdir -p $H/plain && test "$(mcp $H/plain DEJA_POLICY_FILE=x)" = x   # outside a project: unchanged
+          if mcp $O PATH="/usr/bin:/bin" 2> $H/err; then exit 1; fi; grep -q "not installed" $H/err
+          # lonca status flags a deja MCP server of the project (its folder or a lane worktree) without the project's policy (Linux)
           echo 'sleep 5' > $R/mcp
           env -u DEJA_POLICY_FILE bash -c "cd $R; exec -a deja bash mcp" & echo $! > $H/pid
+          env DEJA_POLICY_FILE="$H/other.json" bash -c "cd $R; exec -a deja bash mcp" & echo $! > $H/pid2
+          env DEJA_POLICY_FILE="$f" bash -c "cd $R; exec -a deja bash mcp" & echo $! > $H/pid3
           sleep 1
-          HOME="$H" python3 -c "import runpy,pathlib,sys; p=runpy.run_path('bin/lonca')['unscoped_deja'](pathlib.Path('$R')); print(p); sys.exit(open('$H/pid').read().strip() not in p)"
-          kill "$(cat $H/pid)"
+          HOME="$H" python3 - <<PY
+          import runpy, pathlib
+          p = runpy.run_path('bin/lonca')['unscoped_deja'](pathlib.Path('$R'), '$f')
+          want = [open('$H/pid').read().strip(), open('$H/pid2').read().strip()]
+          assert sorted(p) == sorted(want), (p, want)
+          PY
       - name: Install and uninstall in an empty home
         run: |
           H=$(mktemp -d)

@@ -769,17 +769,24 @@ def claude_status(repo, project):
     return enabled, configured
 
 
-def unscoped_deja(root):
-    """Pids of this user's `deja mcp` servers working in root's project that run without a deja policy (Linux; none elsewhere)."""
+def unscoped_deja(root, policy):
+    """Pids of this user's `deja mcp` servers working in root's project (its folders and lane worktrees) that run
+    without the project's deja policy: none, or another project's (Linux; none elsewhere)."""
     out = []
     for proc in Path("/proc").glob("[0-9]*"):
         try:
             argv = (proc / "cmdline").read_bytes().split(b"\0")
             if os.path.basename(argv[0].decode()) != "deja" or argv[1:2] != [b"mcp"] or b"--http" in argv:
                 continue
+            cwd = (proc / "cwd").resolve()
+            if not cwd.is_relative_to(root):
+                if not cwd.is_relative_to(HOME / ".herdr/worktrees"):
+                    continue
+                owner = subprocess.run([SRC / "bin/lonca-project", cwd], capture_output=True, text=True).stdout
+                if owner.rstrip("\n").split("\t")[-1] != str(root):
+                    continue
             env = dict(e.split(b"=", 1) for e in (proc / "environ").read_bytes().split(b"\0") if b"=" in e)
-            policy = env.get(b"DEJA_POLICY_FILE", b"")
-            if policy and not policy.startswith(b"${") or not (proc / "cwd").resolve().is_relative_to(root):
+            if env.get(b"DEJA_POLICY_FILE", b"").decode() == policy:
                 continue
         except (OSError, IndexError, UnicodeDecodeError):
             continue  # gone, not ours, or no /proc
@@ -804,8 +811,8 @@ def status(root, target=None):
             print(f"  {root}: Claude lead guards on")
         else:
             print(f"  warning: Claude lead guards missing at {root}; run lonca init {shlex.quote(str(root))}")
-    for pid in unscoped_deja(root) if project.file.exists() else []:
-        print(f"  warning: deja MCP server {pid} runs without a policy and returns other projects' sessions; restart its session")
+    for pid in unscoped_deja(root, project.data.get("policy")) if project.file.exists() and project.data.get("policy") else []:
+        print(f"  warning: deja MCP server {pid} runs without this project's deja policy and may return other projects' sessions; restart its session")
     ready = False
     for repo, common in candidates:
         enabled, configured = claude_status(repo, project)
