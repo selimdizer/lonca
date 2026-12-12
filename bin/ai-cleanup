@@ -5,6 +5,7 @@ Use --dry-run to preview, or --tmp-age-hours N to change the default 48-hour tem
 """
 import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 from pathlib import Path
+from lonca_disk import btrfs_warning
 from lonca_legacy import Legacy
 from lonca_registry import registered, records, lane_worktree, resources, identity, names, forget_resource
 from lonca_registry import remove_check_copies, path_busy, remove_lane_containers, hc_call, hc_term, hc_terminals, refuse_sweep, mount_points, release_temp, in_use_paths, path_in_use
@@ -34,9 +35,19 @@ def say(msg):
 def run(*a, cwd=None):
     return subprocess.run(a, cwd=cwd, capture_output=True, text=True)
 
+def log(messages):
+    if not DRY and messages:
+        with open(LOG, "a") as f:
+            f.write(f"# {time.strftime('%Y-%m-%d %H:%M')}\n" + "\n".join(messages) + "\n")
+
+raw = run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(HOME / ".cache/lonca/tmp")).stdout.strip()
+if warning := btrfs_warning(raw):
+    say(f"warning: {warning}")
+
 Legacy(DRY).prune()
 projects = registered()
 if not projects:
+    log(out)
     sys.exit(0)
 UNREAD = object()
 USED = UNREAD
@@ -176,7 +187,6 @@ for root in projects:
 
 # Whatever else agents, tests and browsers left in Lonca's own TMPDIR (the dir `lane` and session-tmpdir hand out):
 # not recorded anywhere, so age it here. Keep Claude Code's live task output and the temp of a lane that still exists.
-raw = run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(HOME / ".cache/lonca/tmp")).stdout.strip()
 tmpdir = Path(os.path.realpath(raw)) if os.path.isabs(raw) else None   # empty or relative would mean the cwd (HOME under systemd)
 keep = {os.path.realpath(rec["temp"]) for _, rec in lanes if Path(rec["worktree"]).exists()}
 # A mis-set tmpdir must never become a mass deletion: sweep only a dedicated folder (refuse_sweep).
@@ -339,7 +349,4 @@ def go_cache_trim():
 
 go_cache_trim()
 
-if not DRY and out:
-    LOG.parent.mkdir(parents=True, exist_ok=True)
-    with open(LOG, "a") as f:
-        f.write(f"# {time.strftime('%Y-%m-%d %H:%M')}\n" + "\n".join(out) + "\n")
+log(out)
