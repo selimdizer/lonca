@@ -18,6 +18,7 @@ for k in [k for k in os.environ if k == "CLAUDECODE" or k.startswith(("CLAUDE_",
     del os.environ[k]
 os.environ["GIT_TERMINAL_PROMPT"] = "0"
 os.environ["GH_PROMPT_DISABLED"] = "1"
+os.environ.pop("GH_REPO", None)   # each PR lookup belongs to the repository being scanned
 LOG = HOME / ".cache/ai-runs/setup/cleanup.log"
 if not DRY:
     # one run at a time (timer and a manual run); the kernel drops the lock when we exit
@@ -229,10 +230,13 @@ try:
 except ValueError:
     worktree_age = None
 
-inventories = {repo: worktrees(repo) for repo in registered_repos()}
+git_missing = not shutil.which("git")
+inventories = {} if git_missing else {repo: worktrees(repo) for repo in registered_repos()}
+if git_missing:
+    say("Git is unavailable; linked worktrees and temp directories kept")
 # The generic temp sweep must never bypass Git's checks, even for a worktree nested in a temp entry.
 protected = {Path(entry["worktree"]).resolve() for entries in inventories.values() if entries is not None for entry in entries}
-inventory_unknown = any(entries is None for entries in inventories.values())
+inventory_unknown = git_missing or any(entries is None for entries in inventories.values())
 
 
 def protects_worktree(path):
