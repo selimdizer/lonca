@@ -63,7 +63,11 @@ def resource_names(path):
     try:
         import tomllib
     except ImportError:   # shortcut: Python < 3.11 (macOS 3.9) sees only [resources.<name>] headers, not inline or dotted forms; fix when 3.11 is the floor
-        return re.findall(r"^\s*\[\s*resources\s*\.\s*[\"']?([^\]\"'\s]+)[\"']?\s*\]", text, re.M)
+        header = r"\s*\[\s*resources\s*\.\s*[\"']?([^\]\"'\s]+)[\"']?\s*\]\s*(?:#.*)?"
+        for line in text.splitlines():
+            if re.match(r"\s*\[*\s*[\"']?resources\b", line) and not re.fullmatch(header, line):
+                fail(f"lonca-project: [resources] in {path}: this form needs Python 3.11; use one [resources.NAME] table per resource")
+        return re.findall(header, text, re.M)
     try:
         table = tomllib.loads(text).get("resources", {})
     except tomllib.TOMLDecodeError as e:

@@ -22,7 +22,8 @@
           },
           {
             "type": "command",
-            "command": "\"$HOME/lonca/bin/leads\" --notices"
+            "command": "\"$HOME/lonca/bin/notices-hook\"",
+            "timeout": 2
           }
         ]
       }
@@ -32,7 +33,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME/lonca/bin/leads\" --notices --new"
+            "command": "\"$HOME/lonca/bin/notices-hook\"",
+            "timeout": 2
           }
         ]
       }

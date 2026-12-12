@@ -87,7 +87,8 @@ def project_config(repo, base):
                 if git("remote", "get-url", "origin").returncode:
                     sys.exit(f"merge-tier: {main} has no origin remote to read {rel} from")
                 try:
-                    bad = git("fetch", "-q", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}").returncode
+                    bad = git("-c", "gc.worktreePruneExpire=never", "fetch", "-q", "origin",
+                              f"+refs/heads/{base}:refs/remotes/origin/{base}").returncode
                 except subprocess.TimeoutExpired:
                     bad = "timed out"
                 if bad or git("rev-parse", "-q", "--verify", f"origin/{base}^{{commit}}").returncode:
