@@ -64,6 +64,12 @@ def main():
         nd = home / ".local/state/lonca/notices"
         entries = lambda p: [json.loads(l) for l in (nd / f"{p}.log").read_text().splitlines()] if (nd / f"{p}.log").exists() else []
 
+        def drain(look):
+            """Look until nothing more is shown (the cap spreads many notices over several looks)."""
+            for _ in range(12):
+                if not look().stdout:
+                    return
+            raise AssertionError("the look never ran dry")
         ids = lambda p: [e["id"] for e in entries(p)]
         # a project list: only that project, as a file entry, nothing typed
         p, sent = run("--notice", "vpn restart 10:00", "--affects", "ganbitera", "--id", "vpn")
@@ -150,11 +156,9 @@ def main():
         hook = d / "bin" / "notices-hook"
         first = hook_run()
         assert "NOTICES for ganbitera" in first.stdout and first.returncode == 0, first
-        for _ in range(12):                                         # the cap spreads many notices over several looks
-            if not hook_run().stdout:
-                break
-        else:
-            raise AssertionError("the hook never ran dry")
+        drain(hook_run)
+        time.sleep(0.15)                                            # a log written moments ago is looked at once more
+        hook_run()
         t = time.perf_counter(); quiet = hook_run(); quiet_s = time.perf_counter() - t
         assert quiet.stdout == "" and quiet_s < 0.1, quiet_s       # the budget is 10 ms; the CI bound is looser
         print(f"hook with nothing new: {quiet_s * 1000:.1f} ms")
@@ -198,19 +202,13 @@ def main():
         run("--notice", "for dhl only", "--affects", "dhl", "--id", "mv1", me="t9")
         hook_in = lambda folder, *a: subprocess.run(["sh", str(hook), *a], capture_output=True, text=True, env={**henv, "HC_TERMINAL_ID": "t20"}, cwd=folder)
         assert "NOTICES for ganbitera" in hook_in(proj).stdout
-        for _ in range(12):
-            if not hook_in(proj).stdout:
-                break
+        drain(lambda: hook_in(proj))
         assert "for dhl only" in hook_in(W / "dhl").stdout            # the other project was never looked at: news there
-        for _ in range(12):
-            if not hook_in(W / "dhl").stdout:
-                break
+        drain(lambda: hook_in(W / "dhl"))
         assert hook_in(W / "dhl").stdout == "" and hook_in(proj).stdout == ""
         run("--notice", "dhl again", "--affects", "dhl", "--id", "mv2", me="t9")
         assert hook_in(proj).stdout == "" and "dhl again" in hook_in(W / "dhl").stdout   # news for dhl does not wake ganbitera
-        for _ in range(12):
-            if not hook_in(W / "dhl").stdout:
-                break
+        drain(lambda: hook_in(W / "dhl"))
         (nd / ".seen" / "t20" / "ganbitera.log").unlink()
         assert "NOTICES for ganbitera" not in hook_in(proj, "start").stdout   # start looks at once; everything there was seen
         # a notice appended between the read and the rewrite shows next time (the mark is the read time)
@@ -245,6 +243,39 @@ def main():
         os.utime(stale, (1, 1))
         run("--notice", "prune", "--affects", "dhl", "--id", "pr")
         assert not stale.exists()
+        # a folder outside every project has no notices; the same terminal then enters a project and sees them (no cached "no project")
+        outside = d / "elsewhere"
+        outside.mkdir()
+        assert hook_in(outside).stdout == ""
+        run("--notice", "inside news", "--affects", "inline", "--id", "in1", me="t9")
+        assert hook_in(outside).stdout == "" and "inside news" in hook_in(W / "inline").stdout
+        # an odd entry under .seen is "no mark": a full look, no failure
+        (nd / ".seen" / "t30").write_text("a file where the terminal's folder belongs")
+        (nd / ".seen" / "t31").mkdir(exist_ok=True)
+        (nd / ".seen" / "t31" / "inline.log").mkdir(exist_ok=True)
+        for odd in ("t30", "t31"):
+            o = subprocess.run(["sh", str(hook)], capture_output=True, text=True, env={**henv, "HC_TERMINAL_ID": odd}, cwd=W / "inline")
+            assert o.returncode == 0 and "inside news" in o.stdout, (odd, o)
+        # an append right after a look (same file-time tick) still shows
+        drain(lambda: hook_in(proj))
+        run("--notice", "right after", "--affects", "ganbitera", "--id", "ra1")
+        assert "right after" in hook_in(proj).stdout
+        drain(lambda: hook_in(proj))
+        # a changed marker is read again: the project's name changed, so does its log
+        drain(lambda: hook_in(W / "idle"))
+        time.sleep(0.05)
+        (W / "idle" / ".lonca.toml").write_text('name = "idle2"\n')
+        run("--notice", "renamed", "--affects", "idle2", "--id", "rn", me="t9")
+        assert "renamed" in hook_in(W / "idle").stdout
+        # --done closes the id in every project its sender's notices with that id covered
+        run("--notice", "part one", "--affects", "dhl", "--id", "dup")
+        run("--notice", "part two", "--affects", "inline", "--id", "dup")
+        p, _ = run("--done", "dup")
+        assert p.returncode == 0 and entries("dhl")[-1]["state"] == "done" and entries("inline")[-1]["state"] == "done", (p.stdout, p.stderr, entries("dhl")[-1], entries("inline")[-1])
+        # `projects` must be a list of names
+        slog.write_text(json.dumps({"id": "bad", "at": time.time(), "from": "x", "text": "t", "state": "open", "projects": "dhl"}) + "\n")
+        assert "bad" not in subprocess.run([d / "bin" / "leads", "--notices"], capture_output=True, text=True, env=env, cwd=proj).stdout
+        slog.write_text(good)
         # Python 3.9 without tomllib: a resources form it cannot read is refused, not silently missed
         proj_dir = W / "ganbitera"
         code = "import sys; sys.modules['tomllib'] = None; sys.argv = ['lonca-project', '--resources', sys.argv[1]]; exec(open(sys.argv[0] if False else '%s').read())" % (d / "bin" / "lonca-project")
