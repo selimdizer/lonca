@@ -15,7 +15,21 @@ real_path=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx "$here" | grep -vx "$(d
 case $name in
   pkill|killall) deny "stop only processes you started, by PID" ;;
   hc)   # --force types into a blocked program and answers its dialog; `lonca/bin/tell` waits and queues instead
-    case ${LONCA_LANE:+lane}:${1:-}:$args in lane:send:*" --force "*) deny "use ~/lonca/bin/tell <terminal> <text>: it never types into a dialog and never loses the message" ;; esac ;;
+    # shortcut: knows the value flags of `hc send` (--if, --timeout) only, and hc's global flags are all bare; re-check when hc adds one
+    if [ -n "${LONCA_LANE:-}" ]; then
+      sub= skip= pos=
+      for a do
+        if [ -n "$skip" ]; then skip=; continue; fi
+        case $sub:$pos:$a in
+          :*:-*) ;;                                  # a global flag (--json) before the subcommand
+          :*:*) sub=$a ;;
+          send:1:*) ;;                               # after `--` everything is text
+          send::--) pos=1 ;;
+          send::--if|send::--timeout) skip=1 ;;
+          send::--force) deny "use ~/lonca/bin/tell <terminal> <text>: it never types into a dialog and never loses the message" ;;
+        esac
+      done
+    fi ;;
   docker)
     # In a lane (LONCA_LANE carries its name; 1 = a lane started before names), its containers carry the lane's label
     # so closing the lane removes them. shortcut: knows the global flags that take a value, not every plugin's.

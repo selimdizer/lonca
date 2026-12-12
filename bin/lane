@@ -209,9 +209,11 @@ esac
   if [ $ro = 1 ]; then
     # print mode: the answer streams into the tab and the report file; DONE goes to the lead from here
     ok=: failed="exit 1"
-    [ -n "${HC_TERMINAL_ID:-}" ] && ok="$HOME/lonca/bin/tell $HC_TERMINAL_ID \"DONE: [read lane $name] \$(grep -m1 . '$result' | cut -c1-120) — $result\"" &&
-      failed="$HOME/lonca/bin/tell $HC_TERMINAL_ID \"DONE: [read lane $name] read lane failed (exit \$rc), no report; its output — $result.part\"; exit 1"
-    run="echo 'lane $name: omp ${agent#omp:}, read-only, no screen while it works: the report appears here when it finishes.'; { $cmd -p --no-session --tools read,grep,glob '$quoted'; echo \$? > '$result.rc'; } | tee '$result.part'; rc=\$(cat '$result.rc'); rm -f '$result.rc'; if [ \"\$rc\" = 0 ] && mv '$result.part' '$result'; then $ok; else $failed; fi"
+    # The report path is data: it reaches the lane's shell only as the single-quoted value of $R, never as code.
+    rq=$(printf '%s' "$result" | sed "s/'/'\\\\''/g")
+    [ -n "${HC_TERMINAL_ID:-}" ] && ok="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [read lane $name] \$(grep -m1 . \"\$R\" | cut -c1-120) — \$R\"" &&
+      failed="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [read lane $name] read lane failed (exit \$rc), no report; its output — \$R.part\"; exit 1"
+    run="R='$rq'; echo 'lane $name: omp ${agent#omp:}, read-only, no screen while it works: the report appears here when it finishes.'; { $cmd -p --no-session --tools read,grep,glob '$quoted'; echo \$? > \"\$R.rc\"; } | tee \"\$R.part\"; rc=\$(cat \"\$R.rc\"); rm -f \"\$R.rc\"; if [ \"\$rc\" = 0 ] && mv \"\$R.part\" \"\$R\"; then $ok; else $failed; fi"
   elif [ -n "${HC_TERMINAL_ID:-}" ]; then
     prompt="$prompt Talk to your lead (hc terminal $HC_TERMINAL_ID; hc adds your name itself) only in two cases: a question the brief does not answer -> $HOME/lonca/bin/tell $HC_TERMINAL_ID 'QUESTION: <question>' and wait, the answer is typed into your input; after writing the report -> $HOME/lonca/bin/tell $HC_TERMINAL_ID 'DONE: <one plain line for the owner: the outcome, e.g. PR #N opened, tests pass / 3 findings, 1 high / blocked on X> — $result'. Never use `hc send --force`: it types into a dialog. No progress or status messages: those go in the report."
     quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
