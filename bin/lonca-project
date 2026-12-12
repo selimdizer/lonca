@@ -8,6 +8,8 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
 
   lonca-project --lane-env <dir>   the marker's [lane.env] table as shell `export` lines (`lane` gives them to every
                                    lane); exits with an error rather than skip an entry it cannot apply.
+  lonca-project --memory-max <dir> the marker's `lane_memory_max` (e.g. "8G"); nothing when unset. `lane` uses it
+                                   for its systemd scope instead of 16G.
 """
 import json, os, re, shlex, subprocess, sys
 
@@ -19,18 +21,39 @@ def fail(message):
 # any other failure (an unreadable or non-UTF-8 marker, ...) is "can't read", never "no project" (exit 3)
 sys.excepthook = lambda kind, error, tb: (print(f"lonca-project: {kind.__name__}: {error}", file=sys.stderr), os._exit(2))
 
-def marker_name(path):
+def marker_value(path, key):
+    """A top-level string key of the marker, or None when it is absent (Python < 3.11: a simple quoted line)."""
     try:
         import tomllib  # Python 3.11+
         with open(path, "rb") as f:
             try:
-                return tomllib.load(f).get("name")
+                return tomllib.load(f).get(key)
             except tomllib.TOMLDecodeError as e:
                 table = "[lane.env] in " if "lane.env" in open(path, errors="replace").read() else ""
                 fail(f"lonca-project: {table}{path}: {e}")
     except ImportError:  # older Python (macOS ships 3.9): the one key Lonca reads
-        m = re.search(r'^\s*name\s*=\s*["\']([^"\']+)["\']', open(path).read(), re.M)
+        m = re.search(r"^\s*" + re.escape(key) + r"\s*=\s*[\"']([^\"']*)[\"']", open(path).read(), re.M)
         return m.group(1) if m else None
+
+def marker_name(path):
+    return marker_value(path, "name")
+
+def lane_memory_max(path):
+    value = marker_value(path, "lane_memory_max")
+    if value is None:
+        # Without tomllib (Python < 3.11) marker_value finds no bare value; a quoted one it returns. Either way, a key
+        # whose value is not a quoted string is an error, not an absent cap (a bare 8 is bytes, not a size we accept).
+        m = re.search(r"^\s*lane_memory_max\s*=\s*(.+?)\s*(?:#.*)?$", open(path).read(), re.M)
+        if not m:
+            return None
+        raw = m.group(1)
+        if not re.fullmatch(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'", raw):
+            fail(f"lonca-project: lane_memory_max in {path}: {raw} must be a quoted systemd size such as \"8G\"")
+        value = raw[1:-1]
+    if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*[KMGTP]?", value):
+        fail(f"lonca-project: lane_memory_max in {path}: {value!r} is not a systemd size such as \"8G\" (a positive number, optional K/M/G/T/P)")
+    return value
+
 
 def lane_env(path):
     def bad(why):
@@ -76,7 +99,8 @@ def lane_env(path):
 args = sys.argv[1:]
 role = None
 want_env = args[:1] == ["--lane-env"]
-if want_env:
+want_mem = args[:1] == ["--memory-max"]
+if want_env or want_mem:
     args = args[1:]
 if args[:1] == ["--claude-agent"] and len(args) >= 2:
     role, args = args[1], args[2:]
@@ -109,6 +133,11 @@ while True:
         if want_env:
             lane_env(os.path.join(d, n))
             sys.exit(0)
+        if want_mem:
+            value = lane_memory_max(os.path.join(d, n))
+            if value:
+                print(value)
+            sys.exit(0)
         if role:
             local = os.path.join(repo or start, ".claude/settings.local.json")
             try:
@@ -123,4 +152,4 @@ while True:
     if d == "/":
         break
     d = os.path.dirname(d)
-sys.exit(0 if want_env else NONE)
+sys.exit(0 if want_env or want_mem else NONE)
