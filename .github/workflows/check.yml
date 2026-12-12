@@ -124,6 +124,18 @@ jobs:
           ! grep -q -e Acme -e billing "$f"   # other projects' names appear nowhere
           echo "{\"cwd\": \"$R\"}" | HOME="$H" bin/deja-scope --session | grep -q "not limited"
           grep -q DEJA_POLICY_FILE "$R/.claude/settings.local.json"
+          # the plugin's MCP server takes its policy from the project, whatever env the session started with; A's policy leaves B out
+          O=$H/Work/Other; mkdir -p $O/o-api/.git $H/bin && touch $O/.lonca.toml
+          printf '#!/bin/sh\necho "$DEJA_POLICY_FILE"\n' > $H/bin/deja && chmod +x $H/bin/deja
+          g=$(cd $O && env -u DEJA_POLICY_FILE HOME="$H" PATH="$H/bin:$PATH" "$GITHUB_WORKSPACE/bin/deja-mcp")
+          test "$g" = "$(HOME="$H" bin/deja-scope "$O")" && test "$g" != "$f"
+          printf 'Other/o-api\tout\nOther\tout\nWork/Shop\tin\n' | go run .github/deja-match/main.go "$f"
+          # lonca status flags a deja MCP server in a project without a policy (Linux)
+          echo 'sleep 5' > $R/mcp
+          env -u DEJA_POLICY_FILE bash -c "cd $R; exec -a deja bash mcp" & echo $! > $H/pid
+          sleep 1
+          HOME="$H" python3 -c "import runpy,pathlib,sys; p=runpy.run_path('bin/lonca')['unscoped_deja'](pathlib.Path('$R')); print(p); sys.exit(open('$H/pid').read().strip() not in p)"
+          kill "$(cat $H/pid)"
       - name: Install and uninstall in an empty home
         run: |
           H=$(mktemp -d)

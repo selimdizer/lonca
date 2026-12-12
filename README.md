@@ -287,6 +287,7 @@ exist yet; other projects' names appear nowhere in it. `lane` starts every lane 
 gets it through its MCP server config, since Codex starts MCP servers with a minimal environment), the Herdr action
 starts the lead with it, and a Claude hook gives it to every session started in a project: at once for Bash, and for
 the deja MCP tool from the next session in that folder (through `.claude/settings.local.json`, kept out of git).
+The plugin's own deja server (`bin/deja-mcp`) takes its policy from the project of its working directory, so it is limited even in a session started without `DEJA_POLICY_FILE`. A deja server you added yourself (user scope) only inherits the session's environment: `lonca status` warns about any `deja mcp` process in a project folder that runs without a policy (Linux), and you can turn that server off per project in `/mcp`.
 Kanzo has no such setting, so agents are told to use only their project's cards. A question for another project goes
 to its lead: `leads` lists the agent sessions open in project folders, and `leads --ask "<question>" [<project> ...]` (or `--ask-file <path>`) sends one question to every live lead, or only those of the listed projects (quoted in the message, so it reads as data; lanes cannot use it). Like the other limits, this guards against
 accidents, not a hostile agent: lanes have full permissions and can read any file.
