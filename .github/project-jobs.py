@@ -546,7 +546,7 @@ with patch("shutil.rmtree", remove):
                   f'&& {{ echo "{revisions[0]}"; exit 0; }}\n'
                   "echo '" + json.dumps(prs) + "'\n")
     # docker ps rows: container ID, name, lane ID label, Compose project label
-    (stubs / "docker").write_text("#!/bin/sh\n" + f'case "$1" in ps) printf "1\\tc-lane\\t{demo_id}\\t\\n'
+    (stubs / "docker").write_text("#!/bin/sh\n" + f'case "$1 $2" in "ps -a") printf "1\\tc-lane\\t{demo_id}\\t\\n'
                                   f'2\\tc-other\\t{other_id}\\t\\n3\\tc-compose\\t\\tlonca-run-{demo_id}\\n4\\tc-mine\\t\\t\\n'
                                   f'5\\tc-legacy\\t\\tlonca-lane-{LANE}\\n6\\tc-other-compose\\t\\tlonca-run-{other_id}\\n" ;; esac\n')
     (stubs / "docker").chmod(0o755)
