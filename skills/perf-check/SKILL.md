@@ -5,7 +5,7 @@ description: Performance pass for every finished lane - read the diff for known 
 
 # Performance check (every lane)
 
-Evidence over opinion: a perf finding needs a measurement or a concrete count ("N queries per request for N items"). The result is appended to `$RUN/<lane>.verify.md` (the merge gate reads its last `PERF:` line there), never into the repo.
+Evidence over opinion: a perf finding needs a measurement or a concrete count ("N queries per request for N items"). The result is stored with `merge-evidence $RUN <lane> verify -` (it appends to `$RUN/<lane>.verify.md`; the merge gate reads its last `PERF:` line there), never into the repo.
 
 ## 1. Read the diff for (always)
 - Database: a query inside a loop (N+1), unbounded `SELECT` without `LIMIT`/pagination, a new `WHERE`/`JOIN`/`ORDER BY` column with no index, a transaction held across network calls.
