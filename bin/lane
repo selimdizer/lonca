@@ -73,7 +73,8 @@ proot=${project#*	}
 # A project may cap its lanes lower (or higher) than 16G: a full web test run hit the shared cap and kept being killed.
 mmax=$("$HOME/lonca/bin/lonca-project" --memory-max "$repo") || exit 1
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
-export TMPDIR="$("$HOME/lonca/bin/lonca-config" tmpdir "$HOME/.cache/lonca/tmp")"; mkdir -p "$TMPDIR"; "$HOME/lonca/bin/tmpdir-marker"   # marks a new or empty folder: ai-cleanup sweeps only marked ones
+TMPDIR=$("$HOME/lonca/bin/lonca-config" tmpdir "$HOME/.cache/lonca/tmp") || exit 1   # a broken config must not leave TMPDIR=""
+export TMPDIR; mkdir -p "$TMPDIR"; "$HOME/lonca/bin/tmpdir-marker"   # marks a new or empty folder: ai-cleanup sweeps only marked ones
 # A full disk stops every lane on the machine: refuse before anything is created. A fixed size, not a percentage:
 # what a lane writes (worktree, dependencies, build output: a few GB each, several at once) does not grow with the disk.
 min=$("$HOME/lonca/bin/lonca-config" min_free_gb 20)

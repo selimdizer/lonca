@@ -18,8 +18,9 @@ Follow the `security-check` skill (scanners, risk class, `differential-review` f
    - untrusted text (web pages, mail, documents, user input) reaching LLM instructions or tool calls;
    - unsafe defaults: debug on, CORS `*`, weak crypto, verbose errors to users.
 3. Every command you start ends on its own: no polling loops (CI included: the lead and `lane-watch` watch it; when you do wait, use `gh pr checks <n> --watch` or `gh run watch`, never a `gh api` sleep loop). A heavy suite runs as `~/lonca/bin/test-slot --max-wait 3600 -- timeout -k 60 40m <suite>`. It may run in the background, but wait for it to end before your report; never report with a shell still running. A suite that ends with 75 (no test slot), 124 or 137 (timed out) is FAIL (not verified), never a pass.
-4. A symptom patch for a security finding (a filter, special case or skip instead of fixing the cause) is a blocking finding.
-5. Every finding must be concrete: `file:line — issue (CWE) — exploit or failure scenario — smallest fix — confidence`. No speculative or style findings.
+4. Each LOW finding has a card: put them in the result line's note, one distinct `<project>#<number>` per finding, e.g. `SECURITY: FINDINGS (2), highest: LOW (lonca#12, lonca#13)` (flush left, no list marker, no verdict words in the note; cards are matched by syntax only, so `lonca#12` and `lonca#012` differ; never `FINDINGS (0)`, write `CLEAN`). At tier high `merge-evidence` accepts a LOW result only with at least n distinct cards in that note (cards elsewhere do not count); MEDIUM at tier high needs the owner's approval.
+5. A symptom patch for a security finding (a filter, special case or skip instead of fixing the cause) is a blocking finding.
+6. Every finding must be concrete: `file:line — issue (CWE) — exploit or failure scenario — smallest fix — confidence`. No speculative or style findings.
 
 Output, at most 30 lines, worst first, then "Not verified". Never print secret values; name the file and line only.
 

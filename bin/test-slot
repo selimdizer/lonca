@@ -9,6 +9,8 @@ Locks are shared across projects (flock). Waiters register for queue position di
 waiter can take a free lock. Nested commands can reuse their heavy slot or the same live
 named lock. A named resource needs its own lock even when called from inside a heavy slot.
 
+The command inherits the lock, so it stays held while the command runs even if test-slot itself is killed. A background
+process the command leaves running keeps the lock too, and waiters see its holder text until it exits.
 The command's exit code is passed through. After --max-wait seconds (test_slot_max_wait
 in the config, default 1800), exit 75 and print NOT RUN on stdout without starting it.
 """
@@ -42,6 +44,21 @@ if args[:1] != ["--"] or len(args) < 2:
     print(__doc__.strip(), file=sys.stderr)
     sys.exit(0 if sys.argv[1:2] in (["-h"], ["--help"]) else 2)
 cmd = args[1:]
+
+
+def start(cmd, **kw):
+    try:
+        return subprocess.Popen(cmd, **kw)
+    except OSError as e:
+        sys.exit(f"test-slot: cannot run {cmd[0]}: {e.strerror}")
+
+
+def reenter():
+    """Run the command in place, as the lock is already held by an ancestor."""
+    try:
+        os.execvp(cmd[0], cmd)
+    except OSError as e:
+        sys.exit(f"test-slot: cannot run {cmd[0]}: {e.strerror}")
 
 
 def seconds(value, name):
@@ -116,12 +133,12 @@ if resource is not None:
     if n is not None:
         sys.exit("test-slot: -n applies only to heavy test slots")
     if resource_held(resource):
-        os.execvp(cmd[0], cmd)
+        reenter()
     n, load_limit, mem_limit = 1, 0, 0
     folder = resource_dir(resource)
 else:
     if os.environ.get("LONCA_TEST_SLOT"):
-        os.execvp(cmd[0], cmd)   # waiting for a second heavy slot would deadlock with N=1
+        reenter()   # waiting for a second heavy slot would deadlock with N=1
     if n is None:
         n = config("test_slots", "2")
     try:
@@ -242,15 +259,16 @@ def run(fd, i):
     os.pwrite(fd, f"{prefix}since {stamp} {holder}\n".encode(), 0)
     leave_line()
     try:
-        # Only this process holds the lock. A descendant left running cannot retain it.
-        p = subprocess.Popen(cmd, env=env)
+        # The command inherits the lock fd, so the lock lives as long as the command even if this wrapper is SIGKILLed.
+        # A background descendant that keeps the fd keeps the lock (documented, intended: it still uses the resource).
+        p = start(cmd, env=env, pass_fds=(fd,))
         signal.signal(signal.SIGINT, signal.SIG_IGN)   # Ctrl-C reaches the command itself
         for s in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(s, lambda sig, _: p.send_signal(sig))
         rc = p.wait()
         return rc if rc >= 0 else 128 - rc
     finally:
-        os.ftruncate(fd, 0)
+        pass   # the holder text stays: a background child may still hold the lock, and the next holder overwrites it
 
 
 def status(pos, metrics):
