@@ -4,7 +4,7 @@ refuses, a PR that passes merges without any approval code (approval is a writte
 holder does not block, the base's settings are fetched (fail closed), only a worktree at the merged head is removed,
 and the tier reads every page of the PR's files and rates a short list high. required_checks and pre_merge_check come
 from the base's .lonca.toml."""
-import json, os, subprocess, sys, tempfile, time
+import json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
 from lead_shell import lead_shell  # noqa: E402
@@ -198,17 +198,17 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
 """, SRC / "bin", repo], env=env, check=True)
     subprocess.run([sys.executable, SRC / "bin/lane-record", "lane-3", wt3, "", "fixture", "main", run / "lane-3.result",
                     "", "lane-3", repo, repo, ltemp], env=env, check=True)
-    for n in (3, 4):
-        r = merge(n)
-        assert r.returncode == 0, r.stderr
+    r3, r = merge(3), merge(4)
+    for result in (r3, r):
+        assert result.returncode == 0, result.stderr
     assert not wt3.exists() and not git("branch", "--list", "lane-3", cwd=repo), "merged lane left behind"
     assert wt4.exists() and git("branch", "--list", "lane-4", cwd=repo), "unpushed commits removed"
     assert "not the merged head" in r.stdout, r.stdout
     if Path("/proc").is_dir():
         assert not ltemp.exists(), "merged lane's temp folder left behind"
-    else:
-        assert ltemp.is_dir(), "lane temp removed without a process scan"
-        print("SKIP merged lane temp deletion (requires /proc); checked that it is kept")
+    elif ltemp.exists():
+        assert any(line.startswith(("kept temp and containers of lane lane-3: ", f"kept temp {ltemp}: "))
+                   and line.partition(": ")[2].strip() for line in r3.stdout.splitlines()), r3.stdout
     # terminals closed only for the removed worktree and below it: not lane-30's, not the kept lane-4's
     assert (home / "killed").read_text().split() == ["t3", "t3sub"], (home / "killed").read_text()
     _, wt20 = pr(20)
@@ -455,6 +455,10 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     update(18, statusCheckRollup=[build, migrations])
     r = merge(18)
     assert r.returncode == 1 and "must be a list of check names" in r.stderr, r.stdout + r.stderr
+    lines = log.read_text().splitlines()
+    assert lines, "merge audit log is empty"
+    for line in lines:
+        assert re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z ", line), line
 
 
 lead_shell()   # merge-pr is the lead's; its cleanup step refuses a lane above it

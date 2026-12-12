@@ -10,6 +10,7 @@ lonca_realpath() (
     path=$1
     case $path in /*) ;; *) path=./$path ;; esac
     links=0
+    last_link=
     while :; do
         if [ -d "$path" ]; then
             cd -P "$path" && pwd -P
@@ -19,11 +20,16 @@ lonca_realpath() (
         dir=$(pwd -P) || return
         path=${dir%/}/${path##*/}
         if [ ! -L "$path" ]; then
+            # For dispatch, preserve the alias beside the resolved program.
+            if [ "${2:-}" = --entry ] && [ -n "$last_link" ] && [ "${last_link%/*}" = "${path%/*}" ]; then
+                path=$last_link
+            fi
             printf '%s\n' "$path"
             return
         fi
         links=$((links + 1))
         [ "$links" -le 40 ] || return 1
+        last_link=$path
         path=$(readlink "$path") || return
         case $path in /*) ;; *) path=./$path ;; esac
     done
@@ -36,8 +42,9 @@ if [ "$name" = guard ] && [ "$#" -eq 2 ] && [ "$1" = --realpath ]; then
     exit $?
 fi
 entry=$(dirname "$0")
-shim=$(lonca_realpath "$0") || exit 126
+shim=$(lonca_realpath "$0" --entry) || exit 126
 here=${shim%/*}
+[ "${shim##*/}" != check.sh ] || exec sh "$here/check-cases.sh" "$here"
 L=${here%/*}   # the Lonca checkout this shim belongs to
 args=" $* "
 deny() { echo "lonca guard: blocked '$name$args'— $1. Stop and report to the owner." >&2; exit 126; }

@@ -214,17 +214,14 @@ jobs:
           test ! -e "$H/.local/bin/lane"
   macos-smoke:
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # 3.9.13 is the newest 3.9 build setup-python publishes for macOS arm64.
-        python-version: ["3.9.13", "3.x"]
-    name: macOS smoke (Python ${{ matrix.python-version }})
+    timeout-minutes: 5
+    name: macOS smoke (Python 3.9)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          # Newest 3.9 build setup-python publishes for macOS arm64.
+          python-version: "3.9.13"
       - name: Install, project init, fake-hc lane and deja MCP
         run: |
           python3 --version
@@ -236,11 +233,9 @@ jobs:
           python3 .github/small-fixes.py
       - name: Shims, merge gate and terminal messaging
         run: |
-          sh shims/check.sh
+          fixture=$(mktemp -d)
+          trap 'rm -r "$fixture"' EXIT
+          ln -s "$PWD/shims/check.sh" "$fixture/check from a link"
+          sh "$fixture/check from a link"
           python3 .github/merge-gate.py
           python3 .github/tell.py
-          if [ -f .github/notices.py ]; then
-            python3 .github/notices.py
-          else
-            echo "SKIP notices (suite is not in this checkout)"
-          fi

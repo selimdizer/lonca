@@ -2,7 +2,7 @@
 """The 12 Dec survey's small fixes (lonca#1556): `kanzo-sync set` takes the card's Kanzo slug, not the Lonca project
 name; memory-context follows the group the memory index assigns to the folder; `bin/rmtemp` removes only a directory it
 is allowed to remove; a project's `lane_memory_max` reaches the lane's systemd scope."""
-import hashlib, json, os, shutil, subprocess, sys, tempfile, time
+import hashlib, json, os, select, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -142,12 +142,7 @@ def rmtemp(home):
         doomed.mkdir()
         (doomed / "file").write_text("x")
         r = run(SRC / "bin/rmtemp", str(doomed), env=env, ok=False)
-        has_proc = Path("/proc").is_dir()
-        if has_proc:
-            assert r.returncode == 0 and not doomed.exists(), r.stderr
-        else:
-            assert r.returncode and "that cannot be told" in r.stderr and doomed.is_dir(), r.stderr
-            print("SKIP rmtemp successful deletion and live /proc/cwd fixture (process scan unavailable)")
+        assert r.returncode == 0 and not doomed.exists(), r.stderr
         outside = outside_root / "keep"
         outside.mkdir()
         r = run(SRC / "bin/rmtemp", str(outside), env=env, ok=False)
@@ -180,24 +175,18 @@ def rmtemp(home):
         plain.write_text("x")
         r = run(SRC / "bin/rmtemp", str(plain), env=env, ok=False)
         assert r.returncode and plain.is_file(), r.stderr
-        if not has_proc:
-            return
         busy = tmpdir / "busy"
         busy.mkdir()
-        holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=busy)
+        holder = subprocess.Popen([sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.read()"],
+                                  cwd=busy, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         try:
-            for _ in range(50):
-                try:
-                    if os.readlink(f"/proc/{holder.pid}/cwd") == str(busy):
-                        break
-                except OSError:
-                    pass
-                time.sleep(0.1)
+            assert select.select([holder.stdout], [], [], 10)[0] and holder.stdout.readline().strip() == "ready"
             r = run(SRC / "bin/rmtemp", str(busy), env=env, ok=False)
             assert r.returncode and "process uses it" in r.stderr and busy.is_dir(), r.stderr
         finally:
-            holder.kill()
-            holder.wait()
+            holder.stdin.close()
+            holder.wait(timeout=10)
+            holder.stdout.close()
     finally:
         shutil.rmtree(outside_root)
 
