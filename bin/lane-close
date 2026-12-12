@@ -159,9 +159,9 @@ elif rec.get("base") == "-":   # a read lane's detached copy of origin's head: o
     repo = Path(rec["repo"])
     home = wt.parent == Path.home() / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}"
     if wt.is_dir() and wt.resolve() == wt and home and wt.name.startswith("read-") and identity(wt) == rec.get("worktree_id"):
-        reason = worktree_removal_reason(wt)
-        if reason:
-            print(f"kept worktree {wt}: {reason}")
+        kept = worktree_removal_reason(wt)
+        if kept:
+            print(f"kept worktree {wt}: {kept}")
         else:
             r = git(repo, "worktree", "remove", "--", str(wt))
             print(f"removed the read copy {wt}" if r.returncode == 0 else f"kept {wt}: {r.stderr.strip()}")

@@ -41,7 +41,13 @@ def run(*a, cwd=None):
 
 Legacy(DRY).prune()
 projects = registered()
+prunable_state = STATE / "cleanup-prunable.json"
+previous_prunable = read_state(prunable_state)
+if not isinstance(previous_prunable, dict):
+    previous_prunable = {}
 if not projects:
+    if not DRY and previous_prunable:
+        save(prunable_state, {})
     sys.exit(0)
 UNREAD = object()
 USED = UNREAD
@@ -243,7 +249,8 @@ inventories = {} if git_missing else {repo: worktrees(repo) for repo in register
 if git_missing:
     say("Git is unavailable; linked worktree cleanup skipped")
 # The generic temp sweep must never bypass Git's checks, even for a worktree nested in a temp entry.
-protected = {Path(repo).resolve() for project in projects.values() for repo in project["repos"]}
+registered_paths = {repo for project in projects.values() for repo in project["repos"]}
+protected = {Path(repo).resolve() for repo in registered_paths}
 protected.update(Path(entry["worktree"]).resolve() for repo, entries in inventories.items()
                  if primary_matches(repo, entries) for entry in entries)
 
@@ -258,11 +265,7 @@ def safe_to_sweep(path, hours):
     return not busy(path) and not touched_within(path, hours, keep_linked=True)
 
 
-prunable_state = STATE / "cleanup-prunable.json"
-previous_prunable = read_state(prunable_state)
-if not isinstance(previous_prunable, dict):
-    previous_prunable = {}
-seen_prunable = previous_prunable.copy()
+seen_prunable = {repo: paths for repo, paths in previous_prunable.items() if repo in registered_paths}
 ended = set()   # dry run: lanes this run would close
 for repo, entries in inventories.items():
     if not entries:

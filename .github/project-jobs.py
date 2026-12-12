@@ -557,6 +557,8 @@ with patch("shutil.rmtree", remove):
     git_stub.chmod(0o755)
     disposable = temp / "disposable"
     disposable.mkdir()
+    prunable_state = home / ".local/state/lonca/cleanup-prunable.json"
+    prunable_state.write_text(json.dumps({str(unknown): [str(unknown_tree)], str(home / "unregistered"): []}))
     # A rate limit removes PR evidence. Independently backed-up clean trees remain eligible.
     gh.write_text("#!/bin/sh\necho 'HTTP 403: API rate limit exceeded' >&2\nexit 1\n")
     out = run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
@@ -567,6 +569,7 @@ with patch("shutil.rmtree", remove):
     assert f"kept worktree {copies['removed']}: missing or unverified worktree directory" in out, out
     assert str(copies["removed"]) not in run(BIN / "ai-cleanup"), "missing checkout should be logged only once"
     assert f"could not list worktrees of {unknown}" in out and unknown_tree.is_dir() and not disposable.exists(), out
+    assert set(json.loads(prunable_state.read_text())) == {str(root), str(unknown)}
     (home / "wrong-primary").touch()
     out = run(BIN / "ai-cleanup", "--dry-run")
     assert f"skipped worktrees of {unknown}: primary checkout does not match" in out, out
@@ -586,6 +589,7 @@ with patch("shutil.rmtree", remove):
     gh.write_text("#!/bin/sh\necho '" + json.dumps(prs[1:]) + "'\n")
     out = run(BIN / "ai-cleanup")
     assert not owned_tree.exists() and "deleted lane branch owned" in out, out
+    assert set(json.loads(prunable_state.read_text())) == {str(root)}
     assert "refs/heads/owned" not in run("git", "-C", root, "show-ref"), out
     run("git", "-C", root, "remote", "remove", "cleanup")
     for bad in (wt, wt / "inside"):   # a worktree, or a folder in one, is not a dedicated temp dir
@@ -1217,9 +1221,11 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     (rcopy / ".env.local").touch()
     r = closing("read", ctemp=rtemp)
     assert r.returncode == 0 and (rcopy / ".env.local").is_file() and "ignored local data" in r.stdout, r.stdout + r.stderr
+    assert "closed close-read: review round over" in r.stdout, r.stdout
     (rcopy / ".env.local").unlink()
     r = closing("read", ctemp=rtemp)
     assert r.returncode == 0 and not rcopy.exists(), r.stdout + r.stderr
+    assert "closed close-read: review round over" in r.stdout, r.stdout
     # the race: the lead closes between lane-watch's read of the state and its send
     cwt, ctemp = new_lane("race")
     run("git", "-C", root, "worktree", "add", "-q", "--detach", wt_base / "unused")
