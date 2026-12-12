@@ -915,6 +915,9 @@ def legacy_settings(folder):
 
 
 def global_status(folder):
+    from lonca_disk import btrfs_warning
+    if warning := btrfs_warning():
+        print(f"  warning: {warning}")
     legacy = legacy_settings(folder)
     if legacy:
         print("  warning: global install still present: run lonca migrate --dry-run (" + ", ".join(legacy) + ")")
