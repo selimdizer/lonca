@@ -935,9 +935,21 @@ print(json.dumps(got[1])); import os; os.killpg(agent.pid, 9)
                                       'c-other\\tlane-other\\t\\nc-compose\\t\\tlonca-lane-lane-demo\\n" ;; esac\nexit 0\n')
         (stubs / "docker").chmod(0o755)
         (home / "containers").write_text("")
+        # the backstop's false cases (lonca#1552 follow-up): an older record, a lane at work, last round's report, a closed lane
+        silent = lambda why: ("CHECK: lane-demo" not in (o := run(BIN / "lane-watch")) or exit(f"{why}: {o}"))
+        lane_json(start_head=None)
+        silent("record without start_head")
+        lane_json(start_head=run("git", "-C", wt, "rev-parse", "HEAD~1").strip())
+        terms.write_text(json.dumps({"lead-cwd": str(root), "lane-demo": {**live, "status": {"state": "working"}}}))
+        silent("agent working")
+        terms.write_text(json.dumps({"lead-cwd": str(root), "lane-demo": live}))
+        lane_json(round_at=time.time() + 60)
+        silent("report older than the fix round")
+        lane_json(round_at=0)
         out = run(BIN / "lane-watch")
         assert "closed lane-demo" not in out and wt.is_dir(), out
-        assert "CHECK: lane-demo — FAIL: branch feat/demo is not on origin" in out and "(the lane did not run lane-done)" in out, out   # nobody ran lane-done; its commit after the record was never pushed
+        assert "CHECK: lane-demo — FAIL: branch feat/demo is not on origin" in out and "(backstop: the lane did not run lane-done)" in out, out
+        assert any(l.startswith("send ") and "CHECK: lane-demo" in l for l in calls.read_text().splitlines()), calls.read_text()   # nobody ran lane-done; its commit after the record was never pushed
         assert "CHECK: lane-demo" not in run(BIN / "lane-watch"), "told twice"
         (home / "containers").unlink()
         terms.write_text(json.dumps({"lead-cwd": str(root), "lane-demo": live, "extra": [

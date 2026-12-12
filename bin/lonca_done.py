@@ -61,9 +61,9 @@ def check(rec):
     cited = [w.strip("`'\"()[]<>,;:.") for w in re.split(r"[\s`'\"()\[\]<>,;]+", words) if "://" not in w]   # a URL is not a file
     cited = [w for w in cited if w.endswith(".log") and "/" in w]   # a bare word is not a path
     missing = []
-    for p in dict.fromkeys(cited):
-        full = os.path.normpath(os.path.join(wt, os.path.expanduser(p)))   # a relative path is the worktree's
-        if any(full.startswith(o.rstrip("/") + "/") for o in ours) and not os.path.exists(full):
+    for p in dict.fromkeys(cited):   # a relative path may be the worktree's, the run folder's (the result's) or the lane temp's
+        found = [os.path.normpath(os.path.join(b, os.path.expanduser(p))) for b in (wt, str(Path(rec["result"]).parent), temp) if b]
+        if not any(os.path.exists(f) for f in found) and any(f.startswith(o.rstrip("/") + "/") for f in found for o in ours):
             missing.append(p)   # an absolute path elsewhere (/var/log/x.log in prose) is not the lane's own output
     if missing:
         fails.append("the result cites logs that do not exist: " + ", ".join(missing[:3]))

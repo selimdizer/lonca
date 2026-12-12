@@ -217,3 +217,30 @@ jobs:
           done
           install_fixture --uninstall
           test ! -e "$H/.local/bin/lane" && test ! -e "$H/.local/bin/lane-done"
+  macos-smoke:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    name: macOS smoke (Python 3.9)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # Newest 3.9 build setup-python publishes for macOS arm64.
+          python-version: "3.9.13"
+      - name: Install, project init, fake-hc lane and deja MCP
+        run: |
+          python3 --version
+          echo "SKIP live deja process scan (/proc), systemd timers and btrfs fixtures (Linux)"
+          python3 .github/per-project.py --smoke
+      - name: Test slots and small fixes
+        run: |
+          python3 .github/machine-load.py --smoke
+          python3 .github/small-fixes.py
+      - name: Shims, merge gate and terminal messaging
+        run: |
+          fixture=$(mktemp -d)
+          trap 'rm -r "$fixture"' EXIT
+          ln -s "$PWD/shims/check.sh" "$fixture/check from a link"
+          sh "$fixture/check from a link"
+          python3 .github/merge-gate.py
+          python3 .github/tell.py

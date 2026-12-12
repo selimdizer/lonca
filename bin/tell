@@ -155,7 +155,8 @@ def main():
     if len(sys.argv) < 3:
         sys.exit("usage: tell <terminal> <text> | tell --flush | tell --list")
     lane = os.environ.get("LONCA_LANE")
-    to, text = sys.argv[1], framed(f"lane {lane} via tell" if lane else f"terminal {os.environ.get('HC_TERMINAL_ID', '?')} via tell", " ".join(sys.argv[2:]))
+    as_ = os.environ.get("LONCA_TELL_AS")   # a Lonca tool that sends through tell names itself
+    to, text = sys.argv[1], framed(as_ or (f"lane {lane} via tell" if lane else f"terminal {os.environ.get('HC_TERMINAL_ID', '?')} via tell"), " ".join(sys.argv[2:]))
     who, end = identity(to), time.monotonic() + WAIT
     while True:
         r, why = send(to, text)

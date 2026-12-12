@@ -10,7 +10,6 @@ import shutil
 import socket
 import subprocess
 import tempfile
-import tomllib
 import sys
 from pathlib import Path
 
@@ -618,6 +617,93 @@ def direct_uninstall(base):
         assert json.loads(settings.read_bytes()) == (personal if case == "polluted" else {**personal, **custom}), case
 
 
+def fake_hc(folder):
+    hc = folder / "hc"
+    hc.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+home = Path(os.environ["HOME"])
+if sys.argv[1] == "run":
+    (home / "terminal.json").write_text(json.dumps(sys.argv[1:]))
+if sys.argv[1] == "run" and os.environ.get("ACK_STUB"):   # the agent that read its brief: runs `lane-done --ack '<result>'` from its prompt
+    import re
+    for a in sys.argv:   # the prompt sits inside the launcher's quoting: --ack '\\''<result>'\\''
+        for path in re.findall(r"--ack (?:'\\\\'')?([^'\\s]+)", a):
+            if path.startswith("/"):   # a stray match must not create a file in the working folder
+                Path(path + ".ack").touch()
+if sys.argv[1] == "ls":   # report ready as soon as the launch is recorded
+    run = json.loads((home / "terminal.json").read_bytes())
+    print(json.dumps({"terminals": [{"name": run[run.index("--name") + 1], "status": "idle"}]}))
+if sys.argv[1] == "send":
+    with (home / "hc-sent").open("a") as sent:
+        sent.write(" ".join(sys.argv[2:]) + "\\n")
+if sys.argv[1] == "get":
+    live = home / "live" / sys.argv[2]
+    if not live.is_file():
+        sys.exit(3)
+    print(json.dumps({"state": "live", "cwd": live.read_text()}))
+""")
+    hc.chmod(0o755)
+
+
+def smoke(base):
+    home = base / "home"
+    stubs = base / "stubs"
+    for folder in (home, stubs):
+        folder.mkdir()
+    fake_hc(stubs)
+    deja = stubs / "deja"
+    deja.write_text('#!/bin/sh\nprintf "%s\\n" "$DEJA_POLICY_FILE"\n')
+    deja.chmod(0o755)
+    env = dict(os.environ, **fixture_home(home), XDG_CACHE_HOME=str(home / ".cache"),
+               XDG_DATA_HOME=str(home / ".local/share"), LONCA_ACK_WAIT="0")
+    for key in ("LONCA", "LONCA_LANE", "LONCA_PROJECT", "HC_TERMINAL_ID", "CODEX_HOME", "GIT_CONFIG_COUNT"):
+        env.pop(key, None)
+    env["PATH"] = os.pathsep.join((str(home / ".local/bin"), str(stubs), env["PATH"]))
+
+    run("sh", SRC / "install.sh", "--yes", env=env)
+    assert (home / ".local/bin/lane").is_symlink()
+    assert not (home / ".claude").exists() and not (home / ".codex").exists()
+    assert not (home / ".gitconfig").exists() and not (home / ".config/git/config").exists()
+
+    repo = base / "project space"
+    run("git", "init", "-q", "-b", "main", repo, env=env)
+    git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-qm", "Initial fixture", "--allow-empty", env=env)
+    origin = base / "origin.git"
+    git(repo, "clone", "-q", "--bare", ".", origin, env=env)
+    git(repo, "remote", "add", "origin", origin, env=env)
+    run("lonca", "init", "--agents", "codex", repo, env=env)
+    settings = repo / ".codex/config.toml"
+    assert "[mcp_servers.deja]" in settings.read_text()
+    first_settings = settings.read_bytes()
+    run("lonca", "init", "--agents", "codex", repo, env=env)
+    assert settings.read_bytes() == first_settings
+    config = home / ".config/lonca/config.toml"
+    config.parent.mkdir(exist_ok=True, parents=True)
+    config.write_text("min_free_gb = 0\n")
+
+    brief, result = base / "brief.md", base / "result.md"
+    brief.write_text("Read the fixture.\n")
+    run("lane", repo, "smoke", "codex:fixture", brief, result, "main", env=env)
+    rec = json.loads(result.with_suffix(".md.lane.json").read_bytes())
+    wt = Path(rec["worktree"])
+    argv = json.loads((home / "terminal.json").read_bytes())
+    assert argv[argv.index("--cwd") + 1] == str(wt)
+    assert git(wt, "branch", "--show-current", env=env) == "smoke"
+    assert Path(rec["temp"]).is_dir()
+
+    outside = base / "plain"
+    outside.mkdir()
+    mcp_env = dict(env, DEJA_POLICY_FILE="inherited")
+    mcp = SRC / "bin/deja-mcp"
+    assert run(mcp, cwd=outside, env=mcp_env) == "inherited"
+    policy = run(SRC / "bin/deja-scope", repo, env=env)
+    assert Path(policy).is_file() and f"DEJA_POLICY_FILE={policy}" in argv
+    assert run(mcp, cwd=wt, env=mcp_env) == policy
+    print("per-project smoke passed (install, init, fake hc launch, deja MCP inside and outside)")
+
+
 def migration(base):
     # test() has installed a fake local-scope plugin CLI in this temporary HOME.
     home = Path.home()
@@ -736,33 +822,8 @@ def migration(base):
     git(explicit, "config", "--local", "--get", "core.hooksPath", ok=False)
     # Capture both real launcher forms at the terminal boundary. The smoke test
     # in omp-lane.py checks MCP discovery with the actual CLI when available.
-    os.environ["LONCA_ACK_WAIT"] = "0"   # no agent confirms in these fixtures: `lane` does not wait 90 s for it
-    hc = base / "bin/hc"
-    hc.write_text("""#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-home = Path(os.environ["HOME"])
-if sys.argv[1] == "run":
-    (home / "terminal.json").write_text(json.dumps(sys.argv[1:]))
-if sys.argv[1] == "run" and os.environ.get("ACK_STUB"):   # the agent that read its brief: runs `lane-done --ack '<result>'` from its prompt
-    import re
-    for a in sys.argv:   # the prompt sits inside the launcher's quoting: --ack '\\''<result>'\\''
-        for path in re.findall(r"--ack (?:'\\\\'')?([^'\\s]+)", a):
-            if path.startswith("/"):   # a stray match must not create a file in the working folder
-                Path(path + ".ack").touch()
-if sys.argv[1] == "ls":   # the started lane reports ready at once, so `lane` does not wait 90 s for it
-    run = json.loads((home / "terminal.json").read_bytes())
-    print(json.dumps({"terminals": [{"name": run[run.index("--name") + 1], "status": "idle"}]}))
-if sys.argv[1] == "send":
-    with (home / "hc-sent").open("a") as sent:
-        sent.write(" ".join(sys.argv[2:]) + "\\n")
-if sys.argv[1] == "get":
-    live = home / "live" / sys.argv[2]   # a live terminal of that name; the file holds its folder
-    if not live.is_file():
-        sys.exit(3)
-    print(json.dumps({"state": "live", "cwd": live.read_text()}))
-""")
-    hc.chmod(0o755)
+    os.environ["LONCA_ACK_WAIT"] = "0"   # fake hc only acknowledges when the fixture requests it
+    fake_hc(base / "bin")
     git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "Fixture")
     origin = base / "fixture-origin"
     run("git", "clone", "--bare", repo, origin)
@@ -1068,6 +1129,12 @@ if __name__ == "__main__":
     lead_shell()
     with tempfile.TemporaryDirectory() as dirname:
         base = Path(dirname).resolve()
+        if sys.argv[1:] == ["--smoke"]:
+            print("SKIP per-project migration and full launcher fixtures (Ubuntu suite), systemd scope checks (Linux)")
+            smoke(base)
+            sys.exit(0)
+        import tomllib
+
         os.environ.update(fixture_home(base))
         overlapping_hooks(base)
         off_switch(base)
