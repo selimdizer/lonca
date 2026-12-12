@@ -11,8 +11,10 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
   lonca-project --resources <dir>  the names of the marker's `[resources.<name>]` tables, one per line (test-slot resources).
   lonca-project --memory-max <dir> the marker's `lane_memory_max` (e.g. "8G"); nothing when unset. `lane` uses it
                                    for its systemd scope instead of 16G.
+  lonca-project --resource-shims <folder> <dir> makes PATH shims for the marker's [resources.<name>] commands.
 """
-import json, os, re, shlex, subprocess, sys
+import ast, json, os, re, shlex, subprocess, sys
+from pathlib import Path
 
 def fail(message):
     """A project we can't read (exit 2), as opposed to no project at all (exit 3)."""
@@ -112,11 +114,87 @@ def lane_env(path):
             bad(f"{name} must be a string")
         print(f"export {name}={shlex.quote(value)}")
 
+def resource_shims(path, target):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from lonca_test_resource import COMMAND_NAME, RESOURCE_NAME
+
+    def bad(why):
+        fail(f"lonca-project: resources in {path}: {why}")
+
+    text = Path(path).read_text(encoding="utf-8")
+    try:
+        import tomllib
+        resources = tomllib.loads(text).get("resources", {})
+    except ImportError:   # macOS Python < 3.11: [resources.NAME] and a one-line commands array
+        resources, section = {}, None
+        for line in text.splitlines():
+            s = line.strip()
+            if s.startswith("["):
+                section = None
+                if re.match(r"\[+\s*[\"']?resources\b", s):
+                    match = re.fullmatch(r"\[resources\.([A-Za-z0-9_-]+)\]\s*(?:#.*)?", s)
+                    if not match or match[1] in resources:
+                        bad("use one [resources.NAME] section per resource")
+                    section = resources.setdefault(match[1], {})
+            elif section is not None and s and not s.startswith("#"):
+                match = re.fullmatch(r"commands\s*=\s*(\[.*\])\s*(?:#.*)?", s)
+                if not match or "commands" in section:
+                    bad("use a one-line commands array in each [resources.NAME] section")
+                try:
+                    section["commands"] = ast.literal_eval(match[1])
+                except (SyntaxError, ValueError):
+                    bad("commands must be quoted strings")
+            elif re.match(r"[\"']?resources[\"']?\s*[.=]", s):
+                bad("use [resources.NAME] sections")
+    except ValueError as e:
+        bad(e)
+    if not isinstance(resources, dict):
+        bad("expected [resources.NAME] tables")
+
+    rules = {}
+    for name, spec in resources.items():
+        if not RESOURCE_NAME.fullmatch(name) or not isinstance(spec, dict):
+            bad(f"invalid resource {name!r}")
+        commands = spec.get("commands")
+        if not isinstance(commands, list) or not commands:
+            bad(f"{name} needs a nonempty commands array")
+        for command in commands:
+            if not isinstance(command, str) or not command.isprintable():
+                bad(f"{name} commands must be printable strings")
+            try:
+                argv = shlex.split(command)
+            except ValueError as e:
+                bad(f"{name} command: {e}")
+            program = os.path.basename(argv[0]) if argv else ""
+            if not COMMAND_NAME.fullmatch(program):
+                bad(f"{name} commands must start with an executable name or path")
+            prefixes = rules.setdefault(program, {})
+            previous = prefixes.setdefault(tuple(argv[1:]), name)
+            if previous != name:
+                bad(f"{name} and {previous} cover the same command prefix")
+
+    if rules:
+        target.mkdir(mode=0o700)
+        guard = Path(__file__).resolve().with_name("lonca-resource-guard")
+        invoke = shlex.join([sys.executable, str(guard)])
+        for command, prefixes in rules.items():
+            shim = target / command
+            shim.write_text(f'#!/bin/sh\nexec {invoke} "$0" "$@"\n', encoding="utf-8")
+            shim.chmod(0o700)
+            ordered = sorted(prefixes.items(), key=lambda rule: len(rule[0]), reverse=True)
+            (target / f".{command}.json").write_text(json.dumps(ordered), encoding="utf-8")
+
+
 args = sys.argv[1:]
 role = None
 want_env = args[:1] == ["--lane-env"]
 want_mem = args[:1] == ["--memory-max"]
 want_res = args[:1] == ["--resources"]
+shims = None
+if args[:1] == ["--resource-shims"]:
+    if len(args) != 3:
+        sys.exit("usage: lonca-project --resource-shims <folder> <dir>")
+    shims, args = Path(args[1]), args[2:]
 if want_env or want_mem or want_res:
     args = args[1:]
 if args[:1] == ["--claude-agent"] and len(args) >= 2:
@@ -158,13 +236,20 @@ while True:
             if value:
                 print(value)
             sys.exit(0)
+        if shims is not None:
+            resource_shims(os.path.join(d, n), shims)
+            sys.exit(0)
         if role:
-            local = os.path.join(repo or start, ".claude/settings.local.json")
-            try:
-                with open(local) as f:
-                    enabled = json.load(f).get("enabledPlugins", {}).get("lonca@lonca")
-            except FileNotFoundError:
-                enabled = False
+            enabled = False
+            for sf in ("settings.local.json", "settings.json"):   # as Claude: the personal file decides when it names the plugin, else the tracked one
+                try:
+                    with open(os.path.join(repo or start, ".claude", sf)) as f:
+                        plugins = json.load(f).get("enabledPlugins", {})
+                except FileNotFoundError:
+                    continue
+                if "lonca@lonca" in plugins:
+                    enabled = plugins["lonca@lonca"]
+                    break
             print(("lonca:" if enabled else "") + role)
             sys.exit(0)
         print(f"{name}\t{d}")

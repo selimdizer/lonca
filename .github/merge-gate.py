@@ -205,6 +205,16 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     # terminals closed only for the removed worktree and below it: not lane-30's, not the kept lane-4's
     assert (home / "killed").read_text().split() == ["t3", "t3sub"], (home / "killed").read_text()
 
+    # a worktree a process still uses (a checker reading it) is kept and reported; ai-cleanup takes it later
+    head5, wt5 = pr(5)
+    user = subprocess.Popen(["sleep", "60"], cwd=wt5)
+    try:
+        r = subprocess.run([SRC / "bin/merge-pr", repo, "5", run, "x5"], env={**env, "LONCA_CLOSE_WAIT": "1"}, cwd=home,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert r.returncode == 0 and wt5.exists() and "a process uses it" in r.stdout, r.stdout + r.stderr
+    finally:
+        user.kill(); user.wait()
+
     def update(n, **info):
         (home / f"pr_{n}.json").write_text(json.dumps(info))
 

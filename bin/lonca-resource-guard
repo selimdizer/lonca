@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""PATH shim for a project's declared command prefixes."""
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+BIN = Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN))
+from lonca_test_resource import resource_held
+
+GH_VALUES = {"-R", "--repo", "-r", "--ref", "-f", "--raw-field", "-F", "--field"}
+GH_SWITCHES = {"--help", "-h", "--version", "--json"}
+
+
+def positional(program, args):
+    kept, unknown, options = [], False, True
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if options and arg == "--":
+            options = False
+        elif options and arg.startswith("-") and arg != "-":
+            if program == "gh" and arg in GH_VALUES:
+                i += 1
+            elif "=" in arg or program == "gh" and (arg in GH_SWITCHES or arg[:2] in GH_VALUES):
+                pass   # equals or attached short-option value
+            else:
+                unknown = True
+        else:
+            kept.append((i, arg))
+        i += 1
+    return kept, unknown
+
+
+def matches(prefix, words, unknown):
+    if not unknown:
+        return words[:len(prefix)] == prefix
+    # An unknown flag may have left a value between the declared words.
+    remaining = iter(words)
+    return all(word in remaining for word in prefix)
+
+
+def require(program, prefix, name):
+    if not resource_held(name):
+        wrapper = f"~/lonca/bin/test-slot --resource {name} --"
+        print(f"lonca guard: {shlex.join([program, *prefix])} needs resource {name}. Run it with {wrapper}",
+              file=sys.stderr)
+        sys.exit(126)
+
+
+def scalar(text):
+    """Read one-line strings from gh alias list's YAML output. Complex values are opaque."""
+    if text.startswith("'") and text.endswith("'"):
+        return text[1:-1].replace("''", "'")
+    if text.startswith('"'):
+        try:
+            return json.loads(text)
+        except ValueError:
+            return None
+    if text and text[0] not in "|>&*[{":
+        return text
+    return None
+
+
+def expand_alias(real, args, positions):
+    """Return argv for inspection, or None for an alias whose expansion cannot be inspected."""
+    env = dict(os.environ, GH_PAGER="cat", NO_COLOR="1")
+    env.pop("GH_FORCE_TTY", None)
+    try:
+        listing = subprocess.check_output([real, "alias", "list"], text=True, stderr=subprocess.DEVNULL,
+                                          timeout=5, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    aliases = {}
+    for key, value in re.findall(r"^(\S.*?):(?:[ \t]+([^\n]*)|$)", listing, re.M):
+        name = scalar(key)
+        if name:
+            aliases[tuple(name.split())] = scalar(value)
+    for name in sorted(aliases, key=len, reverse=True):
+        if tuple(word for _, word in positions[:len(name)]) != name:
+            continue
+        expansion = aliases[name]
+        if expansion is None or expansion.startswith("!"):
+            return None
+        first = positions[0][0]
+        skipped = {index for index, _ in positions[:len(name)]}
+        tail = [arg for i, arg in enumerate(args[first:], first) if i not in skipped]
+        used = set()
+
+        def substitute(match):
+            index = int(match[1]) - 1
+            used.add(index)
+            return tail[index]
+
+        try:
+            expanded = [re.sub(r"\$([1-9][0-9]?)", substitute, word) for word in shlex.split(expansion)]
+        except (ValueError, IndexError):
+            return None
+        return args[:first] + expanded + [arg for i, arg in enumerate(tail) if i not in used]
+    return args
+
+
+shim = Path(sys.argv[1]).absolute()
+program = shim.name
+args = sys.argv[2:]
+try:
+    rules = json.loads(shim.with_name(f".{program}.json").read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    print(f"lonca guard: cannot read resource rules for {program}", file=sys.stderr)
+    sys.exit(126)
+
+shims = shim.parent.resolve()
+path = os.pathsep.join(p for p in os.get_exec_path() if Path(p).resolve() != shims)
+real = shutil.which(program, path=path)
+if real is None:
+    print(f"lonca guard: {program}: command not found", file=sys.stderr)
+    sys.exit(127)
+
+positions, unknown = positional(program, args)
+words = [word for _, word in positions]
+for prefix, name in rules:
+    if matches(prefix, words, unknown):
+        require(program, prefix, name)
+        break
+else:
+    if program == "gh" and words and words[0] not in {"alias", "help"}:
+        expanded = expand_alias(real, args, positions)
+        if expanded is None:
+            for prefix, name in rules:
+                require(program, prefix, name)
+        elif expanded != args:
+            expanded_positions, unknown = positional(program, expanded)
+            expanded_words = [word for _, word in expanded_positions]
+            for prefix, name in rules:
+                if matches(prefix, expanded_words, unknown):
+                    require(program, prefix, name)
+                    break
+
+env = os.environ.copy()
+native_guard = BIN.parent / "shims/guard"
+if Path(real).resolve() == native_guard:
+    # The native guard finds its real executable by removing its own PATH entry.
+    # Remove this layer as well when calling it so it cannot find its resource shim again.
+    env["PATH"] = path
+os.execve(real, [real, *args], env)

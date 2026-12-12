@@ -121,6 +121,94 @@ printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
         (home / ".bash_profile").unlink()
 
 
+def lane_resources(home, base, repo, brief, main):
+    marker = repo / ".lonca.toml"
+    original = marker.read_bytes()
+    fake = base / "resource-stubs"
+    fake.mkdir()
+    for name in ("gh", "deploy-cli", "docker"):
+        cli = fake / name
+        cli.write_text('#!/bin/sh\nprintf "ran %s\\n" "$*"\n')
+        cli.chmod(0o755)
+    (fake / "gh").write_text("""#!/bin/sh
+if [ "$*" = 'alias list' ]; then
+    cat <<'ALIASES'
+ship: workflow run --ref=main deploy.yml
+dynamic: workflow run '$1'
+elsewhere: workflow run other.yml
+shortcut: '!gh workflow run deploy.yml'
+ALIASES
+else
+    printf 'ran %s\\n' "$*"
+fi
+""")
+    (fake / "omp").write_text("""#!/bin/sh
+set -eu
+cd "$HOME"   # declarations belong to the lane's project, even outside its worktree
+expect_blocked() {
+    if "$@" > "$HOME/attempt" 2> "$HOME/refusal"; then exit 1; else [ "$?" = 126 ]; fi
+    grep -F 'test-slot --resource demo-test --' "$HOME/refusal"
+    test ! -s "$HOME/attempt"
+}
+gh workflow list
+gh workflow run deploy.yml.bak
+gh workflow run 'deploy.yml --ref'
+if [ -z "$PROTECTED" ]; then
+    gh workflow run deploy.yml
+    exit
+fi
+expect_blocked gh workflow run deploy.yml --ref branch
+expect_blocked gh -R o/r workflow run deploy.yml
+expect_blocked gh -Ro/r workflow run deploy.yml
+expect_blocked gh --repo=o/r workflow run deploy.yml
+expect_blocked gh workflow run --ref branch deploy.yml
+expect_blocked gh workflow run -f a=b deploy.yml
+expect_blocked gh workflow run -Fa=b deploy.yml
+expect_blocked gh --unknown value workflow run deploy.yml
+expect_blocked gh workflow --unknown variable run deploy.yml
+expect_blocked gh ship
+expect_blocked gh dynamic deploy.yml
+expect_blocked gh shortcut
+expect_blocked env -u LONCA_LANE gh workflow run deploy.yml
+gh workflow run --ref deploy.yml other.yml
+gh workflow run -f deploy.yml other.yml
+gh pr view --repo o/r
+gh elsewhere
+gh dynamic other.yml
+# Direct invocation of the real executable is outside a PATH shim's coverage.
+"$FAKE_CLI/gh" workflow run deploy.yml --ref absolute
+"$(command -v gh)" workflow run other.yml
+expect_blocked "$(command -v gh)" workflow run deploy.yml
+expect_blocked deploy-cli create 'test env'
+expect_blocked docker run fixture
+expect_blocked "$HOME/lonca/bin/test-slot" --resource unrelated -- gh workflow run deploy.yml
+"$HOME/lonca/bin/test-slot" --resource demo-test -- sh -c 'gh workflow run deploy.yml && gh ship && gh shortcut && deploy-cli create "test env" && docker run fixture'
+stale=$("$HOME/lonca/bin/test-slot" --resource demo-test -- sh -c 'printf "%s" "$LONCA_TEST_RESOURCE"')
+LONCA_TEST_RESOURCE=$stale expect_blocked gh workflow run deploy.yml
+""")
+    (fake / "omp").chmod(0o755)
+    try:
+        for label in ("open", "protected"):
+            if label == "protected":
+                marker.write_bytes(original + b"""
+[resources.demo-test]
+commands = ["/usr/bin/gh workflow run deploy.yml", "deploy-cli create 'test env'", "docker run fixture"]
+""")
+            result = home / f".cache/ai-runs/fixture/run/resources-{label}.result"
+            run(SRC / "bin/lane", repo, f"feat/resources-{label}", "omp:example/small", brief, result, main)
+            argv = json.loads((home / "terminal.json").read_bytes())
+            command = argv[argv.index("--") + 1:]
+            env = dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", FAKE_CLI=str(fake),
+                       PROTECTED="yes" if label == "protected" else "")
+            out = run(*command, env=env, timeout=20)
+            assert "ran workflow list" in out and out.splitlines().count("ran workflow run deploy.yml") == 1, out
+            if label == "protected":
+                assert "ran create test env" in out and "ran run --label lonca.lane=" in out, out
+                assert "ran workflow run deploy.yml --ref absolute" in out, out
+    finally:
+        marker.write_bytes(original)
+
+
 def test(base):
     home = base / "home"
     home.mkdir()
@@ -760,6 +848,7 @@ if sys.argv[1] == "get":
     argv = json.loads((home / "terminal.json").read_bytes())
     assert "pi --model x/y" in argv[-1] and "--approve" not in argv[-1], argv[-1]
     lane_env(home, base, repo, brief, main)
+    lane_resources(home, base, repo, brief, main)
     # a nearly full disk: no lane starts, and nothing is created for it
     config = home / ".config/lonca/config.toml"
     saved_config = config.read_text() if config.exists() else None

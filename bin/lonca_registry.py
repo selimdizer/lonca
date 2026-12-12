@@ -335,14 +335,38 @@ def path_in_use(path, used):
     return used is None or any(u == s or u.startswith(s + "/") for u in used)
 
 
+def busy_reason(path, proc=Path("/proc")):
+    """Why `path` cannot be called free: "a process uses it", or why that cannot be told; None when no process uses it.
+    /proc where there is one; else (macOS) one bounded `lsof` call. lsof exiting 1 with output only about a missing path
+    is "nothing open"; any other stderr, another exit code, a timeout or no lsof is unknown, so busy."""
+    if proc.is_dir():
+        return "a process uses it, or cannot tell" if path_in_use(path, in_use_paths() if proc == Path("/proc") else in_use_paths(proc)) else None
+    try:
+        r = subprocess.run(["lsof", "-t", "+D", str(path)], capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return "the process scan (lsof) timed out"
+    except OSError:
+        return "cannot tell: no /proc and no lsof"
+    if r.stdout.strip():
+        return "a process uses it"
+    errors = [l for l in r.stderr.splitlines() if l.strip()]
+    if r.returncode == 0 or (r.returncode == 1 and all("no such file" in l.lower() for l in errors)):
+        return None
+    return f"cannot tell: lsof failed ({r.returncode}: {r.stderr.strip()[:80]})"
+
+
+def path_busy(path, proc=Path("/proc")):
+    return busy_reason(path, proc) is not None
+
+
 def release_temp(rec, dry=False):
     """Remove an ended lane's own temp folder: only the recorded one (identity and owner token), never across a mount, and only when
     no process of any kind uses it (unknown counts as used). Returns log lines."""
     root, temp = Path(rec["project"]), Path(rec["temp"])
     if not temp.name.startswith("lane-") or temp not in resources(root, "temp"):
         return []
-    if path_in_use(temp, in_use_paths()):
-        return [f"kept temp {temp}: a process uses it, or cannot tell (no /proc)"]
+    if reason := busy_reason(temp):
+        return [f"kept temp {temp}: {reason}"]
     mounted = mount_points()
     if mounted is None or any(m == str(temp) or m.startswith(f"{temp}/") for m in mounted):
         return [f"kept temp {temp}: it is or holds a mount point, or the mount table is unreadable"]
@@ -371,6 +395,29 @@ def remove_pushed_worktree(rec, dry=False):
         return True, f"would remove worktree {wt}"
     done = git(rec["repo"], "worktree", "remove", wt)
     return done.returncode == 0, f"removed worktree {wt}" if done.returncode == 0 else f"kept worktree {wt}: {done.stderr.strip()}"
+
+
+def remove_check_copies(lane, project, dry=False):
+    """Remove the checkers' detached worktrees (`lane --check`) of a lane that ends, each only while no process uses it
+    (unknown counts as used), of that lane of that project, with the temp folder of its record. Returns log lines."""
+    out = []
+    for _, rec in records(registered()):
+        wt, repo = Path(rec["worktree"]), Path(rec["repo"])
+        if rec.get("check_of") != lane or rec["project"] != project or rec.get("base") != "-" or not wt.is_dir():
+            continue
+        if (wt.resolve() != wt or wt.parent != HOME / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}"
+                or not wt.name.startswith("read-check-") or identity(wt) != rec.get("worktree_id")):
+            continue
+        if reason := busy_reason(wt):
+            out.append(f"kept check copy {wt}: {reason}")
+        elif dry:
+            out.append(f"would remove check copy {wt}")
+        else:
+            done = subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True, text=True)
+            out.append(f"removed check copy {wt}" if done.returncode == 0 else f"kept check copy {wt}: {done.stderr.strip()}")
+            if done.returncode == 0:
+                out += release_temp(rec)
+    return out
 
 
 def docker_sockets():
