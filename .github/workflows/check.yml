@@ -140,7 +140,8 @@ jobs:
           mkdir -p $H/Work/Name && printf 'name = "a/b"\n' > $H/Work/Name/.lonca.toml
           if mcp $H/Work/Name 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err
           mkdir -p $H/plain && test "$(mcp $H/plain DEJA_POLICY_FILE=x)" = x   # outside a project: unchanged
-          if mcp $O PATH="/usr/bin:/bin" 2> $H/err; then exit 1; fi; grep -q "not installed" $H/err
+          mkdir -p $H/nodeja && ln -sf "$(command -v python3)" $H/nodeja/python3   # a PATH with python3 and no deja
+          if mcp $O PATH="$H/nodeja" 2> $H/err; then exit 1; fi; grep -q "not installed" $H/err
           # lonca-project: 3 = no project, 2 = a project it can't read; a plain git repo is no project, env unchanged
           rc() { HOME="$H" bin/lonca-project "$1" 2>/dev/null; echo $?; }
           test "$(rc $H/Work/Bad)" = 2 && test "$(rc $H/Work/Name)" = 2 && test "$(rc $H/plain)" = 3

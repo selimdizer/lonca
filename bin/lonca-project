@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""lonca-project [dir]: which project a directory belongs to. Prints "<name>\t<root>"; nothing (exit 1) outside any project.
+"""lonca-project [dir]: which project a directory belongs to. Prints "<name>\t<root>"; nothing (exit 3) outside any project.
 
 Like mise/EditorConfig/direnv: a lane worktree counts as its main repo; from there walk up to / and the closest
 `.lonca.toml` (or `lonca.toml`) marks the project root, so one marker in a parent folder groups several repos.
@@ -16,7 +16,7 @@ def fail(message):
     print(message, file=sys.stderr)
     sys.exit(2)
 
-# any other failure (an unreadable or non-UTF-8 marker, ...) is "can't read", never "no project" (exit 1)
+# any other failure (an unreadable or non-UTF-8 marker, ...) is "can't read", never "no project" (exit 3)
 sys.excepthook = lambda kind, error, tb: (print(f"lonca-project: {kind.__name__}: {error}", file=sys.stderr), os._exit(2))
 
 def marker_name(path):
@@ -85,7 +85,7 @@ NONE = 3   # no project; every other nonzero exit is "can't tell" and must not b
 try:
     r = subprocess.run(["git", "-C", start, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
     repo = os.path.dirname(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip().endswith("/.git") else None
-except FileNotFoundError:   # no git: the plain directory walk, without the worktree -> main repo mapping
+except OSError:   # no git (missing or not executable): the plain directory walk, without the worktree -> main repo mapping
     repo = None
     if os.path.isfile(os.path.join(start, ".git")):
         print("lonca-project: git is not installed; a lane worktree is not mapped to its repo", file=sys.stderr)

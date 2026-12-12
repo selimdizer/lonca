@@ -797,7 +797,11 @@ def unscoped_deja(servers, root, policy):
                 continue
             if cwd not in owners:
                 # a lane worktree's .git file names its repo: only a repo under root is worth a lonca-project call
-                gitfile = (cwd / ".git").read_text() if (cwd / ".git").is_file() else ""
+                try:
+                    gitfile = (cwd / ".git").read_text() if (cwd / ".git").is_file() else ""
+                except (OSError, ValueError) as e:
+                    print(f"  warning: {cwd}/.git is unreadable ({e}); its deja server is not checked")
+                    gitfile = ""
                 repo = Path(gitfile.removeprefix("gitdir:").strip().split("/.git/worktrees/")[0])
                 owners[cwd] = "" if not repo.is_relative_to(root) else subprocess.run([SRC / "bin/lonca-project", cwd], capture_output=True, text=True).stdout.rstrip("\n").split("\t")[-1]
             if owners[cwd] != str(root):
