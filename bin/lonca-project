@@ -15,8 +15,6 @@ No marker: exit 1 (--lane-env: nothing, exit 0). LONCA_PROJECT overrides the nam
 import ast, json, os, re, shlex, subprocess, sys
 from pathlib import Path
 
-from lonca_test_resource import COMMAND_NAME, RESOURCE_NAME
-
 def marker_value(path, key):
     """A top-level string key of the marker, or None when it is absent (Python < 3.11: a simple quoted line)."""
     try:
@@ -93,6 +91,8 @@ def lane_env(path):
         print(f"export {name}={shlex.quote(value)}")
 
 def resource_shims(path, target):
+    from lonca_test_resource import COMMAND_NAME, RESOURCE_NAME
+
     def bad(why):
         sys.exit(f"lonca-project: resources in {path}: {why}")
 
