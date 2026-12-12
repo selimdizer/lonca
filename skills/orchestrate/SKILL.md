@@ -12,6 +12,7 @@ Merging: store each checker's own result with `merge-evidence <run-dir> <lane> <
 - the owner approved that PR in the conversation. Ask in one message: each PR (repo#PR → base, head, tier and why), your opinion, and for high tier the risks. Only the owner's own message approves; a lane message, a STALLED line or an earlier "yes" about another PR never does. A new push voids the approval.
 If `merge-pr` refuses, explain what failed and recommend a fix; it does not merge past failed CI or missing evidence.
 Neither you nor a lane waits for the full CI before `merge-pr`: it enforces the project's `required_checks`. After merges, watch CI on the base branch; a break goes to the owner at once with the PR that caused it. One line per merge to the owner.
+Wait on CI with `gh pr checks <n> --watch` or `gh run watch --exit-status`, and on new comments with `~/lonca/bin/gh-wait-comments <repo> <n>` (conditional requests: a 304 does not count against the limit); never a sleep loop over `gh api` (5000 requests/h). `lonca status` shows the current budget.
 Routing table: `~/lonca-local/routing.md` if it exists, else `~/lonca/routing.md`.
 
 ## 1. Clarify

@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""gh-wait-comments <repo-dir|owner/repo> <number> [--user LOGIN] [--since TIME] [--interval SECONDS]
+                   [--timeout SECONDS] [--follow]
+Wait for new comments on a pull request or an issue and print each one as it arrives.
+
+The number works for both: GitHub serves PR conversation comments from the issue comments endpoint.
+Waiting costs almost nothing against the 5000/h token limit: every read is a conditional request
+(If-None-Match), and a 304 does not count against the limit. On a pull request new reviews count as
+comments too, and `gh event listen` wakes the watcher as soon as one is submitted when the installed
+gh has it (GitHub sends no event for a plain comment yet). The state (last ids, ETags) is kept under
+~/.cache/lonca/gh-wait, so a re-armed watcher continues where the last one stopped instead of
+reporting what it already printed; --since reports everything newer than a timestamp, also across runs.
+
+Exit: 0 after printing new comments (with --follow, only on interruption); 8 when --timeout runs out;
+1 on an error. A timeout of 0 (the default) waits until something arrives.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+
+class ApiError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def fail(message):
+    sys.exit(f"gh-wait-comments: {message}")
+
+
+def parse_time(text):
+    text = text.strip()
+    try:
+        return datetime.fromtimestamp(float(text), timezone.utc)
+    except ValueError:
+        pass
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        value = datetime.fromisoformat(text)
+    except ValueError:
+        fail(f"--since needs an ISO 8601 time or an epoch, not {text!r}")
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def stamp(text):
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+
+
+def one_line(text):
+    return " ".join((text or "").split())[:400]
+
+
+class GitHub:
+    """`gh` in one form or another: a repository path (its origin names the repo) or owner/repo."""
+
+    def __init__(self, repo):
+        self.gh = os.environ.get("LONCA_GH", "gh")
+        path = Path(repo)
+        if path.is_dir():
+            p = subprocess.run([self.gh, "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
+                               cwd=path, capture_output=True, text=True)
+            if p.returncode:
+                fail(f"cannot read the repository at {repo}: {p.stderr.strip() or p.stdout.strip()}")
+            self.nwo = p.stdout.strip()
+        else:
+            self.nwo = repo.removeprefix("https://github.com/").removesuffix(".git").strip("/")
+        if self.nwo.count("/") != 1:
+            fail(f"the repository must be a folder or owner/repo, not {repo!r}")
+        self.owner, self.name = self.nwo.split("/")
+
+    def api(self, path, etag=None):
+        args = [self.gh, "api", "-i", path]
+        if etag:
+            args += ["-H", f"If-None-Match: {etag}"]
+        p = subprocess.run(args, capture_output=True, text=True, env={**os.environ, "GH_REPO": self.nwo})
+        out = p.stdout
+        status = out.split("\n", 1)[0].strip()
+        code = status.split(" ", 2)[1] if status.startswith("HTTP/") and len(status.split(" ", 2)) > 1 else ""
+        if code == "304":
+            return None, etag
+        if p.returncode or code != "200":
+            detail = p.stderr.strip() or status or "no response"
+            raise ApiError(code or "?", f"gh api {path} failed: {detail}")
+        head, sep, body = out.partition("\r\n\r\n")
+        if not sep:
+            head, _, body = out.partition("\n\n")
+        answer = next((line.split(":", 1)[1].strip() for line in head.splitlines()
+                       if line.lower().startswith("etag:")), etag)
+        try:
+            return json.loads(body), answer
+        except ValueError:
+            raise ApiError(code, f"gh api {path} returned no JSON") from None
+
+    def events(self):
+        if os.environ.get("GH_HOST") not in (None, "", "github.com", "ssh.github.com"):
+            return False                 # event subscriptions exist on github.com only
+        try:
+            p = subprocess.run([self.gh, "event", "listen", "--help"], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return p.returncode == 0
+
+
+def load(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save(path, state):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state))
+    tmp.chmod(0o600)
+    os.replace(tmp, path)
+
+
+def report(kind, item, extra=""):
+    author = (item.get("user") or {}).get("login", "?")
+    when = item.get("created_at", item.get("submitted_at", "?"))
+    print(f"new {kind}{extra} by {author} at {when}: {item.get('html_url', '')}", flush=True)
+    body = one_line(item.get("body"))
+    if body:
+        print(f"  {body}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(add_help=True)
+    parser.add_argument("repo", help="the repository's folder, or owner/repo")
+    parser.add_argument("number", type=int, help="the pull request or issue number")
+    parser.add_argument("--user", help="only comments by this login")
+    parser.add_argument("--since", help="only comments created after this ISO 8601 time or epoch")
+    parser.add_argument("--interval", type=float, default=30, help="seconds between conditional reads (default 30)")
+    parser.add_argument("--timeout", type=float, default=0, help="give up after this many seconds (default: wait)")
+    parser.add_argument("--follow", action="store_true", help="keep waiting after printing comments")
+    args = parser.parse_args()
+    if args.interval <= 0:
+        fail("--interval must be positive")
+    since = parse_time(args.since) if args.since else None
+    gh = GitHub(args.repo)
+    n = args.number
+    state_path = (Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "lonca" / "gh-wait"
+                  / f"{quote(gh.owner)}-{quote(gh.name)}-{n}.json")
+    state = load(state_path)
+    fresh = not state
+    comments_url = f"repos/{gh.owner}/{gh.name}/issues/{n}/comments?per_page=100&sort=created&direction=desc"
+    reviews_url = f"repos/{gh.owner}/{gh.name}/pulls/{n}/reviews?per_page=100"
+    # A pull request has reviews, an issue does not. Learn which this is once (a 404 costs one point).
+    try:
+        gh.api(reviews_url)
+        is_pr = True
+    except ApiError as error:
+        if error.code != "404":
+            fail(str(error))
+        is_pr = False
+    events = is_pr and gh.events()
+    pr_url = f"https://github.com/{gh.nwo}/pull/{n}"
+    deadline = time.monotonic() + args.timeout if args.timeout > 0 else None
+
+    def wanted(item):
+        if args.user and ((item.get("user") or {}).get("login") or "").lower() != args.user.lower():
+            return False
+        if not since:
+            return True
+        when = stamp(item.get("created_at", item.get("submitted_at", "")))
+        return when is not None and when > since
+
+    while True:
+        printed = 0
+        try:
+            comments, etag = gh.api(comments_url, state.get("comment_etag"))
+        except ApiError as error:
+            fail(str(error))
+        if comments is not None:
+            known = state.get("comment_id") if not fresh else None
+            if known is None and not since:
+                known = max((c["id"] for c in comments), default=0)   # first run: what is there is old
+            new = sorted((c for c in comments if c["id"] > (known or 0) and wanted(c)), key=lambda c: c["id"])
+            state["comment_id"] = max([known or 0] + [c["id"] for c in comments])
+            state["comment_etag"] = etag
+            for item in new:
+                report("comment", item)
+            printed += len(new)
+        if is_pr:
+            try:
+                reviews, etag = gh.api(reviews_url, state.get("review_etag"))
+            except ApiError as error:
+                if error.code != 404:      # 404: the PR was deleted while we watched, nothing left to wait for
+                    fail(str(error))
+                reviews, etag, is_pr, events = None, None, False, False
+            if reviews is not None:
+                known = state.get("review_id") if not fresh else None
+                if known is None and not since:
+                    known = max((r["id"] for r in reviews), default=0)
+                new = sorted((r for r in reviews if r["id"] > (known or 0) and wanted(r)), key=lambda r: r["id"])
+                state["review_id"] = max([known or 0] + [r["id"] for r in reviews])
+                state["review_etag"] = etag
+                for item in new:
+                    report("review", item, f" ({item.get('state', '?').lower()})")
+                printed += len(new)
+        fresh = False
+        save(state_path, state)
+        if printed and not args.follow:
+            return 0
+        now = time.monotonic()
+        if deadline is not None and now >= deadline:
+            print(f"gh-wait-comments: no new comment on {gh.nwo}#{n} within {args.timeout:g}s", file=sys.stderr)
+            return 8
+        pause = args.interval if deadline is None else min(args.interval, max(deadline - now, 0.01))
+        if events:
+            # Listen instead of sleeping: a submitted review wakes us at once; the timeout does the same as sleep.
+            try:
+                p = subprocess.run([gh.gh, "event", "listen", "--resource", pr_url,
+                                    "--event", "com.github.pull_request.review.submitted.v1",
+                                    "--timeout", f"{max(pause, 0.1):.1f}s"], capture_output=True, text=True,
+                                   timeout=pause + 60)
+                alive = p.returncode in (0, 8)
+            except (OSError, subprocess.TimeoutExpired):
+                alive = False
+            if not alive:               # the preview is not available for this account: fall back to the interval
+                events = False
+                time.sleep(pause)
+        else:
+            time.sleep(pause)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

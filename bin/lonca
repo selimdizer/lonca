@@ -914,10 +914,23 @@ def legacy_settings(folder):
     return legacy
 
 
+def gh_rate():
+    """The account's current GitHub token budget: one free API call, no quota used."""
+    try:
+        p = subprocess.run(["gh", "api", "rate_limit", "--jq",
+                            r'.resources as $r | "core \($r.core.remaining)/\($r.core.limit), graphql \(($r.graphql // {}).remaining // "?")/\(($r.graphql // {}).limit // "?"), resets \($r.core.reset | todate)"'],
+                           capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return p.stdout.strip() if p.returncode == 0 and p.stdout.strip() else None
+
+
 def global_status(folder):
     from lonca_disk import btrfs_warning
     if warning := btrfs_warning():
         print(f"  warning: {warning}")
+    if rate := gh_rate():
+        print(f"  GitHub API: {rate}")
     legacy = legacy_settings(folder)
     if legacy:
         print("  warning: global install still present: run lonca migrate --dry-run (" + ", ".join(legacy) + ")")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Machine load: one test slot at a time, merge-pr waiting out UNKNOWN mergeability, closed lanes' containers."""
-import os, secrets, select, signal, subprocess, sys, tempfile, time
+import json, os, secrets, select, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -295,6 +295,59 @@ esac
         assert (home / "reads").read_text().strip() == str(reads)
 
 
+def merge_checks_events(home):
+    """merge-checks --wait wakes on a check-suite event instead of polling, and polls only without `gh event listen`."""
+    env = fixture_env(home)
+    stubs = home / "bin"
+    stubs.mkdir()
+    (stubs / "gh").write_text(r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+home = Path(os.environ["HOME"])
+args = sys.argv[1:]
+def log(line):
+    with open(home / "calls", "a") as f:
+        f.write(line + "\n")
+if args[:2] == ["event", "listen"]:
+    if "--help" in args:
+        if (home / "oldgh").exists():
+            sys.exit(1)
+        print("USAGE gh event listen")
+        sys.exit(0)
+    log("listen")
+    sys.exit(0)
+assert args[:2] == ["api", "graphql"], args
+log("read")
+lines = (home / "seq").read_text().splitlines()
+head, *rest = lines
+(home / "seq").write_text("\n".join(rest) + ("\n" if rest else ""))
+print(head)
+''')
+    for f in stubs.iterdir():
+        f.chmod(0o755)
+    env["PATH"] = f"{stubs}:{env['PATH']}"
+    env["LONCA_WAIT_INTERVAL"] = "0"
+    head = "a" * 40
+    busy = dict(name="ci", __typename="CheckRun", status="IN_PROGRESS", conclusion=None)
+    ok = dict(name="ci", __typename="CheckRun", status="COMPLETED", conclusion="SUCCESS")
+    plan = lambda: (home / "seq").write_text("".join(
+        json.dumps(dict(oid=head, statusCheckRollup=dict(contexts=dict(nodes=[c])))) + "\n" for c in (busy, ok)))
+    run = lambda: subprocess.run([sys.executable, SRC / "bin/merge-checks", str(stubs / "gh"), "owner/repo", "7",
+                                  head, "main", "[]", "true", "10"], env=env, capture_output=True, text=True)
+    plan()
+    r = run()
+    calls = (home / "calls").read_text()
+    assert r.returncode == 0 and calls.split().count("read") == 2 and "listen" in calls.split(), (r.stdout, r.stderr, calls)
+    assert "sleep" not in calls.split(), calls
+    # an older gh without `event listen` falls back to polling between reads
+    (home / "oldgh").write_text("")
+    (home / "calls").unlink()
+    plan()
+    r = run()
+    calls = (home / "calls").read_text()
+    assert r.returncode == 0 and calls.split().count("read") >= 2 and "listen" not in calls.split(), (r.stdout, r.stderr, calls)
+
+
 def lane_env_fallback(home):
     """Python < 3.11 has no tomllib: [lane.env] is read as simple lines, and any other form is refused, not skipped."""
     code = ("import runpy, sys; from pathlib import Path; sys.modules['tomllib'] = None; sys.argv = sys.argv[1:]; "
@@ -397,7 +450,7 @@ def lane_containers(home):
 
 
 if __name__ == "__main__":
-    tests = (test_slot_pressure, named_slots, test_slot, merge_pr_unknown, lane_env_fallback, resource_setup)
+    tests = (test_slot_pressure, named_slots, test_slot, merge_pr_unknown, merge_checks_events, lane_env_fallback, resource_setup)
     if sys.argv[1:] == ["--smoke"]:
         print("SKIP lane_containers (requires the Ubuntu Docker/Compose fixture)")
     else:
