@@ -206,6 +206,8 @@ def refresh():
 
 
 if __name__ == "__main__":
+    # a crash (an uncreatable state folder, ...) is exit 2 with one line, never the exit 1 callers read as "no project"
+    sys.excepthook = lambda kind, error, tb: (print(f"deja-scope: {kind.__name__}: {error}", file=sys.stderr), os._exit(2))
     a = sys.argv[1:]
     if a == ["--session"]:
         if os.environ.get("LONCA") != "0":

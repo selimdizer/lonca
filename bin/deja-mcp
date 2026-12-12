@@ -17,7 +17,7 @@ if env.get("LONCA") != "0":
     if in_project:
         r = run("deja-scope") if p.returncode == 0 else p
         if r.returncode or not r.stdout.strip():
-            sys.exit(f"deja-mcp: not starting deja without a project policy: {r.stderr.strip() or 'deja-scope failed'}")
+            sys.exit(f"deja-mcp: not starting deja without a project policy: {(r.stderr.strip().splitlines() or ['deja-scope failed'])[-1]}")
         env["DEJA_POLICY_FILE"] = r.stdout.strip()
 if env.get("DEJA_POLICY_FILE", "").startswith("${"):   # Claude left its placeholder unexpanded
     del env["DEJA_POLICY_FILE"]

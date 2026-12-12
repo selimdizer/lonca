@@ -151,9 +151,13 @@ jobs:
           mkdir -p $H/Work/Empty && : > $H/Work/Empty/.lonca.toml && rc $H/Work/Empty | tail -1 | grep -qx 0
           mkdir -p $H/fake && cp bin/deja-mcp bin/deja-scope bin/claude_session.py $H/fake/ && printf '#!/bin/sh\necho Traceback >&2\nexit 1\n' > $H/fake/lonca-project && chmod +x $H/fake/lonca-project
           if (cd $O && env -u DEJA_POLICY_FILE HOME="$H" PATH="$H/bin:$PATH" $H/fake/deja-mcp 2> $H/err); then exit 1; fi; grep -q "not starting deja" $H/err
+          # an unreadable marker (mode 000) and a broken [lane.env] read: exit 2, one line, no traceback
+          mkdir -p $H/Work/Perm && touch $H/Work/Perm/.lonca.toml && chmod 000 $H/Work/Perm/.lonca.toml
+          test "$(rc $H/Work/Perm)" = 2 && if mcp $H/Work/Perm 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err; ! grep -q Traceback $H/err
+          if HOME="$H" bin/lonca-project --lane-env $H/Work/Perm 2> $H/err; then exit 1; fi; ! grep -q Traceback $H/err
           # lonca-project ok, deja-scope fails (its state folder can't be made): refuse too
           H2=$(mktemp -d) && mkdir -p $H2/.local/state/lonca && touch $H2/.local/state/lonca/deja
-          if mcp $O HOME=$H2 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err
+          if mcp $O HOME=$H2 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err; ! grep -q Traceback $H/err; test "$(wc -l < $H/err)" = 1
           # lonca status flags a deja MCP server of the project (its folder or a lane worktree) without the project's policy (Linux)
           echo 'sleep 5' > $R/mcp
           trap 'kill $(cat $H/pids) 2>/dev/null || true' EXIT
