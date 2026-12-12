@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""PATH shim for a project's declared command prefixes."""
+import fcntl
+import json
+import os
+import shlex
+import shutil
+import sys
+from pathlib import Path
+
+from lonca_test_resource import resource_dir
+
+
+def held(resource):
+    marker = os.environ.get("LONCA_TEST_RESOURCE", "")
+    if not marker.startswith(resource + ":"):
+        return False
+    path = resource_dir(resource) / "slot-0"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return os.read(fd, 256).partition(b"\n")[0] == marker.encode()
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+    return False
+
+
+shim = Path(sys.argv[1]).absolute()
+args = sys.argv[2:]
+try:
+    rules = json.loads(shim.with_name(f".{shim.name}.json").read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    print(f"lonca guard: cannot read resource rules for {shim.name}", file=sys.stderr)
+    sys.exit(126)
+
+for prefix, name in rules:
+    if args[:len(prefix)] == prefix:
+        if not held(name):
+            wrapper = f"~/lonca/bin/test-slot --resource {name} --"
+            print(f"lonca guard: {shlex.join([shim.name, *prefix])} needs resource {name}. Run it with {wrapper}",
+                  file=sys.stderr)
+            sys.exit(126)
+        break
+
+shims = shim.parent.resolve()
+path = os.pathsep.join(p for p in os.get_exec_path() if Path(p).resolve() != shims)
+real = shutil.which(shim.name, path=path)
+if real is None:
+    print(f"lonca guard: {shim.name}: command not found", file=sys.stderr)
+    sys.exit(127)
+
+env = os.environ.copy()
+native_guard = Path(__file__).resolve().parent.parent / "shims/guard"
+if Path(real).resolve() == native_guard:
+    # The native guard finds its real executable by removing its own PATH entry.
+    # Remove this layer as well when calling it so it cannot find its resource shim again.
+    env["PATH"] = path
+os.execve(real, [real, *args], env)

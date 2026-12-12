@@ -188,6 +188,7 @@ c=$(live_cwd "$name"); [ -n "$c" ] && [ "$c" != "$wt" ] && name="$(printf '%s' "
 # its own temp folder, so a cleanup inside it can't reach another lane's files (ai-cleanup removes it once idle);
 # Claude's and Codex's own settings may pin TMPDIR for their tools, so they get it through their override flags too
 ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX")
+"$HOME/lonca/bin/lonca-project" --resource-shims "$ltmp/resource-shims" "$repo" || exit 1
 # The lane's own env: the project's [lane.env] first, then what the lane appends (later lines win). Sourced by the
 # launcher and again before each shell call: Claude through CLAUDE_ENV_FILE (hook below), omp through its command
 # prefix, other bash `-c` calls through BASH_ENV (unset there, so scripts they start keep per-command overrides).
@@ -258,8 +259,9 @@ PY
   # only this lane is killed, not every terminal in Herdr's unit (lonca#336). $c splits into its words on purpose.
   # shellcheck disable=SC2016
   hc run --bg --outlive-parent --name "$name" --cwd "$wt" "$@" \
-    -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" \
+    -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" "LONCA_PROJECT=${project%%	*}" \
        "TMPDIR=$ltmp" "DEJA_POLICY_FILE=$DEJA_POLICY_FILE" "LONCA_LANE_ENV=$lenv" ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} sh -c 'export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"
+      [ ! -d "$TMPDIR/resource-shims" ] || export PATH="$TMPDIR/resource-shims:$PATH"
       . "$LONCA_LANE_ENV"
       # SHLVL: unset (dash sets none), a `bash -c` with a socket stdin takes itself for a remote shell and skips BASH_ENV
       export LONCA_USER_BASH_ENV="${BASH_ENV:-}" BASH_ENV="$TMPDIR/bash_env" SHLVL="${SHLVL:-1}"
