@@ -295,6 +295,23 @@ def close_if_empty(rec):
     return True
 
 
+def repair_paused(rec):
+    """A paused mark with a live agent: a pause that stopped halfway (crash) or an agent that runs again. `lane-pause pause` decides
+    again (finishes the stop of an idle one, takes the mark back from a working one). A lane being resumed is left alone for 5 min."""
+    if time.time() - rec.get("resuming_at", 0) < 300:
+        return
+    term, known = hc_term(rec["name"])
+    if not (known and term and term.get("state") == "live" and (term.get("labels") or {}).get("lonca.run") == rec["temp"]):
+        return
+    msg = f"{rec['name']}: paused mark but its agent runs: " + ("would repair" if DRY else "repaired")
+    print(msg)
+    if not DRY:
+        r = subprocess.run([os.path.join(HERE, "lane-pause"), "pause", rec["name"]], capture_output=True, text=True)
+        log([f"{msg}: {(r.stdout or r.stderr).strip()[:200]}"])
+        if not read_state(STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")).get("paused"):
+            rec.pop("paused", None)
+
+
 def pause_if_idle(rec):
     """Pause a lane that reported and has been idle for PAUSE_MIN: its idle agent costs ~450 MB and several processes."""
     if PAUSE_MIN <= 0 or rec.get("base") == "-" or str(rec.get("agent", "")).split(":")[0] not in ("claude", "codex", "omp"):
@@ -380,11 +397,14 @@ for _, rec in lanes:
     if rec.get("closed"):
         continue
     cause = why = None
+    if rec.get("paused"):
+        repair_paused(rec)
     if os.path.exists(rec["result"]) and os.path.getsize(rec["result"]) > 0:
         rec["done"] = True
         check_unrun(rec)
         if rec.get("paused"):
-            ready(rec)                   # nothing runs: only the READY note; closing is the lead's
+            if os.path.isdir(rec["worktree"]):
+                ready(rec)               # nothing runs: only the READY note; closing is the lead's
         elif close_if_empty(rec):
             if not DRY:   # closed_at is how `lane --close` tells this mark from its own
                 rec.update(closed=True, closed_by="lane-watch", closed_at=time.time())

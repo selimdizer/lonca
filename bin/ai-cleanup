@@ -389,9 +389,11 @@ for lane in sorted(ended | (gone - live)):   # the checkers' copies end with the
     for msg in remove_check_copies(lane, next(r["project"] for _, r in lanes if r["name"] == lane), DRY):
         say(msg)
 
+paused_temps = {os.path.realpath(rec["temp"]) for _, rec in lanes if lane_paused(rec)}   # a paused lane's env file is what its resume needs
 for root in projects:
     for folder in resources(root, "temp"):
         if (folder.name.startswith(("lane-", "session-")) and folder.is_dir() and folder.stat().st_uid == UID
+                and os.path.realpath(folder) not in paused_temps
                 and safe_to_sweep(folder, AGE_H)):
             if remove(folder, f"recorded temp, unused for {AGE_H:g}h") and not DRY:
                 forget_resource(root, "temp", folder)
@@ -399,7 +401,7 @@ for root in projects:
 # Whatever else agents, tests and browsers left in Lonca's own TMPDIR (the dir `lane` and session-tmpdir hand out):
 # not recorded anywhere, so age it here. Keep Claude Code's live task output and the temp of a lane that still exists.
 tmpdir = Path(os.path.realpath(raw)) if os.path.isabs(raw) else None   # empty or relative would mean the cwd (HOME under systemd)
-keep = {os.path.realpath(rec["temp"]) for _, rec in lanes if Path(rec["worktree"]).exists()}
+keep = {os.path.realpath(rec["temp"]) for _, rec in lanes if Path(rec["worktree"]).exists() or lane_paused(rec)}   # a paused lane's own env file is its resume
 # A mis-set tmpdir must never become a mass deletion: sweep only a dedicated folder (refuse_sweep).
 reason = f"{raw!r} is not an absolute path" if tmpdir is None else refuse_sweep(tmpdir)
 if not reason and mounts() is None:

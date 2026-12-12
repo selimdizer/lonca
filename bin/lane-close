@@ -14,7 +14,7 @@ containers and temp folder of the lanes that ran there.
 import json, os, subprocess, sys, time
 from pathlib import Path
 from lonca_registry import (STATE, key, save, read_state, state_lock, registered, records, remove_lane_containers,
-                            lane_work, identity, in_lane, stop_lane_containers, stop_lane_terminal, name_has_worktree, release_temp, remove_pushed_worktree,
+                            lane_work, identity, in_lane, stop_lane_containers, stop_lane_terminal, clear_paused, name_has_worktree, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use, HC_TIMEOUT, hc_call, hc_term, hc_terminals, worktree_removal_reason,
                             remove_check_copies, path_busy, busy_reason)
 
@@ -69,6 +69,7 @@ if merged:
             continue
         for line in remove_check_copies(rec["name"], rec["project"]):
             print(line)
+        clear_paused(rec)   # merged and removed: nothing to resume
         claude = str(rec.get("agent", "")).startswith("claude:")
         def idle():   # nothing of the lane runs (its containers go below); cannot tell is not idle
             work = lane_work(rec["name"], None, shell_tools=claude)

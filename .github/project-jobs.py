@@ -714,6 +714,8 @@ def landed(t):
     return dict(t, state="finished") if at and time.time() >= at + delay else t
 if (home / "hang").exists() and " ".join(sys.argv[1:3]) == (home / "hang").read_text():
     time.sleep(30)   # an hc call that never answers (the caller's timeout ends it)
+if sys.argv[1] == "run" and (home / "run.py").exists():   # `hc run` starts the terminal: the fake one appears only now
+    code = (home / "run.py").read_text(); (home / "run.py").unlink(); exec(code)
 if sys.argv[1] == "send" and (home / "send.sleep").exists():
     time.sleep(float((home / "send.sleep").read_text()))
 if sys.argv[1] == "kill":
@@ -1423,7 +1425,13 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         return {"state": "live", "address": f"t-{tag}", "name": f"close-{tag}", "cwd": str(cwt), "status": status,
                 "labels": {"lonca.run": str(ctemp)}, **more}
     def put(**t):
+        (home / "killed.json").unlink(missing_ok=True)   # a name or address killed by an earlier step lives again
         terms.write_text(json.dumps({"lead-cwd": str(root), **{k: v for k, v in t.items() if k != "extra"}, "extra": t.get("extra", [])}))
+    def arrive(tag, cwt, ctemp):
+        """The paused lane has no terminal until `lane --resume` starts one: `hc run` brings the new one."""
+        term = at(tag, cwt, ctemp)
+        put()
+        (home / "run.py").write_text("(home / 'terms.json').write_text(json.dumps(%r))" % {"lead-cwd": str(root), f"close-{tag}": term, "extra": [term]})
     def pausing(tag, *a):
         return subprocess.run([BIN / "lane", "--pause", f"close-{tag}", *a], cwd=home, env=env, text=True, capture_output=True)
     cwt, ctemp, res = paused_lane("pause")
@@ -1522,7 +1530,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     calls.write_text("")
     ctemp_auto = temp / "lane-close-auto"
     cwt, ctemp = wt_base / "close-auto", ctemp_auto
-    put(**{"close-auto": at("auto", cwt, ctemp)}, extra=[at("auto", cwt, ctemp)])
+    arrive("auto", cwt, ctemp)
     r = resuming("auto", str(fix))
     assert r.returncode == 0 and f"session {sid}" in r.stdout, r.stdout + r.stderr
     run_line = calls.read_text()[calls.read_text().index("run --bg"):]   # the multi-line script is one logged call
@@ -1535,12 +1543,90 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     ctemp_ot = temp / "lane-close-ot"
     cwt = wt_base / "close-ot"
     calls.write_text("")
-    put(**{"close-ot": at("ot", cwt, ctemp_ot)}, extra=[at("ot", cwt, ctemp_ot)])
+    arrive("ot", cwt, ctemp_ot)
     r = resuming("ot", str(fix))
     assert r.returncode == 0 and "NEW session" in r.stdout + r.stderr, r.stdout + r.stderr
     run_line = calls.read_text()[calls.read_text().index("run --bg"):]   # the multi-line script is one logged call
     assert "was paused and is resumed as a NEW session" in run_line and "--resume" not in run_line, run_line
     assert "paused" not in stat(state_of(ctemp_ot))
+    # fix round 1 (pausing must never lose work)
+    # 1. the agent starts working between the look and the stop: nothing is stopped; a working lane is not paused at all
+    cwt, ctemp, _ = paused_lane("race1")
+    working = {"lead-cwd": str(root), "close-race1": at("race1", cwt, ctemp, status="working")}
+    put(**{"close-race1": at("race1", cwt, ctemp, status="working")})
+    r = pausing("race1")
+    assert r.returncode == 1 and "not idle" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stderr
+    put(**{"close-race1": at("race1", cwt, ctemp)})
+    (home / "hook.name").write_text("close-race1")
+    (home / "hook.py").write_text("(home / 'terms.json').write_text(json.dumps(%r))" % working)   # the first `hc get` is answered "done"; the next one says working
+    calls.write_text("")
+    r = pausing("race1")
+    assert r.returncode == 1 and "changed while pausing" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stdout + r.stderr
+    assert "kill close-race1" not in calls.read_text().splitlines()
+    # 2. codex/omp: only sessions that began after the lane started and sit in its worktree; two candidates: not paused on its own
+    cwt, ctemp, _ = paused_lane("two", agent="codex:gpt", session="")
+    iso = lambda ago: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago))
+    for n, (ago, where) in enumerate(((20000, cwt), (1800, cwt), (1700, cwt), (1600, root))):   # before the lane; two of its own; another folder
+        f = cx / f"rollout-two{n}.jsonl"
+        f.write_text(json.dumps({"type": "session_meta", "payload": {"id": f"two-{n}", "cwd": str(where), "timestamp": iso(ago)}}) + "\n")
+        os.utime(f, (time.time() - ago / 100, time.time() - ago / 100))
+    put(**{"close-two": at("two", cwt, ctemp)})
+    r = subprocess.run([BIN / "lane-pause", "pause", "--auto", "close-two"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 1 and "2 sessions" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stderr
+    r = pausing("two")
+    assert r.returncode == 0 and "newest of 2" in r.stdout and stat(state_of(ctemp))["session"] == "two-2", r.stdout + r.stderr
+    # 3. ai-cleanup keeps a paused lane's temp folder (its env file) even when nothing else holds it
+    cwt, ctemp, _ = paused_lane("keeptmp")
+    put(**{"close-keeptmp": at("keeptmp", cwt, ctemp)})
+    assert pausing("keeptmp").returncode == 0
+    run("git", "-C", root, "worktree", "remove", "--force", cwt)
+    put()
+    run(BIN / "ai-cleanup", "--tmp-age-hours", "0")
+    assert ctemp.is_dir(), "a paused lane's temp folder was swept"
+    # 9. merged: lane-close --merged takes the paused mark off, lane-watch has nothing to do for it
+    run("python3", BIN / "lane-close", "--merged", str(cwt))
+    assert "paused" not in stat(state_of(ctemp))
+    run(BIN / "lane-watch")
+    # 5. a second lane on a paused lane's branch is refused
+    cwt, ctemp, _ = paused_lane("held")
+    put(**{"close-held": at("held", cwt, ctemp)})
+    assert pausing("held").returncode == 0
+    brief = home / "held2.brief.md"; brief.write_text("x")
+    r = subprocess.run([BIN / "lane", root, "close/held", "claude:implementer", brief, home / "held2.result.md"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 1 and "paused lane close-held holds branch close/held: lane --resume close-held" in r.stderr, r.stdout + r.stderr
+    # 7. a resumed agent that ends at once: the lane stays paused, and says so
+    ended = at("held", cwt, ctemp); ended["state"] = "finished"
+    put(**{"close-held": ended}, extra=[ended])
+    r = resuming("held", str(fix))
+    assert r.returncode == 1 and "ended before it was ready" in r.stderr, r.stdout + r.stderr
+    st = stat(state_of(ctemp))
+    assert st["paused"] and "resuming_at" not in st, st
+    # ... and one that runs clears the mark; its session is the stored one
+    arrive("held", cwt, ctemp)
+    r = resuming("held", str(fix))
+    assert r.returncode == 0 and "paused" not in stat(state_of(ctemp)), r.stdout + r.stderr
+    # 6. a browser lane resumes with its browser
+    cwt, ctemp, _ = paused_lane("br")
+    edit("br", browser=True)
+    (home / "lonca-local/mcp").mkdir(parents=True, exist_ok=True); (home / "lonca-local/mcp/chrome-devtools.json").write_text("{}")
+    put(**{"close-br": at("br", cwt, ctemp)})
+    assert pausing("br").returncode == 0
+    calls.write_text("")
+    arrive("br", cwt, ctemp)
+    assert resuming("br").returncode == 0 and "chrome-devtools.json" in calls.read_text()
+    # 8. a pause that stopped halfway (mark set, agent alive): lane-watch finishes it when idle, takes the mark back when working,
+    # and leaves a lane being resumed alone
+    for tag, status, extra_state in (("crash1", "done", {}), ("crash2", "working", {}), ("crash3", "done", {"resuming_at": time.time()})):
+        cwt, ctemp, _ = paused_lane(tag, result=False)
+        f = state_of(ctemp); f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"paused": True, "paused_at": time.time() - 900, "session": sid, **extra_state}))
+        put(**{f"close-{tag}": at(tag, cwt, ctemp, status=status)})
+        calls.write_text("")
+        out = run(BIN / "lane-watch")
+        killed = f"kill close-{tag}" in calls.read_text().splitlines()
+        assert killed == (tag == "crash1"), (tag, out, calls.read_text())
+        assert bool(stat(f).get("paused")) == (tag != "crash2"), (tag, stat(f))
+        assert (f"{'close-' + tag}: paused mark but its agent runs" in out) == (tag != "crash3"), (tag, out)
     shutil.rmtree(home / "lonca")
     (home / "lonca").symlink_to(BIN.parent)
     # Receipts of files that are not lane records are skipped, not fatal, for every record reader.

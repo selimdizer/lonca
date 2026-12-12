@@ -270,6 +270,17 @@ def lane_paused(rec):
     return bool(read_state(STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")).get("paused"))
 
 
+def clear_paused(rec):
+    """The lane's worktree is gone with its merged PR: nothing is left to resume."""
+    path = STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
+    with state_lock(path):
+        cur = read_state(path)
+        if cur.get("paused"):
+            for k in ("paused", "paused_at", "resuming_at"):
+                cur.pop(k, None)
+            save(path, cur)
+
+
 def lane_worktree(rec):
     repo, wt = Path(rec["repo"]), Path(rec["worktree"])
     if rec.get("base") == "-":

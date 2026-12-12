@@ -49,7 +49,7 @@ if [ "${1:-}" = --resume ]; then
   [ -z "${3:-}" ] || fix=$(realpath "$3")
   info=$(python3 "$(dirname "$(realpath "$0")")/lane-pause" info "$2") || exit 1
   eval "$info"   # r_*: the lane's record, shell-quoted by lane-pause
-  resume=1 repo=$r_repo branch=$r_branch agent=$r_agent brief=$r_brief result=$r_result base=$r_base name=$r_name
+  resume=1 browser=$r_browser repo=$r_repo branch=$r_branch agent=$r_agent brief=$r_brief result=$r_result base=$r_base name=$r_name
 else
 [ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--browser] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }
 repo=$1 branch=$2 agent=$3 brief=$(realpath "$4") result=$5 base=${6:-}
@@ -173,6 +173,7 @@ else
 # <parent>-<repo> keeps same-named repos of different projects apart
 wt="$HOME/.herdr/worktrees/$rkey/$(printf '%s' "$branch" | tr '/' '-')"
 mkdir -p "$(dirname "$wt")"
+[ $resume = 1 ] || python3 "$(dirname "$(realpath "$0")")/lane-pause" held "$repo" "$branch" || exit 1   # a paused lane has this branch
 [ $resume = 0 ] || [ -d "$wt" ] || { echo "lane --resume: the worktree $wt of $name is gone" >&2; exit 1; }
 [ $resume = 1 ] || git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin   # a resumed lane has its worktree; no new branch to start
 [ -n "$base" ] || base=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD | sed 's|^origin/||')
@@ -324,22 +325,29 @@ PY
       fi
       echo "lane: hc could not start terminal $name; left for cleanup: $ltmp and $result.lane.json" >&2; exit 1; }
   # a new terminal runs: the lane is no longer paused (a new session, Claude's only, has a new id)
-  [ $resume = 0 ] || python3 "$HOME/lonca/bin/lane-pause" resumed "$name" ${r_session:-$sid} || echo "lane: could not clear the paused mark of $name" >&2
   # An agent reads what hc types into it only once it runs: wait for its first status report (a lead's first send was lost).
   # An agent hc does not recognise never reports one: after 15 s it is not waited for.
   if [ $ro = 0 ]; then
     i=0; while :; do
       hc ls --json 2>/dev/null | python3 -I -c 'import json,sys
 for t in json.load(sys.stdin).get("terminals", []):
-    if t.get("name") == sys.argv[1]: sys.exit(0 if t.get("status") else 2 if t.get("agent") in (None, "", "sh", "bash", "zsh", "env") else 1)
+    if t.get("name") == sys.argv[1]: sys.exit(3 if t.get("state") == "finished" else 0 if t.get("status") else 2 if t.get("agent") in (None, "", "sh", "bash", "zsh", "env") else 1)
 sys.exit(1)' "$name" && break
       rc=$?; i=$((i+1))
       [ $rc = 2 ] && [ $i -gt 15 ] && break
+      [ $rc = 3 ] && break   # the agent ended already
       [ $i -le 90 ] || { echo "lane: $name has not reported ready after 90 s; a message sent now may be lost" >&2; break; }
       sleep 1
     done
   fi
-  if [ $resume = 1 ]; then
+  if [ $resume = 1 ]; then   # the mark is cleared only once the agent runs; an agent that ended at once keeps the lane paused
+    if hc get "$name" --json 2>/dev/null | python3 -I -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("state") == "live" else 1)'; then
+      { if [ -n "$r_session" ]; then python3 "$HOME/lonca/bin/lane-pause" resumed "$name"; else python3 "$HOME/lonca/bin/lane-pause" resumed "$name" "$sid" new; fi; } ||
+        echo "lane: could not clear the paused mark of $name" >&2
+    else
+      python3 "$HOME/lonca/bin/lane-pause" abort "$name"
+      echo "lane: $name ended before it was ready: it stays paused (hc read $name; lane --resume $name tries again)" >&2; exit 1
+    fi
     if [ -n "$fix" ]; then msg="Your lead resumed you for a fix round. Read $fix and fix what it lists in this worktree. Then update your report at $result and send DONE as before."
     else msg="Your lead resumed you. Continue the lane; when you are done update your report at $result and send DONE as before."; fi
     "$HOME/lonca/bin/tell" "$name" "$msg" || echo "lane: could not type the fix request into $name; send it yourself" >&2
