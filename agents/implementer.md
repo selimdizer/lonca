@@ -18,3 +18,5 @@ You implement exactly one lane. Read the brief file you are given first; it is t
 `<base>` is the brief's `Base:` line, else the lane record's `base` (`<result>.lane.json`), else the remote's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`).
 
 After two failed attempts at the same problem, stop and report what you found with a recommendation.
+
+Never print a secret file or the value of a secret-looking env name (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*PASSWORD*`): reference it by name. It would land in your transcript and report.

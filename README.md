@@ -398,6 +398,18 @@ their built-in defaults, often a shared service on localhost. Two things help:
   It is sourced for Claude (`CLAUDE_ENV_FILE`), omp (`PI_SHELL_PREFIX`) and agents that run commands with
   `bash -c` (`BASH_ENV`). An agent that uses another shell starts the call with `. "$LONCA_LANE_ENV"`.
 
+### Secrets in lane reports and diffs
+
+Agents must not print secret files or secret-looking env values (`AGENTS.md`, the agent files and the lane prompt say so): whatever a command prints lands in the agent's transcript. `lane-done` also scans the result file and the lane's new commits (added lines only) with a stdlib scanner in the style of gitleaks: private keys, AWS/GCP/GitHub/GitLab/npm/SendGrid/Slack/Stripe/OpenAI/Anthropic-style keys, JWTs, URIs with a password inline, and `*key/secret/token/password` assignments of a quoted literal (or an uppercase `NAME=value` line) that looks random; calls, lookups, identifiers and placeholders are not hits. A hit makes the DONE check say `FAIL: secret scan: … file:line rule`, never the value; `lonca:allow-secret` on a line skips it. A project can add its own secrets in `.lonca.toml`:
+
+```toml
+secrets = ["STRIPE_TEST_PASSWORD", "~/.config/shop/test-credentials"]   # env names, or files (NAME=value lines)
+```
+
+Their values are read from the environment or the file when the check runs, held in memory only, and matched literally (values under 8 characters are skipped). The scan only helps for secrets present in the checking shell.
+
+When one got through, the lead redacts it: `lonca redact <file> <rule|all>` replaces what the rule matches with `[REDACTED:<rule>]` (rules: `private-key` (the whole block), `aws-access-key gcp-api-key github-token gitlab-token npm-token sendgrid-key slack-token stripe-key sk-key webhook-secret jwt db-uri-password generic-secret-assignment project-secret:<ENV_NAME>`; run it in the project folder for the declared ones; an unknown rule or an unset env name exits 1, and only UTF-8 text files are accepted). Rotate the secret anyway. Agent transcripts to redact too: Claude `~/.claude/projects/<folder-with-dashes>/*.jsonl`, Codex `~/.codex/sessions/<yyyy>/<mm>/<dd>/*.jsonl`, omp `~/.omp/agent/sessions/`, pi `~/.pi/agent/sessions/`, opencode `~/.local/share/opencode/` (a database: `redact` refuses it; delete the session in opencode instead), Copilot `~/.copilot/session-state/`. Close the lane first; a running agent keeps its transcript open.
+
 ## Herdr plugin
 
 `herdr-plugin.toml` adds three entries, all in the Herdr TUI:
