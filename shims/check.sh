@@ -4,8 +4,8 @@ S=$(dirname "$(readlink -f "$0")"); fail=0
 exec </dev/null   # a case that reads stdin gets a file of its own
 # A regression should fail the test without forwarding a mutating test case to a real CLI.
 stubs=$(mktemp -d) repo=$(mktemp -d)
-trap 'rm -f "$stubs/pkill" "$stubs/docker" && rmdir "$stubs"; rm -rf "$repo"' EXIT
-for n in pkill; do
+trap 'rm -f "$stubs/pkill" "$stubs/hc" "$stubs/docker" && rmdir "$stubs"; rm -rf "$repo"' EXIT
+for n in pkill hc; do
   echo '#!/bin/sh' > "$stubs/$n"
   echo 'exit 0' >> "$stubs/$n"
   chmod +x "$stubs/$n"
@@ -18,6 +18,20 @@ t blocked lonca remove fixture
 t blocked lonca questions answer Q-1 fixture
 t blocked lonca questions drop Q-1 fixture
 t blocked pkill -f nothing-xyz
+# hc send --force is refused in a lane only
+t blocked env LONCA_LANE=ml-x hc send t1 hi --force
+t blocked env LONCA_LANE=ml-x hc send --force t1 hi
+t blocked env LONCA_LANE=ml-x hc --json send t1 hi --force
+t blocked env LONCA_LANE=ml-x hc send --if idle t1 hi --force
+t ok env LONCA_LANE=ml-x hc send --if idle t1 hi
+t ok env LONCA_LANE=ml-x hc send t1 'text with --force inside'
+t ok env LONCA_LANE=ml-x hc send t1 -- --force
+t blocked env LONCA_LANE=ml-x hc --session s send t1 hi --force
+t blocked env LONCA_LANE=ml-x hc --session=s send --force t1 hi
+t ok env LONCA_LANE=ml-x hc --session s send t1 hi
+t ok env LONCA_LANE=ml-x hc send t1 hi
+t ok env LONCA_LANE=ml-x hc ls --force
+t ok env -u LONCA_LANE hc send --force t1 hi
 # docker in a lane: run/create get the lane's label, compose gets the lane as its project; outside lanes nothing changes
 d() { want=$1; shift; got=$(PATH="$S:$stubs:$PATH" "$@" 2>&1); [ "$got" = "$want" ] || { echo "FAIL: $* -> '$got' (want '$want')"; fail=1; }; }
 d "- run --label lonca.lane=ml-x --rm -e A=1 busybox true" env LONCA_LANE=ml-x docker run --rm -e A=1 busybox true
