@@ -119,12 +119,15 @@ while True:
                 sys.exit(0)
             if role:
                 enabled = False
-                for n in ("settings.local.json", "settings.json"):   # the personal file, or the tracked one a team repo may use
+                for n in ("settings.local.json", "settings.json"):   # as Claude: the personal file decides when it names the plugin, else the tracked one
                     try:
                         with open(os.path.join(repo or start, ".claude", n)) as f:
-                            enabled = enabled or json.load(f).get("enabledPlugins", {}).get("lonca@lonca")
+                            plugins = json.load(f).get("enabledPlugins", {})
                     except FileNotFoundError:
-                        pass
+                        continue
+                    if "lonca@lonca" in plugins:
+                        enabled = plugins["lonca@lonca"]
+                        break
                 print(("lonca:" if enabled else "") + role)
                 sys.exit(0)
             print(f"{name}\t{d}")

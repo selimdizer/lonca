@@ -335,7 +335,7 @@ def busy_reason(path, proc=Path("/proc")):
     /proc where there is one; else (macOS) one bounded `lsof` call. lsof exiting 1 with output only about a missing path
     is "nothing open"; any other stderr, another exit code, a timeout or no lsof is unknown, so busy."""
     if proc.is_dir():
-        return "a process uses it, or cannot tell" if path_in_use(path, in_use_paths(proc)) else None
+        return "a process uses it, or cannot tell" if path_in_use(path, in_use_paths() if proc == Path("/proc") else in_use_paths(proc)) else None
     try:
         r = subprocess.run(["lsof", "-t", "+D", str(path)], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
@@ -344,7 +344,8 @@ def busy_reason(path, proc=Path("/proc")):
         return "cannot tell: no /proc and no lsof"
     if r.stdout.strip():
         return "a process uses it"
-    if r.returncode == 0 or (r.returncode == 1 and (not r.stderr.strip() or "no such file" in r.stderr.lower())):
+    errors = [l for l in r.stderr.splitlines() if l.strip()]
+    if r.returncode == 0 or (r.returncode == 1 and all("no such file" in l.lower() for l in errors)):
         return None
     return f"cannot tell: lsof failed ({r.returncode}: {r.stderr.strip()[:80]})"
 
@@ -359,8 +360,8 @@ def release_temp(rec, dry=False):
     root, temp = Path(rec["project"]), Path(rec["temp"])
     if not temp.name.startswith("lane-") or temp not in resources(root, "temp"):
         return []
-    if path_in_use(temp, in_use_paths()):
-        return [f"kept temp {temp}: a process uses it, or cannot tell (no /proc)"]
+    if reason := busy_reason(temp):
+        return [f"kept temp {temp}: {reason}"]
     mounted = mount_points()
     if mounted is None or any(m == str(temp) or m.startswith(f"{temp}/") for m in mounted):
         return [f"kept temp {temp}: it is or holds a mount point, or the mount table is unreadable"]
