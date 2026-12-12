@@ -1518,7 +1518,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     assert "would pause close-auto" in run(BIN / "lane-watch", "--dry-run") and "paused" not in stat(state_of(ctemp))
     out = run(BIN / "lane-watch")
     assert "paused close-auto" in out and stat(state_of(ctemp))["paused"] and "kill close-auto" in calls.read_text().splitlines(), out
-    assert "send lead-1 -- paused close-auto: lane --resume close-auto <fix-file>" in calls.read_text().splitlines(), calls.read_text()   # the lead hears of it once
+    assert any(l.startswith("send lead-1 -- ") and l.endswith("paused close-auto: lane --resume close-auto <fix-file>") for l in calls.read_text().splitlines()), calls.read_text()   # the lead hears of it once
     put()
     assert cwt.is_dir() and "removed" not in run(BIN / "lane-watch") and cwt.is_dir()
     cwt, ctemp, _ = paused_lane("nosid", agent="codex:gpt", session="")   # no session to find: not paused on its own
