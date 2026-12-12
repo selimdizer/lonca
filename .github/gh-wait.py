@@ -31,6 +31,8 @@ if args[:2] == ["event", "listen"]:
             sys.exit(0)
         sys.exit(1)
     log("listen")
+    if (home / "instant").exists():
+        sys.exit(8)
     time.sleep(0.25)
     sys.exit(8)
 assert args[:1] == ["api"] and "-i" in args, args
@@ -159,7 +161,7 @@ def main(home):
     (events / "events").write_text("")
     put("comments.json", [])
     put("reviews.json", [])
-    watcher = subprocess.Popen([SRC / "bin/gh-wait-comments", "owner/repo", "7", "--timeout", "8", "--interval", "5"],
+    watcher = subprocess.Popen([SRC / "bin/gh-wait-comments", "owner/repo", "7", "--timeout", "8", "--interval", "0.3"],
                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     states = events / ".cache/lonca/gh-wait"
     end = time.time() + 5
@@ -211,6 +213,30 @@ def main(home):
                        env=dict(env, GH_HOST="ghe.example"), capture_output=True, text=True)
     files = list((hosts / ".cache/lonca/gh-wait").glob("*.json"))
     assert r.returncode == 8 and len(files) == 1 and files[0].name.startswith("ghe.example-"), (r.stdout, r.stderr, files)
+
+    # a listener that returns 8 at once: the same floor as merge-checks, one message, a bounded number of reads
+    fast = home / "k"
+    fast.mkdir()
+    env, put, run = fixture(fast)
+    (fast / "events").write_text("")
+    (fast / "instant").write_text("")
+    put("comments.json", [])
+    put("reviews.json", [])
+    r = run("--timeout", "1", "--interval", "0.1")
+    assert r.returncode == 8 and "returns without waiting" in r.stderr, (r.stdout, r.stderr)
+    assert (fast / "api.log").read_text().count("comments ") <= 25, (fast / "api.log").read_text()
+
+    # a --since walk that stops at the page cap says so instead of silently dropping the older comments
+    deep = home / "l"
+    deep.mkdir()
+    env, put, run = fixture(deep)
+    for page in range(10):
+        numbers = range(1000 - page * 100, 1000 - (page + 1) * 100, -1)
+        put("comments.json" if page == 0 else f"comments{page + 1}.json",
+            [comment(i, "alice", NEW) for i in numbers])
+    put("reviews.json", [])
+    r = run("--since", "2026-12-10T00:00:00Z", "--user", "nobody", "--timeout", "0.5", "--interval", "0.2")
+    assert r.returncode == 8 and "older ones are not shown" in r.stderr, (r.stdout[:200], r.stderr)
 
     # the default timeout: a wait ends on its own without --timeout (the help states the value)
     r = subprocess.run([SRC / "bin/gh-wait-comments", "--help"], capture_output=True, text=True)

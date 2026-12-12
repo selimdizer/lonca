@@ -8,6 +8,9 @@ import time
 from collections import defaultdict
 from datetime import datetime, timezone
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))   # merge-pr runs this with python3 -I
+from lonca_eventwait import Waiter  # noqa: E402
+
 
 QUERY = """
 query($owner: String!, $repo: String!, $ref: String!, $endCursor: String) {
@@ -148,26 +151,6 @@ def events(gh, nwo):
     return probe.returncode == 0
 
 
-def wait_for_event(gh, nwo, pr, seconds):
-    """Block until a check suite finishes on the PR, or `seconds` pass.
-    Returns ("event" | "timeout" | "instant" | "broken", exit code); "instant" is a helper that returns at once
-    without waiting, which cannot be a real event stream."""
-    url = f"https://github.com/{nwo}/pull/{pr}"
-    started = time.monotonic()
-    try:
-        p = subprocess.run([gh, "event", "listen", "--resource", url,
-                            "--event", "com.github.pull_request.check_suite.status.changed.v1,"
-                                      "com.github.pull_request.head.changed.v1",
-                            "--timeout", f"{max(seconds, 1):.0f}s"], capture_output=True, timeout=seconds + 60)
-    except (OSError, subprocess.TimeoutExpired):
-        return "broken", None
-    if p.returncode not in (0, 8):
-        return "broken", p.returncode
-    if time.monotonic() - started < 0.5:
-        return "instant", p.returncode
-    return ("event" if p.returncode == 0 else "timeout"), p.returncode
-
-
 def main():
     gh, nwo, pr, head, base, required, wait_ci, wait = sys.argv[1:]
     required = set(json.loads(required))
@@ -181,8 +164,10 @@ def main():
     if int(wait):
         end = time.monotonic() + int(wait)
         step = float(os.environ.get("LONCA_WAIT_INTERVAL", "15"))
-        live_events = events(gh, nwo)
-        instant = 0
+        waiter = Waiter(step, "merge-checks") if events(gh, nwo) else None
+        listen = [gh, "event", "listen", "--resource", f"https://github.com/{nwo}/pull/{pr}",
+                  "--event", "com.github.pull_request.check_suite.status.changed.v1,"
+                             "com.github.pull_request.head.changed.v1"]
 
         def judged(oid, checks):
             if oid != head:
@@ -203,26 +188,12 @@ def main():
             left = max(end - time.monotonic(), 0)
             if left <= 0:
                 break
-            if live_events:
+            if waiter is not None and waiter.live:
                 # A completed check suite wakes us at once; the read above runs again after it. The timeout keeps a
                 # missed event (the stream is not replayed) from stalling the wait for longer than two minutes.
-                outcome, code = wait_for_event(gh, nwo, pr, min(left, 120))
-                if outcome == "broken":
-                    print(f"merge-checks: `gh event listen` exited {code if code is not None else 'with an error'}; "
-                          f"polling every {step:g}s instead", file=sys.stderr)
-                    live_events = False
-                    time.sleep(min(step, left))
-                elif outcome == "instant":
-                    # Keep at least one step between reads: a listener that returns immediately would otherwise
-                    # turn the wait into one rollup query per iteration.
-                    instant += 1
-                    if instant >= 3:
-                        print(f"merge-checks: `gh event listen` returns without waiting; polling every {step:g}s instead",
-                              file=sys.stderr)
-                        live_events = False
-                    time.sleep(min(step, left))
-                else:
-                    instant = 0
+                pause = waiter.pause(*waiter.listen(listen, min(left, 120)), min(left, 120))
+                if pause:
+                    time.sleep(min(pause, left))
             else:
                 time.sleep(min(step, left))
         # One last read: a check that finished in the last listen window (its event fell into the read->subscribe

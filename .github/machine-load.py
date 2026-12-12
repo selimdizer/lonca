@@ -13,6 +13,7 @@ def fixture_env(home):
     env.pop("LONCA_PROJECT", None)
     env.pop("LONCA_TEST_RESOURCE", None)
     env.pop("LONCA_TEST_SLOT", None)   # inside a held slot, test-slot would skip the slots under test
+    env.pop("GH_HOST", None)           # a GHE shell would make events() fail and skip the event path
     return env
 
 
