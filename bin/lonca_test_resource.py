@@ -2,6 +2,7 @@
 import fcntl
 import os
 import re
+import stat
 import time
 from pathlib import Path
 
@@ -46,6 +47,8 @@ def probe(path):
     except OSError:
         return None
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None   # a stray directory or FIFO is not a lock
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return None
     except BlockingIOError:
