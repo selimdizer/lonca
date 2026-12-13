@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""lonca doctor (lonca#332): a healthy and a broken installation in throwaway homes.
+
+The healthy home is a clean clone in ~/lonca with install.sh links and timers; doctor must exit 0.
+The broken home loses a link and a timer, has a dirty checkout ahead of origin/main, a project whose plugin is
+older than the checkout and whose Codex hooks are missing; doctor must exit 1 and name each one with a fix.
+Linux and macOS: the timer manager is stubbed (systemctl or launchctl).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1]
+
+
+def run(*args, cwd=None, env=None, ok=True):
+    result = subprocess.run([*args], cwd=cwd, env=env, capture_output=True, text=True)
+    if ok and result.returncode:
+        raise AssertionError((args, result.returncode, result.stdout, result.stderr))
+    return result
+
+
+def fixture(home):
+    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+               GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1",
+               XDG_CACHE_HOME=str(home / ".cache"), XDG_DATA_HOME=str(home / ".local/share"))
+    for key in ("LONCA", "LONCA_LANE", "LONCA_PROJECT", "HC_TERMINAL_ID", "CLAUDE_PLUGIN_ROOT", "DEJA_POLICY_FILE"):
+        env.pop(key, None)
+    return env
+
+
+def stubs(home, env, claude_version=None):
+    bin = home / "stubs"
+    bin.mkdir()
+    scripts = {
+        "gh": '#!/bin/sh\necho "gh version 2.60.0 (2025-01-01)"\n',
+        "hc": '#!/bin/sh\necho "hc 1.0.0"\n',
+        "deja": "#!/bin/sh\nexit 0\n",
+        "kanzo": '#!/bin/sh\nexit 0\n',
+        "docker": '#!/bin/sh\necho "Docker version 27.0.0"\n',
+        "codex": '#!/bin/sh\necho "codex-cli 1.0.0"\n',
+        "omp": '#!/bin/sh\necho "omp/1.0.0"\n',
+        "claude": '''#!/usr/bin/env python3
+import json, os, sys
+if sys.argv[1:] == ["--version"]:
+    print("2.0.0 (Claude Code)"); sys.exit(0)
+if sys.argv[1:3] == ["plugin", "list"]:
+    print(json.dumps([{"id": "lonca@lonca", "scope": "local", "version": os.environ["FAKE_PLUGIN_VERSION"],
+                       "projectPath": os.getcwd()}]))
+    sys.exit(0)
+sys.exit(1)
+''',
+    }
+    env["FAKE_PLUGIN_VERSION"] = claude_version or "0.0.1"
+    for name, body in scripts.items():
+        path = bin / name
+        path.write_text(body)
+        path.chmod(0o755)
+    if sys.platform == "darwin":
+        (bin / "launchctl").write_text('#!/bin/sh\nexit 0\n')
+        (bin / "launchctl").chmod(0o755)
+    else:
+        (bin / "systemctl").write_text('#!/bin/sh\n'
+            'case "$*" in\n'
+            '  "--user is-enabled "*) echo enabled ;;\n'
+            '  *) exit 0 ;;\n'
+            'esac\n')
+        (bin / "systemctl").chmod(0o755)
+    env["PATH"] = str(bin) + os.pathsep + env["PATH"]
+
+
+def checkout(home, env):
+    live = home / "lonca"
+    shutil.copytree(SRC, live, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+    run("git", "init", "-q", "-b", "main", str(live), env=env)
+    run("git", "-C", str(live), "add", "-A", env=env)
+    run("git", "-C", str(live), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-qm", "fixture", env=env)
+    run("git", "-C", str(live), "update-ref", "refs/remotes/origin/main", "HEAD", env=env)
+    return live
+
+
+def doctor(home, env):
+    return run(str(home / "lonca/bin/lonca"), "doctor", env=env, ok=False)
+
+
+def healthy(base):
+    home = base / "healthy"
+    home.mkdir()
+    env = fixture(home)
+    stubs(home, env, "0.0.0")
+    live = checkout(home, env)
+    run("sh", str(live / "install.sh"), "--yes", "--timers", env=env)
+    for name in ("lane", "ai-cleanup", "lonca-config", "merge-evidence", "lonca"):
+        assert (home / ".local/bin" / name).is_symlink(), name
+    result = doctor(home, env)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "No problems found." in result.stdout
+    for section in ("tools", "commands", "hooks", "timers", "~/lonca checkout", "plugin"):
+        assert section in result.stdout, section
+
+
+def broken(base):
+    home = base / "broken"
+    home.mkdir()
+    env = fixture(home)
+    stubs(home, env, "0.0.1")
+    live = checkout(home, env)
+    run("sh", str(live / "install.sh"), "--yes", "--timers", env=env)
+    (home / ".local/bin/lane").unlink()
+    if sys.platform == "darwin":
+        (home / "Library/LaunchAgents/dev.lonca.kanzo-sync.plist").unlink()
+    else:
+        (home / ".config/systemd/user/kanzo-sync.timer").unlink()
+    (live / "README.md").open("a").write("\nlocal edit\n")
+    run("git", "-C", str(live), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-qam", "local commit", env=env)
+    (live / "AGENTS.md").open("a").write("\nanother local edit\n")
+    repo = home / "work/repo"
+    repo.mkdir(parents=True)
+    run("git", "init", "-q", str(repo), env=env)
+    registry = home / ".local/state/lonca/projects"
+    registry.mkdir(parents=True, exist_ok=True)
+    (registry / "fixture.json").write_text(json.dumps({
+        "root": str(home / "work"), "agents": ["claude", "codex"],
+        "repos": {str(repo): {"plugin": True, "ready": True}}}))
+    result = doctor(home, env)
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    out = result.stdout
+    missing_timer = ("launchd job dev.lonca.kanzo-sync is not installed" if sys.platform == "darwin"
+                     else "timer kanzo-sync is not installed")
+    for expected in ("command lane is not linked", missing_timer,
+                     "uncommitted change", "ahead of origin/main", "Codex hooks are missing",
+                     "plugin 0.0.1 in ", "fix: "):
+        assert expected in out, (expected, out)
+    assert out.count("FAIL") >= 6, out
+    assert "No problems found." not in out
+
+
+if __name__ == "__main__":
+    base = Path(tempfile.mkdtemp(prefix="lonca-doctor-"))
+    try:
+        healthy(base)
+        broken(base)
+    finally:
+        shutil.rmtree(base)
+    print(f"doctor passed on {sys.platform}")

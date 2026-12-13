@@ -51,7 +51,7 @@ Lanes run with full permissions as your user.
 - 📋 **A board that keeps itself current.** With [Kanzo](https://github.com/emanuele-em/kanzo), cards move by themselves: *doing* when a lane starts, *review* when its PR opens, *done* when it merges. Issues and PRs your account opens in a project's linked repos get a card too.
 - 🧯 **Machine load.** Heavy suites wait for a free slot and enough CPU and memory headroom. Shared resources such as a test deployment can use a named lock. Waiters see the queue position, load, available memory and who holds the lock. See [Test slots and shared resources](#test-slots-and-shared-resources). Containers started in a new or resumed lane carry its run ID for cleanup. Checkers start commands that end on their own and report after they finish. `lane --browser` gives the Claude lane that needs one a chrome-devtools browser.
 - **Btrfs disk pressure.** `lane` also checks the filesystems holding its temp dir and worktrees when `btrfs` is installed. It refuses to start if either has less than `min_unallocated_gb` (20 GiB by default, 0 disables the check) and more than 90% of its metadata space is used. `lonca status` and `ai-cleanup` give the same warning. Reading usage needs no root access. If usage is unavailable, `lane` can still check free space with `min_free_gb`. The warning gives a filtered balance command to run as root. [btrfsmaintenance](https://github.com/kdave/btrfsmaintenance) can schedule filtered balances.
-- 🛡️ **Few guards, written rules.** Pushing to the default branch, force-pushes, branch deletes, skipped hooks, merging without your approval and AI traces (no AI tool or model names, co-author lines or "Generated with" lines in PRs, issues, comments or commits) are rules in `AGENTS.md` that agents follow, not enforced. Still enforced: no `pkill`/`killall` (in lanes `pgrep` never lists your own shell), on Linux a note in your session when a background shell of it has run for over 24 h (label `lonca.keep-shells` silences it), no `lonca init/remove/migrate` inside a lane, lane labels on containers.
+- 🛡️ **Few guards, written rules.** Pushing to the default branch, force-pushes, branch deletes, skipped hooks, merging without your approval and AI traces (no AI tool or model names, co-author lines or "Generated with" lines in PRs, issues, comments or commits) are rules in `AGENTS.md` that agents follow, not enforced. Still enforced: no `pkill`/`killall` (in lanes `pgrep` never lists your own shell), on Linux a note in your session when a background shell of it has run for over 24 h (label `lonca.keep-shells` silences it), no `lonca init/remove/migrate` inside a lane, lane labels on containers. An agent that deliberately calls the real binary or escapes the lane check is out of scope for a security report; [SECURITY.md](SECURITY.md) says what is in scope.
 
 ## Requirements
 
@@ -66,6 +66,10 @@ Lanes run with full permissions as your user.
 
 Timers run as systemd user units on Linux and as launchd agents on macOS; pass `--timers` to enable them.
 
+Lanes start from a fresh `origin/<branch>` (by default the remote's default branch, `origin/HEAD`), so a repository
+needs an `origin` remote with that branch: `git remote add origin <url> && git fetch origin`. Without one `lane`
+stops and says so.
+
 ## Install
 
 ```sh
@@ -75,7 +79,10 @@ git clone https://github.com/selimdizer/lonca ~/lonca
 
 From inside Herdr you can instead run `herdr plugin install selimdizer/lonca` and open the **Lonca: set up** pane.
 
-The installer links the commands in `~/.local/bin` and creates `~/ai-memory` from a template on first install. Run `lonca init <folder>`
+The installer links the commands in `~/.local/bin` and creates `~/ai-memory` from a template on first install. Run `lonca doctor`
+after an upgrade or when something looks off: it checks the required tools and versions, the command links, the hooks,
+the timers, the state of `~/lonca` (dirty, off `main`, ahead of or behind `origin/main`) and each project's plugin
+version, prints one fix line per problem and changes nothing (exit 0 when healthy). Run `lonca init <folder>`
 in your shell, or tell your lead **“set this up for Lonca.”** The bundled `lonca` skill walks through
 agent selection and reports which guards are active. Each project's init registers the `~/lonca` marketplace with local scope.
 Outside a project, a plain terminal session starts without Lonca. Run `lonca init <folder>` there, or

@@ -18,7 +18,7 @@ done
 src=$(cd "$(dirname "$0")" && pwd -P)
 L=$HOME/lonca
 links() {
-  for c in lonca lane lanes leads tell lonca-project deja-scope lonca-role merge-pr merge-tier kanzo-sync rmtemp lane-done gh-wait-comments; do
+  for c in lonca lane lanes leads tell lonca-project deja-scope lonca-role merge-pr merge-tier merge-evidence kanzo-sync rmtemp lane-done gh-wait-comments ai-cleanup lonca-config; do
     link "$L/bin/$c" "$HOME/.local/bin/$c"
   done
 }

@@ -9,8 +9,8 @@ Read-only. Never print secret values (name file:line only). Reports go to `$RUN/
 
 ## 1. Scanners (always, on your own copy of the PR head: `lane --check <lane|pr> security-auditor`, else the lane's worktree)
 Scanners are optional tools: one that is not installed or fails to run is skipped and listed under "Not verified"; the review in step 3 still runs.
-- Secrets: `mise exec gitleaks@latest -- gitleaks git --no-banner --log-opts="origin/<base>..HEAD"` (only the lane's commits; plain `gitleaks` if installed).
-- Code patterns: `uvx --python 3.13 semgrep scan --config p/default --metrics off --quiet $(git diff --name-only origin/<base>...HEAD)` (metrics off keeps code local; plain `semgrep` if installed).
+- Secrets: `mise exec gitleaks@8.30.1 -- gitleaks git --no-banner --log-opts="origin/<base>..HEAD"` (only the lane's commits; plain `gitleaks` if installed; keep the pin when you bump it, so a new release cannot change what a check sees).
+- Code patterns: `uvx --python 3.13 'semgrep==1.189.0' scan --config p/default --metrics off --quiet $(git diff --name-only origin/<base>...HEAD)` (metrics off keeps code local; plain `semgrep` if installed; pinned for the same reason).
 - Go dependencies/stdlib: `govulncheck ./...` in each changed Go module.
 - New or upgraded dependencies (go.mod, package.json, lockfiles, pyproject, Move.toml): use the `supply-chain-risk-auditor` skill on just those packages; `npm audit --omit=dev` for changed Node apps.
 Say which scanner ran and which failed to run.
