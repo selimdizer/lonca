@@ -265,6 +265,35 @@ def resources(root, kind):
             continue
 
 
+def rewrite_record(rec, change):
+    """Change a lane's own record file atomically AND keep it registered: the registry receipt holds the file's inode, so the new file's
+    identity goes into the receipt in the same locked step (before the rename; put back if the rename fails). Nothing is truncated in place:
+    a crash leaves the old, valid record. If the receipt cannot be updated the old file stays."""
+    file = Path(rec["result"] + ".lane.json")
+    receipt = STATE / "activity" / key(Path(rec["project"])) / "lane" / (key(file) + ".json")
+    with state_lock(file):
+        new = change(json.loads(file.read_bytes()))
+        fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=file.name + ".")
+        before = receipt.read_bytes() if receipt.is_file() else None
+        try:
+            with os.fdopen(fd, "w") as out:
+                json.dump(new, out)
+                out.flush()
+                os.fsync(out.fileno())
+            os.chmod(tmp, file.stat().st_mode & 0o777)
+            if before is not None:
+                save(receipt, {**json.loads(before), "identity": identity(Path(tmp))})
+            try:
+                os.replace(tmp, file)
+            except OSError:
+                if before is not None:
+                    receipt.write_bytes(before)
+                raise
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+
 def records(projects, *, unwatched=None):
     for root, project in projects.items():
         name = None

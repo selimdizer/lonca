@@ -1779,7 +1779,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     for f in BIN.iterdir():
         (home / "lonca/bin" / f.name).symlink_to(f)
     (home / "lonca/bin/lonca").unlink()
-    (home / "lonca/bin/lonca").write_text("#!/bin/sh\nexit 0\n"); (home / "lonca/bin/lonca").chmod(0o755)
+    (home / "lonca/bin/lonca").write_text('#!/bin/sh\n[ "$4" = codex ] && [ -e "$HOME/no-codex" ] && { echo "lane: ask your lead to run lonca init --agents codex" >&2; exit 1; }\nexit 0\n'); (home / "lonca/bin/lonca").chmod(0o755)
     (home / "lonca/shims").symlink_to(BIN.parent / "shims")
     # `lane --resume`: a new terminal in the same worktree with the same name, the same session, the fix request as its first prompt
     def resuming(tag, *a):
@@ -2038,11 +2038,12 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         {"type": "event_msg", "payload": {"type": "task_complete", "error": {"message": "You've hit your usage limit"}}}]) + "\n")
     put()
     handoff_run("hoo", cwt, ctemp)
-    r = handing("hoo", "omp:provider/*")   # a glob character in the spec stays text (quoted everywhere in lane)
-    assert r.returncode == 0 and f"--cwd {cwt}" in run_line_of() and "omp --model provider/*" in run_line_of(), r.stdout + r.stderr
+    (cwt / "provider").mkdir(); (cwt / "provider/ma").write_text("x")   # a path the unquoted spec would expand to
+    r = handing("hoo", "omp:provider/m[ab]")
+    assert r.returncode == 0 and f"--cwd {cwt}" in run_line_of() and "omp --model 'provider/m[ab]'" in run_line_of(), r.stdout + r.stderr
     h = (ctemp / "handoff.md").read_text()
     assert "codex says: wiring the parser" in h and "No fix request" in h, h
-    assert json.loads(close_record("hoo").read_text())["agent"] == "omp:provider/*" and "paused" not in stat(state_of(ctemp))
+    assert json.loads(close_record("hoo").read_text())["agent"] == "omp:provider/m[ab]" and "paused" not in stat(state_of(ctemp))
     assert json.loads(close_record("hoo").read_text())["handoffs"][-1]["state"] == "done"
     # omp -> claude, the agent is live and idle (a limit message and a prompt): it is stopped first
     cwt, ctemp, res = paused_lane("hol", agent="omp:provider/model", session="")
@@ -2085,7 +2086,13 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     refused("hom", "codex:gpt-5", "brief of close-hom is gone", brief=str(home / "no-such-brief.md"))
     refused("hot", "codex:gpt-5", "temp folder of close-hot is gone", temp=str(home / "no-such-temp"))
     refused("hor", "claude:no-such-role", "unknown Claude role")
-    refused("hog", "claude:implementer:bad/*", "bad Claude model")
+    refused("hog", "claude:implementer:bad/*", "bad agent spec")
+    refused("hoe", "omp:", "bad agent spec")
+    refused("hoq", "omp:a*", "bad agent spec")
+    (home / "no-codex").touch()   # the project is not set up for codex: refused before the live idle agent is touched
+    refused("hop", "codex:gpt-5", "ask your lead to run lonca init --agents codex")
+    assert "handoffs" not in json.loads(close_record("hop").read_text())
+    (home / "no-codex").unlink()
     # an agent that never reports ready: the attempt is `failed`, the lane keeps its agent, the next attempt records `from` correctly
     cwt, ctemp, res = paused_lane("hof")
     put(**{"close-hof": at("hof", cwt, ctemp)})
@@ -2103,6 +2110,41 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     assert r.returncode == 0 and rec["agent"] == "omp:provider/model", r.stderr
     assert [(h["from"], h["to"], h["state"]) for h in rec["handoffs"]] == [("claude:implementer", "codex:gpt-5", "failed"), ("claude:implementer", "omp:provider/model", "done")], rec
     assert (ctemp / "handoff.md").stat().st_mode & 0o777 == 0o600   # the first attempt's file was loosened below; rewritten tight
+    # the record is rewritten atomically and stays registered; a crash mid-write leaves the old record
+    probe = """
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import lonca_registry as r
+def mine():
+    return [x for _, x in r.records(r.registered()) if x["name"] == "close-hof"]
+rec = mine()[0]
+f = Path(rec["result"] + ".lane.json"); before = f.read_bytes()
+real = os.replace
+def crash(a, b, *k):
+    if str(b) == str(f):
+        raise OSError("crash")
+    return real(a, b, *k)
+os.replace = crash
+try:
+    r.rewrite_record(rec, lambda o: {**o, "x": 1}); sys.exit("no crash")
+except OSError:
+    pass
+os.replace = real
+assert f.read_bytes() == before and mine(), "the old record and its registration survive a crash"
+assert not [p for p in f.parent.iterdir() if p.name.startswith(f.name + ".")], "no temp file left"
+r.rewrite_record(rec, lambda o: {**o, "x": 1})
+assert json.loads(f.read_bytes())["x"] == 1 and mine(), "rewritten and still registered"
+print("record ok")
+"""
+    r = subprocess.run(["python3", "-c", probe, str(BIN)], env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and "record ok" in r.stdout, r.stdout + r.stderr
+    # a spec reaches the launch command as one quoted word (plain starts too): no raw ${agent#...} splice is left in bin/lane
+    assert not re.findall(r'cmd="[^"]*\$\{agent#', (BIN / "lane").read_text()), "unquoted agent spec in the launch command"
+    (home / "g").mkdir(exist_ok=True); (home / "g/ma").write_text("x")   # the unquoted spec would expand to this path
+    sq_line = re.search(r"^sq\(\) .*$", (BIN / "lane").read_text(), re.M).group(0)
+    sq = subprocess.run(["sh", "-c", sq_line + "\n" + 'eval "printf %s $(sq "g/m[ab] it")"'], cwd=home, text=True, capture_output=True)
+    assert sq.stdout == "g/m[ab] it", (sq.stdout, sq.stderr)
     # an unknown agent is refused before anything is touched
     r = handing("how", "nope:x")
     assert r.returncode == 2 and "unknown agent" in r.stderr, r.stderr

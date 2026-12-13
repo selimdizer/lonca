@@ -56,7 +56,7 @@ if [ "${1:-}" = --resume ]; then
   if [ "${1:-}" = --agent ]; then
     [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
     newagent=$2; shift 2
-    case $newagent in claude:*|codex:*|omp:*|opencode:*|copilot:*|agy:*|pi:*|grok:*) ;; *) echo "lane --resume: unknown agent '$newagent' (lane --help)" >&2; exit 2 ;; esac
+    python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" "$newagent" || exit 2   # one parser for every spec (lane --help)
   fi
   [ $# -le 1 ] || { echo "$usage" >&2; exit 2; }
   [ -z "${1:-}" ] || [ -f "$1" ] || { echo "lane --resume: no fix file $1" >&2; exit 1; }
@@ -74,6 +74,7 @@ else
 newagent=
 [ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--browser] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }
 repo=$1 branch=$2 agent=$3 brief=$(realpath "$4") result=$5 base=${6:-}
+python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" "$agent" || exit 2
 fi
 if [ $browser = 1 ]; then
   case $agent in claude:*) ;; *) echo "lane --browser: Claude lanes only (Codex/omp: not needed now)" >&2; exit 2 ;; esac
@@ -118,6 +119,8 @@ prompt="$prompt Never print secret files or the values of secret-looking env nam
 prompt="$prompt Stay inside this project: no other project's Kanzo cards (never project \"all\" or another slug) and no other project's files or past sessions."
 prompt="$prompt Your shell calls do not share variables: to keep one for later calls, append an export line to the file \$LONCA_LANE_ENV (e.g. your own test database URL; never real credentials). If a later call does not see it, start that call with: . \"\$LONCA_LANE_ENV\""
 
+# One shell word for a value spliced into the launch command: `sh -c` must never path-expand or split it.
+sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 # Quote a TOML string as one argument of the command passed to the lane shell.
 override() {
   python3 -I -c 'import json,shlex,sys; print(shlex.quote(sys.argv[1] + "=" + json.dumps(sys.argv[2], ensure_ascii=False)))' "$1" "$2"
@@ -135,7 +138,7 @@ case $agent in
   # interactive (not exec) so the Herdr app shows its status; --no-daemon is required under hc
   # --disable apps: the ChatGPT GitHub connector may act as a different GitHub account; lanes use gh
   codex:*)  m=${agent#codex:}; e=${m#*:}; [ "$e" = "$m" ] && e=xhigh; m=${m%%:*}   # codex:<model>[:<effort>], default xhigh (routing.md)
-            cmd="codex --no-daemon --dangerously-bypass-approvals-and-sandbox --disable apps -m $m -c model_reasoning_effort=$e"
+            cmd="codex --no-daemon --dangerously-bypass-approvals-and-sandbox --disable apps -m $(sq "$m") -c model_reasoning_effort=$(sq "$e")"
             # An external worktree may not load the main checkout's personal MCP tables.
             for server in kanzo deja; do
               cmd="$cmd -c $(override "mcp_servers.$server.command" "$server") -c 'mcp_servers.$server.args=[\"mcp\"]'"
@@ -148,15 +151,15 @@ case $agent in
             grep -qF "[projects.\"$main\"]" ~/.codex/config.toml 2>/dev/null ||
               printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$main" >> ~/.codex/config.toml ;;
   # Copilot lanes (client work limited to Copilot): helpers stay on Copilot too, so no code goes to DeepSeek/GLM
-  omp:github-copilot/*) cmd="omp --model ${agent#omp:} --smol github-copilot/claude-sonnet-5.5 --slow github-copilot/claude-opus-5.5" ;;
-  omp:*)    cmd="omp --model ${agent#omp:}" ;;
+  omp:github-copilot/*) cmd="omp --model $(sq "${agent#omp:}") --smol github-copilot/claude-sonnet-5.5 --slow github-copilot/claude-opus-5.5" ;;
+  omp:*)    cmd="omp --model $(sq "${agent#omp:}")" ;;
   # Copilot: Kanzo and deja for this run only (-i: runs the prompt, stays interactive)
   copilot:*) mcp=$(python3 -I -c 'import json,shlex,sys; print(shlex.quote(json.dumps({"mcpServers": {s: {"type": "local", "command": s, "args": ["mcp"], **({"env": {"DEJA_POLICY_FILE": sys.argv[1]}} if s == "deja" else {})} for s in ("kanzo", "deja")}})))' "$DEJA_POLICY_FILE")
-             cmd="copilot --model ${agent#copilot:} --yolo --additional-mcp-config $mcp -i" ;;
-  pi:*)      cmd="pi --model ${agent#pi:}" ;;                                # pi has no approvals to bypass; --approve below
-  agy:*)     cmd="agy --model ${agent#agy:} --dangerously-skip-permissions -i" ;;   # Antigravity CLI; worktree trust below
-  grok:*)    cmd="grok -m ${agent#grok:} --always-approve" ;;              # the prompt is the positional argument
-  opencode:*) cmd="opencode mini --standalone --agent lonca-lane --model ${agent#opencode:} --prompt" ;;   # standalone: its tools run in this terminal (shims, TMPDIR, tagged messages); permissions: the lonca-lane agent
+             cmd="copilot --model $(sq "${agent#copilot:}") --yolo --additional-mcp-config $mcp -i" ;;
+  pi:*)      cmd="pi --model $(sq "${agent#pi:}")" ;;                                # pi has no approvals to bypass; --approve below
+  agy:*)     cmd="agy --model $(sq "${agent#agy:}") --dangerously-skip-permissions -i" ;;   # Antigravity CLI; worktree trust below
+  grok:*)    cmd="grok -m $(sq "${agent#grok:}") --always-approve" ;;              # the prompt is the positional argument
+  opencode:*) cmd="opencode mini --standalone --agent lonca-lane --model $(sq "${agent#opencode:}") --prompt" ;;   # standalone: its tools run in this terminal (shims, TMPDIR, tagged messages); permissions: the lonca-lane agent
   *) echo "unknown agent: $agent" >&2; exit 2 ;;
 esac
 quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
@@ -173,7 +176,7 @@ add_worktree() { git -C "$repo" -c gc.worktreePruneExpire=never worktree add "$@
 if [ $resume = 1 ] && [ -z "$r_session" ]; then   # no session to pick up: a new one, told what happened
   [ -f "$brief" ] || { echo "lane --resume: its session cannot be resumed and the brief $brief is gone" >&2; exit 1; }
   if [ -n "$newagent" ]; then
-    handoff=$(python3 "$(dirname "$(realpath "$0")")/lane-pause" handoff "$name" "${fix:--}" "$newagent") || exit 1
+    handoff=$r_temp/handoff.md   # written by lane-pause below, once the old agent is stopped
     prompt="$prompt This lane was handed over to you from another agent that could not go on. Your predecessor's work is in this worktree. Read $handoff first: the commits so far, the diff stat, the tail of its session and the fix request. Your last report path is $result. Your lead's message: $msg"
   else
   echo "lane --resume: no session id for $name ($agent): starting a NEW session with the brief, the last report and the commits" >&2
@@ -253,6 +256,11 @@ if [ $resume = 0 ]; then
 name=$(printf '%s-%s' "$(printf '%s' "${project%%	*}" | cut -c1-8)" "$branch" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_-' '-')
 h=$(printf '%s' "$rkey/$branch" | { sha1sum 2>/dev/null || shasum; } | cut -c1-6)
 [ ${#name} -gt 32 ] && name="$(printf '%s' "$name" | cut -c1-25)-$h"
+fi
+# Every check that can refuse a handoff is behind us: only now is the old agent stopped and the handoff file written.
+if [ -n "$newagent" ]; then
+  python3 "$(dirname "$(realpath "$0")")/lane-pause" prepare "$name" || exit 1
+  python3 "$(dirname "$(realpath "$0")")/lane-pause" handoff "$name" "${fix:--}" "$newagent" >/dev/null || exit 1
 fi
 # the folder of the live terminal holding a name, if any
 live_cwd() { hc get "$1" --json 2>/dev/null | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d.get("state") == "live" and print(d["cwd"])' 2>/dev/null || true; }

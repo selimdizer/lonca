@@ -388,11 +388,14 @@ def providers_check():
         else:
             p = run(*cmd)
             first = next((l.strip() for l in ((p.stdout + "\n" + p.stderr) if p else "").splitlines() if l.strip()), "")[:80]
-            if name == "claude" and p and p.returncode == 0:
-                try:
-                    status = "logged in" if json.loads(p.stdout).get("loggedIn") else "NOT logged in"
-                except ValueError:
-                    status = "status unreadable"
+            try:
+                logged = json.loads(p.stdout).get("loggedIn") if name == "claude" and p else None   # whenever it parses, whatever the exit code
+            except (ValueError, AttributeError):
+                logged = None
+            if logged is not None:
+                status = "logged in" if logged else "NOT logged in"
+            elif name == "claude" and p and p.returncode == 0:
+                status = "status unreadable"
             elif name == "claude" and p and re.search(r"unknown|unrecognized|invalid|unexpected|usage", first, re.I):
                 status = f"auth status unsupported (update Claude Code): {first}"
             elif p and p.returncode == 0 and first:

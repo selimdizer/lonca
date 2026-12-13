@@ -18,8 +18,8 @@ tens of milliseconds between that look and `hc kill`; `tell` queues what is sent
 """
 import contextlib, datetime, json, os, secrets, shlex, subprocess, sys, time
 from pathlib import Path
-import lonca_secrets, lonca_stuck
-from lonca_registry import (save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
+import lonca_agent, lonca_secrets, lonca_stuck
+from lonca_registry import (rewrite_record, save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
                             hc_terminals, lane_worktree, stop_lane_terminal, lane_watch_path as state_path)
 
 BIN = os.path.dirname(os.path.realpath(__file__))
@@ -156,24 +156,12 @@ def handoff(name, fix, new_agent):
     print(out)
 
 
-def update_record(rec, change):
-    """Rewrite the lane's own record file IN PLACE: the registry receipt holds the file's inode, so a replaced file would unregister the lane."""
-    file = Path(rec["result"] + ".lane.json")
-    with state_lock(file):
-        with open(file, "r+") as f:
-            old = json.load(f)
-            new = change(old)
-            f.seek(0)
-            f.truncate()
-            json.dump(new, f)
-
-
 def note_attempt(rec, new_agent, why):
     """The handoff history gets this attempt as `starting` (an earlier one that never finished is `failed`); `resumed` marks it `done`, `abort` `failed`."""
     def change(old):
         hist = [{**h, "state": "failed"} if h.get("state") == "starting" else h for h in old.get("handoffs", [])]
         return {**old, "handoffs": [*hist, {"from": old.get("agent"), "to": new_agent, "at": time.time(), "why": why or "moved by the lead", "state": "starting"}]}
-    update_record(rec, change)
+    rewrite_record(rec, change)
 
 
 def find(name):
@@ -287,36 +275,45 @@ def pause(name, auto):
 
 
 def handoff_checks(name, rec, agent):
-    """Every refusal `lane --resume --agent` can know from the record, before anything is stopped: a refused handoff leaves a live lane running."""
-    kind, _, rest = agent.partition(":")
+    """Everything that can refuse `lane --resume --agent` and is known from the record, with no side effect: the lane stops nothing before it passes."""
+    try:
+        kind, _ = lonca_agent.parse(agent)
+    except ValueError as e:
+        sys.exit(f"lane --resume: {e}")
     if rec.get("browser") and kind != "claude":
         sys.exit(f"lane --resume: {name} is a browser lane: only Claude agents have the browser")
     if rec.get("browser") and not os.path.isfile(os.path.expanduser("~/lonca-local/mcp/chrome-devtools.json")):
         sys.exit(f"lane --resume: {name} is a browser lane and ~/lonca-local/mcp/chrome-devtools.json is missing")
-    if kind == "claude":
-        role, _, model = rest.partition(":")
-        if any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._[]-" for c in model):
-            sys.exit(f"lane --resume: bad Claude model '{model}'")
-        if role not in ("implementer", "reviewer", "verifier", "security-auditor"):   # the roles `lane --help` lists
-            sys.exit(f"lane --resume: unknown Claude role '{role}' (implementer, reviewer, verifier, security-auditor)")
     for what, path, test in (("brief", rec.get("brief"), os.path.isfile), ("worktree", rec.get("worktree"), os.path.isdir), ("temp folder", rec.get("temp"), os.path.isdir)):
         if not path or not test(path):
             sys.exit(f"lane --resume: the {what} of {name} is gone ({path}): not handing over")
+    handoff_file = Path(rec["temp"]) / "handoff.md"
+    if handoff_file.is_symlink() or not os.access(rec["temp"], os.W_OK):
+        sys.exit(f"lane --resume: cannot write {handoff_file} (a symlink, or the temp folder is read-only)")
+    guard = subprocess.run([os.path.expanduser("~/lonca/bin/lonca"), "status", "--lane", "--agent", kind, rec["repo"]], capture_output=True, text=True)
+    if guard.returncode != 0:   # the project must be set up for this kind of agent
+        sys.exit(f"lane --resume: {(guard.stderr or guard.stdout).strip()[:300] or 'the project is not set up for ' + kind}")
 
 
-def handoff_prepare(name, rec, path):
-    """`lane --resume --agent`: the lane's agent must not be working. An idle live one is paused (its own refusals apply), a gone one is marked paused."""
+def handoff_prepare(name):
+    """The old agent must not be working. An idle live one is paused (pause()'s own refusals apply), a gone one is marked paused unless its processes still run."""
+    rec = find(name)
+    path = state_path(rec)
     term, known = hc_term(name)
     if not known:
         sys.exit(f"lane --resume: hc did not answer about terminal {name}: cannot tell whether it runs")
     if alive(term):
         with contextlib.redirect_stdout(sys.stderr):
             pause(name, False)
-    else:
-        with state_lock(path):
-            st = read_state(path)
-            if not st.get("paused") and not st.get("closed"):
-                save(path, {**st, "paused": True, "paused_at": time.time()})
+        return
+    kind = str(rec.get("agent", "")).split(":")[0]
+    work = lane_work(rec, None, shell_tools=kind == "claude") or []
+    if work:
+        sys.exit(f"lane --resume: {name} has no terminal but still runs {', '.join(work[:5])}: no second agent next to it")
+    with state_lock(path):
+        st = read_state(path)
+        if not st.get("paused") and not st.get("closed"):
+            save(path, {**st, "paused": True, "paused_at": time.time()})
 
 
 def info(name, handoff=None):
@@ -324,16 +321,16 @@ def info(name, handoff=None):
     path = state_path(rec)
     if handoff:
         handoff_checks(name, rec, handoff)
-        handoff_prepare(name, rec, path)
     term, known = hc_term(name)
     with state_lock(path):   # lane-watch leaves a lane being resumed alone for a while
         st = read_state(path)
         if st.get("closed"):
             sys.exit(f"lane --resume: {name} was closed")
-        if not st.get("paused"):
-            sys.exit(f"lane --resume: {name} is not paused")
-        if not known or alive(term):
-            sys.exit(f"lane --resume: terminal {name} runs or hc did not answer: lane --pause {name} finishes a stopped-halfway pause")
+        if not handoff:   # a handoff takes a live, stuck or gone lane: `prepare` decides about the terminal later
+            if not st.get("paused"):
+                sys.exit(f"lane --resume: {name} is not paused")
+            if not known or alive(term):
+                sys.exit(f"lane --resume: terminal {name} runs or hc did not answer: lane --pause {name} finishes a stopped-halfway pause")
         run_id = lane_id(rec)
         if not run_id:
             run_id = st["resumed_lane_id"] = secrets.token_hex(16)
@@ -353,7 +350,7 @@ def resumed(name, sid=None, new=False, agent=None):
     with state_lock(path):
         cur = read_state(path)
         if agent:
-            update_record(rec, lambda old: {**old, "agent": agent, "session": sid or "", "handoffs": [
+            rewrite_record(rec, lambda old: {**old, "agent": agent, "session": sid or "", "handoffs": [
                 {**h, "state": "done"} if h.get("state") == "starting" and h.get("to") == agent else h for h in old.get("handoffs", [])]})
         for k in ("paused", "paused_at", "resuming_at"):
             cur.pop(k, None)
@@ -378,7 +375,7 @@ def abort(name):
         cur.pop("resuming_at", None)
         save(path, cur)
     if any(h.get("state") == "starting" for h in read_state(Path(rec["result"] + ".lane.json")).get("handoffs", [])):
-        update_record(rec, lambda old: {**old, "handoffs": [{**h, "state": "failed"} if h.get("state") == "starting" else h for h in old.get("handoffs", [])]})
+        rewrite_record(rec, lambda old: {**old, "handoffs": [{**h, "state": "failed"} if h.get("state") == "starting" else h for h in old.get("handoffs", [])]})
 
 
 def held(repo, branch):
@@ -397,6 +394,8 @@ elif len(args) == 2 and args[0] == "pause":
     pause(args[1], False)
 elif len(args) in (2, 4) and args[0] == "info" and (len(args) == 2 or args[2] == "--handoff"):
     info(args[1], args[3] if len(args) == 4 else None)
+elif len(args) == 2 and args[0] == "prepare":
+    handoff_prepare(args[1])
 elif len(args) == 4 and args[0] == "handoff":
     handoff(args[1], args[2] if args[2] != "-" else "", args[3])
 elif len(args) == 2 and args[0] == "forget":
