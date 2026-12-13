@@ -8,10 +8,10 @@ HOME, a project or anything else ai-cleanup refuses is never marked. It says whi
 import os, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from lonca_registry import temp_roots, refuse_sweep
+from lonca_registry import DEFAULT_TMPDIR, temp_roots, refuse_sweep
 
 here = os.path.dirname(os.path.realpath(__file__))
-raw = subprocess.run([os.path.join(here, "lonca-config"), "tmpdir", os.path.expanduser("~/.cache/lonca/tmp")],
+raw = subprocess.run([os.path.join(here, "lonca-config"), "tmpdir", DEFAULT_TMPDIR],
                      capture_output=True, text=True).stdout.strip()
 if not os.path.isabs(raw):
     sys.exit(0)

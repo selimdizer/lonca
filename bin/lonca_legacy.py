@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from lonca_registry import BIN, HOME, STATE
+from lonca_registry import BIN, DEFAULT_TMPDIR, HOME, STATE, WORKTREE_ROOT
 
 LONCA = HOME / "lonca"
 CONF = HOME / ".claude/settings.json"
@@ -108,7 +108,7 @@ def installed_claude_values(data):
                if same_value(data.get(key), value)}
     env = data.get("env", {})
     if "TMPDIR" in env:
-        tmp = subprocess.check_output([BIN / "lonca-config", "tmpdir", HOME / ".cache/lonca/tmp"], text=True).strip()
+        tmp = subprocess.check_output([BIN / "lonca-config", "tmpdir", DEFAULT_TMPDIR], text=True).strip()
         if env["TMPDIR"] == tmp:
             matches["env"] = {"TMPDIR": tmp}
     return matches
@@ -319,8 +319,9 @@ class Legacy:
                                           if not line.lstrip().startswith("//")))
             before = trust.with_name(trust.name + ".lonca-bak")
             settings = copilot_settings(trust)
-            folder = str(HOME / ".herdr/worktrees")
-            if folder in settings.get("trustedFolders", []):
+            folder = next((p for p in settings.get("trustedFolders", []) if isinstance(p, str)
+                           and os.path.isabs(p) and os.path.realpath(p) == str(WORKTREE_ROOT)), None)
+            if folder is not None:
                 if uninstall or before.is_file() and folder not in copilot_settings(before).get("trustedFolders", []):
                     settings["trustedFolders"].remove(folder)
                     comments = "".join(l for l in trust.read_text().splitlines(True) if l.lstrip().startswith("//"))

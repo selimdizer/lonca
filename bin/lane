@@ -78,14 +78,17 @@ fi
 # A project may cap its lanes lower (or higher) than 16G: a full web test run hit the shared cap and kept being killed.
 mmax=$("$HOME/lonca/bin/lonca-project" --memory-max "$repo") || exit 1
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
-TMPDIR=$("$HOME/lonca/bin/lonca-config" tmpdir "$HOME/.cache/lonca/tmp") || exit 1   # a broken config must not leave TMPDIR=""
+registry=$(dirname "$(realpath "$0")")/lonca_registry.py
+worktree_root=$(python3 -I "$registry" --path worktrees)
+default_tmpdir=$(python3 -I "$registry" --path tmpdir)
+TMPDIR=$("$HOME/lonca/bin/lonca-config" tmpdir "$default_tmpdir") || exit 1   # a broken config must not leave TMPDIR=""
 mkdir -p "$TMPDIR"; TMPDIR=$(realpath "$TMPDIR")
 export TMPDIR; "$HOME/lonca/bin/tmpdir-marker"   # marks a new or empty folder: ai-cleanup sweeps only marked ones
 # A full disk stops every lane on the machine: refuse before anything is created. A fixed size, not a percentage:
 # what a lane writes (worktree, dependencies, build output: a few GB each, several at once) does not grow with the disk.
 min=$("$HOME/lonca/bin/lonca-config" min_free_gb 20)
-mkdir -p "$HOME/.herdr/worktrees"
-python3 -I "$(dirname "$(realpath "$0")")/lonca_disk.py" "$min" "$TMPDIR" "$HOME/.herdr/worktrees" || exit 1
+mkdir -p "$worktree_root"
+python3 -I "$(dirname "$(realpath "$0")")/lonca_disk.py" "$min" "$TMPDIR" "$worktree_root" || exit 1
 command -v hc >/dev/null 2>&1 && hc server status >/dev/null 2>&1 || { echo "lane: herdr-core (hc) is not running; not starting a lane" >&2; exit 1; }
 mkdir -p "$(dirname "$result")"; result="$(cd "$(dirname "$result")" && pwd -P)/$(basename "$result")"
 # deja recall limited to this project's own sessions (deja-scope); every lane agent passes it to its deja MCP server
@@ -155,6 +158,11 @@ fi
 rkey="$(basename "$(dirname "$repo")")-$(basename "$repo")"
 # Git can prune missing checkouts when adding a worktree. Leave their metadata intact.
 add_worktree() { git -C "$repo" -c gc.worktreePruneExpire=never worktree add "$@"; }
+check_worktree_path() {
+  case $1 in "$worktree_root/"*) ;;
+    *) echo "lane: worktree destination is outside $worktree_root ($1)" >&2; exit 1 ;;
+  esac
+}
 if [ $resume = 1 ] && [ -z "$r_session" ]; then   # no session to pick up: a new one, told what happened
   [ -f "$brief" ] || { echo "lane --resume: its session cannot be resumed and the brief $brief is gone" >&2; exit 1; }
   echo "lane --resume: no session id for $name ($agent): starting a NEW session with the brief, the last report and the commits" >&2
@@ -172,7 +180,9 @@ if [ $ro = 1 ]; then
     sha=$(git -C "$repo" rev-parse -q --verify "origin/${ref#origin/}^{commit}" || git -C "$repo" rev-parse -q --verify "$ref^{commit}") ||
       { echo "lane --read: no branch or commit '$ref' in $repo" >&2; exit 1; }
     # its own copy per run: a finished lane's cleanup must never remove the copy of a later lane
-    wt="$HOME/.herdr/worktrees/$rkey/read-$(printf '%s' "$branch" | tr '/' '-')-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    folder=$(python3 -I "$registry" --path worktrees -- "$repo")
+    wt="$folder/read-$(printf '%s' "$branch" | tr '/' '-')-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    check_worktree_path "$wt"
     rcopy=$sha   # created below, once nothing can stop the lane any more
   fi
   prompt="Read the brief at $brief and answer it from the code in this folder. Your final answer is saved as the report: at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section (facts a future session in this project would need, or none)."
@@ -180,11 +190,8 @@ if [ $ro = 1 ]; then
 else
 # Worktrees live under ~/.herdr/worktrees: Claude already trusts that folder (no trust prompt in lanes).
 if [ $resume = 0 ]; then
-  worktree_root=$(realpath "$HOME/.herdr/worktrees")
-  wt=$(python3 -I "$(dirname "$(realpath "$0")")/lonca_registry.py" --branch-path -- "$repo" "$branch")
-  case $wt in "$worktree_root/"*) ;;
-    *) echo "lane: worktree destination is outside $worktree_root ($wt)" >&2; exit 1 ;;
-  esac
+  wt=$(python3 -I "$registry" --branch-path -- "$repo" "$branch")
+  check_worktree_path "$wt"
 else
   wt=$r_worktree   # the recorded path, not a recomputed one
 fi

@@ -8,7 +8,7 @@ worktree. Prints its path, the agent name the role resolves to there, and the co
 """
 import json, os, secrets, shlex, subprocess, sys, tempfile
 from pathlib import Path
-from lonca_registry import HOME, in_lane, records, registered, worktree_removal_reason
+from lonca_registry import WORKTREE_ROOT, in_lane, records, registered, worktree_dir, worktree_removal_reason
 
 ROLES = ("verifier", "reviewer", "security-auditor")
 BIN = os.path.dirname(os.path.realpath(__file__))
@@ -70,12 +70,14 @@ if not sha or run("git", "cat-file", "-e", sha + "^{commit}", cwd=repo).returnco
     die(f"origin has no pushed head for {rec['branch']} (push it first)")
 
 tag = secrets.token_hex(3)
-wt = HOME / ".herdr/worktrees" / f"{Path(repo).parent.name}-{Path(repo).name}" / f"read-check-{rec['branch'].replace('/', '-')}-{role}-{tag}"
+wt = worktree_dir(Path(repo)) / f"read-check-{rec['branch'].replace('/', '-')}-{role}-{tag}"
+if not wt.is_relative_to(WORKTREE_ROOT):
+    die(f"worktree destination is outside {WORKTREE_ROOT} ({wt})")
 add = run("git", "-c", "gc.worktreePruneExpire=never", "worktree", "add", "-q", "--detach", str(wt), sha, cwd=repo)
 if add.returncode:
     die(add.stderr.strip())
 # the record needs its own temp folder (the lane's is already owned); it goes with the copy
-temp = tempfile.mkdtemp(prefix="lane-check-", dir=Path(rec["temp"]).parent)
+temp = tempfile.mkdtemp(prefix="lane-check-", dir=Path(rec["temp"]).parent.resolve())
 done = run(sys.executable, os.path.join(BIN, "lane-record"), f"{rec['name']}-check-{role}-{tag}", str(wt), "", f"claude:{role}", "-",
            f"{rec['result']}.check-{role}-{tag}", "", "", repo, rec["project"], temp, rec["name"])
 if done.returncode:

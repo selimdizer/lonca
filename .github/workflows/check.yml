@@ -164,7 +164,7 @@ jobs:
           mkdir -p $H/Work/Utf && printf '\377\376' > $H/Work/Utf/.lonca.toml
           test "$(rc $H/Work/Utf)" = 2 && if mcp $H/Work/Utf 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err
           mkdir -p $H/Work/Empty && : > $H/Work/Empty/.lonca.toml && rc $H/Work/Empty | tail -1 | grep -qx 0
-          mkdir -p $H/fake && cp bin/deja-mcp bin/deja-scope bin/claude_session.py $H/fake/ && printf '#!/bin/sh\necho Traceback >&2\nexit 1\n' > $H/fake/lonca-project && chmod +x $H/fake/lonca-project
+          mkdir -p $H/fake && cp bin/deja-mcp bin/deja-scope bin/claude_session.py bin/lonca_registry.py $H/fake/ && printf '#!/bin/sh\necho Traceback >&2\nexit 1\n' > $H/fake/lonca-project && chmod +x $H/fake/lonca-project
           if (cd $O && env -u DEJA_POLICY_FILE HOME="$H" PATH="$H/bin:$PATH" $H/fake/deja-mcp 2> $H/err); then exit 1; fi; grep -q "not starting deja" $H/err
           # an unreadable marker (mode 000) and a broken [lane.env] read: exit 2, one line, no traceback
           mkdir -p $H/Work/Perm && touch $H/Work/Perm/.lonca.toml && chmod 000 $H/Work/Perm/.lonca.toml
@@ -189,7 +189,8 @@ jobs:
           sleep 1
           git -C $O/o-api init -q && git -C $O/o-api -c user.name=t -c user.email=t@t commit -q --allow-empty -m i && git -C $O/o-api worktree add -q $H/.herdr/worktrees/Other-o-api/br
           HOME="$H" python3 - <<PY
-          import runpy, pathlib
+          import runpy, pathlib, sys
+          sys.path.insert(0, 'bin')
           m = runpy.run_path('bin/lonca')
           p = m['unscoped_deja'](m['deja_servers'](), pathlib.Path('$R'), '$f')
           want = open('$H/pids').read().split()[:2]

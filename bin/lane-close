@@ -14,9 +14,9 @@ containers and temp folder of the lanes that ran there.
 import json, os, subprocess, sys, time
 from pathlib import Path
 from lonca_registry import (save, read_state, state_lock, registered, records, remove_lane_containers,
-                            lane_work, identity, in_lane, stop_lane_containers, stop_lane_terminal, clear_paused, release_temp, remove_pushed_worktree,
+                            lane_work, in_lane, stop_lane_containers, stop_lane_terminal, clear_paused, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use, HC_TIMEOUT, hc_call, hc_term, hc_terminals, worktree_removal_reason,
-                            remove_check_copies, path_busy, busy_reason, legacy_lane_resources, lane_watch_path)
+                            remove_check_copies, path_busy, busy_reason, legacy_lane_resources, lane_watch_path, read_worktree)
 
 merged = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--merged" else None
 if len(sys.argv) < 2 or sys.argv[1].startswith("-") and not merged and sys.argv[1:] != ["--free"]:
@@ -65,10 +65,11 @@ if sys.argv[1:] == ["--free"]:   # merge-pr: the worktree path on stdin (not in 
 
 caller = project_of(os.getcwd())
 if merged:
+    merged = os.path.realpath(merged)
     lanes = list(records(registered()))
     names = set()
     for _, rec in lanes:
-        if rec["worktree"] != merged or rec.get("base") == "-" or Path(merged).exists():
+        if os.path.realpath(rec["worktree"]) != merged or rec.get("base") == "-" or Path(merged).exists():
             continue
         names.add(rec["name"])
         for line in remove_check_copies(rec["name"], rec["project"]):
@@ -133,14 +134,13 @@ wt = Path(rec["worktree"])
 if left is None:
     print(f"kept worktree {wt} and lane temp: process scan unavailable")
 elif rec.get("base") == "-":   # a read lane's detached copy of origin's head: only the folder `lane` made
-    repo = Path(rec["repo"])
-    home = wt.parent == Path.home() / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}"
-    if wt.is_dir() and wt.resolve() == wt and home and wt.name.startswith("read-") and identity(wt) == rec.get("worktree_id"):
+    if copy := read_worktree(rec):
+        wt = copy
         kept = worktree_removal_reason(wt)
         if kept:
             print(f"kept worktree {wt}: {kept}")
         else:
-            r = git(repo, "worktree", "remove", "--", str(wt))
+            r = git(rec["repo"], "worktree", "remove", "--", str(wt))
             print(f"removed the read copy {wt}" if r.returncode == 0 else f"kept {wt}: {r.stderr.strip()}")
 else:
     line = remove_pushed_worktree(rec)[1]

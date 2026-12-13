@@ -744,6 +744,10 @@ def smoke(base):
     run("lane", repo, "smoke", "codex:fixture", brief, rerun, "main", env={**env, "HOME": str(alias)})
     new_rec = json.loads(rerun.with_suffix(".md.lane.json").read_bytes())
     assert new_rec["worktree"] == str(wt) and new_rec["branch_created"], new_rec
+    read = base / "read.md"
+    run("lane", "--read", repo, "linked", "omp:fixture", brief, read, "main", env={**env, "HOME": str(alias)})
+    read_wt = Path(json.loads(read.with_suffix(".md.lane.json").read_bytes())["worktree"])
+    assert read_wt.parent == wt.parent and read_wt.is_dir()
 
     outside = base / "plain"
     outside.mkdir()

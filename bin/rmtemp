@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from lonca_registry import busy_reason, cache_roots, mount_points, refuse_sweep, temp_roots
+from lonca_registry import DEFAULT_TMPDIR, busy_reason, cache_roots, mount_points, refuse_sweep, temp_roots
 
 if len(sys.argv) != 2 or sys.argv[1] in ("-h", "--help"):
     print(__doc__.strip(), file=sys.stderr if len(sys.argv) != 2 else sys.stdout)
@@ -54,7 +54,7 @@ if os.lstat(stripped).st_uid != os.getuid():
 protected = refuse_sweep(Path(path))
 if protected:
     refuse(f"ai-cleanup would not sweep it ({protected})")
-tmpdir = subprocess.run([os.path.join(here, "lonca-config"), "tmpdir", os.path.expanduser("~/.cache/lonca/tmp")],
+tmpdir = subprocess.run([os.path.join(here, "lonca-config"), "tmpdir", DEFAULT_TMPDIR],
                         capture_output=True, text=True).stdout.strip()
 tmpdir = os.path.realpath(tmpdir) if os.path.isabs(tmpdir) else ""
 ours = bool(tmpdir) and path.startswith(tmpdir + os.sep)
