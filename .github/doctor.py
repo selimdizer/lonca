@@ -33,7 +33,7 @@ def fixture(home):
     return env
 
 
-def stubs(home, env, claude_version=None):
+def stubs(home, env, claude_version=None, without=()):
     bin = home / "stubs"
     bin.mkdir()
     scripts = {
@@ -57,6 +57,8 @@ sys.exit(1)
     }
     env["FAKE_PLUGIN_VERSION"] = claude_version or "0.0.1"
     for name, body in scripts.items():
+        if name in without:
+            continue
         path = bin / name
         path.write_text(body)
         path.chmod(0o755)
@@ -70,7 +72,9 @@ sys.exit(1)
             '  *) exit 0 ;;\n'
             'esac\n')
         (bin / "systemctl").chmod(0o755)
-    env["PATH"] = str(bin) + os.pathsep + env["PATH"]
+    # only the stubs and the system dirs: a real hc/kanzo in the caller's PATH must not change what the installer skips
+    system = [os.path.dirname(shutil.which(t)) for t in ("git", "python3", "sh") if shutil.which(t)]
+    env["PATH"] = os.pathsep.join(dict.fromkeys([str(bin), *system, "/usr/bin", "/bin", "/usr/sbin", "/sbin"]))
 
 
 def checkout(home, env):
@@ -179,6 +183,14 @@ def broken(base):
         assert "timer ai-cleanup points to /etc/hostname" in out, out
     assert out.count("FAIL") >= 6, out
     assert "No problems found." not in out
+    lines = out.splitlines()
+    repairs = [lines[i + 1].split("fix: ", 1)[1] for i, line in enumerate(lines)
+               if "command tell at " in line or "command lanes at " in line]
+    assert len(repairs) == 2, repairs
+    for fix in repairs:
+        run("sh", "-c", fix, env=env)
+    after = doctor(home, env)
+    assert "command tell" not in after.stdout and "command lanes" not in after.stdout, after.stdout
     (home / "stubs/claude").write_text("#!/bin/sh\necho 'unknown option --json' >&2\nexit 1\n")
     result = doctor(home, env)
     assert result.returncode == 1
@@ -195,17 +207,37 @@ def ahead(base):
     stubs(home, env)
     live = checkout(home, env)
     run("sh", str(live / "install.sh"), "--yes", "--timers", env=env)
-    run("git", "-C", str(live), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-        "commit", "-q", "--allow-empty", "-m", "local commit", env=env)
-    result = doctor(home, env)
-    assert result.returncode == 1 and "1 ahead of origin/main" in result.stdout, (result.stdout, result.stderr)
-    fix = next(line.split("fix: ", 1)[1] for line in result.stdout.splitlines()
-               if "fix: " in line and "branch -f main" in line)
-    assert "switch -c local-install" in fix and "push" not in fix, fix
-    run("sh", "-c", fix, env=env)
+    branches = []
+    for round in (1, 2):
+        run("git", "-C", str(live), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "commit", "-q", "--allow-empty", "-m", f"local commit {round}", env=env)
+        result = doctor(home, env)
+        assert result.returncode == 1 and "ahead of origin/main" in result.stdout, (result.stdout, result.stderr)
+        fix = next(line.split("fix: ", 1)[1] for line in result.stdout.splitlines()
+                   if "fix: " in line and "branch -f main" in line)
+        assert "switch -c local-install-" in fix and "push" not in fix, fix
+        branches.append(fix.split("switch -c ", 1)[1].split(" ", 1)[0])
+        run("sh", "-c", fix, env=env)
+        result = doctor(home, env)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert run("git", "-C", str(live), "branch", "--show-current", env=env).stdout.strip() == "main"
+    assert len(set(branches)) == 2, branches
+
+
+def kanzo_less(base):
+    """Without kanzo the installer skips its timers; doctor must not FAIL them and must say why."""
+    home = base / "kanzo-less"
+    home.mkdir()
+    env = fixture(home)
+    stubs(home, env, without=("kanzo",))
+    live = checkout(home, env)
+    run("sh", str(live / "install.sh"), "--yes", "--timers", env=env)
+    if sys.platform != "darwin":
+        assert not (home / ".config/systemd/user/kanzo-sync.timer").exists()
     result = doctor(home, env)
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert run("git", "-C", str(live), "branch", "--show-current", env=env).stdout.strip() == "main"
+    assert "timer kanzo-sync skipped (needs kanzo)" in result.stdout, result.stdout
+    assert "timer kanzo-sync is not installed" not in result.stdout
 
 
 if __name__ == "__main__":
@@ -214,6 +246,7 @@ if __name__ == "__main__":
         healthy(base)
         broken(base)
         ahead(base)
+        kanzo_less(base)
     finally:
         shutil.rmtree(base)
     print(f"doctor passed on {sys.platform}")

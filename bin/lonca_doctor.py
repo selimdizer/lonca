@@ -183,6 +183,16 @@ def timers_check():
     names = listed("--list-timers", "timer")
     if names is None:
         return
+    needs = {"kanzo-sync": "kanzo", "kanzo-backup": "kanzo", "monthly-card": "kanzo",
+             "lane-watch": "hc", "deja-index": "deja"}
+
+    def skipped():
+        for timer in sorted((LIVE / "config/systemd").glob("*.timer")):
+            name = timer.name[:-6]
+            if name in names or name not in needs:
+                continue
+            info(f"timer {name} skipped (needs {needs[name]})")
+
     if sys.platform == "darwin":
         import plistlib
         agents, uid = HOME / "Library/LaunchAgents", str(os.getuid())
@@ -206,6 +216,7 @@ def timers_check():
                 fail(f"launchd job {label} is not loaded", f"launchctl bootstrap gui/{uid} {plist}")
             else:
                 ok(f"launchd job {label} loaded")
+        skipped()
         return
     manager = run("systemctl", "--user", "show-environment")
     if manager is None or manager.returncode:
@@ -238,6 +249,7 @@ def timers_check():
             fail(f"timer {name} is {state or 'not enabled'}", f"systemctl --user enable --now {name}.timer")
         elif service_ok:
             ok(f"timer {name} enabled")
+    skipped()
 
 
 def checkout_check():
@@ -280,7 +292,8 @@ def checkout_check():
         if ahead == "0":
             fix = "git -C ~/lonca pull --ff-only"
         else:
-            fix = ("git -C ~/lonca switch -c local-install && git -C ~/lonca branch -f main origin/main "
+            saved = f"local-install-{time.strftime('%Y-%m-%d')}-{head[:7]}"
+            fix = (f"git -C ~/lonca switch -c {saved} && git -C ~/lonca branch -f main origin/main "
                    "&& git -C ~/lonca switch main")
         fail(f"~/lonca is {state} origin/main", fix)
     if not count and branch == "main" and head == origin:
