@@ -88,20 +88,41 @@ def doctor(home, env):
     return run(str(home / "lonca/bin/lonca"), "doctor", env=env, ok=False)
 
 
+def snapshot(home, live):
+    registry = home / ".local/state/lonca/projects"
+    return (run("git", "-C", str(live), "status", "--porcelain").stdout,
+            {p.name: p.read_bytes() for p in registry.glob("*") if p.is_file()},
+            {str(p.relative_to(home)): p.read_bytes() if p.is_file() else b"<dir>"
+             for p in (home / ".local/state/lonca").rglob("*")})
+
+
 def healthy(base):
     home = base / "healthy"
     home.mkdir()
     env = fixture(home)
-    stubs(home, env, "0.0.0")
+    stubs(home, env)
     live = checkout(home, env)
+    env["FAKE_PLUGIN_VERSION"] = json.loads((live / ".claude-plugin/plugin.json").read_text())["version"]
+    repo = home / "work/repo"
+    (repo / ".codex").mkdir(parents=True)
+    run("git", "init", "-q", str(repo), env=env)
+    (repo / ".codex/hooks.json").write_text('{"hooks": {}}')
+    registry = home / ".local/state/lonca/projects"
+    registry.mkdir(parents=True, exist_ok=True)
+    (registry / "fixture.json").write_text(json.dumps({
+        "root": str(home / "work"), "agents": ["claude", "codex"],
+        "repos": {str(repo): {"plugin": True, "ready": True}}}))
     run("sh", str(live / "install.sh"), "--yes", "--timers", env=env)
     for name in ("lane", "ai-cleanup", "lonca-config", "merge-evidence", "lonca"):
         assert (home / ".local/bin" / name).is_symlink(), name
+    before = snapshot(home, live)
     result = doctor(home, env)
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "No problems found." in result.stdout
     for section in ("tools", "commands", "hooks", "timers", "~/lonca checkout", "plugin"):
         assert section in result.stdout, section
+    assert "plugin " in result.stdout and str(repo) in result.stdout
+    assert snapshot(home, live) == before, "doctor changed the checkout, the registry or the state folder"
 
 
 def broken(base):
@@ -112,13 +133,19 @@ def broken(base):
     live = checkout(home, env)
     run("sh", str(live / "install.sh"), "--yes", "--timers", env=env)
     (home / ".local/bin/lane").unlink()
+    (home / ".local/bin/lane").symlink_to("/bin/true")
     if sys.platform == "darwin":
         (home / "Library/LaunchAgents/dev.lonca.kanzo-sync.plist").unlink()
+        (home / "Library/LaunchAgents/dev.lonca.ai-cleanup.plist").write_text("not a plist")
     else:
         (home / ".config/systemd/user/kanzo-sync.timer").unlink()
+        cleanup = home / ".config/systemd/user/ai-cleanup.timer"
+        cleanup.unlink()
+        cleanup.symlink_to("/etc/hostname")
     (live / "README.md").open("a").write("\nlocal edit\n")
     run("git", "-C", str(live), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
         "commit", "-qam", "local commit", env=env)
+    run("git", "-C", str(live), "checkout", "-q", "--detach", "HEAD", env=env)
     (live / "AGENTS.md").open("a").write("\nanother local edit\n")
     repo = home / "work/repo"
     repo.mkdir(parents=True)
@@ -133,12 +160,20 @@ def broken(base):
     out = result.stdout
     missing_timer = ("launchd job dev.lonca.kanzo-sync is not installed" if sys.platform == "darwin"
                      else "timer kanzo-sync is not installed")
-    for expected in ("command lane is not linked", missing_timer,
-                     "uncommitted change", "ahead of origin/main", "Codex hooks are missing",
+    for expected in ("command lane points to /bin/true", missing_timer,
+                     "uncommitted change", "detached HEAD", "ahead of origin/main", "Codex hooks are missing",
                      "plugin 0.0.1 in ", "fix: "):
         assert expected in out, (expected, out)
+    assert "last fetch" in out or "no fetch recorded" in out
+    assert "--yes --timers" in out and "rm " in out
     assert out.count("FAIL") >= 6, out
     assert "No problems found." not in out
+    (home / "stubs/claude").write_text("#!/bin/sh\necho 'unknown option --json' >&2\nexit 1\n")
+    result = doctor(home, env)
+    assert result.returncode == 1
+    assert "claude plugin list failed in " in result.stdout, result.stdout
+    assert "update Claude Code" in result.stdout
+    assert "is not installed in" not in result.stdout
 
 
 if __name__ == "__main__":

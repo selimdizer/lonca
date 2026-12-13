@@ -5,11 +5,17 @@
 #   --memory-review   also enable review of registered projects' recent messages
 #   --sui             install Sui version selection and the Move LSP launcher
 #   --uninstall       restore registered projects and remove the tools and legacy installation
+#   --list-links      print the commands this installer links, one per line (for lonca doctor)
+#   --list-timers     print the timer jobs lonca doctor checks, one per line
 set -eu
 timers=0 review=0 sui=0 uninstall=0
+link_names="lonca lane lanes leads tell lonca-project deja-scope lonca-role merge-pr merge-tier merge-evidence kanzo-sync rmtemp lane-done gh-wait-comments ai-cleanup lonca-config"
+timer_names="lane-watch ai-cleanup kanzo-sync"
 for arg in "$@"; do
   case $arg in
     --yes) ;; --timers) timers=1 ;; --memory-review) review=1 ;; --sui) sui=1 ;; --uninstall) uninstall=1 ;;
+    --list-links) printf '%s\n' $link_names; exit 0 ;;
+    --list-timers) printf '%s\n' $timer_names; exit 0 ;;
     --agent-tmpdir) echo "Project sessions manage their own temporary directories." ;;
     --help|-h) sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# *//'; exit 0 ;;
     *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
@@ -18,7 +24,7 @@ done
 src=$(cd "$(dirname "$0")" && pwd -P)
 L=$HOME/lonca
 links() {
-  for c in lonca lane lanes leads tell lonca-project deja-scope lonca-role merge-pr merge-tier merge-evidence kanzo-sync rmtemp lane-done gh-wait-comments ai-cleanup lonca-config; do
+  for c in $link_names; do
     link "$L/bin/$c" "$HOME/.local/bin/$c"
   done
 }

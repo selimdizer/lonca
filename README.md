@@ -82,7 +82,9 @@ From inside Herdr you can instead run `herdr plugin install selimdizer/lonca` an
 The installer links the commands in `~/.local/bin` and creates `~/ai-memory` from a template on first install. Run `lonca doctor`
 after an upgrade or when something looks off: it checks the required tools and versions, the command links, the hooks,
 the timers, the state of `~/lonca` (dirty, off `main`, ahead of or behind `origin/main`) and each project's plugin
-version, prints one fix line per problem and changes nothing (exit 0 when healthy). Run `lonca init <folder>`
+version, prints one fix line per problem and changes nothing (exit 0 when healthy). It never fetches, so "equal to
+`origin/main`" compares against the last fetch; the report shows how old that fetch is (run `git fetch` to compare).
+Run `lonca init <folder>`
 in your shell, or tell your lead **“set this up for Lonca.”** The bundled `lonca` skill walks through
 agent selection and reports which guards are active. Each project's init registers the `~/lonca` marketplace with local scope.
 Outside a project, a plain terminal session starts without Lonca. Run `lonca init <folder>` there, or
