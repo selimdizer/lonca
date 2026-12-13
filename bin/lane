@@ -79,7 +79,8 @@ fi
 mmax=$("$HOME/lonca/bin/lonca-project" --memory-max "$repo") || exit 1
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
 TMPDIR=$("$HOME/lonca/bin/lonca-config" tmpdir "$HOME/.cache/lonca/tmp") || exit 1   # a broken config must not leave TMPDIR=""
-export TMPDIR; mkdir -p "$TMPDIR"; "$HOME/lonca/bin/tmpdir-marker"   # marks a new or empty folder: ai-cleanup sweeps only marked ones
+mkdir -p "$TMPDIR"; TMPDIR=$(realpath "$TMPDIR")
+export TMPDIR; "$HOME/lonca/bin/tmpdir-marker"   # marks a new or empty folder: ai-cleanup sweeps only marked ones
 # A full disk stops every lane on the machine: refuse before anything is created. A fixed size, not a percentage:
 # what a lane writes (worktree, dependencies, build output: a few GB each, several at once) does not grow with the disk.
 min=$("$HOME/lonca/bin/lonca-config" min_free_gb 20)
@@ -179,7 +180,11 @@ if [ $ro = 1 ]; then
 else
 # Worktrees live under ~/.herdr/worktrees: Claude already trusts that folder (no trust prompt in lanes).
 if [ $resume = 0 ]; then
-  wt=$(python3 "$(dirname "$(realpath "$0")")/lonca_registry.py" --branch-path "$repo" "$branch")
+  worktree_root=$(realpath "$HOME/.herdr/worktrees")
+  wt=$(python3 -I "$(dirname "$(realpath "$0")")/lonca_registry.py" --branch-path -- "$repo" "$branch")
+  case $wt in "$worktree_root/"*) ;;
+    *) echo "lane: worktree destination is outside $worktree_root ($wt)" >&2; exit 1 ;;
+  esac
 else
   wt=$r_worktree   # the recorded path, not a recomputed one
 fi
@@ -194,18 +199,23 @@ if [ $resume = 0 ]; then
   worktrees=$(git -C "$repo" worktree list --porcelain)
   other=$(printf '%s\n' "$worktrees" | awk -v b="refs/heads/$branch" '$1=="worktree"{p=substr($0,10)} $1=="branch"&&$2==b{print p}')
   if [ -n "$other" ]; then
-    case $other in "$HOME/.herdr/worktrees/"*) wt=$other ;;
+    other=$(realpath "$other")
+    case $other in "$worktree_root/"*) wt=$other ;;
       *) echo "lane: branch $branch is checked out in $other, outside the lane worktrees; switch that folder to another branch (git -C $other switch -), then start the lane again" >&2; exit 1 ;;
     esac
   fi
 fi
 if [ $resume = 1 ] || [ -n "$other" ] || [ -e "$wt" ] || [ -L "$wt" ]; then
-  if { [ $resume = 0 ] && [ -z "$other" ]; } ||
-     [ "$(realpath "$wt")" != "$wt" ] ||
-     [ "$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" != "$wt" ] ||
-     [ "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" != "$repo/.git" ] ||
-     [ "$(git -C "$wt" branch --show-current)" != "$branch" ] ||
-     ! git -C "$wt" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  if { [ $resume = 1 ] || [ -n "$other" ]; } &&
+     checkout=$(realpath "$wt") &&
+     top=$(git -C "$checkout" rev-parse --show-toplevel 2>/dev/null) &&
+     common=$(git -C "$checkout" rev-parse --path-format=absolute --git-common-dir) &&
+     [ "$(realpath "$top")" = "$checkout" ] &&
+     [ "$(realpath "$common")" = "$(realpath "$repo/.git")" ] &&
+     [ "$(git -C "$checkout" branch --show-current)" = "$branch" ] &&
+     git -C "$checkout" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    wt=$checkout
+  else
     echo "lane: existing worktree does not match $repo and $branch ($wt); move the conflicting path aside or remove its Git worktree before starting the lane again" >&2
     exit 1
   fi
@@ -300,10 +310,21 @@ esac
   # Folder trust, each CLI's documented way, so no lane waits at a trust prompt:
   case $agent in
     claude:*)  # Claude keeps trust per git repo root and a worktree inherits its main checkout's: trust that once
-      python3 -I - "$(realpath "$repo")" <<'PY'
+      python3 -I - "$(realpath "$repo")" <<'PY' || exit 1
 import json, os, sys, tempfile
 f = os.path.expanduser("~/.claude.json"); root = sys.argv[1]
-d = json.load(open(f)) if os.path.exists(f) else {}
+try:
+    with open(f) as source:
+        d = json.load(source)
+except FileNotFoundError:
+    d = {}
+except OSError as e:
+    sys.exit(f"lane: cannot read {f}: {e.strerror}")
+except (ValueError, RecursionError):
+    sys.exit(f"lane: invalid JSON in {f}; repair it before starting a Claude lane")
+projects = d.get("projects", {}) if isinstance(d, dict) else None
+if not isinstance(projects, dict) or not isinstance(projects.get(root, {}), dict):
+    sys.exit(f"lane: invalid project trust data in {f}; repair it before starting a Claude lane")
 p = d.setdefault("projects", {}).setdefault(root, {})
 if not p.get("hasTrustDialogAccepted"):
     p["hasTrustDialogAccepted"] = True
@@ -350,7 +371,7 @@ PY
       # The quote closes here so the outer lane shell substitutes the project validated cap into this single-quoted script.
       c="systemd-run --user --scope --quiet --expand-environment=no -p MemoryMax='"${mmax:-16G}"' -p MemorySwapMax=4G -p OOMPolicy=continue --"; $c true 2>/dev/null || c=
       exec $c sh -c "$1"' sh "$run" >/dev/null ||   # hc passes no env: set it here
-    { if [ -n "${rcopy:-}" ] && python3 "$HOME/lonca/bin/lonca_registry.py" "$wt"; then
+    { if [ -n "${rcopy:-}" ] && python3 -I "$HOME/lonca/bin/lonca_registry.py" "$wt"; then
         git -C "$repo" worktree remove -- "$wt" 2>/dev/null || true
       fi
       echo "lane: hc could not start terminal $name; left for cleanup: $ltmp and $result.lane.json" >&2; exit 1; }

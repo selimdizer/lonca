@@ -10,7 +10,7 @@ from lonca_registry import WORKTREE_OWNER, identity, names, read_state, records,
 
 
 def worktree_owner(rec):
-    return {"name": rec["name"], "lead": rec["lead"], "run_dir": str(Path(rec["result"]).parent)}
+    return {"name": rec["name"], "lead": rec.get("lead", ""), "run_dir": str(Path(rec["result"]).parent)}
 
 
 def record_worktree(rec, projects, created):

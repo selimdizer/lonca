@@ -2040,10 +2040,11 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     good_temp.mkdir()
     run(BIN / "lane-record", "valid-fixture", root, "", "fixture", "main",
         bad / "valid", "test#2", "main", root, root, good_temp)
-    # Older records can be read even when their run folder has no recorded identity for cleanup.
+    # Older records may lack both the lead and the run folder identity needed for cleanup.
     good_record = bad / "valid.lane.json"
     good_data = json.loads(good_record.read_bytes())
     del good_data["run_id"]
+    del good_data["lead"]
     good_record.write_text(json.dumps(good_data))
     board["projects"][0]["tasks"].append({"key": "test#2", "status": "doing"})
     (stubs / "kanzo").write_text("#!/bin/sh\necho '" + json.dumps(board) + "'\n")

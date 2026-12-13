@@ -721,15 +721,29 @@ def smoke(base):
 
     brief, result = base / "brief.md", base / "result.md"
     brief.write_text("Read the fixture.\n")
+    herdr = base / "herdr location"
+    herdr.mkdir()
+    (home / ".herdr").symlink_to(herdr, target_is_directory=True)
     assert not (home / ".codex").exists()
     run("lane", repo, "smoke", "codex:fixture", brief, result, "main", env=env)
     assert f'[projects."{repo}"]' in (home / ".codex/config.toml").read_text()
-    rec = json.loads(result.with_suffix(".md.lane.json").read_bytes())
+    record = result.with_suffix(".md.lane.json")
+    rec = json.loads(record.read_bytes())
     wt = Path(rec["worktree"])
     argv = json.loads((home / "terminal.json").read_bytes())
     assert argv[argv.index("--cwd") + 1] == str(wt)
     assert git(wt, "branch", "--show-current", env=env) == "smoke"
     assert Path(rec["temp"]).is_dir()
+    assert wt.is_relative_to(herdr / "worktrees")
+
+    alias = base / "linked home"
+    alias.symlink_to(home, target_is_directory=True)
+    del rec["lead"]   # An older record with no lead can still establish ownership on reuse.
+    record.write_text(json.dumps(rec))
+    rerun = base / "rerun.md"
+    run("lane", repo, "smoke", "codex:fixture", brief, rerun, "main", env={**env, "HOME": str(alias)})
+    new_rec = json.loads(rerun.with_suffix(".md.lane.json").read_bytes())
+    assert new_rec["worktree"] == str(wt) and new_rec["branch_created"], new_rec
 
     outside = base / "plain"
     outside.mkdir()
@@ -1011,7 +1025,9 @@ def migration(base):
         (live / name).unlink()
     live.rmdir()
     # An existing empty folder is also somebody's path. Git itself would adopt it.
-    occupied = Path(run(sys.executable, SRC / "bin/lonca_registry.py", "--branch-path", repo, "feat/occupied"))
+    path_command = [sys.executable, "-I", SRC / "bin/lonca_registry.py", "--branch-path", "--", repo]
+    occupied = Path(run(*path_command, "feat/occupied"))
+    assert Path(run(*path_command, "-leading-dash")).parent == occupied.parent
     occupied.mkdir()
     refused = subprocess.run([SRC / "bin/lane", repo, "feat/occupied", "omp:example/small", brief, result, main],
                              capture_output=True, text=True)
@@ -1093,6 +1109,11 @@ def migration(base):
     mcp_file.write_text("{}")
     # A clean install has no ~/.claude.json yet: the lane writes the folder trust into a new private one.
     saved = claude_mcp.read_bytes()
+    for invalid in (b"", b"{", b'{"projects": []}'):
+        claude_mcp.write_bytes(invalid)
+        refused = subprocess.run(browser, capture_output=True, text=True)
+        assert refused.returncode and "repair it before starting a Claude lane" in refused.stderr, refused
+        assert "Traceback" not in refused.stderr and claude_mcp.read_bytes() == invalid, refused
     claude_mcp.unlink()
     run(*browser)
     assert json.loads(claude_mcp.read_bytes())["projects"][str(repo.resolve())]["hasTrustDialogAccepted"]

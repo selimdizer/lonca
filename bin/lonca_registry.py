@@ -287,7 +287,7 @@ def read_lane_record(file):
 
 
 def records(projects, *, unwatched=None):
-    required = {"worktree", "result", "repo", "project", "temp", "base", "branch", "lead"}
+    required = {"worktree", "result", "repo", "project", "temp", "base", "branch"}
     for root, project in projects.items():
         name = None
         for file in resources(root, "lane"):
@@ -338,24 +338,30 @@ def clear_paused(rec):
 
 
 def branch_worktree(repo, branch):
-    parent = HOME / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}"
+    repo = repo.resolve()
+    parent = (HOME / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}").resolve()
     label = re.sub(r"[^A-Za-z0-9_.-]", "-", branch)[:64]
     # Git forbids ~ in refs, so the new names cannot shadow a legacy checkout.
     return parent / (label + "~" + key(f"{repo}\0{branch}"))
 
 
 def lane_worktree(rec):
-    repo, wt = Path(rec["repo"]), Path(rec["worktree"])
     if rec.get("base") == "-":
         return False
     branch = rec["branch"]
-    expected = branch_worktree(repo, branch)
-    legacy = expected.parent / branch.replace("/", "-")
-    if wt not in (expected, legacy) or not wt.is_dir() or wt.resolve() != wt or identity(wt) != rec.get("worktree_id"):
+    try:
+        repo, wt = Path(rec["repo"]).resolve(), Path(rec["worktree"]).resolve(strict=True)
+        expected = branch_worktree(repo, branch)
+        legacy = expected.parent / branch.replace("/", "-")
+        if wt not in (expected, legacy) or not wt.is_dir() or identity(wt) != rec.get("worktree_id"):
+            return False
+        git = subprocess.run(["git", "-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir",
+                              "--symbolic-full-name", "HEAD"], capture_output=True, text=True)
+        lines = git.stdout.splitlines()
+        return (git.returncode == 0 and len(lines) == 2 and lines[1] == "refs/heads/" + branch
+                and Path(lines[0]).resolve() == (repo / ".git").resolve())
+    except (OSError, RuntimeError):
         return False
-    git = subprocess.run(["git", "-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir",
-                          "--symbolic-full-name", "HEAD"], capture_output=True, text=True)
-    return git.returncode == 0 and git.stdout.splitlines() == [str(repo / ".git"), "refs/heads/" + branch]
 
 
 def mount_points():
@@ -1071,17 +1077,19 @@ def lane_containers(rec):
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Check whether Git can safely remove a checkout")
-    parser.add_argument("worktree", nargs="?")
+    parser.add_argument("path")
+    parser.add_argument("branch", nargs="?")
     parser.add_argument("--scratch", action="store_true")
-    parser.add_argument("--branch-path", nargs=2, metavar=("REPO", "BRANCH"))
+    parser.add_argument("--branch-path", action="store_true", help="print the checkout path for --branch-path -- REPO BRANCH")
     args = parser.parse_args()
     if args.branch_path:
-        repo, branch = args.branch_path
-        print(branch_worktree(Path(repo), branch))
+        if args.branch is None:
+            parser.error("--branch-path requires REPO and BRANCH")
+        print(branch_worktree(Path(args.path), args.branch))
         sys.exit(0)
-    if args.worktree is None:
-        parser.error("worktree is required")
-    reason = worktree_removal_reason(args.worktree, scratch=args.scratch)
+    if args.branch is not None:
+        parser.error("expected a single worktree path")
+    reason = worktree_removal_reason(args.path, scratch=args.scratch)
     if reason:
         print(reason)
         sys.exit(1)
