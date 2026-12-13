@@ -624,6 +624,7 @@ def lane_id(rec):
 
 
 COMPOSE_RECORDS = STATE / "compose-projects"
+COMPOSE_TARGETS = STATE / "compose-targets"   # `<run id>.<n>`: a daemon other than the default one that holds a stack of the run
 
 
 RECORD_DAYS = 14   # a record that still lists resources nothing can remove (in use by a kept container) expires
@@ -631,7 +632,7 @@ RECORD_DAYS = 14   # a record that still lists resources nothing can remove (in 
 
 def recorded_projects():
     """{project name: {run id: record}}, from the files the docker shim writes (`<project>@<run id>`: lane, folder,
-    name-from-file flag, time in ns, the daemon (`--context <name>` or `-H <host>`), then one line per thing the run's own up/run/create calls created: `c <container id>`,
+    name-from-file flag, time in ns, the daemon (tab-separated docker flags: `--context <name>` or `-H <host>`, after `--config <dir>` when one is named), then one line per thing the run's own up/run/create calls created: `c <container id>`,
     `v <volume> <CreatedAt>`, `n <network id>`; `w <container id> <its project folder>`; `m <container id> v <volume>|n <network id>`
     when that container mounts or attaches it). A volume or network is the run's only if a container of the same
     call, in the lane's folders, uses it."""
@@ -647,11 +648,14 @@ def recorded_projects():
         try:
             lines = (COMPOSE_RECORDS / entry).read_text().splitlines()
             when = int(lines[3]) / 1e9
-            flag, _, value = lines[4].partition(" ")
+            target = tuple(lines[4].split("\t"))
         except (OSError, IndexError, ValueError):
             continue
-        # the daemon the run's calls used: [] for the default context, else the flags that select it
-        target = () if (flag, value) == ("--context", "default") or flag not in ("--context", "-H") or not value else (flag, value)
+        # the daemon the run's calls used: () for the default one, else the docker flags that select it
+        if len(target) % 2 or any(flag not in ("--config", "--context", "-H") or not value for flag, value in zip(target[::2], target[1::2])):
+            continue
+        if target == ("--context", "default"):
+            target = ()
         rec = types.SimpleNamespace(when=when, target=target, tokens=set(), links=set(), folders={})
         for line in lines[5:]:
             kind, _, rest = line.partition(" ")
@@ -737,12 +741,27 @@ def remove_lane_containers(closed, dry=False):
     if not closed or docker_absent():
         return []
     everything = recorded_projects()
-    targets = [()] + sorted({rec.target for runs in everything.values() for run_id, rec in runs.items() if run_id in closed and rec.target})
+    visits = {}   # daemon -> the target files of closed runs that name it
+    try:
+        files = [f for f in os.listdir(COMPOSE_TARGETS) if f.partition(".")[0] in closed]
+    except OSError:
+        files = []
+    for f in files:
+        with contextlib.suppress(OSError):
+            target = tuple((COMPOSE_TARGETS / f).read_text().rstrip("\n").split("\t"))
+            if not len(target) % 2 and all(flag in ("--config", "--context", "-H") and value for flag, value in zip(target[::2], target[1::2])):
+                visits.setdefault(target, []).append(f)
+    targets = [()] + sorted({rec.target for runs in everything.values() for run_id, rec in runs.items() if run_id in closed and rec.target} | visits.keys())
     out = []
     for target in targets:
         # on the default daemon too: the lane's labelled containers and lonca-run-<id> stacks; elsewhere only recorded stacks
         recorded = {p: {r: rec for r, rec in runs.items() if rec.target == target} for p, runs in everything.items()}
-        out += _remove_on(target, closed, roots, {p: runs for p, runs in recorded.items() if runs}, dry)
+        lines = _remove_on(target, closed, roots, {p: runs for p, runs in recorded.items() if runs}, dry)
+        if not dry and not any(line.startswith("could not") for line in lines):
+            for f in visits.get(target, ()):
+                with contextlib.suppress(OSError):
+                    (COMPOSE_TARGETS / f).unlink()
+        out += lines
     return out
 
 
@@ -838,7 +857,7 @@ def network_age(created, now):
 
 
 def stale_networks(live_ids, hours, now=time.time):
-    """Report (never remove) Docker networks with no container, older than `hours`, that no live lane owns: each takes
+    """Report (never remove) Docker networks with no container, older than `hours`, that no live lane run created: each takes
     one of docker's few address pools. Returns log lines; a failed inventory is said, not skipped."""
     if docker_absent():
         return []
@@ -865,7 +884,7 @@ def stale_networks(live_ids, hours, now=time.time):
                 and not resource_owners(project, f"n {net_id}", recorded) & set(live_ids):
             old.append(name)
     if old:
-        out.append(f"unused docker networks older than {hours:g} h, owned by no live lane (not removed): {', '.join(sorted(old))}")
+        out.append(f"docker networks unused for {hours:g} h or more and not created by a Lonca lane run (report only, not removed): {', '.join(sorted(old))}")
     return out
 
 

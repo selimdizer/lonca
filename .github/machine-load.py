@@ -572,6 +572,7 @@ def named_compose_projects(home):
         sys.path.insert(0, str(SRC / "bin"))
         import lonca_registry as reg
         reg.COMPOSE_RECORDS = records
+        reg.COMPOSE_TARGETS = home / ".local/state/lonca/compose-targets"
         for lane, cwd, project, args, e in stacks:
             up = run(lane, cwd, "compose", *args, "up", "-d", **e)
             assert not up.returncode, up.stderr
@@ -639,7 +640,7 @@ def named_compose_projects(home):
         projects.append(raced)
         assert not docker("volume", "create", "--label", "com.docker.compose.project=" + raced, f"{raced}_rv").returncode
         created = docker("volume", "inspect", "-f", "{{.CreatedAt}}", f"{raced}_rv").stdout.strip()
-        (records / f"{raced}@{f['lane_id']}").write_text(f"x\n{home}\n0\n{time.time_ns()}\n--context default\nv {raced}_rv {created}\n")
+        (records / f"{raced}@{f['lane_id']}").write_text(f"x\n{home}\n0\n{time.time_ns()}\n--context\tdefault\nv {raced}_rv {created}\n")
         log = reg.remove_lane_containers([f])
         assert docker("volume", "inspect", f"{raced}_rv").returncode == 0 and not log, log
         docker("volume", "rm", f"{raced}_rv")
@@ -652,7 +653,7 @@ def named_compose_projects(home):
         created = docker("volume", "inspect", "-f", "{{.CreatedAt}}", f"{stuck}_v").stdout.strip()
         record = records / f"{stuck}@{g['lane_id']}"
         for age, expired in ((1, False), (15, True)):
-            record.write_text(f"x\n{home}\n0\n{time.time_ns() - age * 86400 * 10**9}\n--context default\nc 0\nw 0 {home}\nm 0 v {stuck}_v\nv {stuck}_v {created}\n")
+            record.write_text(f"x\n{home}\n0\n{time.time_ns() - age * 86400 * 10**9}\n--context\tdefault\nc 0\nw 0 {home}\nm 0 v {stuck}_v\nv {stuck}_v {created}\n")
             log = reg.remove_lane_containers([g])
             assert any("could not remove volume" in line for line in log) and any("dropped the record" in line for line in log) == expired and record.exists() != expired, log
         docker("rm", "-f", f"{stuck}-user")
@@ -663,7 +664,7 @@ def named_compose_projects(home):
         projects.append(nolabel)
         cid = docker("run", "-d", "--name", f"{nolabel}-c", "--label", "com.docker.compose.project=" + nolabel, "busybox", "sleep", "300").stdout.strip()
         assert cid
-        (records / f"{nolabel}@{h['lane_id']}").write_text(f"x\n{home}\n0\n{time.time_ns()}\n--context default\nc {cid}\n")
+        (records / f"{nolabel}@{h['lane_id']}").write_text(f"x\n{home}\n0\n{time.time_ns()}\n--context\tdefault\nc {cid}\n")
         log = reg.remove_lane_containers([h])
         assert docker("inspect", f"{nolabel}-c").returncode == 0 and any("no project folder label" in line for line in log), log
         docker("rm", "-f", f"{nolabel}-c")
@@ -704,16 +705,20 @@ exec {real} "$@"
         j = {"name": a["name"], "lane_id": secrets.token_hex(16), "worktree": str(home)}
         up = run(j, "app", "--context", tag + "ctx", "compose", "-p", ctxp, "up", "-d", DOCKER_CONFIG=str(cfg))
         assert not up.returncode, up.stderr
-        assert (records / f"{ctxp}@{j['lane_id']}").read_text().splitlines()[4] == "--context " + tag + "ctx"
-        os.environ["DOCKER_CONFIG"] = str(cfg)
-        try:
-            log = reg.remove_lane_containers([j])
-        finally:
-            del os.environ["DOCKER_CONFIG"]
+        assert (records / f"{ctxp}@{j['lane_id']}").read_text().splitlines()[4] == f"--config\t{cfg}\t--context\t{tag}ctx"
+        log = reg.remove_lane_containers([j])   # through the recorded --config and --context, not this process's environment
         assert docker("inspect", f"{ctxp}-s-1").returncode != 0 and not any("could not" in line for line in log), log
+        # a stack without a name of the lane's, on that second daemon, is found through the noted daemon
+        m = {"name": a["name"], "lane_id": secrets.token_hex(16), "worktree": str(home)}
+        up = run(m, "app", "--context", tag + "ctx", "compose", "up", "-d", DOCKER_CONFIG=str(cfg))
+        assert not up.returncode and list((home / ".local/state/lonca/compose-targets").glob(m["lane_id"] + ".*")), up.stderr
+        assert docker("inspect", f"lonca-run-{m['lane_id']}-s-1").returncode == 0
+        log = reg.remove_lane_containers([m])
+        assert docker("inspect", f"lonca-run-{m['lane_id']}-s-1").returncode != 0 and not any("could not" in line for line in log), log
+        assert not list((home / ".local/state/lonca/compose-targets").glob(m["lane_id"] + ".*"))
         # an unreachable recorded daemon: reported, the record stays
         k = {"name": a["name"], "lane_id": secrets.token_hex(16), "worktree": str(home)}
-        (records / f"gone@{k['lane_id']}").write_text(f"x\n{home}\n0\n{time.time_ns()}\n--context {tag}missing\nc 0\n")
+        (records / f"gone@{k['lane_id']}").write_text(f"x\n{home}\n0\n{time.time_ns()}\n--context\t{tag}missing\nc 0\n")
         log = reg.remove_lane_containers([k])
         assert any("could not list containers on docker --context" in line for line in log) and (records / f"gone@{k['lane_id']}").exists(), log
         (records / f"gone@{k['lane_id']}").unlink()
