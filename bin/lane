@@ -78,13 +78,17 @@ fi
 # A project may cap its lanes lower (or higher) than 16G: a full web test run hit the shared cap and kept being killed.
 mmax=$("$HOME/lonca/bin/lonca-project" --memory-max "$repo") || exit 1
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
-TMPDIR=$("$HOME/lonca/bin/lonca-config" tmpdir "$HOME/.cache/lonca/tmp") || exit 1   # a broken config must not leave TMPDIR=""
-export TMPDIR; mkdir -p "$TMPDIR"; "$HOME/lonca/bin/tmpdir-marker"   # marks a new or empty folder: ai-cleanup sweeps only marked ones
+registry=$(dirname "$(realpath "$0")")/lonca_registry.py
+worktree_root=$(python3 -I "$registry" --path worktrees)
+default_tmpdir=$(python3 -I "$registry" --path tmpdir)
+TMPDIR=$("$HOME/lonca/bin/lonca-config" tmpdir "$default_tmpdir") || exit 1   # a broken config must not leave TMPDIR=""
+mkdir -p "$TMPDIR"; TMPDIR=$(realpath "$TMPDIR")
+export TMPDIR; "$HOME/lonca/bin/tmpdir-marker"   # marks a new or empty folder: ai-cleanup sweeps only marked ones
 # A full disk stops every lane on the machine: refuse before anything is created. A fixed size, not a percentage:
 # what a lane writes (worktree, dependencies, build output: a few GB each, several at once) does not grow with the disk.
 min=$("$HOME/lonca/bin/lonca-config" min_free_gb 20)
-mkdir -p "$HOME/.herdr/worktrees"
-python3 -I "$(dirname "$(realpath "$0")")/lonca_disk.py" "$min" "$TMPDIR" "$HOME/.herdr/worktrees" || exit 1
+mkdir -p "$worktree_root"
+python3 -I "$(dirname "$(realpath "$0")")/lonca_disk.py" "$min" "$TMPDIR" "$worktree_root" || exit 1
 command -v hc >/dev/null 2>&1 && hc server status >/dev/null 2>&1 || { echo "lane: herdr-core (hc) is not running; not starting a lane" >&2; exit 1; }
 mkdir -p "$(dirname "$result")"; result="$(cd "$(dirname "$result")" && pwd -P)/$(basename "$result")"
 # deja recall limited to this project's own sessions (deja-scope); every lane agent passes it to its deja MCP server
@@ -154,6 +158,11 @@ fi
 rkey="$(basename "$(dirname "$repo")")-$(basename "$repo")"
 # Git can prune missing checkouts when adding a worktree. Leave their metadata intact.
 add_worktree() { git -C "$repo" -c gc.worktreePruneExpire=never worktree add "$@"; }
+check_worktree_path() {
+  case $1 in "$worktree_root/"*) ;;
+    *) echo "lane: worktree destination is outside $worktree_root ($1)" >&2; exit 1 ;;
+  esac
+}
 if [ $resume = 1 ] && [ -z "$r_session" ]; then   # no session to pick up: a new one, told what happened
   [ -f "$brief" ] || { echo "lane --resume: its session cannot be resumed and the brief $brief is gone" >&2; exit 1; }
   echo "lane --resume: no session id for $name ($agent): starting a NEW session with the brief, the last report and the commits" >&2
@@ -171,38 +180,59 @@ if [ $ro = 1 ]; then
     sha=$(git -C "$repo" rev-parse -q --verify "origin/${ref#origin/}^{commit}" || git -C "$repo" rev-parse -q --verify "$ref^{commit}") ||
       { echo "lane --read: no branch or commit '$ref' in $repo" >&2; exit 1; }
     # its own copy per run: a finished lane's cleanup must never remove the copy of a later lane
-    wt="$HOME/.herdr/worktrees/$rkey/read-$(printf '%s' "$branch" | tr '/' '-')-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    folder=$(python3 -I "$registry" --path worktrees -- "$repo")
+    wt="$folder/read-$(printf '%s' "$branch" | tr '/' '-')-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    check_worktree_path "$wt"
     rcopy=$sha   # created below, once nothing can stop the lane any more
   fi
   prompt="Read the brief at $brief and answer it from the code in this folder. Your final answer is saved as the report: at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section (facts a future session in this project would need, or none)."
   quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
 else
 # Worktrees live under ~/.herdr/worktrees: Claude already trusts that folder (no trust prompt in lanes).
-# <parent>-<repo> keeps same-named repos of different projects apart
-wt="$HOME/.herdr/worktrees/$rkey/$(printf '%s' "$branch" | tr '/' '-')"
-[ $resume = 0 ] || wt=$r_worktree   # the recorded path, not a recomputed one
+if [ $resume = 0 ]; then
+  wt=$(python3 -I "$registry" --branch-path -- "$repo" "$branch")
+  check_worktree_path "$wt"
+else
+  wt=$r_worktree   # the recorded path, not a recomputed one
+fi
 mkdir -p "$(dirname "$wt")"
 [ $resume = 1 ] || python3 "$(dirname "$(realpath "$0")")/lane-pause" held "$repo" "$branch" || exit 1   # a paused lane has this branch
 [ $resume = 0 ] || [ -d "$wt" ] || { echo "lane --resume: the worktree $wt of $name is gone" >&2; exit 1; }
 [ $resume = 1 ] || git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin   # a resumed lane has its worktree; no new branch to start
 [ -n "$base" ] || base=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD | sed 's|^origin/||')
 [ -n "$base" ] || base=main
-if [ -d "$wt" ] && git -C "$wt" rev-parse -q --verify HEAD >/dev/null 2>&1; then
-  [ "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" = "$repo/.git" ] &&
-    [ "$(git -C "$wt" branch --show-current)" = "$branch" ] ||
-    { echo "lane: existing worktree does not match $repo and $branch ($wt); if it holds nothing you need: git -C \"$repo\" worktree remove \"$wt\" (git refuses when it has changes), then start the lane again" >&2; exit 1; }
-  :                                                         # worktree of an earlier run of this lane: reuse it
-elif git -C "$repo" show-ref -q --verify "refs/heads/$branch"; then
-  # the branch is still checked out in a leftover worktree of an earlier lane: reuse it when it is clean, else say what to do
-  other=$(git -C "$repo" worktree list --porcelain | awk -v b="refs/heads/$branch" '$1=="worktree"{p=substr($0,10)} $1=="branch"&&$2==b{print p}')
+if [ $resume = 0 ]; then
+  # Git knows where this branch is checked out, including lanes started with the old folder names.
+  worktrees=$(git -C "$repo" worktree list --porcelain)
+  other=$(printf '%s\n' "$worktrees" | awk -v b="refs/heads/$branch" '$1=="worktree"{p=substr($0,10)} $1=="branch"&&$2==b{print p}')
   if [ -n "$other" ]; then
-    case $other in "$HOME/.herdr/worktrees/"*) ;; *) echo "lane: branch $branch is checked out in $other, outside the lane worktrees; switch that folder to another branch (git -C $other switch -), then start the lane again" >&2; exit 1 ;; esac
-    [ -z "$(git -C "$other" status --porcelain)" ] ||
-      { echo "lane: branch $branch is checked out in $other with uncommitted changes; commit or discard them there, or remove it: git -C $repo worktree remove $other" >&2; exit 1; }
-    wt=$other                                                 # clean leftover worktree of this branch: reuse it
-  else
-    add_worktree -q "$wt" "$branch"                  # rerun of an existing lane branch
+    other=$(realpath "$other")
+    case $other in "$worktree_root/"*) wt=$other ;;
+      *) echo "lane: branch $branch is checked out in $other, outside the lane worktrees; switch that folder to another branch (git -C $other switch -), then start the lane again" >&2; exit 1 ;;
+    esac
   fi
+fi
+if [ $resume = 1 ] || [ -n "$other" ] || [ -e "$wt" ] || [ -L "$wt" ]; then
+  if { [ $resume = 1 ] || [ -n "$other" ]; } &&
+     checkout=$(realpath "$wt") &&
+     top=$(git -C "$checkout" rev-parse --show-toplevel 2>/dev/null) &&
+     common=$(git -C "$checkout" rev-parse --path-format=absolute --git-common-dir) &&
+     [ "$(realpath "$top")" = "$checkout" ] &&
+     [ "$(realpath "$common")" = "$(realpath "$repo/.git")" ] &&
+     [ "$(git -C "$checkout" branch --show-current)" = "$branch" ] &&
+     git -C "$checkout" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    wt=$checkout
+  else
+    echo "lane: existing worktree does not match $repo and $branch ($wt); move the conflicting path aside or remove its Git worktree before starting the lane again" >&2
+    exit 1
+  fi
+  if [ $resume = 0 ]; then
+    dirty=$(git --no-optional-locks -C "$wt" status --porcelain)
+    [ -z "$dirty" ] ||
+      { echo "lane: branch $branch is checked out in $wt with uncommitted changes; commit or discard them there, or remove it: git -C \"$repo\" worktree remove \"$wt\"" >&2; exit 1; }
+  fi
+elif git -C "$repo" show-ref -q --verify "refs/heads/$branch"; then
+  add_worktree -q "$wt" "$branch"                  # rerun of an existing lane branch
 elif git -C "$repo" show-ref -q --verify "refs/remotes/origin/$branch"; then
   echo "lane: WARNING: $branch already exists on origin (last commit by $(git -C "$repo" log -1 --format='%an, %ar' "origin/$branch" | LC_ALL=C tr -d '[:cntrl:]' | cut -c1-60)); the lane starts on it and may push to it" >&2
   from=origin/$branch
@@ -287,10 +317,21 @@ esac
   # Folder trust, each CLI's documented way, so no lane waits at a trust prompt:
   case $agent in
     claude:*)  # Claude keeps trust per git repo root and a worktree inherits its main checkout's: trust that once
-      python3 -I - "$(realpath "$repo")" <<'PY'
+      python3 -I - "$(realpath "$repo")" <<'PY' || exit 1
 import json, os, sys, tempfile
 f = os.path.expanduser("~/.claude.json"); root = sys.argv[1]
-d = json.load(open(f)) if os.path.exists(f) else {}
+try:
+    with open(f) as source:
+        d = json.load(source)
+except FileNotFoundError:
+    d = {}
+except OSError as e:
+    sys.exit(f"lane: cannot read {f}: {e.strerror}")
+except (ValueError, RecursionError):
+    sys.exit(f"lane: invalid JSON in {f}; repair it before starting a Claude lane")
+projects = d.get("projects", {}) if isinstance(d, dict) else None
+if not isinstance(projects, dict) or not isinstance(projects.get(root, {}), dict):
+    sys.exit(f"lane: invalid project trust data in {f}; repair it before starting a Claude lane")
 p = d.setdefault("projects", {}).setdefault(root, {})
 if not p.get("hasTrustDialogAccepted"):
     p["hasTrustDialogAccepted"] = True
@@ -337,7 +378,7 @@ PY
       # The quote closes here so the outer lane shell substitutes the project validated cap into this single-quoted script.
       c="systemd-run --user --scope --quiet --expand-environment=no -p MemoryMax='"${mmax:-16G}"' -p MemorySwapMax=4G -p OOMPolicy=continue --"; $c true 2>/dev/null || c=
       exec $c sh -c "$1"' sh "$run" >/dev/null ||   # hc passes no env: set it here
-    { if [ -n "${rcopy:-}" ] && python3 "$HOME/lonca/bin/lonca_registry.py" "$wt"; then
+    { if [ -n "${rcopy:-}" ] && python3 -I "$HOME/lonca/bin/lonca_registry.py" "$wt"; then
         git -C "$repo" worktree remove -- "$wt" 2>/dev/null || true
       fi
       echo "lane: hc could not start terminal $name; left for cleanup: $ltmp and $result.lane.json" >&2; exit 1; }

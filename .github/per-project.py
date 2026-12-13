@@ -676,6 +676,7 @@ if sys.argv[1] == "send":
 if sys.argv[1] == "get":
     live = home / "live" / sys.argv[2]
     if not live.is_file():
+        print(json.dumps({"error": {"kind": "not_found"}}), file=sys.stderr)
         sys.exit(3)
     print(json.dumps({"state": "live", "cwd": live.read_text()}))
 """)
@@ -721,13 +722,33 @@ def smoke(base):
 
     brief, result = base / "brief.md", base / "result.md"
     brief.write_text("Read the fixture.\n")
+    herdr = base / "herdr location"
+    herdr.mkdir()
+    (home / ".herdr").symlink_to(herdr, target_is_directory=True)
+    assert not (home / ".codex").exists()
     run("lane", repo, "smoke", "codex:fixture", brief, result, "main", env=env)
-    rec = json.loads(result.with_suffix(".md.lane.json").read_bytes())
+    assert f'[projects."{repo}"]' in (home / ".codex/config.toml").read_text()
+    record = result.with_suffix(".md.lane.json")
+    rec = json.loads(record.read_bytes())
     wt = Path(rec["worktree"])
     argv = json.loads((home / "terminal.json").read_bytes())
     assert argv[argv.index("--cwd") + 1] == str(wt)
     assert git(wt, "branch", "--show-current", env=env) == "smoke"
     assert Path(rec["temp"]).is_dir()
+    assert wt.is_relative_to(herdr / "worktrees")
+
+    alias = base / "linked home"
+    alias.symlink_to(home, target_is_directory=True)
+    del rec["lead"]   # An older record with no lead can still establish ownership on reuse.
+    record.write_text(json.dumps(rec))
+    rerun = base / "rerun.md"
+    run("lane", repo, "smoke", "codex:fixture", brief, rerun, "main", env={**env, "HOME": str(alias)})
+    new_rec = json.loads(rerun.with_suffix(".md.lane.json").read_bytes())
+    assert new_rec["worktree"] == str(wt) and new_rec["branch_created"], new_rec
+    read = base / "read.md"
+    run("lane", "--read", repo, "linked", "omp:fixture", brief, read, "main", env={**env, "HOME": str(alias)})
+    read_wt = Path(json.loads(read.with_suffix(".md.lane.json").read_bytes())["worktree"])
+    assert read_wt.parent == wt.parent and read_wt.is_dir()
 
     outside = base / "plain"
     outside.mkdir()
@@ -737,6 +758,21 @@ def smoke(base):
     policy = run(SRC / "bin/deja-scope", repo, env=env)
     assert Path(policy).is_file() and f"DEJA_POLICY_FILE={policy}" in argv
     assert run(mcp, cwd=wt, env=mcp_env) == policy
+    if Path("/proc").is_dir():   # lane --close keeps the copy when it cannot inspect running processes
+        for command, script in (("gh", "echo '[]'"), ("docker", "exit 0")):
+            stub = stubs / command
+            stub.write_text(f"#!/bin/sh\n{script}\n")
+            stub.chmod(0o755)
+        linked_env = {**env, "HOME": str(alias)}
+        opened = json.loads(read.with_suffix(".md.lane.json").read_bytes())
+        output = run("lane", "--close", opened["name"], cwd=repo, env=linked_env)
+        assert not read_wt.exists() and f"removed the read copy {read_wt}" in output, output
+        run("lane", "--read", repo, "linked-cleanup", "omp:fixture", brief, read, "main", env=linked_env)
+        read_wt = Path(json.loads(read.with_suffix(".md.lane.json").read_bytes())["worktree"])
+        assert read_wt.parent == wt.parent and read_wt.is_dir()
+        config.write_text("min_free_gb = 0\nworktree_age_hours = 0\n")
+        output = run("ai-cleanup", cwd=repo, env=linked_env)
+        assert not read_wt.exists() and f"removed worktree {read_wt} " in output, output
     print("per-project smoke passed (install, init, fake hc launch, deja MCP inside and outside)")
 
 
@@ -878,6 +914,7 @@ def migration(base):
         assert '--extension "$HOME/lonca/config/omp-lane"' in argv[-1]
         # Copilot lanes keep their helpers on Copilot, read lanes too; the brief may set its own report length
         assert ("--smol github-copilot/" in argv[-1]) == model.startswith("github-copilot/")
+        assert ("--slow github-copilot/" in argv[-1]) == model.startswith("github-copilot/")
         assert "at most 30 lines unless the brief sets another length" in argv[-1]
         assert any(arg.startswith("DEJA_POLICY_FILE=") for arg in argv)
         assert not any(arg.startswith("GIT_CONFIG_") for arg in argv)   # lanes no longer carry a hooks path
@@ -968,21 +1005,30 @@ def migration(base):
     saved_config = config.read_text() if config.exists() else None
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text((saved_config or "") + "min_free_gb = 1000000000\n")
+    checkouts = set((home / ".herdr/worktrees").glob("*/*"))
     full = subprocess.run([SRC / "bin/lane", repo, "feat/full", "omp:example/small", brief,
                            home / ".cache/ai-runs/fixture/run/full.result", main], capture_output=True, text=True)
     assert full.returncode == 1 and "GB free" in full.stderr and "min_free_gb" in full.stderr, full.stderr
-    assert not list((home / ".herdr/worktrees").glob("*/feat-full"))
+    assert set((home / ".herdr/worktrees").glob("*/*")) == checkouts
     config.write_text(saved_config) if saved_config is not None else config.unlink()
-    # Two branches that map to one worktree folder: the second is refused, not run in the first one's worktree.
+    # Both branches can run even though their readable folder labels and initial terminal names match.
     first = json.loads((home / ".cache/ai-runs/fixture/run/fixture.result.lane.json").read_bytes())
     assert first["start_head"] == git(first["worktree"], "rev-parse", "HEAD") and first["brief"] == str(brief), first   # lonca#1552: where the lane began
-    result = home / ".cache/ai-runs/fixture/run/clash.result"
-    clash = subprocess.run([SRC / "bin/lane", repo, "feat-fixture", "omp:example/small", brief, result, main],
-                           capture_output=True, text=True)
-    assert clash.returncode and "existing worktree does not match" in clash.stderr, clash.stderr
-    # lonca#410: another repo's live lane holds the name: this one adds its hash; a live lane in this folder: refused
     live = home / "live"
     live.mkdir()
+    (live / first["name"]).write_text(first["worktree"])
+    result = home / ".cache/ai-runs/fixture/run/clash.result"
+    run(SRC / "bin/lane", repo, "feat-fixture", "omp:example/small", brief, result, main)
+    clash_file = Path(str(result) + ".lane.json")
+    clash = json.loads(clash_file.read_bytes())
+    assert clash["worktree"] != first["worktree"] and clash["name"] != first["name"], clash
+    assert git(clash["worktree"], "branch", "--show-current") == "feat-fixture"
+    assert git(first["worktree"], "branch", "--show-current") == "feat/fixture"
+    run(sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from lonca_registry import lane_worktree; import json; from pathlib import Path; "
+        "assert lane_worktree(json.loads(Path(sys.argv[2]).read_bytes()))", SRC / "bin", clash_file)
+    # lonca#410: another repo's live lane holds the name: this one adds its hash; a live lane in this folder: refused
+    result = home / ".cache/ai-runs/fixture/run/rerun.result"
     (live / first["name"]).write_text(str(base / "other-repo/worktree"))
     run(SRC / "bin/lane", repo, "feat/fixture", "omp:example/small", brief, result, main)
     second = json.loads(Path(str(result) + ".lane.json").read_bytes())
@@ -998,8 +1044,18 @@ def migration(base):
     for name in (first["name"], second["name"]):
         (live / name).unlink()
     live.rmdir()
+    # An existing empty folder is also somebody's path. Git itself would adopt it.
+    path_command = [sys.executable, "-I", SRC / "bin/lonca_registry.py", "--branch-path", "--", repo]
+    occupied = Path(run(*path_command, "feat/occupied"))
+    assert Path(run(*path_command, "-leading-dash")).parent == occupied.parent
+    occupied.mkdir()
+    refused = subprocess.run([SRC / "bin/lane", repo, "feat/occupied", "omp:example/small", brief, result, main],
+                             capture_output=True, text=True)
+    assert refused.returncode and "existing worktree does not match" in refused.stderr, refused
+    assert not list(occupied.iterdir())
+    git(repo, "show-ref", "--verify", "refs/heads/feat/occupied", ok=False)
     # lonca#1005: the agent's confirmation is waited for; without it the lane says so. A clean leftover worktree of the
-    # branch (a lane folder under another name) is reused, a changed one or one outside the lane folders is refused with the fix.
+    # branch (including an old lane folder) is reused. A changed one or one outside the lane folders is refused with the fix.
     ack = home / ".cache/ai-runs/fixture/run/ack.result"
     quiet = subprocess.run([SRC / "bin/lane", repo, "feat/ack", "omp:example/small", brief, ack, main], capture_output=True, text=True)
     assert quiet.returncode == 0 and "has not confirmed reading the brief" in quiet.stderr, quiet
@@ -1016,7 +1072,7 @@ def migration(base):
         sleep.unlink()
     assert near.returncode == 0 and "read the brief" in near.stdout and "not confirmed" not in near.stderr, near
     git(repo, "branch", "feat/left", main)
-    left = home / ".herdr/worktrees/leftover"
+    left = Path(first["worktree"]).parent / "feat-left"
     git(repo, "worktree", "add", "-q", left, "feat/left")
     reuse = subprocess.run([SRC / "bin/lane", repo, "feat/left", "omp:example/small", brief, home / ".cache/ai-runs/fixture/run/left.result", main],
                            capture_output=True, text=True)
@@ -1073,6 +1129,11 @@ def migration(base):
     mcp_file.write_text("{}")
     # A clean install has no ~/.claude.json yet: the lane writes the folder trust into a new private one.
     saved = claude_mcp.read_bytes()
+    for invalid in (b"", b"{", b'{"projects": []}'):
+        claude_mcp.write_bytes(invalid)
+        refused = subprocess.run(browser, capture_output=True, text=True)
+        assert refused.returncode and "repair it before starting a Claude lane" in refused.stderr, refused
+        assert "Traceback" not in refused.stderr and claude_mcp.read_bytes() == invalid, refused
     claude_mcp.unlink()
     run(*browser)
     assert json.loads(claude_mcp.read_bytes())["projects"][str(repo.resolve())]["hasTrustDialogAccepted"]

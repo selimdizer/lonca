@@ -20,10 +20,11 @@ project a little recall, never another project's sessions.
 import hashlib, json, os, shlex, subprocess, sys, tempfile, time
 
 from claude_session import duplicate
+from lonca_registry import WORKTREE_ROOT
 
 DIR = os.path.expanduser("~/.local/state/lonca/deja")
 WRITTEN = os.path.join(DIR, "settings-written")      # settings files this wrote, for install.sh --uninstall
-LANES = os.path.expanduser("~/.herdr/worktrees") + "/"
+LANES = str(WORKTREE_ROOT) + "/"
 HERE = os.path.dirname(os.path.realpath(__file__))
 UNSAFE = set("[]*?\\/!^")                             # glob syntax deja can't escape (it turns \ into /)
 UNMARKED = os.path.join(DIR, "unmarked.json")
@@ -173,7 +174,7 @@ def session():
         return
     cwd = event.get("cwd") or os.getcwd()
     p = project(cwd)
-    if p and cwd.startswith(LANES):
+    if p and os.path.realpath(cwd).startswith(LANES):
         return  # marked lanes receive their policy from the launcher
     f = ensure(cwd)
     if not f:

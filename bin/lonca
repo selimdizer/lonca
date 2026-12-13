@@ -787,13 +787,14 @@ def deja_servers():
 def unscoped_deja(servers, root, policy):
     """Pids of those servers working in root's project (its folders and lane worktrees) without the project's deja policy:
     none, or another project's."""
+    from lonca_registry import WORKTREE_ROOT
     owners = {}   # lane worktree -> its project's root, one lonca-project call per folder
     out = []
     for pid, cwd, have in servers:
         if policy and have == policy:
             continue
         if not cwd.is_relative_to(root):
-            if not cwd.is_relative_to(HOME / ".herdr/worktrees"):
+            if not cwd.is_relative_to(WORKTREE_ROOT):
                 continue
             if cwd not in owners:
                 # a lane worktree's .git file names its repo: only a repo under root is worth a lonca-project call

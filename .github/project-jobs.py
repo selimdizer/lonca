@@ -2024,14 +2024,59 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     # Receipts of files that are not lane records are skipped, not fatal, for every record reader.
     bad = home / ".cache/ai-runs/test/bad"
     bad.mkdir(parents=True)
-    for n, data in enumerate(({"repo": str(root), "base": "-", "project": str(home / "copies")}, ["not", "a", "record"])):
-        (bad / f"{n}.lane.json").write_text(json.dumps(data))
-        run("python3", "-c", "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
-            "from lonca_registry import remember; remember(Path(sys.argv[2]), 'lane', Path(sys.argv[3]))",
-            str(BIN), str(root), str(bad / f"{n}.lane.json"))
+    lane = {"name": "invalid-fixture", "repo": str(root), "worktree": str(root), "project": str(root),
+            "temp": str(temp), "base": "main", "branch": "main", "card": "test#2", "lead": ""}
+    for n, raw in enumerate(("{", "[]", json.dumps({"repo": str(root), "base": "-"}))):
+        (bad / f"{n}.lane.json").write_text(raw)
+    for field, value in (("branch", ["main"]), ("card", {}), ("started", "yesterday"), ("repo", "bad\u0000path")):
+        result = str(bad / field)
+        Path(result + ".lane.json").write_text(json.dumps({**lane, field: value, "result": result}))
+    for field in ("base", "temp"):
+        result = str(bad / ("missing-" + field))
+        incomplete = {**lane, "result": result, "name": "incomplete-fixture"}
+        del incomplete[field]
+        Path(result + ".lane.json").write_text(json.dumps(incomplete))
+    run("python3", "-c", "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+        "from lonca_registry import remember, STATE, key; root, folder = map(Path, sys.argv[2:]); "
+        "[remember(root, 'lane', p) for p in folder.glob('*.lane.json')]; "
+        "(STATE / 'activity' / key(root) / 'lane' / 'bad.json').write_text('[]')",
+        BIN, root, bad)
+    good_temp = temp / "lane-valid-record"
+    good_temp.mkdir()
+    run(BIN / "lane-record", "valid-fixture", root, "", "fixture", "main",
+        bad / "valid", "test#2", "main", root, root, good_temp)
+    # Older records may lack both the lead and the run folder identity needed for cleanup.
+    good_record = bad / "valid.lane.json"
+    good_data = json.loads(good_record.read_bytes())
+    del good_data["run_id"]
+    del good_data["lead"]
+    good_record.write_text(json.dumps(good_data))
+    board["projects"][0]["tasks"].append({"key": "test#2", "status": "doing"})
+    (stubs / "kanzo").write_text("#!/bin/sh\necho '" + json.dumps(board) + "'\n")
+    gh.write_text("""#!/bin/sh
+case "$*" in
+  "auth status") echo "Logged in to example.invalid account fixture" ;;
+  *" user") echo '{"login":"fixture"}' ;;
+  "pr list --head main "*) echo "https://example.invalid/own/repo/pull/2" ;;
+  *"/issues/1") echo '{"state":"closed"}' ;;
+  *"/issues/2") echo '{"state":"open","pull_request":{}}' ;;
+  *) echo '[]' ;;
+esac
+""")
     run(BIN / "lane-watch", "--dry-run")
-    run(BIN / "ai-cleanup", "--dry-run")   # the other record readers accept the mapped record
-    run(BIN / "kanzo-sync", "--dry-run")
+    run(BIN / "ai-cleanup", "--dry-run")
+    listed = run(BIN / "lanes", "--all")
+    assert "valid-fixture" in listed and "invalid-fixture" not in listed, listed
+    synced = run(BIN / "kanzo-sync", "--dry-run")
+    assert "test#2: url -> https://example.invalid/own/repo/pull/2 (lane valid-fixture)" in synced, synced
+    assert "test#2: doing -> review: PR open" in synced, synced
+    scanned = subprocess.run(["python3", "-c",
+                              "import sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import records, registered; "
+                              "projects = registered(); list(records(projects)); list(records(projects))", BIN],
+                             cwd=home, env=env, capture_output=True, text=True, check=True)
+    for field in ("base", "temp"):
+        expected = f"skipped lane record {bad / ('missing-' + field + '.lane.json')}: missing {field}"
+        assert scanned.stderr.splitlines().count(expected) == 1, scanned.stderr
     (stubs / "kanzo").write_text("#!/bin/sh\nexec /bin/sleep 30\n")
     hung_kanzo = subprocess.run([BIN / "kanzo-sync", "--dry-run"], env={**env, "LONCA_KANZO_SYNC_TIMEOUT": "0.2"},
                                  capture_output=True, text=True, timeout=10)

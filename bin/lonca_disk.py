@@ -116,18 +116,19 @@ def btrfs_warning(tmpdir=None):
     """One warning about any pressured lane filesystems, including before those folders exist."""
     if not hasattr(os, "O_PATH") or not shutil.which("btrfs"):
         return None
+    from lonca_registry import DEFAULT_TMPDIR, WORKTREE_ROOT
     try:
         minimum = _min_unallocated()
         if minimum == 0:
             return None
         if tmpdir is None:
-            tmpdir = _config("tmpdir", Path.home() / ".cache/lonca/tmp")
+            tmpdir = _config("tmpdir", DEFAULT_TMPDIR)
     except ValueError as error:   # the same complaint check_lane refuses with
         return str(error)
     except (OSError, subprocess.CalledProcessError):
         return None
     messages, usages = [], {}
-    for target in (Path(tmpdir), Path.home() / ".herdr/worktrees"):
+    for target in (Path(tmpdir), WORKTREE_ROOT):
         if not target.is_absolute():
             continue
         try:

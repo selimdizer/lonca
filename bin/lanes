@@ -5,7 +5,8 @@ unless --all; --mine: only the lanes this terminal (the lead calling it) started
 Reads ~/.cache/ai-runs/**/*.lane.json (written by `lane`) and one `hc ls` for the terminals' state.
 """
 import glob, json, os, subprocess, sys, time
-from lonca_registry import lane_watch_path, read_state
+from pathlib import Path
+from lonca_registry import RUN_ROOT, lane_watch_path, read_lane_record, read_state
 
 ALL = "--all" in sys.argv
 MINE = os.environ.get("HC_TERMINAL_ID", "") if "--mine" in sys.argv else None
@@ -13,12 +14,9 @@ env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE" and not k.starts
 ls = subprocess.run(["hc", "ls", "--all", "--json"], capture_output=True, text=True, env=env)
 terms = {t["name"]: t for t in (json.loads(ls.stdout).get("terminals", []) if ls.returncode == 0 and ls.stdout.strip() else []) if t.get("name")}
 rows = []
-for f in glob.glob(os.path.expanduser("~/.cache/ai-runs/**/*.lane.json"), recursive=True):
-    try:
-        r = json.load(open(f))
-    except (OSError, ValueError):
-        continue
-    if not isinstance(r, dict) or not isinstance(r.get("name"), str):
+for f in glob.glob(str(RUN_ROOT / "**/*.lane.json"), recursive=True):
+    r = read_lane_record(Path(f))
+    if r is None or "name" not in r:
         continue
     if MINE is not None and r.get("lead") != MINE:
         continue
