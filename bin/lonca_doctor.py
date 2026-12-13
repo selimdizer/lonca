@@ -10,6 +10,7 @@ Never changes anything: no fetch, no plugin command that writes, no timer comman
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -196,6 +197,16 @@ def timers_check():
     if sys.platform == "darwin":
         import plistlib
         agents, uid = HOME / "Library/LaunchAgents", str(os.getuid())
+
+        def program(name):
+            service = LIVE / f"config/systemd/{name}.service"
+            try:
+                line = next(x for x in service.read_text().splitlines() if x.startswith("ExecStart="))
+            except (OSError, StopIteration):
+                return None
+            return [str(Path(x).resolve()) if x.startswith("/") else x
+                    for x in shlex.split(line.split("=", 1)[1].replace("%h", str(HOME)).replace("%%", "%"))]
+
         for name in names:
             label = f"dev.lonca.{name}"
             plist = agents / f"{label}.plist"
@@ -206,9 +217,9 @@ def timers_check():
                 args = plistlib.loads(plist.read_bytes()).get("ProgramArguments", [])
             except Exception:   # any unreadable plist: reported as pointing nowhere
                 args = []
-            program = Path(args[0]).resolve() if args else None
-            if not program or not program.is_file() or not program.is_relative_to(LIVE.resolve()):
-                fail(f"launchd job {label} points to {program or 'no program'}, not {LIVE}",
+            wanted = program(name)
+            if not wanted or args != wanted:
+                fail(f"launchd job {label} runs {args or 'nothing'}, not the installer's {wanted}",
                      f"rm {plist} && {LIVE}/install.sh --yes --timers")
                 continue
             loaded = run("launchctl", "print", f"gui/{uid}/{label}")
