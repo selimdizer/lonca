@@ -381,7 +381,7 @@ def pause_if_idle(rec):
         return False
     if work_of(term, rec) != []:
         return False                     # a job, container or terminal of its own: pausing would kill it; None: cannot tell
-    if (time.time() - max(newest_change(wt), os.path.getmtime(rec["result"]))) / 60 < PAUSE_MIN:
+    if (time.time() - max(newest_change(wt), os.path.getmtime(rec["result"]), rec.get("resumed_at", 0), rec.get("round_at", 0))) / 60 < PAUSE_MIN:
         return False
     msg = f"{'would pause' if DRY else 'paused'} {name}: report written, idle for {PAUSE_MIN:g} min (lane --resume {name} to continue)"
     if DRY:

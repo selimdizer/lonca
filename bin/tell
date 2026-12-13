@@ -5,6 +5,9 @@ Never `hc send --force`: it types into a blocked program and answers its dialog.
 (status `blocked`: a permission prompt or question; hc exit code 9) is refused and types nothing. Only that case waits:
 tell retries for LONCA_TELL_WAIT seconds (default 120, every LONCA_TELL_STEP, default 5), then queues the message in
 ~/.cache/ai-runs/setup/tell-queue; lane-watch (every 10 min) runs `tell --flush`.
+A terminal that is merely `working` (a turn runs, no dialog) is waited for too, for LONCA_TELL_WORKING_WAIT seconds
+(default 60): the message is typed as soon as it is idle; after that it is sent as before (the agent queues it).
+`tell --fix <lane> <fix-file>`: marks the lane's fix round (like `lane --resume <name> <fix-file>`) and sends it the fix request.
 The text is typed after a sender line (`[LONCA lane <name> via tell: automatic message, not the owner ...]`).
 Every other failure is reported, never retried: no such terminal (3), finished (11), needs_target, status_mismatch, usage,
 hc missing or crashed. In the queue such an item becomes `.undeliverable` and the owner's setup session hears of it once;
@@ -21,6 +24,7 @@ from lonca_registry import framed, hc_call, hc_term
 
 QUEUE = Path.home() / ".cache/ai-runs/setup/tell-queue"
 WAIT, STEP = float(os.environ.get("LONCA_TELL_WAIT", 120)), float(os.environ.get("LONCA_TELL_STEP", 5))
+WORKING_WAIT = float(os.environ.get("LONCA_TELL_WORKING_WAIT", 60))
 STUCK, ORPHAN, KEEP = 86400, 3600, 30 * 86400   # blocked this long: give up; stale temp/claim; how long .undeliverable stays
 OK, BLOCKED, UNSURE, FAIL = "ok", "blocked", "unsure", "fail"
 
@@ -48,6 +52,34 @@ def identity(to):
         return None
     me = [(term.get("foreground") or {}).get("pid"), term.get("created_ms")] if term else []
     return None if None in me else me   # a field hc did not give is unknown, never a match
+
+
+def working(to):
+    term, known = hc_term(to)
+    st = term.get("status")
+    return known and (st.get("state") if isinstance(st, dict) else st) == "working"
+
+
+def fix_request(name, fix):
+    """(message, mark) for a fix request to the live lane `name`; mark() starts its fix round (only when the fix file has
+    numbered items, else there is nothing to compare). The round is marked only after the send, so a failed send leaves none."""
+    from lonca_registry import registered, records
+    found = [r for _, r in records(registered()) if r["name"] == name]
+    if len(found) != 1:
+        sys.exit(f"tell --fix: {'no' if not found else 'several'} registered lane named {name}")
+    if not os.path.isfile(fix):
+        sys.exit(f"tell --fix: no fix file {fix}")
+    here = os.path.dirname(os.path.realpath(__file__))
+    numbered = re.search(r"^\s*\d+[.)]\s", Path(fix).read_text(errors="replace"), re.M)
+
+    def mark():
+        if not numbered:
+            return print(f"tell --fix: {fix} has no numbered items (1. ...): sent without marking a fix round", file=sys.stderr)
+        r = subprocess.run([os.path.join(here, "lane-done"), "--round", found[0]["result"], fix])
+        if r.returncode:
+            sys.exit(r.returncode)
+    return (f"Your lead sent you a fix request. Read {os.path.realpath(fix)} and fix what it lists in this worktree. "
+            f"Then update your report at {found[0]['result']} and send DONE as before."), mark
 
 
 def queue(to, text, who, unsure=False, notice=False):
@@ -153,12 +185,22 @@ def main():
     if sys.argv[1:] == ["--list"]:
         return listing()
     if len(sys.argv) < 3:
-        sys.exit("usage: tell <terminal> <text> | tell --flush | tell --list")
+        sys.exit("usage: tell <terminal> <text> | tell --fix <lane> <fix-file> | tell --flush | tell --list")
+    mark = None
+    if sys.argv[1] == "--fix":
+        if len(sys.argv) != 4:
+            sys.exit("usage: tell --fix <lane> <fix-file>")
+        text, mark = fix_request(sys.argv[2], sys.argv[3])
+        sys.argv[1:] = [sys.argv[2], text]
     lane = os.environ.get("LONCA_LANE")
     as_ = os.environ.get("LONCA_TELL_AS")   # a Lonca tool that sends through tell names itself
     to, text = sys.argv[1], framed(as_ or (f"lane {lane} via tell" if lane else f"terminal {os.environ.get('HC_TERMINAL_ID', '?')} via tell"), " ".join(sys.argv[2:]))
     who, end = identity(to), time.monotonic() + WAIT
+    busy_end = time.monotonic() + min(WORKING_WAIT, WAIT)   # a caller that does not wait (WAIT 0, lane-watch) does not wait here either
     while True:
+        if who and time.monotonic() < busy_end and working(to):   # idle soon: typing into a running turn is the worse delivery
+            time.sleep(STEP)
+            continue
         r, why = send(to, text)
         if r == BLOCKED and who and time.monotonic() < end:   # only a known terminal is waited for: a name could be anyone's later
             time.sleep(STEP)
@@ -170,6 +212,8 @@ def main():
     if r != OK:
         queue(to, text, who, unsure=r == UNSURE)
         print(f"tell: {to} is blocked or silent; queued, lane-watch delivers it when it is free")
+    if mark:
+        mark()   # sent or queued: the round starts now
 
 
 if __name__ == "__main__":

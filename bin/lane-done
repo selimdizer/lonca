@@ -3,7 +3,7 @@
   lane-done <result-file> ["outcome"]   the lane, after writing its report: checks the branch, the result and the files,
                                         prints one line (OK, or the failures) and sends `DONE: outcome [check: ...] — result` to the lead
   lane-done --ack <result-file>         the lane, once it has read its brief: `lane` waits for this and says when it did not come
-  lane-done --round <result-file> <fix-file>   the lead, before sending a fix round: remembers the lane's HEAD and the numbered items; the next DONE
+  lane-done --round <result-file> <fix-file>   the lead (`lane --resume <name> <fix-file>` and `tell --fix` do it themselves; a lane is refused): remembers the lane's HEAD and the numbered items; the next DONE
                                         says so when there is no new commit since (the lead decides)
 lane-watch runs the same check for a result nobody ran it for (10 min after the report), so it cannot be skipped."""
 import json, os, re, sys, time
@@ -25,6 +25,8 @@ def main(argv):
         Path(argv[1] + ".ack").touch()
         return
     if argv[:1] == ["--round"] and len(argv) == 3:
+        if os.environ.get("LONCA_LANE"):
+            sys.exit("lane-done --round: for the lead, not for a lane (a lane's DONE says whether its round got a new commit)")
         rec = load(argv[1])
         head = _git(rec["worktree"], "rev-parse", "HEAD")
         if not head:
