@@ -945,6 +945,9 @@ def global_status(folder):
         print(f"  GitHub API: {rate}")
     else:
         print("  GitHub API: not reachable")
+    from lonca_test_resource import slot_holders
+    for cls, _, text in slot_holders():
+        print(f"  test slot ({cls}): {text}")
     legacy = legacy_settings(folder)
     if legacy:
         print("  warning: global install still present: run lonca migrate --dry-run (" + ", ".join(legacy) + ")")

@@ -93,7 +93,7 @@ def test_slot_pressure(home):
                               stderr=subprocess.PIPE, text=True) as waiting:
             try:
                 stderr = read_line(waiting.stderr)
-                assert "waiting for a test slot" in stderr and not ran.exists(), stderr
+                assert "waiting for a long test slot" in stderr and not ran.exists(), stderr
                 load.write_text(low_load)
                 memory.write_text(enough_mem)
                 assert waiting.wait(15) == 0 and ran.exists()
@@ -122,7 +122,7 @@ def test_slot(home):
     assert a.wait(30) == 0 and b.wait(30) == 7, "exit codes are passed through"
     waited += b.stderr.read()
     assert log.read_text().split() == ["a-start", "a-end", "b-start"], log.read_text()
-    assert waited.count("waiting for a test slot (queue position 1)") == 1 and "lane-a: sh -c" in waited, waited
+    assert waited.count("waiting for a long test slot (queue position 1") == 1 and "lane-a: sh -c" in waited, waited
     assert not a.stderr.read()
     # the queue position is only shown: any waiter takes a free slot, so a stopped waiter ahead blocks nobody;
     # a stray directory or FIFO in the queue folder is not a waiter
@@ -134,11 +134,11 @@ def test_slot(home):
     try:
         assert read_line(a.stdout) == "ready\n"
         b = subprocess.Popen(slot + ["sh", "-c", f"echo b >> {log}"], env=env, stderr=subprocess.PIPE, text=True)
-        assert "(queue position 1)" in read_line(b.stderr)
+        assert "(queue position 1" in read_line(b.stderr)
         (queue / "0-dir").mkdir()
         os.mkfifo(queue / "0-fifo")
         c = subprocess.Popen(slot + ["sh", "-c", f"echo c >> {log}"], env=env, stderr=subprocess.PIPE, text=True)
-        assert "(queue position 2)" in read_line(c.stderr)
+        assert "(queue position 2" in read_line(c.stderr)
         b.send_signal(signal.SIGSTOP)
     finally:
         a.stdin.close()
@@ -171,7 +171,7 @@ def test_slot(home):
             assert r.returncode == 75 and time.monotonic() - t0 < wait + 5 and not ran.exists(), (r.returncode, r.stderr)
             # stdout too: `... | grep` drops the exit code and stderr, and the greps people use match this line
             assert r.stdout.startswith("NOT RUN: test-slot FAILED") and "0 tests passed" in r.stdout and "touch" in r.stdout, r.stdout
-            assert f"no test slot after {wait} s (queue position 1)" in r.stderr, r.stderr
+            assert f"no long test slot after {wait} s (queue position 1" in r.stderr, r.stderr
             assert "lane-h?[2J: sleep 30" in r.stderr and "\x1b" not in r.stderr, r.stderr
     finally:
         hold.terminate(); hold.wait(10)   # test-slot passes SIGTERM on to its sleep
@@ -542,8 +542,68 @@ def lane_containers(home):
         docker("network", "rm", project + "_default", other_project + "_default", tag + "_default")
 
 
+def slot_classes(home):
+    """--class short beside the long slots, and the per-project share of the long slots."""
+    env = fixture_env(home)
+    (home / ".config/lonca").mkdir(parents=True)
+    (home / ".config/lonca/config.toml").write_text(LIMITS_OFF + "test_slots = 2\n")
+    exe = str(SRC / "bin/test-slot")
+
+    def hold(project, *flags):
+        p = subprocess.Popen([exe, *flags, "--", "sh", "-c", "echo ready; cat >/dev/null"], env=dict(env, LONCA_PROJECT=project),
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert read_line(p.stdout) == "ready\n"
+        return p
+
+    def attempt(project, *flags, wait="0", cmd=("true",), **kw):
+        return subprocess.run([exe, "--max-wait", wait, *flags, "--", *cmd], env=dict(env, LONCA_PROJECT=project),
+                              capture_output=True, text=True, timeout=30, **kw)
+
+    holders = []
+    try:
+        # a short suite runs while every long slot is taken, and short suites share one slot
+        holders = [hold("a"), hold("a")]
+        assert attempt("b").returncode == 75
+        assert attempt("b", "--class", "short").returncode == 0
+        holders.append(hold("b", "--class", "short"))
+        r = attempt("b", "--class", "short")
+        assert r.returncode == 75 and "short test slot" in r.stderr and " b / no lane: sh -c" in r.stderr, r
+        assert "-n sets the long slots" in attempt("b", "--class", "short", "-n", "2").stderr
+        assert attempt("b", "--class", "huge").returncode and attempt("b", "--class", "short", "--resource", "x").returncode
+        # a killed wrapper leaves its command holding the short slot
+        holders[2].kill()
+        assert attempt("b", "--class", "short").returncode == 75
+    finally:
+        for p in holders:
+            p.stdin.close()
+            p.wait(30) if p.poll() is None else None
+    # fair share: a at its share (1 of 2 slots), c holds the other, b waits: a may not take the slot c frees
+    a, c = hold("a"), hold("c")
+    waiter = subprocess.Popen([exe, "--", "true"], env=dict(env, LONCA_PROJECT="b"), stderr=subprocess.PIPE, text=True)
+    try:
+        assert "(queue position 1; while another project waits, one project holds at most 1 of 2 long slots)" in read_line(waiter.stderr)
+        waiter.send_signal(signal.SIGSTOP)   # b stays a live waiter, so a free slot is not taken by it
+        a.kill()                             # the wrapper dies, its command keeps the slot and the project
+        c.stdin.close()
+        assert c.wait(30) == 0
+        r = attempt("a", wait="3")
+        assert r.returncode == 75 and "(queue position 2 (this project is at its share" in r.stderr, r
+        assert attempt("c").returncode == 0, "another project is not held back"
+    finally:
+        waiter.send_signal(signal.SIGCONT)
+    assert waiter.wait(30) == 0, "b takes the free slot"
+    assert attempt("a", wait="10").returncode == 0, "nobody waits: a may use the second slot"
+    a.stdin.close()
+    # one slot: nothing to share
+    h = hold("a", "-n", "1")
+    r = attempt("b", "-n", "1", wait="0")
+    assert "test_slots is 1, so there is nothing to share" in r.stderr, r
+    h.stdin.close()
+    assert h.wait(30) == 0
+
+
 if __name__ == "__main__":
-    tests = (test_slot_pressure, named_slots, test_slot, merge_pr_unknown, merge_checks_events, lane_env_fallback, resource_setup)
+    tests = (test_slot_pressure, named_slots, test_slot, slot_classes, merge_pr_unknown, merge_checks_events, lane_env_fallback, resource_setup)
     if sys.argv[1:] == ["--smoke"]:
         print("SKIP lane_containers (requires the Ubuntu Docker/Compose fixture)")
     else:

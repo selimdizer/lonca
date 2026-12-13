@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""test-slot [-n N | --resource NAME] [--max-wait SECONDS] -- <command>
+"""test-slot [-n N | --class short|long | --resource NAME] [--max-wait SECONDS] -- <command>
 
 Heavy suites wait for one of N slots and for load and memory to allow another job. N comes
 from -n, test_slots in ~/.config/lonca/config.toml, or 2. See lonca-config --help for limits.
+--class long (the default) takes one of the N slots. --class short (a suite of a few minutes) takes the one
+short slot beside them, so it never queues behind a long suite. While another project waits for a long slot,
+one project holds at most N-1 long slots (with N=1 there is nothing to share).
 --resource NAME waits for one named lock, independent of the heavy test slots.
 
 Locks are shared across projects (flock). Waiters register for queue position display; any
@@ -28,13 +31,16 @@ from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))
-from lonca_test_resource import RESOURCE_NAME, resource_dir, resource_held, slots_dir
+from lonca_test_resource import RESOURCE_NAME, resource_dir, resource_held, slot_holders, slots_dir, waiting_projects
 
 args = sys.argv[1:]
 n = max_wait = resource = None
-while args[:1] in (["-n"], ["--max-wait"], ["--resource"]) and len(args) > 1:
+cls = "long"
+while args[:1] in (["-n"], ["--max-wait"], ["--resource"], ["--class"]) and len(args) > 1:
     if args[0] == "-n":
         n = args[1]
+    elif args[0] == "--class":
+        cls = args[1]
     elif args[0] == "--resource":
         resource = args[1]
     else:
@@ -127,7 +133,11 @@ def pressure():
 
 if max_wait is not None:
     max_wait = seconds(max_wait, "--max-wait")
+if cls not in ("long", "short"):
+    sys.exit(f"test-slot: --class must be short or long, not {cls!r}")
 if resource is not None:
+    if cls != "long":
+        sys.exit("test-slot: --class applies only to heavy test slots")
     if not RESOURCE_NAME.fullmatch(resource):
         sys.exit("test-slot: resource name must be 1–64 letters, digits, underscores or hyphens, starting with a letter or digit")
     if n is not None:
@@ -139,6 +149,8 @@ if resource is not None:
 else:
     if os.environ.get("LONCA_TEST_SLOT"):
         reenter()   # waiting for a second heavy slot would deadlock with N=1
+    if cls == "short" and n is not None:
+        sys.exit("test-slot: -n sets the long slots; the short class has one slot")
     if n is None:
         n = config("test_slots", "2")
     try:
@@ -157,7 +169,7 @@ folder.mkdir(parents=True, mode=0o700, exist_ok=True)
 
 
 def slot(i):
-    path = folder / f"slot-{i}"
+    path = folder / (f"short-{i}" if cls == "short" else f"slot-{i}")
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -182,13 +194,12 @@ def printable(value):
 
 def holders():
     busy = []
-    for i in range(n):
+    for i in range(1 if cls == "short" else n):
         fd = slot(i)
         try:
             if not lock(fd):
                 info = os.read(fd, 4096).decode(errors="replace")
-                if resource is not None:
-                    info = info.partition("\n")[2]   # skip the guard's ownership marker
+                info = info.partition("\n")[2]   # skip the ownership marker (resource) or project line (slot)
                 if info.strip():
                     busy.append(printable(info.strip()))
         finally:
@@ -196,7 +207,34 @@ def holders():
     return "; ".join(busy) or "none"
 
 
-queue = folder / "queue"
+_project = None
+
+
+def project_name():
+    global _project
+    if _project is None:
+        _project = os.environ.get("LONCA_PROJECT")
+        if not _project:
+            found = subprocess.run([BIN / "lonca-project"], capture_output=True, text=True)
+            if found.returncode not in (0, 3):
+                print(f"test-slot: {found.stderr.strip() or 'could not resolve the current project'}", file=sys.stderr)
+                _project = "unknown project"
+            else:
+                _project = found.stdout.partition("\t")[0] or "no project"
+        _project = printable(_project).replace("\n", " ")
+    return _project
+
+
+def share_blocked():
+    """Fair share: while another project waits for a long slot, one project holds at most n-1 of them.
+    Counts are read from the held locks, so a SIGKILLed wrapper whose command still runs keeps counting."""
+    if resource is not None or cls != "long" or n < 2:
+        return False
+    mine = sum(1 for c, p, _ in slot_holders(folder) if c == "long" and p == project_name())
+    return mine >= n - 1 and any(p != project_name() for p in waiting_projects(queue))
+
+
+queue = folder / ("queue-short" if cls == "short" else "queue")
 place = entry = None
 
 
@@ -206,6 +244,7 @@ def join_line():
     queue.mkdir(mode=0o700, exist_ok=True)
     place = queue / f"{time.time_ns():020d}-{os.getpid()}"
     entry = os.open(place, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    os.write(entry, project_name().encode())   # the project is visible to the fair-share check before the lock is
     fcntl.flock(entry, fcntl.LOCK_EX)  # shortcut: a scanner can remove the entry before this lock, affecting display only
 
 
@@ -239,21 +278,15 @@ def position():
 
 
 def run(fd, i):
-    project = os.environ.get("LONCA_PROJECT")
-    if not project:
-        found = subprocess.run([BIN / "lonca-project"], capture_output=True, text=True)
-        if found.returncode not in (0, 3):
-            print(f"test-slot: {found.stderr.strip() or 'could not resolve the current project'}", file=sys.stderr)
-            project = "unknown project"
-        else:
-            project = found.stdout.partition("\t")[0] or "no project"
+    project = project_name()
     lane = os.environ.get("LONCA_LANE") or "no lane"
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     holder = printable(f"{project} / {lane}: {shlex.join(cmd)}")
     env = dict(os.environ)
     prefix = ""
     if resource is None:
-        env["LONCA_TEST_SLOT"] = str(folder / f"slot-{i}")
+        env["LONCA_TEST_SLOT"] = str(folder / (f"short-{i}" if cls == "short" else f"slot-{i}"))
+        prefix = project + "\n"
     else:
         marker = f"{resource}:{os.getpid()}:{time.time_ns()}"
         inherited = env.get("LONCA_TEST_RESOURCE")
@@ -275,6 +308,14 @@ def run(fd, i):
         pass   # the holder text stays: a background child may still hold the lock, and the next holder overwrites it
 
 
+def share_text():
+    if cls == "short":
+        return "short suites wait only for other short suites"
+    if n < 2:
+        return "test_slots is 1, so there is nothing to share"
+    return f"while another project waits, one project holds at most {n - 1} of {n} long slots"
+
+
 def status(pos, metrics):
     load, memory = metrics
     load_text = "unavailable" if load is None else f"{load:.2f}/core"
@@ -283,11 +324,14 @@ def status(pos, metrics):
         load_text += f" (limit {load_limit:g}/core)"
     if mem_limit and (memory is None or memory < mem_limit):
         memory_text += f" (minimum {mem_limit:g} MiB)"
-    return f"(queue position {pos}): load {load_text}, available memory {memory_text}; held by: {holders()}"
+    blocked = " (this project is at its share)" if share_blocked() else ""
+    rule = "" if resource is not None else f"; {share_text()}"
+    return (f"(queue position {pos}{blocked}{rule}): load {load_text}, "
+            f"available memory {memory_text}; held by: {holders()}")
 
 
 def wait():
-    label = f"resource {resource}" if resource is not None else "test slot"
+    label = f"resource {resource}" if resource is not None else f"{cls} test slot"
     deadline = time.monotonic() + max_wait
     metrics = None
     told = None
@@ -298,7 +342,10 @@ def wait():
             load, memory = metrics or (None, None)
             if ((not load_limit or load is not None and load <= load_limit)
                     and (not mem_limit or memory is not None and memory >= mem_limit)):
-                for i in range(n):
+                blocked = share_blocked()
+                for i in range(1 if cls == "short" else n):
+                    if blocked:
+                        break
                     fd = slot(i)
                     try:
                         if lock(fd):
@@ -316,9 +363,9 @@ def wait():
             print(f"NOT RUN: test-slot FAILED to get a slot (error, exit 75), 0 tests passed or failed: {shlex.join(cmd)}",
                   flush=True)
             return 75
-        if pos != told:
+        if (pos, share_blocked()) != told:
             print(f"waiting for a {label} {status(pos, metrics or pressure())}", file=sys.stderr, flush=True)
-            told = pos
+            told = (pos, share_blocked())
         time.sleep(max(0, min(2, deadline - time.monotonic())))
 
 

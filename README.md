@@ -346,6 +346,15 @@ macOS uses `sysctl vm.loadavg` and estimates available memory from free and spec
 `vm_stat`. This conservative estimate leaves inactive pages out because reclaiming them can require
 work under pressure. An unreadable measurement holds a heavy suite in the queue while its limit is enabled.
 
+Two classes share the machine. `--class long` (the default) takes one of the `test_slots`.
+`--class short` takes the one short slot beside them, so a short suite never queues behind a long one. Use
+short for a suite that ends in a few minutes (a unit-test run, lint, typecheck, one package's tests) and
+long for full integration or end-to-end suites. Short suites wait only for other short suites. The load and
+memory limits apply to both. While another project waits for a long slot, one project holds at most
+`test_slots` - 1 long slots, so no project fills the machine (with `test_slots = 1` there is nothing to
+share). The wait message shows the class, the queue position, this rule and the holders; `lonca status`
+lists the held slots per class.
+
 Use `~/lonca/bin/test-slot --resource <name> -- <command>` for exclusive use of a shared resource.
 Each name has its own lock across projects running under the same account on the machine. Named locks
 operate independently of heavy slots and their pressure limits. Both modes use `--max-wait` or
