@@ -145,6 +145,8 @@ probe_ancestor() {
     [ "$seen" = "$expected" ] || exit 1
     filtered=$("$guard" "$@" -f "$pattern" 2>"$diag")
     [ "$?" -eq 1 ] && [ -z "$filtered" ] || exit 1
+    count=$("$guard" "$@" -c -f "$pattern" 2>/dev/null)
+    [ "$?" -eq 1 ] && [ "$count" = 0 ] || exit 1
     if [ "$seen" = includes ]; then
       grep -q "left out" "$diag"
     else

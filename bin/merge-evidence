@@ -6,7 +6,7 @@
 WRITE: appends the checker's text verbatim (a re-check appends: history stays, and the last verdict is the one that
 counts) plus the final lines merge-pr reads: VERDICT/SECURITY, HEAD, and for verify also PERF, HEAD. Only bare result lines count (a whole line in ** is allowed; quoted, listed, fenced or indented lines are ignored): the
 block of VERDICT/PERF/SECURITY/HEAD lines at the very start and/or the very end of the text, its HEAD the first HEAD: after
-the line in its block (VERDICT and PERF else the nearest before; SECURITY needs one after it). Refused: a start and an end block that disagree, another bare line of
+the line in its block (VERDICT and PERF may use the nearest HEAD before the line; SECURITY needs one after it). Refused: a start and an end block that disagree, another bare line of
 the same kind with a different value. A verdict word that is not
 one of the values below is refused, nothing written. With --pr <n>, or when <run-dir>/<lane>.result.md.lane.json names the
 lane's repo and branch (--pr alone needs that record or -R <repo-dir>), the HEAD must be that PR's head, else nothing

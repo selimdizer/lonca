@@ -4,6 +4,9 @@ name; memory-context follows the group the memory index assigns to the folder; `
 is allowed to remove; a project's `lane_memory_max` reaches the lane's systemd scope."""
 import hashlib, json, os, select, shutil, subprocess, sys, tempfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from fixture_home import outside_temp_command, temporary_home
 
 SRC = Path(__file__).resolve().parents[1]
 
@@ -128,9 +131,8 @@ def memory_group(home):
 def rmtemp(home):
     """`bin/rmtemp` removes a directory only when it is a temp, ours, no mount point and unused, and only where
     ai-cleanup may sweep: a cache folder is not a deletion target except Lonca's own tmpdir."""
-    # Fixture homes live under TMPDIR, itself a temp root: the temp root here is its own, outside every fixed one.
-    outside_root = Path(tempfile.mkdtemp(dir=os.path.expanduser("~"))).resolve()
-    try:
+    with temporary_home() as fixture:
+        outside_root = Path(fixture).resolve()
         temp = outside_root / "cache"
         tmpdir = temp / "lonca/tmp"
         tmpdir.mkdir(parents=True)
@@ -148,7 +150,7 @@ def rmtemp(home):
         assert r.returncode == 0 and not doomed.exists(), r.stderr
         outside = outside_root / "keep"
         outside.mkdir()
-        r = run(SRC / "bin/rmtemp", str(outside), env=env, ok=False)
+        r = run(*outside_temp_command(outside_root, SRC / "bin/rmtemp", outside), env=env, ok=False)
         assert r.returncode and "not under a temp root" in r.stderr and outside.is_dir(), r.stderr
         r = run(SRC / "bin/rmtemp", str(temp), env=env, ok=False)   # the root itself is not strictly inside it
         assert r.returncode and temp.is_dir(), r.stderr
@@ -190,8 +192,16 @@ def rmtemp(home):
             holder.stdin.close()
             holder.wait(timeout=10)
             holder.stdout.close()
-    finally:
-        shutil.rmtree(outside_root)
+
+
+def fallback_home(home):
+    with patch("fixture_home.getpwuid", side_effect=KeyError):
+        rmtemp(home)
+    fallback = tempfile.TemporaryDirectory(dir=home)
+    with patch("fixture_home.getpwuid", return_value=SimpleNamespace(pw_dir=str(home))), \
+         patch("fixture_home.tempfile.TemporaryDirectory", side_effect=[PermissionError(), fallback]), \
+         temporary_home() as fixture:
+        assert Path(fixture).parent == home
 
 
 def lane_memory_max(home):
@@ -215,13 +225,20 @@ def lane_memory_max(home):
     # Python < 3.11 has no tomllib: a bare value must still be an error, a quoted one still read
     fallback = ("import runpy, sys; sys.modules['tomllib'] = None; sys.argv = sys.argv[1:]; "
                 "runpy.run_path(sys.argv[0], run_name='__main__')")
-    def old_python():
-        return run(sys.executable, "-c", fallback, SRC / "bin/lonca-project", "--memory-max", root, env=env, ok=False)
-    r = old_python()
+    def old_python(*flags):
+        return run(sys.executable, "-c", fallback, SRC / "bin/lonca-project", *flags, root, env=env, ok=False)
+    r = old_python("--memory-max")
     assert r.returncode and "lane_memory_max" in r.stderr and "Traceback" not in r.stderr, r.stderr
     marker.write_text('name = "p"\nlane_memory_max = "8G"\n')
-    r = old_python()
+    r = old_python("--memory-max")
     assert r.returncode == 0 and r.stdout.strip() == "8G", (r.stdout, r.stderr)
+    marker.write_text('name = "p"\n[lane]\nlane_memory_max = 8\n')
+    for r in (run(SRC / "bin/lonca-project", "--memory-max", root, env=env, ok=False), old_python("--memory-max")):
+        assert r.returncode == 0 and not r.stdout and not r.stderr, r
+    for quoted in ('"a#b"', "'a#b'"):
+        marker.write_text(f"name = {quoted}  # x\n")
+        r = old_python()
+        assert r.returncode == 0 and r.stdout.strip() == f"a#b\t{root}", r
 
 
 def claude_settings(home):
@@ -236,9 +253,26 @@ def claude_settings(home):
         assert r.returncode == 2 and "settings.local.json" in r.stderr and "Traceback" not in r.stderr, (text, r.stderr)
 
 
-base = Path(tempfile.mkdtemp()).resolve()
+def detached_status(home):
+    """A detached shell dying before it writes its status makes the harness fail immediately."""
+    fixture = home / "lead-test.py"
+    fixture.write_text("""import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import lead_shell
+lead_shell.lane_ancestor = lambda: True
+lead_shell.lead_shell()
+os.kill(os.getppid(), signal.SIGKILL)
+""")
+    env = fixture_env(home)
+    env.pop("LONCA_LEAD_SHELL", None)
+    r = subprocess.run([sys.executable, fixture, SRC / ".github"], env=env, capture_output=True, text=True, timeout=10)
+    assert r.returncode == 1 and "detached test shell exited without its status" in r.stderr, r
+
+
+# rmtemp fixtures need a known system temp root, not the calling lane's own TMPDIR.
+base = Path(tempfile.mkdtemp(dir="/tmp")).resolve()
 try:
-    for t in (kanzo_set, memory_group, rmtemp, lane_memory_max, claude_settings):
+    for t in (kanzo_set, memory_group, rmtemp, fallback_home, lane_memory_max, claude_settings, detached_status):
         home = base / t.__name__
         home.mkdir()
         t(home)
