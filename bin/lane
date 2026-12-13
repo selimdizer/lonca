@@ -252,7 +252,7 @@ else ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX")
 lenv="$ltmp/lane.env" benv="$ltmp/bash_env"
 sq() { printf '%s' "$1" | sed "s/'/'\\\\''/g"; }
 # a read lane has no one to notify here (its own DONE below reports the stop) and no session to pause
-wl=${HC_TERMINAL_ID:-} wm=--mark; [ $ro = 0 ] || { wl=; wm=; }
+wl=${HC_TERMINAL_ID:-} wm="--mark --full"; [ $ro = 0 ] || { wl=; wm=; }
 wrap=; case $agent in claude-api:*) wrap="python3 '$(sq "$(dirname "$(realpath "$0")")")/lane-api' run '$(sq "$repo")' --lead '$wl' $wm --lane '$name' --log '$(sq "$ltmp")/api-stream.jsonl'" ;; esac
 if [ $resume = 0 ]; then
 printf '%s\n' "$lane_env" > "$lenv"

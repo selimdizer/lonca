@@ -2,7 +2,7 @@
 """lane-api: run `claude -p` headless on the project's API credit (a `claude-api:<role>[:<model>]` lane, or a checker via `lonca-role --api`).
 
   lane-api check <dir>                                    the project's API settings, key file and claude version are usable
-  lane-api run <dir> [--lead T] [--lane N] [--mark] [--log F] [--answer F] -- <claude args...>
+  lane-api run <dir> [--lead T] [--lane N] [--mark] [--full] [--log F] [--answer F] -- <claude args...>
   lane-api key <key-file> <NAME>                          prints the key: Claude's `apiKeyHelper` (not for you)
 
 The key lives only in ~/.config/lonca/secrets/<project>.env (mode 600, line `NAME=value`, NAME = `api_key_env` of .lonca.toml). It reaches only
@@ -13,6 +13,7 @@ says apiKeySource is apiKeyHelper. Claude 2.1.110 or newer (api_error_status, th
 The run is stream-json, copied to --log. Limits: `--max-budget-usd` (api_max_usd) and `--max-turns` (api_max_turns). A real stop (an error
 result: budget, turns, 402 no credit, or a failed run) sends one notice to --lead (else stderr), exits 3 (budget/turns), 4 (credit) or 1, and with
 --mark pauses the lane in lane-watch's state with its session, so `lane --resume` continues it. A finished run is never a stop, whatever it cost.
+--full: the run gets the tool permissions of a normal lane (see ALLOW); without it only Claude's read-only tools run.
 --answer F: the final answer is written there (a read lane's report; on a stop the reason). Otherwise the answer goes to stdout, the cost to stderr."""
 import json, os, re, shlex, stat, subprocess, sys
 
@@ -89,25 +90,39 @@ def notice(lead, lane, text, key, mark):
     return msg
 
 
-def with_helper(args, helper):
-    """Claude's own --settings JSON (the lane's) gets apiKeyHelper added; one --settings only."""
+# CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 makes Claude force permission mode `default`, whatever --permission-mode says (checked with 2.1.346): a lane
+# would not run Bash or Edit. The settings file's allow rules still apply, so a full lane gets the tools a bypassPermissions lane has.
+# shortcut: MCP rules are per server (`mcp__*` is not matched); these plus the servers of the worktree's .mcp.json, add others to the project's own settings.
+ALLOW = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Skill", "mcp__kanzo", "mcp__deja", "mcp__plugin_lonca_deja"]
+
+
+def with_helper(args, helper, full):
+    """Claude's own --settings JSON (the lane's) gets apiKeyHelper (and, for a `full` lane, the allow rules) added; one --settings only."""
     args = list(args)
-    if "--settings" in args:
-        i = args.index("--settings") + 1
+    extra = {"apiKeyHelper": helper}
+    i = args.index("--settings") + 1 if "--settings" in args else None
+    try:
+        cfg = json.loads(args[i]) if i is not None else {}
+    except (IndexError, ValueError):
+        die("--settings is not JSON")
+    if full:
         try:
-            cfg = json.loads(args[i])
-        except (IndexError, ValueError):
-            die("--settings is not JSON")
-        args[i] = json.dumps({**cfg, "apiKeyHelper": helper})
-        return args
-    return ["--settings", json.dumps({"apiKeyHelper": helper}), *args]
+            servers = list(json.load(open(".mcp.json")).get("mcpServers", {}))
+        except (OSError, ValueError, AttributeError):
+            servers = []
+        perms = cfg.get("permissions") or {}
+        extra["permissions"] = {**perms, "allow": [*perms.get("allow", []), *ALLOW, *(f"mcp__{n}" for n in servers)]}
+    if i is None:
+        return ["--settings", json.dumps({**cfg, **extra}), *args]
+    args[i] = json.dumps({**cfg, **extra})
+    return args
 
 
 def run(directory, argv):
-    opts = {"--lead": None, "--lane": None, "--log": None, "--answer": None, "--mark": False}
+    opts = {"--lead": None, "--lane": None, "--log": None, "--answer": None, "--mark": False, "--full": False}
     while argv and argv[0] in opts:
-        if argv[0] == "--mark":
-            opts["--mark"], argv = True, argv[1:]
+        if argv[0] in ("--mark", "--full"):
+            opts[argv[0]], argv = True, argv[1:]
         elif len(argv) < 2 or argv[1] == "--":
             die(f"{argv[0]} needs a value: " + USAGE_RUN, 2)
         else:
@@ -132,7 +147,7 @@ def run(directory, argv):
     except Refuse as e:   # the lane is up: tell the lead once, mark it resumable, like any stop
         return stop(1, f"not started: {e.args[0]}; fix it, then lane --resume.")
     helper = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.join(BIN, 'lane-api'))} key {shlex.quote(keyfile)} {shlex.quote(var)}"
-    cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(usd), "--max-turns", str(turns), *with_helper(argv[1:], helper)]
+    cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(usd), "--max-turns", str(turns), *with_helper(argv[1:], helper, opts["--full"])]
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV}
     env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"
     clean = lambda t: str(t).replace(key, "[REDACTED]")
@@ -188,7 +203,7 @@ def run(directory, argv):
     return 0
 
 
-USAGE_RUN = "lane-api run <dir> [--lead T] [--lane N] [--mark] [--log F] [--answer F] -- <claude args...>"
+USAGE_RUN = "lane-api run <dir> [--lead T] [--lane N] [--mark] [--full] [--log F] [--answer F] -- <claude args...>"
 
 
 def main(a):

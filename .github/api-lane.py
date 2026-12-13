@@ -129,6 +129,19 @@ def main():
         assert r.returncode == 0 and KEY not in r.stdout, r
         assert api("key", keyfile, "K").stdout.strip() == KEY   # the helper Claude runs
 
+        # tool permissions: SUBPROCESS_ENV_SCRUB forces Claude's default permission mode, so a full lane (not a read lane) is given allow rules in its settings
+        (proj / ".mcp.json").write_text(json.dumps({"mcpServers": {"chrome": {}}}))
+        mode("ok")
+        for full, flag in ((True, ["--full"]), (False, [])):
+            api("run", proj, *flag, "--", "--settings", '{"permissions": {"allow": ["Read"], "deny": ["X"]}}', "p")
+            a = json.loads((stubs / "seen").read_text())["argv"]
+            perms = json.loads(a[a.index("--settings") + 1])["permissions"]
+            if full:
+                assert perms["allow"][0] == "Read" and {"Bash", "Edit", "Write", "mcp__kanzo", "mcp__chrome"} <= set(perms["allow"]) and perms["deny"] == ["X"], perms
+            else:
+                assert perms == {"allow": ["Read"], "deny": ["X"]}, perms   # a read lane keeps its read-only tools
+        (proj / ".mcp.json").unlink()
+
         # a real recorded success: the key reaches claude only through apiKeyHelper, in no environment
         log = base / "stream.jsonl"
         mode("ok")
