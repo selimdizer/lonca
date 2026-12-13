@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""lane-api: run `claude -p` headless on the project's API credit (a `claude-api:<role>[:<model>]` lane, or a checker via `lonca-role --api`).
+
+  lane-api check <dir>                                   the project's API settings and key file are usable (nothing printed from the key)
+  lane-api run <dir> [--lead T] [--lane N] [--log F] [--answer F] -- <claude args...>
+
+The key comes only from ~/.config/lonca/secrets/<project>.env (mode 600), line `NAME=value` with NAME = `api_key_env` of .lonca.toml.
+It reaches the claude process as ANTHROPIC_API_KEY, never argv, the log or the lane record; Claude is told to keep it out of its own tool shells.
+The run is stream-json, copied to --log. Limits: `--max-budget-usd` (api_max_usd) and `--max-turns` (api_max_turns); when one is hit, or the provider
+reports no credit, one notice goes to the lead (--lead terminal, else stderr) and the exit status is 3 (budget/turns), 4 (credit), 1 (other failure).
+--answer F: the final answer is written there (a read lane's report). Exit 0 otherwise."""
+import json, os, re, stat, subprocess, sys
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+CREDIT = re.compile(r"credit balance|billing|payment required|insufficient (credit|funds|quota)", re.I)
+
+
+def die(msg, code=1):
+    print(f"lane-api: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def settings(directory):
+    p = subprocess.run([os.path.join(BIN, "lonca-project"), "--api", directory], capture_output=True, text=True)
+    if p.returncode == 3:
+        die(f"{directory} is not inside a Lonca project")
+    if p.returncode:
+        die(p.stderr.strip() or "cannot read the project's API settings")
+    keyfile, var, usd, turns = p.stdout.rstrip("\n").split("\t")
+    return keyfile, var, float(usd), int(turns)
+
+
+def read_key(keyfile, var):
+    try:
+        st = os.lstat(keyfile)
+    except OSError:
+        die(f"no key file {keyfile}: create it (mode 600) with a line {var}=<key>")
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o177:
+        die(f"{keyfile} must be a regular file of yours with mode 600 (now {stat.S_IMODE(st.st_mode):o}); not starting")
+    for line in open(keyfile, encoding="utf-8"):
+        m = re.fullmatch(r"\s*(?:export\s+)?" + re.escape(var) + r"\s*=\s*(.*?)\s*", line.rstrip("\n"))
+        if m and m[1].strip("'\""):
+            return m[1].strip("'\"")
+    die(f"{var} is not set in {keyfile}")
+
+
+def notice(lead, lane, text):
+    msg = f"API lane {lane or 'headless'} stopped: {text}"
+    print(msg, file=sys.stderr)
+    if lead:
+        subprocess.run([os.path.join(BIN, "tell"), lead, msg], check=False)
+
+
+def run(directory, argv):
+    opts = {"--lead": None, "--lane": None, "--log": None, "--answer": None}
+    while argv and argv[0] in opts:
+        opts[argv[0]], argv = argv[1], argv[2:]
+    if argv[:1] != ["--"] or len(argv) < 2:
+        die("usage: lane-api run <dir> [--lead T] [--lane N] [--log F] [--answer F] -- <claude args...>", 2)
+    keyfile, var, usd, turns = settings(directory)
+    key = read_key(keyfile, var)
+    cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(usd), "--max-turns", str(turns), *argv[1:]]
+    env = dict(os.environ, ANTHROPIC_API_KEY=key, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="1")
+    log = open(opts["--log"], "a", encoding="utf-8") if opts["--log"] else None
+    if log:
+        os.fchmod(log.fileno(), 0o600)
+    proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    result = None
+    for line in proc.stdout:
+        if log:
+            log.write(line)
+            log.flush()
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("type") == "result":
+            result = d
+    rc = proc.wait()
+    r = result or {}
+    cost = r.get("total_cost_usd") or 0
+    text = r.get("result") if isinstance(r.get("result"), str) else ""
+    if r.get("is_error") and (r.get("api_error_status") == 402 or CREDIT.search(text)):
+        notice(opts["--lead"], opts["--lane"], f"the provider reports no API credit (credit balance too low or billing error); top up the account, then lane --resume. Spent ${cost:.2f}.")
+        return 4
+    if r.get("subtype") == "error_max_budget_usd" or cost >= usd:
+        notice(opts["--lead"], opts["--lane"], f"cost ${cost:.2f} reached the cap ${usd:.2f} (api_max_usd); raise it, then lane --resume.")
+        return 3
+    if r.get("subtype") == "error_max_turns":
+        notice(opts["--lead"], opts["--lane"], f"hit --max-turns {turns} (api_max_turns); raise it, then lane --resume.")
+        return 3
+    if rc or not result or r.get("is_error"):
+        notice(opts["--lead"], opts["--lane"], f"claude failed (exit {rc}){': ' + text[:200] if text else ''}; the stream is in {opts['--log'] or 'nowhere (no --log)'}.")
+        return 1
+    if opts["--answer"]:
+        with open(opts["--answer"], "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+    if not opts["--answer"]:
+        print(text)   # a checker's report goes to stdout
+    print(f"lane-api: done, cost ${cost:.2f} of ${usd:.2f}")
+    return 0
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if len(a) == 2 and a[0] == "check":
+        keyfile, var, usd, turns = settings(a[1])
+        read_key(keyfile, var)
+        print(f"lane-api: ok (key {var} in {keyfile}, cap ${usd:.2f}, {turns} turns)")
+    elif len(a) >= 2 and a[0] == "run":
+        sys.exit(run(a[1], a[2:]))
+    else:
+        die("usage: lane-api check <dir> | run <dir> [--lead T] [--lane N] [--log F] [--answer F] -- <claude args...>", 2)

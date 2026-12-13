@@ -54,7 +54,7 @@ def discover(rec, st):
     """The agent's session ids for this lane's worktree, newest first. Claude: the id set at start. Codex and omp have no way to
     set one: the sessions that began after the lane started (after its last new session) in the worktree; the id kept from an
     earlier pause when that session was resumed. More than one: the caller decides."""
-    kind, wt = str(rec.get("agent", "")).split(":")[0], os.path.realpath(rec["worktree"])
+    kind, wt = str(rec.get("agent", "")).split(":")[0].replace("claude-api", "claude"), os.path.realpath(rec["worktree"])
     if kind == "claude":
         return [x for x in [st.get("session") or rec.get("session")] if x]
     if st.get("session") and not st.get("session_since"):
@@ -146,7 +146,7 @@ def pause(name, auto):
             unmark(path)
             sys.exit(f"lane --pause: {name} runs again ({status_of(term) or 'no status'}): paused mark taken back")
         sys.exit(f"lane --pause: {name} is {status_of(term) or 'without a status'}, not idle: not pausing (work would be lost)")
-    kind = str(rec.get("agent", "")).split(":")[0]
+    kind = str(rec.get("agent", "")).split(":")[0].replace("claude-api", "claude")
     work = lane_work(rec, (term.get("foreground") or {}).get("pid"), shell_tools=kind == "claude")
     rows, ok = hc_terminals()
     if not ok:

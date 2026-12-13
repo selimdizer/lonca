@@ -281,6 +281,8 @@ pre_merge_check = "make migrations-check"  # optional: runs on the PR merged ont
 min_tier = "medium"        # optional: nothing in this project counts as low
 high_paths = ["src/pay/*"] # optional: more paths that make a PR high tier
 lane_memory_max = "8G"     # optional: this project's lanes get their own systemd memory scope (lower or higher); default 16G
+api_key_env = "ANTHROPIC_API_KEY_DEMO" # claude-api: lanes only: the variable in ~/.config/lonca/secrets/<project>.env that holds the key
+api_max_usd = 5            # optional: cost cap of one claude-api: lane run (default 5); api_max_turns = 200 caps its turns
 ```
 
 Lonca finds it the way mise and EditorConfig find theirs: a lane's worktree counts as its main repo, Lonca walks up from
@@ -334,6 +336,15 @@ accidents, not a hostile agent: lanes have full permissions and can read any fil
 **Lane agents:** `claude:<role>[:<model>]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, `opencode:<provider/model>`,
 `copilot:<model>`, `agy:<model>` (Antigravity), `pi:<provider/model>`, `grok:<model>`.
 Crush and Amp take no starting prompt, so they get the rules and skills but don't run lanes.
+
+**Headless API lanes:** `claude-api:<role>[:<model>]` runs `claude -p` (stream-json, saved to `api-stream.jsonl` in the lane's temp folder) on the
+project's own API credit instead of your subscription: use it when the subscription is near its limit, or for a night queue. It is a lane like any other
+(Herdr terminal, `lanes`, `lane-watch`, `lane --resume`, `merge-pr`); `lane --read` and `lonca-role --api` take it too (a read lane's or checker's answer is the report).
+Put the key in `~/.config/lonca/secrets/<project>.env` (mode 600, a line `ANTHROPIC_API_KEY_DEMO=<key>`) and name the variable with `api_key_env` in `.lonca.toml`.
+`lane` refuses to start when the file is missing, has a wider mode than 600 or lacks the variable. The key reaches only the `claude` process
+(`ANTHROPIC_API_KEY`; Claude's own tool shells do not get it), never argv, the log or the lane record. A run stops at `api_max_usd` (Claude's `--max-budget-usd`)
+or `api_max_turns`, or when the provider reports no credit (402, "credit balance too low"), with one notice to the lead; raise the cap or top up, then `lane --resume`
+continues the same session.
 
 ## Test slots and shared resources
 
