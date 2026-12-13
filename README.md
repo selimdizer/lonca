@@ -340,11 +340,10 @@ Crush and Amp take no starting prompt, so they get the rules and skills but don'
 **Headless API lanes:** `claude-api:<role>[:<model>]` runs `claude -p` (stream-json, saved to `api-stream.jsonl` in the lane's temp folder) on the
 project's own API credit instead of your subscription: use it when the subscription is near its limit, or for a night queue. It is a lane like any other
 (Herdr terminal, `lanes`, `lane-watch`, `lane --resume`, `merge-pr`); `lane --read` and `lonca-role --api` take it too (a read lane's or checker's answer is the report).
-Put the key in `~/.config/lonca/secrets/<project>.env` (mode 600, a line `ANTHROPIC_API_KEY_DEMO=<key>`) and name the variable with `api_key_env` in `.lonca.toml`.
-`lane` refuses to start when the file is missing, has a wider mode than 600 or lacks the variable. The key reaches only the `claude` process
-(`ANTHROPIC_API_KEY`; Claude's own tool shells do not get it), never argv, the log or the lane record. A run stops at `api_max_usd` (Claude's `--max-budget-usd`)
-or `api_max_turns`, or when the provider reports no credit (402, "credit balance too low"), with one notice to the lead; raise the cap or top up, then `lane --resume`
-continues the same session.
+Create the folder with `mkdir -m 700 -p ~/.config/lonca/secrets`, put the key in `~/.config/lonca/secrets/<project>.env` (mode 600 exactly: 700 is refused too; a line `ANTHROPIC_API_KEY_DEMO=<key>`) and name the variable with `api_key_env` in `.lonca.toml`.
+`lane` refuses to start when the folder or file is missing or has a wider mode, the file is a link or not yours, the variable is missing, or `claude` is older than 2.1.83.
+The key is in no process environment: Claude gets it from an `apiKeyHelper` that reads the file (and `ANTHROPIC_API_KEY` is removed from the environment, because it would win over the helper); its value is also redacted from every line `lane-api` writes. A run stops at `api_max_usd` (Claude's `--max-budget-usd`)
+or `api_max_turns`, or when the provider answers 402 (no credit), with one notice to the lead; the lane is then paused with its session, so `lane --resume` continues the same session after you raise the cap or top up. A run that finishes is never a stop, whatever it cost. `api_max_usd` must be a positive number (a negative or invalid one is refused).
 
 ## Test slots and shared resources
 

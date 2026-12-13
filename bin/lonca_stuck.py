@@ -17,7 +17,7 @@ _PROVIDER_LIMIT = re.compile(r"limit|quota|credit|billing|capacity|overloaded|to
 
 
 def harness_of(agent):
-    return str(agent or "").split(":")[0] or "claude"
+    return (str(agent or "").split(":")[0] or "claude").replace("claude-api", "claude")   # a headless API lane writes the same transcript
 
 
 def _lines(text):
@@ -69,7 +69,7 @@ def _newest(paths, since=0):
 def session_log(rec):
     """The lane agent's session file (None when it cannot be told). Claude: the id `lane` set at start, else the newest file of the
     worktree's folder; Codex and omp: the newest session since the lane started whose recorded working folder is the worktree."""
-    kind, wt, since = str(rec.get("agent", "")).split(":")[0], os.path.realpath(rec.get("worktree", "/")), rec.get("started", 0)
+    kind, wt, since = harness_of(rec.get("agent")), os.path.realpath(rec.get("worktree", "/")), rec.get("started", 0)
     home = Path.home()
     try:
         if kind == "claude":

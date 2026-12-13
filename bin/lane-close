@@ -74,7 +74,7 @@ if merged:
         for line in remove_check_copies(rec["name"], rec["project"]):
             print(line)
         clear_paused(rec)   # merged and removed: nothing to resume
-        claude = str(rec.get("agent", "")).startswith("claude:")
+        claude = str(rec.get("agent", "")).startswith(("claude:", "claude-api:"))
         def idle():   # nothing of the lane runs (its containers go below); cannot tell is not idle
             work = lane_work(rec, None, shell_tools=claude)
             return (work is not None and all(w.startswith("container ") for w in work)
@@ -112,7 +112,7 @@ for line in lines:
 bad += [l for l in lines if l.startswith("could not")]
 def work():
     global left
-    left = lane_work(rec, None, shell_tools=str(rec.get("agent", "")).startswith("claude:"))
+    left = lane_work(rec, None, shell_tools=str(rec.get("agent", "")).startswith(("claude:", "claude-api:")))
     return not left   # None (no /proc) ends the wait too
 wait(work)   # the stopped processes need a moment to exit
 if left:

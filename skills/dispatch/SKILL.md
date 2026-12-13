@@ -20,8 +20,9 @@ Only dispatch when you are the lead or your brief explicitly allows it. Workers 
 
 Lane agents:
 - `claude:<role>[:<model>]` — Claude Code with a role from `agents/` (implementer, reviewer, verifier, security-auditor). The role's own model runs unless you add one, e.g. `claude:implementer:sonnet` (`claude --model`: for this lane only, your settings stay as they are).
-- A branch that exists only on origin (a Dependabot or teammate PR head) is checked out as it is; `lane --read <repo> <name> omp:<model> <brief> <result> [branch-or-sha]` reads a fresh detached copy of origin's head (default branch unless named), never your checkout.
+- A branch that exists only on origin (a Dependabot or teammate PR head) is checked out as it is; `lane --read <repo> <name> omp:<model>|claude-api:<role> <brief> <result> [branch-or-sha]` reads a fresh detached copy of origin's head (default branch unless named), never your checkout.
 - `codex:<model>[:<effort>]` — Codex, interactive so the app shows its status; effort default xhigh.
+- `claude-api:<role>[:<model>]` — headless `claude -p` on the project's API key (`api_key_env` in `.lonca.toml`), capped by `api_max_usd`/`api_max_turns`; a stop pauses the lane: raise the cap or top up, then `lane --resume`. Checkers: `lonca-role --api`.
 - `omp:<provider/model>` — oh-my-pi, any provider it knows; `omp:github-copilot/<model>` keeps its helper models on Copilot too.
 - `opencode:<provider/model>` — opencode (`mini --standalone` with the `lonca-lane` agent).
 - `copilot:<model>` — GitHub Copilot CLI (`~/.herdr/worktrees` is in its trusted folders).
@@ -29,7 +30,7 @@ Lane agents:
 - `pi:<provider/model>` — pi.
 - `grok:<model>` — Grok CLI.
 
-Read-only questions, code reading, research: `lane --read <repo-dir> <short-name> omp:<provider/model> <brief> <result>` — no worktree, read/grep/glob plus omp's MCP servers (deja, Kanzo), its answer is the report and DONE comes by itself. A review, audit or test check that needs commands: a normal lane on a fresh copy of the PR branch (`lane <repo-dir> review/<lane> <agent> <brief> <result> <pr-branch>`); the brief says "do not edit, commit or push". Several parts of one sweep = several lanes. Close finished lanes with `lane --close <name> [reason]` after reading the report (never `hc kill`: lane-watch would report the dead terminal as STALLED). omp work never runs as a hidden background command: the owner watches it in Herdr.
+Read-only questions, code reading, research: `lane --read <repo-dir> <short-name> omp:<provider/model>|claude-api:<role>[:<model>] <brief> <result>` — no worktree, read/grep/glob (omp also its MCP servers: deja, Kanzo), its answer is the report and DONE comes by itself. A review, audit or test check that needs commands: a normal lane on a fresh copy of the PR branch (`lane <repo-dir> review/<lane> <agent> <brief> <result> <pr-branch>`); the brief says "do not edit, commit or push". Several parts of one sweep = several lanes. Close finished lanes with `lane --close <name> [reason]` after reading the report (never `hc kill`: lane-watch would report the dead terminal as STALLED). omp work never runs as a hidden background command: the owner watches it in Herdr.
 
 Never start or restart the hc core from an agent shell (it would inherit your session variables, incl. your messaging token, into every terminal); `lane` strips them first.
 

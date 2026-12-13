@@ -1689,6 +1689,18 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     def resuming(tag, *a):
         return subprocess.run([BIN / "lane", "--resume", f"close-{tag}", *a], cwd=home, env=env, text=True, capture_output=True)
     fix = home / "fix.md"; fix.write_text("1. fix it\n")
+    # a headless API lane that hit a cap or ran out of credit is marked paused with its session by lane-api: `lane --resume` continues that session
+    cwt_api, ctemp_api, _ = paused_lane("api", agent="claude-api:implementer")
+    put(**{"close-api": at("api", cwt_api, ctemp_api)})
+    r = subprocess.run([BIN / "lane-pause", "mark", "close-api"], cwd=home, env=env, text=True, capture_output=True)
+    ms = stat(state_of(ctemp_api))
+    assert r.returncode == 0 and ms["paused"] is True and ms["session"] == sid, (r.stderr, ms)
+    put(); calls.write_text("")
+    arrive("api", cwt_api, ctemp_api)
+    r = resuming("api", str(fix))
+    run_line = calls.read_text()[calls.read_text().index("run --bg"):]
+    assert r.returncode == 0 and "lane-api' run" in run_line and f"-- --agent" in run_line and f"--resume '{sid}'" in run_line and "--session-id" not in run_line, (r.stderr[-400:], run_line)
+    assert "paused" not in stat(state_of(ctemp_api))
     calls.write_text("")
     ctemp_auto = temp / "lane-close-auto"
     cwt, ctemp = wt_base / "close-auto", ctemp_auto

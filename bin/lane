@@ -76,7 +76,7 @@ if [ $ro = 0 ] && ! "$HOME/lonca/bin/lonca" status --lane --agent "$(printf %s "
   exit 1
 fi
 # A headless API lane needs its key file and settings before anything is created
-case $agent in claude-api:*) python3 "$(dirname "$(realpath "$0")")/lane-api" check "$repo" || exit 1 ;; esac
+[ $resume = 1 ] || case $agent in claude-api:*) python3 "$(dirname "$(realpath "$0")")/lane-api" check "$repo" || exit 1 ;; esac
 # A project may cap its lanes lower (or higher) than 16G: a full web test run hit the shared cap and kept being killed.
 mmax=$("$HOME/lonca/bin/lonca-project" --memory-max "$repo") || exit 1
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
@@ -251,7 +251,9 @@ else ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX")
 # prefix, other bash `-c` calls through BASH_ENV (unset there, so scripts they start keep per-command overrides).
 lenv="$ltmp/lane.env" benv="$ltmp/bash_env"
 sq() { printf '%s' "$1" | sed "s/'/'\\\\''/g"; }
-wrap=; case $agent in claude-api:*) wrap="python3 '$(sq "$(dirname "$(realpath "$0")")")/lane-api' run '$(sq "$repo")' --lead '${HC_TERMINAL_ID:-}' --lane '$name' --log '$(sq "$ltmp")/api-stream.jsonl'" ;; esac
+# a read lane has no one to notify here (its own DONE below reports the stop) and no session to pause
+wl=${HC_TERMINAL_ID:-} wm=--mark; [ $ro = 0 ] || { wl=; wm=; }
+wrap=; case $agent in claude-api:*) wrap="python3 '$(sq "$(dirname "$(realpath "$0")")")/lane-api' run '$(sq "$repo")' --lead '$wl' $wm --lane '$name' --log '$(sq "$ltmp")/api-stream.jsonl'" ;; esac
 if [ $resume = 0 ]; then
 printf '%s\n' "$lane_env" > "$lenv"
 printf '%s\n' 'if [ -n "${BASH_EXECUTION_STRING+x}" ]; then unset BASH_ENV; [ ! -f "$LONCA_LANE_ENV" ] || . "$LONCA_LANE_ENV"; fi' > "$benv"

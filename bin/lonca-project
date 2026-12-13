@@ -81,13 +81,13 @@ def api_config(path, name):
     def number(key, default, kind):
         v = marker_value(path, key)
         if v is None:   # Python < 3.11 finds only quoted values: a bare number here
-            m = re.search(r"^\s*" + key + r"\s*=\s*([0-9.]+)\s*(?:#.*)?$", open(path).read(), re.M)
+            m = re.search(r"^\s*" + key + r"\s*=\s*([^\s#]+)\s*(?:#.*)?$", open(path).read(), re.M)
             v = m.group(1) if m else default
         try:
-            v = kind(v)
+            v = 0 if isinstance(v, bool) else kind(v)
         except (TypeError, ValueError):
             v = 0
-        if isinstance(v, bool) or v <= 0:
+        if not v > 0 or v == float("inf"):   # also NaN
             fail(f"lonca-project: {key} in {path} must be a positive number")
         return v
     var = marker_value(path, "api_key_env")

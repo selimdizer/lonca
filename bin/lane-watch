@@ -61,7 +61,7 @@ def work_of(term, rec):
     """What the lane still runs (lane_work) plus the hc terminals it started; None when that cannot be told (no /proc)."""
     if (term.get("labels") or {}).get("lonca.run") != rec["temp"]:
         term = {}   # a reused terminal name does not own this run's scope or child terminals
-    work = lane_work(rec, (term.get("foreground") or {}).get("pid"), shell_tools=str(rec.get("agent", "")).startswith("claude:"))
+    work = lane_work(rec, (term.get("foreground") or {}).get("pid"), shell_tools=str(rec.get("agent", "")).startswith(("claude:", "claude-api:")))
     if work is None:
         return None
     rows, known = hc_terminals()

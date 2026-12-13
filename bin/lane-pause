@@ -184,6 +184,17 @@ def pause(name, auto):
     print(f"paused {name}: worktree {rec['worktree']} kept; {how}{note}")
 
 
+def mark(name):
+    """lane-api's own call when a headless run stops (cap, credit, failure): the lane is paused with its session, so `lane --resume` continues it
+    and lane-watch does not report it STALLED. No terminal is stopped: the run ends by itself."""
+    rec = find(name)
+    path = state_path(rec)
+    with state_lock(path):
+        cur = read_state(path)
+        ids = discover(rec, cur)
+        save(path, {**cur, "paused": True, "paused_at": time.time(), "session": ids[0] if ids else None})
+
+
 def info(name):
     rec = find(name)
     path = state_path(rec)
@@ -250,6 +261,8 @@ if len(args) == 3 and args[:2] == ["pause", "--auto"]:
     pause(args[2], True)
 elif len(args) == 2 and args[0] == "pause":
     pause(args[1], False)
+elif len(args) == 2 and args[0] == "mark":
+    mark(args[1])
 elif len(args) == 2 and args[0] == "info":
     info(args[1])
 elif len(args) == 2 and args[0] == "forget":
