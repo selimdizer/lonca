@@ -986,6 +986,7 @@ with contextlib.ExitStack() as stack:
     broker = home / "omp"; broker.write_text("#!/bin/sh\nsleep 500\n"); broker.chmod(0o755)
     assert probed(f"sh {broker} __omp_worker_daemon_broker & ", "direct", "0", sleep=1) == [], "omp's broker daemon counted as work"
     assert probed("sleep 500 & ", "direct", "0", sleep=1) == ["sleep"], "a late direct child is not a helper"
+    assert probed(f"sh {broker} -a -b __omp_worker_daemon_broker & ", "direct", "0", sleep=1) == [], "a flag before the broker name"
     assert probed(f"sh {broker} --other-flag & ", "direct", "0", sleep=1) == ["sh", "sleep"], "only the broker is excluded"
     assert probed(helper, "detached") == ["sleep"], "a detached job missed"
     assert probed(helper, "legacy") == ["sleep"], "the legacy lane's private env path was missed"
@@ -2142,14 +2143,20 @@ assert not [p for p in f.parent.iterdir() if p.name.startswith(f.name + ".")], "
 r.rewrite_record(rec, lambda o: {**o, "x": 1})
 assert json.loads(f.read_bytes())["x"] == 1 and mine(), "rewritten and still registered"
 real_save = r.save
-def flaky(path, data):   # a crash after the rename, before the receipt names only the new file
+def flaky(path, data, **k):   # a crash after the rename, before the receipt names only the new file
     if "alt" not in data and "identity" in data and "path" in data:
         raise OSError("crash")
-    return real_save(path, data)
+    return real_save(path, data, **k)
 r.save = flaky
 r.rewrite_record(rec, lambda o: {**o, "y": 2})
 r.save = real_save
 assert json.loads(f.read_bytes())["y"] == 2 and mine(), "between the rename and the second receipt write the lane is still registered"
+r.save = flaky   # a second crash right after the first: the receipt still names the file that is there
+(f.parent / (f.name + ".leftover")).write_text("x")
+r.rewrite_record(rec, lambda o: {**o, "z": 3})
+r.save = real_save
+assert json.loads(f.read_bytes())["z"] == 3 and mine(), "a chained crash keeps the lane registered"
+assert not (f.parent / (f.name + ".leftover")).exists(), "leftover temp files are removed by the next rewrite"
 print("record ok")
 """
     r = subprocess.run(["python3", "-c", probe, str(BIN)], env=env, text=True, capture_output=True)
@@ -2165,6 +2172,13 @@ print("record ok")
     assert spec("claude:implementer:sonnet", str(root)).returncode == 0 and spec("claude:myrole", str(root)).returncode != 0
     (root / ".claude/agents").mkdir(parents=True, exist_ok=True); (root / ".claude/agents/myrole.md").write_text("---\nname: myrole\n---\n")
     assert spec("claude:myrole:opus", str(root)).returncode == 0 and spec("claude:myrole").returncode != 0
+    # the role resolves to the agent the lane starts: `lonca:<role>` for a plugin role while the plugin is on, a bare name for a project-local one
+    settings = root / ".claude/settings.local.json"; settings.parent.mkdir(exist_ok=True)
+    named = lambda role: subprocess.run([BIN / "lonca-project", "--claude-agent", role, str(root)], text=True, capture_output=True).stdout.strip()
+    for plugin, expect in ((True, ("lonca:implementer", "myrole")), (False, ("implementer", "myrole"))):
+        settings.write_text(json.dumps({"enabledPlugins": {"lonca@lonca": plugin}}))
+        assert (named("implementer"), named("myrole")) == expect, (plugin, named("implementer"), named("myrole"))
+    settings.unlink()
     # no /proc (macOS): "cannot tell" is not "nothing runs": a gone terminal's lane is not handed over
     cwt, ctemp, res = paused_lane("hon")
     put()

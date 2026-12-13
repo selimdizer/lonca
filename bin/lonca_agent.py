@@ -8,11 +8,19 @@ KINDS = ("claude", "codex", "omp", "opencode", "copilot", "agy", "pi", "grok")
 SAFE = re.compile(r"[A-Za-z0-9._:/@+=\[\]-]+")   # no space, quote, `$`, backtick or glob character `*?`: the spec goes into a launch command
 
 
+def plugin_roles():
+    return sorted(p.stem for p in (Path(__file__).resolve().parent.parent / "agents").glob("*.md"))
+
+
+def claude_name(role, plugin_on):
+    """The name `claude --agent` gets (`lonca-project --claude-agent` prints it): `lonca:<role>` for a plugin role while the plugin is on,
+    else the bare role, which is a project-local `.claude/agents/<role>.md`. One rule, so the parser and the launch agree."""
+    return f"lonca:{role}" if plugin_on and role in plugin_roles() else role
+
+
 def roles(repo=None):
-    """The roles `claude --agent` can start, as `lonca-project --claude-agent` names them: the plugin's agents (`lonca:<role>`) and, when the
-    plugin is off, the project's own `.claude/agents/<role>.md`."""
-    dirs = [Path(__file__).resolve().parent.parent / "agents"] + ([Path(repo) / ".claude/agents"] if repo else [])
-    return sorted({p.stem for d in dirs for p in d.glob("*.md")})
+    """The roles `claude --agent` can start: the plugin's agents and the project's own `.claude/agents/<role>.md`."""
+    return sorted(set(plugin_roles()) | ({p.stem for p in (Path(repo) / ".claude/agents").glob("*.md")} if repo else set()))
 
 
 def parse(spec, repo=None):

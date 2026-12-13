@@ -183,12 +183,15 @@ def names(projects):
     return result
 
 
-def save(path, data):
+def save(path, data, *, sync=False):
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, "w") as out:
             json.dump(data, out)
+            if sync:
+                out.flush()
+                os.fsync(out.fileno())
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
@@ -272,6 +275,8 @@ def rewrite_record(rec, change):
     file = Path(rec["result"] + ".lane.json")
     receipt = STATE / "activity" / key(Path(rec["project"])) / "lane" / (key(file) + ".json")
     with state_lock(file):
+        for left in file.parent.glob(file.name + ".*"):   # temp files of an earlier crashed rewrite
+            left.unlink(missing_ok=True)
         new = change(json.loads(file.read_bytes()))
         fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=file.name + ".")
         before = receipt.read_bytes() if receipt.is_file() else None
@@ -283,16 +288,16 @@ def rewrite_record(rec, change):
             os.chmod(tmp, file.stat().st_mode & 0o777)
             data = json.loads(before) if before is not None else None
             if data is not None:
-                save(receipt, {**data, "alt": [identity(Path(tmp))]})
+                save(receipt, {**data, "alt": [identity(file), identity(Path(tmp))]}, sync=True)   # both: a chained crash keeps the lane registered
             try:
                 os.replace(tmp, file)
             except OSError:
                 if before is not None:
-                    receipt.write_bytes(before)
+                    save(receipt, json.loads(before), sync=True)
                 raise
             if data is not None:
                 try:
-                    save(receipt, {"path": data["path"], "identity": identity(file)})
+                    save(receipt, {"path": data["path"], "identity": identity(file)}, sync=True)
                 except OSError:
                     pass   # the receipt still accepts the new file through `alt`
         finally:
@@ -1059,7 +1064,7 @@ def lane_work(rec, fg_pid, shell_tools=True):
             rest = (proc / str(pid) / "stat").read_text(errors="replace").rpartition(")")[2].split()
             argv = (proc / str(pid) / "cmdline").read_bytes().split(b"\0")
             argv0 = argv[0].decode(errors="replace")
-            if OMP_BROKER in argv[1:3]:
+            if OMP_BROKER in argv[1:]:
                 brokers.add(pid)
             if rest[0] not in "ZX" and argv0:
                 info[pid] = (int(rest[1]), int(rest[19]), os.path.basename(argv0).lstrip("-"))

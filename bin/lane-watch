@@ -638,7 +638,7 @@ for _, rec in lanes:
             why = f"its terminal {'is gone' if not term else 'finished' + (f' ({how})' if how else '')} and there is no report"
             if running:
                 why += f"; still running ({len(running)}): {', '.join(running[:5])}"
-        elif status != "working" and lane_worktree(rec) and not running:   # waiting on its own background command is not stalled
+        elif status != "working" and lane_worktree(rec) and running is not None and not running:   # waiting on its own background command is not stalled; None (no /proc) cannot tell: never idle
             idle = (now - newest_change(rec["worktree"])) / 60
             if idle >= IDLE_MIN and (now - rec.get("started", now)) / 60 >= IDLE_MIN:
                 cause = "idle"

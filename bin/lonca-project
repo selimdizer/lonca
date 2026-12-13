@@ -285,7 +285,8 @@ while True:
                 if "lonca@lonca" in plugins:
                     enabled = plugins["lonca@lonca"]
                     break
-            print(("lonca:" if enabled else "") + role)
+            import lonca_agent
+            print(lonca_agent.claude_name(role, enabled))
             sys.exit(0)
         print(f"{name}\t{d}")
         sys.exit(0)

@@ -134,6 +134,12 @@ def healthy(base):
         assert section in result.stdout, section
     assert "plugin " in result.stdout and str(repo) in result.stdout
     assert snapshot(home, live) == before, "doctor changed the checkout, the registry or the state folder"
+    # a corrupt or wrong-shape provider-limits.json is information, never a traceback or a failure
+    for text, expect in (("{not json", "provider-limits.json is unreadable"), ("[1, 2]", "provider-limits.json is unreadable"),
+                         (json.dumps({"codex": "oops", "omp": {"at": "soon"}}), "has the wrong shape")):
+        (state / "provider-limits.json").write_text(text)
+        result = doctor(home, env)
+        assert result.returncode == 0 and "Traceback" not in result.stdout + result.stderr and expect in result.stdout, (text, result.stdout, result.stderr)
 
 
 def broken(base):

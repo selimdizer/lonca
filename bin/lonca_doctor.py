@@ -377,9 +377,15 @@ def plugin_check():
 def providers_check():
     """Provider availability for routing a lane (lane --resume --agent): login status and the last limit notice; never a FAIL."""
     print("providers")
+    seen = {}
     try:
         seen = json.loads((REGISTRY.parent / "provider-limits.json").read_text())
-    except (OSError, ValueError):
+        if not isinstance(seen, dict):
+            raise ValueError("not a JSON object")
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        info(f"provider-limits.json is unreadable ({e}): last limit notices not shown")
         seen = {}
     omp_home = Path(os.environ.get("PI_CODING_AGENT_DIR") or HOME / ".omp/agent")
     for name, cmd in (("claude", ("claude", "auth", "status")), ("codex", ("codex", "login", "status"))):
@@ -405,8 +411,11 @@ def providers_check():
         info(f"{name}: {status}")
     info(f"omp: {'provider config found' if tool('omp') and (omp_home / 'agent.db').exists() else 'not configured or not installed'}")
     for name, d in sorted(seen.items()):
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(d.get("at", 0)))
-        info(f"last limit notice for {name}: {when} (lane {d.get('lane', '?')}): {d.get('message', '')[:120]}")
+        try:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(d["at"])))
+            info(f"last limit notice for {name}: {when} (lane {d.get('lane', '?')}): {str(d.get('message', ''))[:120]}")
+        except (TypeError, ValueError, KeyError, OverflowError, OSError):
+            info(f"provider-limits.json: the entry for {name} has the wrong shape: skipped")
 
 
 def doctor():
