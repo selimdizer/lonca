@@ -4,7 +4,7 @@
 Never `hc send --force`: it types into a blocked program and answers its dialog. A plain `hc send` to a blocked terminal
 (status `blocked`: a permission prompt or question; hc exit code 9) is refused and types nothing. Only that case waits:
 tell retries for LONCA_TELL_WAIT seconds (default 120, every LONCA_TELL_STEP, default 5), then queues the message in
-~/.cache/ai-runs/setup/tell-queue; lane-watch (every 10 min) runs `tell --flush`.
+~/.cache/ai-runs/setup/tell-queue; lane-watch (every 10 min) retries delivery to the same identified terminal with `tell --flush`.
 A terminal that is merely `working` (a turn runs, no dialog) is waited for too, for LONCA_TELL_WORKING_WAIT seconds
 (default 60): the message is typed as soon as it is idle; after that it is sent as before (the agent queues it).
 `tell --fix <lane> <fix-file>`: sends the fix request and marks the lane's fix round once delivery is confirmed.
@@ -227,7 +227,7 @@ def main():
         sys.exit(f"tell: not delivered to {to}: {why}")
     if r != OK:
         queue(to, text, who, unsure=r == UNSURE, request=request)
-        print(f"tell: {to} is blocked or silent; queued, lane-watch delivers it when it is free")
+        print(f"tell: {to} is blocked or silent; queued for retry to the original terminal")
     elif request:
         sys.exit(mark_fix_round(to, request))
 

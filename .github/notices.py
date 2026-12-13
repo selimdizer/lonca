@@ -245,7 +245,8 @@ def main():
         assert before == {f.name: f.stat().st_mtime_ns for f in nd.glob("*.log") if f.name != "dhl.log"}
         odd_folder = nd / ".seen" / "odd"
         odd_folder.write_text("a file where the terminal's folder belongs")
-        stale = nd / ".seen" / "t20" / "old"
+        stale = nd / ".seen" / "t901" / "old"
+        stale.parent.mkdir()
         stale.write_text("")
         os.utime(stale, (1, 1))
         run("--notice", "prune", "--affects", "dhl", "--id", "pr")

@@ -423,9 +423,11 @@ def stuck(rec):
             episode = rec.get("resumed_at") or "blocked"
             if told.get("blocked") != episode:
                 code, screen, _ = hc_call("read", rec["name"])
-                if code != 0:
-                    screen = ""
-                problems.append(("blocked", episode, f"blocked on a prompt or dialog (first line of the screen end: {lonca_stuck.blocked_context(screen, literals=lits)})"))
+                context = lonca_stuck.blocked_context(screen, literals=lits) if code == 0 else ""
+                text = "blocked on a prompt or dialog"
+                if context:
+                    text += f" (first line of the screen end: {context})"
+                problems.append(("blocked", episode, text))
         else:
             told.pop("blocked", None)
         log_file = lonca_stuck.session_log(rec)   # the agent's own session log: structured quota/credit/limit errors

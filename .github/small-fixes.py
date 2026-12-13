@@ -240,10 +240,26 @@ def claude_settings(home):
         assert r.returncode == 2 and "settings.local.json" in r.stderr and "Traceback" not in r.stderr, (text, r.stderr)
 
 
+def detached_status(home):
+    """A detached shell dying before it writes its status makes the harness fail immediately."""
+    fixture = home / "lead-test.py"
+    fixture.write_text("""import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import lead_shell
+lead_shell.lane_ancestor = lambda: True
+lead_shell.lead_shell()
+os.kill(os.getppid(), signal.SIGKILL)
+""")
+    env = fixture_env(home)
+    env.pop("LONCA_LEAD_SHELL", None)
+    r = subprocess.run([sys.executable, fixture, SRC / ".github"], env=env, capture_output=True, text=True, timeout=10)
+    assert r.returncode == 1 and "detached test shell exited without its status" in r.stderr, r
+
+
 # rmtemp fixtures need a known system temp root, not the calling lane's own TMPDIR.
 base = Path(tempfile.mkdtemp(dir="/tmp")).resolve()
 try:
-    for t in (kanzo_set, memory_group, rmtemp, lane_memory_max, claude_settings):
+    for t in (kanzo_set, memory_group, rmtemp, lane_memory_max, claude_settings, detached_status):
         home = base / t.__name__
         home.mkdir()
         t(home)
