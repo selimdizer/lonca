@@ -623,7 +623,7 @@ for _, rec in lanes:
             cause = None
         notified = notified_causes(current)
         if cause and rec.get("base") == "-" and os.path.exists(rec["result"] + ".failed"):
-            notified.add(cause)   # the read lane's launcher already sent its failure DONE: no second message for the same stop
+            notified.add(cause)   # `.failed`: the launcher's failure DONE was delivered or queued by tell; no second message for the same stop
             rec["notified_causes"] = sorted(notified)
         lead = lead_of(rec) if cause and cause not in notified else None
         delivery = None

@@ -1053,8 +1053,10 @@ def migration(base):
         if code:
             assert sent.startswith("lead-fixture -- DONE: [read lane fixture-read3] read lane failed (exit 3)") and not result.exists(), sent
             assert Path(str(result) + ".part").read_text() == "answer-3\n"
+            assert Path(str(result) + ".failed").read_text() == "3\n"   # lane-watch reads it: no second message for the same stop
         else:
             assert sent == f"lead-fixture -- DONE: [read lane fixture-read0] answer-0 — {result}" and result.read_text() == "answer-0\n", sent
+            assert not Path(str(result) + ".failed").exists()
     # A read lane on a temp copy outside Git: its own marker is the project.
     copy = base / "read-copy"
     copy.mkdir()

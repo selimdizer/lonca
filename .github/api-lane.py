@@ -21,11 +21,13 @@ settings = json.loads(a[a.index("--settings") + 1])
 key = subprocess.run(settings["apiKeyHelper"], shell=True, capture_output=True, text=True).stdout.strip()
 # a tool shell of the run: what environment it would see
 tool_env = subprocess.run(["env"], capture_output=True, text=True).stdout
-open(d + "/seen", "w").write(json.dumps({"argv": a, "key": key, "env_has_key": key in tool_env or any(n in tool_env for n in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS")), "scrub": os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB")}))
-if mode in ("ok", "turns", "budget", "over"):
-    lines = open(os.environ["STREAMS"] + "/" + {"over": "ok"}.get(mode, mode) + ".jsonl").read().splitlines()
+open(d + "/seen", "w").write(json.dumps({"argv": a, "key": key, "env_has_key": key in tool_env or any(n in tool_env for n in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH", "ANTHROPIC_FOUNDRY_API_KEY")), "scrub": os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB")}))
+if mode in ("ok", "turns", "budget", "over", "oauth"):
+    lines = open(os.environ["STREAMS"] + "/" + {"over": "ok"}.get(mode, mode).replace("oauth", "ok") + ".jsonl").read().splitlines()
     for l in lines:
         r = json.loads(l)
+        if mode == "oauth" and r.get("subtype") == "init":
+            r["apiKeySource"] = "none"   # what a subscription login reports (recorded from a real run)
         if mode == "over" and r["type"] == "result":
             r["total_cost_usd"] = 7.25   # a finished run that cost more than the cap
         print(json.dumps(r))
@@ -62,7 +64,7 @@ def main():
         proj = base / "proj"
         proj.mkdir()
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), GIT_CONFIG_GLOBAL=str(home / ".gitconfig"),
-                   STUB_DIR=str(stubs), STREAMS=str(SRC / ".github/api-streams"), ANTHROPIC_API_KEY="sk-inherited", ANTHROPIC_AUTH_TOKEN="tok-inherited", ANTHROPIC_CUSTOM_HEADERS="x: y", PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}")
+                   STUB_DIR=str(stubs), STREAMS=str(SRC / ".github/api-streams"), ANTHROPIC_API_KEY="sk-inherited", ANTHROPIC_AUTH_TOKEN="tok-inherited", ANTHROPIC_CUSTOM_HEADERS="x: y", CLAUDE_CODE_OAUTH_TOKEN="oauth-inherited", CLAUDE_CODE_OAUTH_REFRESH_TOKEN="r", ANTHROPIC_FOUNDRY_API_KEY="f", PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}")
         env.pop("LONCA_PROJECT", None)
         run = lambda *a: subprocess.run([sys.executable, *map(str, a)], capture_output=True, text=True, env=env, cwd=proj)
         api = lambda *a: run(bin_ / "lane-api", *a)
@@ -138,7 +140,7 @@ def main():
             assert KEY not in f.read_text() or f.name == "seen", f
 
         # another provider or account: refused at the start, with the one notice and the lane marked; nothing reaches claude
-        for v in ("ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
+        for v in ("ANTHROPIC_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS"):
             for f in ("tell", "marks", "seen"):
                 (stubs / f).unlink(missing_ok=True)
             mode("ok")
@@ -153,12 +155,25 @@ def main():
         for f in ("tell", "marks"):
             (stubs / f).unlink(missing_ok=True)
 
+        # the init event proves the key: a run on another source (subscription login: "none") is killed at once, one notice, lane marked, no answer
+        for f in ("tell", "marks"):
+            (stubs / f).unlink(missing_ok=True)
+        mode("oauth")
+        ans.unlink(missing_ok=True)
+        r = api("run", proj, "--lead", "t7h", "--lane", "demo-x", "--mark", "--answer", ans, "--", "p")
+        sent = (stubs / "tell").read_text().splitlines()
+        assert r.returncode == 1 and len(sent) == 1 and "did not authenticate with the project API key: source none" in sent[0], (r, sent)
+        assert (stubs / "marks").read_text().strip() == "mark demo-x" and "source none" in ans.read_text() and "ok\n" != ans.read_text()
+        for f in ("tell", "marks"):
+            (stubs / f).unlink(missing_ok=True)
+
         # a finished run is not a stop, whatever it cost; the model's own words never count as "no credit"
         for m in ("over", "text402"):
             mode(m)
             r = api("run", proj, "--lead", "t7h", "--lane", "demo-x", "--mark", "--answer", ans, "--", "p")
             assert r.returncode == 0 and not (stubs / "tell").exists() and not (stubs / "marks").exists(), (m, r)
-        assert "over the cap" in api("run", proj, "--", "p").stderr if (mode("over") or True) else 0
+        mode("over")
+        assert "over the cap" in api("run", proj, "--", "p").stderr
         assert ans.read_text().startswith("Credit balance")
 
         # real stops: exactly one notice, the lane marked paused, the reason in the answer file of a read lane

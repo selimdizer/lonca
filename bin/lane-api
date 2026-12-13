@@ -5,10 +5,11 @@
   lane-api run <dir> [--lead T] [--lane N] [--mark] [--log F] [--answer F] -- <claude args...>
   lane-api key <key-file> <NAME>                          prints the key: Claude's `apiKeyHelper` (not for you)
 
-The key lives only in ~/.config/lonca/secrets/<project>.env (mode 600, line `NAME=value`, NAME = `api_key_env` of .lonca.toml). It is never put in
-any process environment: Claude is given `apiKeyHelper` (through --settings) that runs `lane-api key` and reads the file when it needs the key
-(Claude 2.1.83 or newer; ANTHROPIC_API_KEY would win over the helper in -p mode, so it is removed from the environment). The key value is also
-redacted from every line this writes (log, answer, notices).
+The key lives only in ~/.config/lonca/secrets/<project>.env (mode 600, line `NAME=value`, NAME = `api_key_env` of .lonca.toml). It reaches only
+Claude's own API calls, through `apiKeyHelper` (--settings) that runs `lane-api key` and reads the file when Claude needs the key. Claude
+passes it to its hooks as ANTHROPIC_API_KEY; CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 removes it from hook, Bash and MCP child environments. Credential
+variables that would win over the helper are removed from Claude's environment, and the run is stopped at once unless the stream's first (init) event
+says apiKeySource is apiKeyHelper. Claude 2.1.110 or newer (api_error_status, the no-credit stop). The key value is redacted from every line this writes.
 The run is stream-json, copied to --log. Limits: `--max-budget-usd` (api_max_usd) and `--max-turns` (api_max_turns). A real stop (an error
 result: budget, turns, 402 no credit, or a failed run) sends one notice to --lead (else stderr), exits 3 (budget/turns), 4 (credit) or 1, and with
 --mark pauses the lane in lane-watch's state with its session, so `lane --resume` continues it. A finished run is never a stop, whatever it cost.
@@ -17,8 +18,12 @@ import json, os, re, shlex, stat, subprocess, sys
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 MIN_CLAUDE = (2, 1, 110)   # api_error_status (the 402 credit stop) is in the result from here; apiKeyHelper in -p mode needs 2.1.83
-REFUSED_ENV = ("ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")   # another provider or account
-SCRUBBED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS")   # credentials that would win over apiKeyHelper
+REFUSED_ENV = ("ANTHROPIC_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+               "CLAUDE_CODE_USE_ANTHROPIC_AWS")   # another provider or account
+# every credential variable Claude reads (names found in its binary) that would win over, or replace, apiKeyHelper; the init event proves the outcome
+SCRUBBED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+                "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "ANTHROPIC_IDENTITY_TOKEN", "ANTHROPIC_IDENTITY_TOKEN_FILE",
+                "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN")
 
 
 class Refuse(Exception):
@@ -136,6 +141,7 @@ def run(directory, argv):
         os.fchmod(log.fileno(), 0o600)
     proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     result = None
+    inited = False
     for line in proc.stdout:
         if log:
             log.write(clean(line))
@@ -144,6 +150,12 @@ def run(directory, argv):
             d = json.loads(line)
         except ValueError:
             continue
+        if isinstance(d, dict) and d.get("type") == "system" and d.get("subtype") == "init" and not inited:
+            inited = True
+            if d.get("apiKeySource") != "apiKeyHelper":   # the lane would spend another account's credit (a subscription, a token)
+                proc.kill()
+                proc.wait()
+                return stop(1, f"lane did not authenticate with the project API key: source {clean(str(d.get('apiKeySource')))[:40]}; nothing was run; check the lane's environment, then lane --resume.")
         if isinstance(d, dict) and d.get("type") == "result":
             result = d
     rc = proc.wait()
