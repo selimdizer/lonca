@@ -6,6 +6,12 @@ from lonca_secrets import declared, scan_diff, scan_text
 from lonca_registry import lane_watch_path, read_state, save, state_lock, timeout_from_env
 
 
+def fix_items(path):
+    """Numbered lines in a fix request, using the same line boundaries as lane's grep."""
+    with open(path, encoding="utf-8", errors="replace", newline="\n") as file:
+        return [line.strip() for line in file if re.match(r"[ \t\r\v\f]*[0-9]+[.)][ \t\r\v\f]", line)]
+
+
 def update_state(rec, **fields):
     path = lane_watch_path(rec)
     with state_lock(path):

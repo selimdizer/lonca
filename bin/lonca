@@ -790,7 +790,7 @@ def unscoped_deja(servers, root, policy):
     owners = {}   # lane worktree -> its project's root, one lonca-project call per folder
     out = []
     for pid, cwd, have in servers:
-        if have == policy:
+        if policy and have == policy:
             continue
         if not cwd.is_relative_to(root):
             if not cwd.is_relative_to(HOME / ".herdr/worktrees"):
@@ -843,8 +843,11 @@ def status(root, target=None):
         else:
             print(f"  warning: Claude lead guards missing at {root}; run lonca init {shlex.quote(str(root))}")
     # lane start (target set) doesn't need the scan
-    for pid in unscoped_deja(servers(), root, project.data["policy"]) if not target and project.data.get("policy") else []:
-        print(f"  warning: deja MCP server {pid} runs without this project's deja policy and may return other projects' sessions; restart its session")
+    if not target and project.file.exists():
+        policy = project.data.get("policy")
+        for pid in unscoped_deja(servers(), root, policy):
+            repair = "restart its session" if policy else "run lonca init to record the policy, then restart its session"
+            print(f"  warning: deja MCP server {pid} runs without this project's deja policy and may return other projects' sessions; {repair}")
     ready = False
     for repo, common in candidates:
         enabled, configured = claude_status(repo, project)

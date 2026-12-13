@@ -194,6 +194,7 @@ jobs:
           p = m['unscoped_deja'](m['deja_servers'](), pathlib.Path('$R'), '$f')
           want = open('$H/pids').read().split()[:2]
           assert sorted(p) == sorted(want), (p, want)
+          assert sorted(m['unscoped_deja'](m['deja_servers'](), pathlib.Path('$R'), None)) == sorted(open('$H/pids').read().split())
           wt = pathlib.Path('$H/.herdr/worktrees/Other-o-api/br').resolve()
           o, f = pathlib.Path('$O').resolve(), '$f'
           assert m['unscoped_deja']([('1', wt, ''), ('2', wt, f), ('3', pathlib.Path('/'), '')], o, '$g') == ['1', '2']

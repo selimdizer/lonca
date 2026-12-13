@@ -6,10 +6,10 @@
   lane-done --round <result-file> <fix-file>   the lead (`lane --resume <name> <fix-file>` and `tell --fix` do it themselves; a lane is refused): remembers the lane's HEAD and the numbered items; the next DONE
                                         says so when there is no new commit since (the lead decides)
 lane-watch runs the same check for a result nobody ran it for (10 min after the report), so it cannot be skipped."""
-import json, os, re, sys, time
+import json, os, sys, time
 from pathlib import Path
 import subprocess
-from lonca_done import line, update_state, _git
+from lonca_done import fix_items, line, update_state, _git
 
 
 def load(result):
@@ -32,7 +32,7 @@ def main(argv):
         if not head:
             sys.exit(f"lane-done: no git HEAD in {rec['worktree']}")
         try:
-            items = [l.strip() for l in open(argv[2]) if re.match(r"\s*\d+[.)]\s", l)]
+            items = fix_items(argv[2])
         except OSError as e:
             sys.exit(f"lane-done: cannot read the fix file: {e}")
         if not items:

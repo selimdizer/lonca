@@ -875,6 +875,17 @@ def queue_entries(home):
             assert len(projects) >= seen, "a live waiter's entry vanished"
             seen = len(projects)
         assert seen == 12, seen
+        stubs = home / "bin"
+        stubs.mkdir()
+        (stubs / "gh").write_text("#!/bin/sh\nexit 1\n")
+        (stubs / "gh").chmod(0o755)
+        r = subprocess.run([SRC / "bin/lonca", "status"], cwd=home,
+                           env=dict(env, LONCA_WAIT_FRESH="abc", PATH=f"{stubs}{os.pathsep}{env['PATH']}"),
+                           capture_output=True, text=True)
+        assert r.returncode == 0 and r.stderr.count("LONCA_WAIT_FRESH") == 1 and "15s" in r.stderr, r
+        r = subprocess.run([exe, "--class", "short", "--", "true"], cwd=home, env=dict(env, LONCA_WAIT_FRESH="nan"),
+                           capture_output=True, text=True)
+        assert r.returncode == 0 and r.stderr.count("LONCA_WAIT_FRESH") == 1 and "15s" in r.stderr, r
     finally:
         h.stdin.close()
         assert h.wait(30) == 0

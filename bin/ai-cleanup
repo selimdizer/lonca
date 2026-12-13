@@ -64,6 +64,7 @@ if not projects:
 UNREAD = object()
 USED = UNREAD
 MOUNTS = UNREAD
+HAVE_PROC = Path("/proc").is_dir()
 
 def mounts():
     """Mount points, read once."""
@@ -73,7 +74,7 @@ def mounts():
     return MOUNTS
 
 def busy(path):
-    if not Path("/proc").is_dir():
+    if not HAVE_PROC:
         return path_busy(path)   # macOS: lsof per path
     global USED
     if USED is UNREAD:
@@ -322,7 +323,7 @@ for repo, entries in inventories.items():
                     reason = f"activity within {worktree_age:g}h, mounted, or age cannot be verified"
             except OSError:
                 reason = "worktree identity cannot be verified"
-        if reason is None and busy(wt):
+        if reason is None and (DRY or HAVE_PROC) and busy(wt):
             reason = "a process uses it, or process use is unknown"
         if reason is None:
             if terminal_paths is None:

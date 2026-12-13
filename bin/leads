@@ -74,9 +74,13 @@ def notice_edit(project, change):
         seen = os.path.join(NOTICES, ".seen")   # a mark older than a notice can live is of no use; an odd entry is left alone
         try:
             for t in os.listdir(seen):
-                for f in os.listdir(os.path.join(seen, t)):
-                    if time.time() - os.lstat(os.path.join(seen, t, f)).st_mtime > WEEK:
-                        os.unlink(os.path.join(seen, t, f))
+                folder = os.path.join(seen, t)
+                if os.path.islink(folder) or not os.path.isdir(folder):
+                    continue
+                for f in os.listdir(folder):
+                    mark = os.path.join(folder, f)
+                    if os.path.isfile(mark) and not os.path.islink(mark) and time.time() - os.lstat(mark).st_mtime > WEEK:
+                        os.unlink(mark)
         except OSError:
             pass
 
