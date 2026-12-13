@@ -287,11 +287,12 @@ def read_lane_record(file):
 
 
 def records(projects, *, unwatched=None):
+    required = {"worktree", "result", "repo", "project", "temp", "base", "branch", "lead"}
     for root, project in projects.items():
         name = None
         for file in resources(root, "lane"):
             rec = read_lane_record(file)
-            if rec is None or not all(k in rec for k in ("worktree", "result", "repo", "project", "temp", "base", "branch")):
+            if rec is None or not required.issubset(rec):
                 continue
             try:
                 repo = Path(rec["repo"])

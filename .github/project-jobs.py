@@ -2025,7 +2025,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     bad = home / ".cache/ai-runs/test/bad"
     bad.mkdir(parents=True)
     lane = {"name": "invalid-fixture", "repo": str(root), "worktree": str(root), "project": str(root),
-            "temp": str(temp), "base": "main", "branch": "main", "card": "test#2"}
+            "temp": str(temp), "base": "main", "branch": "main", "card": "test#2", "lead": ""}
     for n, raw in enumerate(("{", "[]", json.dumps({"repo": str(root), "base": "-"}))):
         (bad / f"{n}.lane.json").write_text(raw)
     for field, value in (("branch", ["main"]), ("card", {}), ("started", "yesterday"), ("repo", "bad\u0000path")):
