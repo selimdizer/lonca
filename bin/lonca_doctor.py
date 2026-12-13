@@ -217,6 +217,7 @@ def timers_check():
                 args = plistlib.loads(plist.read_bytes()).get("ProgramArguments", [])
             except Exception:   # any unreadable plist: reported as pointing nowhere
                 args = []
+            args = [str(Path(x).resolve()) if x.startswith("/") else x for x in args]   # macOS /var -> /private/var
             wanted = program(name)
             if not wanted or args != wanted:
                 fail(f"launchd job {label} runs {args or 'nothing'}, not the installer's {wanted}",
