@@ -57,10 +57,10 @@ def marker_value(path, key):
             for line in file:
                 if line.lstrip().startswith("["):
                     break   # a key under a TOML table is never a top-level setting
-                match = re.fullmatch(r"[ \t]*" + re.escape(key) + r"[ \t]*=[ \t]*(.*?)[ \t]*(?:#.*)?", line.rstrip("\r\n"))
+                match = re.match(r"[ \t]*" + re.escape(key) + r"[ \t]*=[ \t]*", line)
                 if match:
-                    raw = match.group(1)
-                    quoted = re.fullmatch(r"""(?:"([^"\\]*)"|'([^']*)')""", raw)
+                    raw = line[match.end():].rstrip("\r\n")
+                    quoted = re.fullmatch(r"""(?:"([^"\\]*)"|'([^']*)')[ \t]*(?:#.*)?""", raw)
                     if quoted:
                         return quoted.group(1) if quoted.group(1) is not None else quoted.group(2)
                     if key == "lane_memory_max":

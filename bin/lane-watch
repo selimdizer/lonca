@@ -482,7 +482,7 @@ def log(lines):
 
 
 def report_unwatched(rec):
-    """Report an unresolved temporary copy without acting on its terminal or files."""
+    """Report why a temporary copy cannot be monitored without acting on its terminal or files."""
     if rec.get("check_of") or any(c < " " for c in rec["name"]):
         return
     path = lane_watch_path(rec)
@@ -490,14 +490,16 @@ def report_unwatched(rec):
         state = read_state(path)
         if state.get("closed") or state.get("unwatched"):
             return
-        msg = f"UNWATCHED: {rec['name']} — its temporary copy no longer resolves to its registered project."
+        reason = ("its registered project's marker could not be resolved" if rec["owner_marker_unresolved"]
+                  else "its temporary copy no longer resolves to its registered project")
+        msg = f"UNWATCHED: {rec['name']} — {reason}."
         lead = lead_of(rec, project_root=rec["project"])
         if not lead:
             pending = f"{msg} Waiting for a verified lead for {rec['project']}."
             if DRY:
                 print(pending)
-            elif not state.get("unwatched_pending"):
-                save(path, {**state, "unwatched_pending": True})
+            elif state.get("unwatched_pending") != reason:
+                save(path, {**state, "unwatched_pending": reason})
                 print(pending)
                 log([pending])
             return
@@ -666,6 +668,8 @@ for _, rec in lanes:
                 delivery = msg
         state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "lead", "checked", "screen_told", "pr_bad", "nw_seen") if k in rec}
         if not DRY and state != previous:
+            if "pr_bad" in previous and "pr_bad" not in state and current.get("pr_bad") == previous["pr_bad"]:
+                current.pop("pr_bad")
             save(state_path, {**current, **state})
         if delivery:
             log([delivery])
@@ -683,7 +687,8 @@ def tell_stale_shells():
     """Tell each agent session outside the lanes (lanes are judged by lane_work) once about its background shells older
     than STALE_HOURS: the session itself is the lead to tell. The root shells (pid and start
     tick) are remembered: it is told again only when they change. A session labelled lonca.keep-shells is left alone. Linux only (/proc).
-    hc answers and the /proc scan happen before the state lock is taken; unknown (hc or /proc silent) keeps what was told."""
+    hc answers and the /proc scan happen before the delivery lock; unknown keeps what was told. An overlapping watch
+    run skips STALE delivery while a delivery is in progress and continues its other work."""
     terminals, known = hc_terminals()
     if not known:
         return
@@ -699,7 +704,9 @@ def tell_stale_shells():
     if stale is None:
         return
     path = STATE / "stale-shells.json"
-    with nullcontext() if DRY else state_lock(path):
+    with nullcontext(True) if DRY else state_lock(path, blocking=False) as acquired:
+        if not acquired:
+            return
         told = read_state(path)
         seen = {t["address"] for t in terminals}
         now_told = {a: v for a, v in told.items() if a in seen}   # a session hc no longer lists is forgotten; one it could not describe keeps its entry

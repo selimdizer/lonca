@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
-from pwd import getpwuid
+from fixture_home import outside_temp_command, temporary_home
 
 from lead_shell import lead_shell  # noqa: E402
 
@@ -228,21 +228,20 @@ print(legacy.directory)
     assert not (home / "docs/.lonca-tmpdir").exists()
     # --adopt marks only a folder strictly inside a temp or cache folder (even an empty one); other folders need --force
     # (`lonca init --adopt-tmpdir`); a shared temp folder, HOME or anything holding them is never marked.
-    elsewhere = Path(tempfile.mkdtemp(dir=getpwuid(os.getuid()).pw_dir, prefix=".adopt-test-")).resolve()
-    try:
+    with temporary_home() as fixture:
+        elsewhere = Path(fixture).resolve()
+        adopt = lambda *args: run(*outside_temp_command(elsewhere, BIN / "tmpdir-marker", *args))
         for folder, files in ((elsewhere, True), (elsewhere / "empty", False)):
             folder.mkdir(exist_ok=True)
             if files:
                 (folder / "report.txt").write_text("mine")
             config.write_text(f'tmpdir = "{folder}"\n')
-            assert "not marking" in run(BIN / "tmpdir-marker", "--adopt") and not (folder / ".lonca-tmpdir").exists()
-        assert "marking" in run(BIN / "tmpdir-marker", "--adopt", "--force") and (elsewhere / "empty/.lonca-tmpdir").exists()
+            assert "not marking" in adopt("--adopt") and not (folder / ".lonca-tmpdir").exists()
+        assert "marking" in adopt("--adopt", "--force") and (elsewhere / "empty/.lonca-tmpdir").exists()
         run(BIN / "tmpdir-marker")   # the implicit call (lane, session-tmpdir) still marks an empty folder
         (elsewhere / "report.txt").unlink()
         run(BIN / "tmpdir-marker")
         assert (elsewhere / ".lonca-tmpdir").exists() is False   # it holds the empty/ folder now
-    finally:
-        shutil.rmtree(elsewhere)
     for broad in (home / ".cache", home, "/var/tmp", "/tmp"):
         Path(broad).mkdir(exist_ok=True)
         config.write_text(f'tmpdir = "{broad}"\n')
@@ -750,6 +749,11 @@ if sys.argv[1] == "run" and (home / "run.py").exists():   # `hc run` starts the 
     code = (home / "run.py").read_text(); (home / "run.py").unlink(); exec(code)
 if sys.argv[1] == "send" and (home / "send.sleep").exists():
     time.sleep(float((home / "send.sleep").read_text()))
+if sys.argv[1:3] == ["send", "sess-1"] and " STALE:" in sys.argv[-1]:
+    deadline = time.monotonic() + 40
+    while (home / "stale-send.hold").exists():
+        assert time.monotonic() < deadline, "test did not release STALE delivery"
+        time.sleep(0.02)
 if sys.argv[1] == "send" and (home / "send.fail").exists():   # hc says the terminal is gone
     print(json.dumps({"error": {"kind": "not_found", "message": "no terminal"}}), file=sys.stderr)
     sys.exit(3)
@@ -807,7 +811,8 @@ elif sys.argv[1] == "get":
     for _ in range(2):  # a repaired copy rejoins the watcher and may report a later break
         before = len(calls.read_text())
         copy_marker.write_bytes(b"\xff")
-        assert run(BIN / "lane-watch").count(notice) == 1
+        out = run(BIN / "lane-watch")
+        assert out.count(notice) == 1 and "its temporary copy no longer resolves" in out, out
         assert notice not in run(BIN / "lane-watch")
         sent = calls.read_text()[before:]
         assert sum(line.startswith("send lead-1 -- ") and notice in line for line in sent.splitlines()) == 1, sent
@@ -821,7 +826,8 @@ elif sys.argv[1] == "get":
     saved_owner = owner_marker.read_bytes()
     owner_marker.write_bytes(b"\xff")
     before = len(calls.read_text())
-    assert notice + " —" in run(BIN / "lane-watch")
+    out = run(BIN / "lane-watch")
+    assert notice + " — its registered project's marker could not be resolved." in out, out
     assert notice not in run(BIN / "lane-watch")
     assert notice not in calls.read_text()[before:]
     assert json.loads(copy_state.read_text()).get("unwatched_pending")
@@ -1020,9 +1026,10 @@ finally:
             sent = lambda: [l for l in calls.read_text().splitlines() if l.startswith("send sess-1 [LONCA lane-watch") and " STALE:" in l]
             run(BIN / "lane-watch")
             assert not sent(), "a young shell was reported"
-            lw_env = dict(env, LONCA_STALE_HOURS="0")
+            lw_env = dict(env, LONCA_STALE_HOURS="0", LONCA_HC_TIMEOUT="45")
             # A manual watcher and the timer can overlap while the first send is still in hc.
-            (home / "send.sleep").write_text("1")
+            hold = home / "stale-send.hold"
+            hold.touch()
             cmd = [str(BIN / "lane-watch")]
             with subprocess.Popen(cmd, env=lw_env, stdout=subprocess.PIPE, text=True) as first:
                 try:
@@ -1030,12 +1037,16 @@ finally:
                     while not sent() and first.poll() is None and time.monotonic() < deadline:
                         time.sleep(0.02)
                     assert len(sent()) == 1 and first.poll() is None
-                    second = subprocess.run(cmd, env=lw_env, capture_output=True, text=True, check=True, timeout=30)
-                    out = first.communicate(timeout=30)[0] + second.stdout
+                    second = subprocess.run(cmd, env=lw_env, capture_output=True, text=True, check=True, timeout=20)
+                    assert first.poll() is None and len(sent()) == 1, second
                 finally:
-                    if first.poll() is None:
-                        first.kill()
-                    (home / "send.sleep").unlink()
+                    hold.unlink()
+                    try:
+                        first_out = first.communicate(timeout=10)[0]
+                    finally:
+                        if first.poll() is None:
+                            first.kill()
+                out = first_out + second.stdout
             assert len(sent()) == 1 and "sleep" in sent()[0] and "hunter2" not in out + sent()[0], out
             subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True)
             assert len(sent()) == 1, "told again for the same shells"
@@ -1092,6 +1103,30 @@ finally:
             for n in names:
                 os.utime(os.path.join(dirpath, n), (old - 120, old - 120), follow_symlinks=False)
         assert f"STALLED: {LANE}" not in run(BIN / "lane-watch")
+        # A conflicting PR already noticed 10 min ago must start a new clock once the working lane becomes idle.
+        pr_state = state_of(lane_temp)
+        saved_pr_state = pr_state.read_bytes()
+        saved_gh = gh.read_text()
+        bad_pr = {"number": 7, "headRefOid": "abc", "state": "OPEN", "mergeable": "CONFLICTING"}
+        gh.write_text("#!/bin/sh\necho '" + json.dumps([bad_pr]) + "'\n")
+        pr_state.write_text(json.dumps({**json.loads(saved_pr_state), "pr_bad": {"id": "7:abc", "since": time.time() - 600}}))
+        try:
+            terms.write_text(json.dumps({"lead-cwd": str(root), LANE: {**live, "status": {"state": "working"}}}))
+            assert "CONFLICTING" not in run(BIN / "lane-watch")
+            assert "pr_bad" not in json.loads(pr_state.read_text())
+            idle_start = time.time()
+            terms.write_text(json.dumps({"lead-cwd": str(root), LANE: live}))
+            assert "CONFLICTING" not in run(BIN / "lane-watch")
+            state = json.loads(pr_state.read_text())
+            assert state["pr_bad"]["since"] >= idle_start, state
+            assert "CONFLICTING" not in run(BIN / "lane-watch")
+            state["pr_bad"]["since"] -= 300
+            pr_state.write_text(json.dumps(state))
+            assert "CONFLICTING" in run(BIN / "lane-watch")
+            assert "CONFLICTING" not in run(BIN / "lane-watch")
+        finally:
+            gh.write_text(saved_gh)
+            pr_state.write_bytes(saved_pr_state)
         # reports now; an old one; containers and hc terminals of the lane keep it open
         demo.write_text("report")
         os.utime(demo, (time.time() - 700, time.time() - 700))

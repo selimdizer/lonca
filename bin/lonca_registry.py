@@ -203,13 +203,19 @@ def read_state(path):
 
 
 @contextlib.contextmanager
-def state_lock(path):
+def state_lock(path, *, blocking=True):
     """Held by every read-modify-write of a lane's watch state (lane-watch and `lane --close`), so neither loses the
-    other's fields or acts on a stale copy."""
+    other's fields or acts on a stale copy. A non-blocking caller gets False when another process holds it."""
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     with open(path.with_suffix(".lock"), "a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if blocking:
+                raise
+            yield False
+        else:
+            yield True
 
 
 def remember(root, kind, path):
@@ -280,7 +286,7 @@ def records(projects, *, unwatched=None):
                     if name and names([copy]) == name:
                         yield file, owned
                     elif unwatched is not None:
-                        unwatched.append(owned)   # the receipt identifies the owner even when its marker cannot be read
+                        unwatched.append({**owned, "owner_marker_unresolved": not name})
                 continue
             entry = project["repos"].get(str(repo), {})
             if not (rec["project"] == str(root) and entry.get("ready") and
