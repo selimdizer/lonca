@@ -106,27 +106,38 @@ lane_compose_info() {
   printf '%s\n%s\n%s\n%s\n%s\n' "$kind" "$how" "$name" "$file" "$dir"
 }
 
-# Records that this run created a project named by the lane, with what the project already held: cleanup removes only
-# what is new, and leaves the networks and volumes of a project that already had containers.
-lane_compose_record() {
-  rec="${HOME:-/}/.local/state/lonca/compose-projects"
-  [ ! -e "$rec/$1@$LONCA_LANE_ID" ] || return 0
+# The project's container, volume and network ids, one per line (`c|v|n <id or name>`), sorted; fails when docker does.
+lane_compose_snap() {
   l="label=com.docker.compose.project=$1"
-  first=   # another run recorded this name earlier: what it held then is what was there before any lane, so keep that
-  for f in "$rec/$1"@*; do
-    case ${f##*@} in ????????????????????????????????) [ -f "$f" ] && first=$f && break ;; esac
-  done
-  { if [ -n "$first" ]; then c= v= n= t=$(sed -n 4p "$first")
-    else c=$(env PATH="$real_path" docker ps -aq --no-trunc --filter "$l") &&
-      v=$(env PATH="$real_path" docker volume ls -q --filter "$l") &&
-      n=$(env PATH="$real_path" docker network ls -q --no-trunc --filter "$l") && t=$(date +%s)
-    fi &&
-    mkdir -p "$rec" && {
-      printf '%s\n%s\n%s\n%s\n' "$LONCA_LANE" "$2" "$3" "$t"
-      if [ -n "$first" ]; then sed -n '5,$p' "$first"
-      else printf '%s\n' "$c" | sed -n 's/^./c &/p'; printf '%s\n' "$v" | sed -n 's/^./v &/p'; printf '%s\n' "$n" | sed -n 's/^./n &/p'; fi
-    } > "$rec/$1@$LONCA_LANE_ID.$$" && mv "$rec/$1@$LONCA_LANE_ID.$$" "$rec/$1@$LONCA_LANE_ID"; } 2>/dev/null ||
-    { rm -f "$rec/$1@$LONCA_LANE_ID.$$" 2>/dev/null; echo "lonca guard: could not record compose project $1; closing the lane will not remove it" >&2; }
+  c=$(env PATH="$real_path" docker ps -aq --no-trunc --filter "$l" 2>/dev/null) &&
+  v=$(env PATH="$real_path" docker volume ls -q --filter "$l" 2>/dev/null) &&
+  n=$(env PATH="$real_path" docker network ls -q --no-trunc --filter "$l" 2>/dev/null) || return 1
+  { printf '%s\n' "$c" | sed -n 's/^./c &/p'; printf '%s\n' "$v" | sed -n 's/^./v &/p'; printf '%s\n' "$n" | sed -n 's/^./n &/p'; } | sort
+}
+
+# Runs a create-type compose command of a project the lane named, and records the ids that exist after it and not before it
+# (also when it fails) as the run's: cleanup of the closed run removes exactly those, never the rest of the project.
+# Without a working snapshot the command runs untracked. shortcut: a SIGKILL of the shim between the command and the second
+# snapshot loses the record; INT/TERM/HUP are passed to the command and the shim still records.
+lane_compose_run() {
+  rec="${HOME:-/}/.local/state/lonca/compose-projects" project=$1 dir=$2 from_file=$3; shift 3
+  tmp="$rec/.snap.$$"
+  if mkdir -p "$rec" 2>/dev/null && lane_compose_snap "$project" > "$tmp.0"; then
+    trap : INT TERM HUP
+    env PATH="$real_path" docker "$@"; rc=$?
+    if lane_compose_snap "$project" > "$tmp.1"; then
+      comm -13 "$tmp.0" "$tmp.1" > "$tmp.new"
+      f="$rec/$project@$LONCA_LANE_ID"
+      [ -e "$f" ] || { printf '%s\n%s\n%s\n%s\n' "$LONCA_LANE" "$dir" "$from_file" "$(date +%s)" > "$tmp.h" && mv "$tmp.h" "$f"; }
+      cat "$tmp.new" >> "$f" 2>/dev/null || echo "lonca guard: could not record compose project $project; closing the lane will not remove it" >&2
+    else
+      echo "lonca guard: could not record compose project $project; closing the lane will not remove it" >&2
+    fi
+    rm -f "$tmp.0" "$tmp.1" "$tmp.new" "$tmp.h"
+    exit $rc
+  fi
+  rm -f "$tmp.0"
+  echo "lonca guard: could not list docker for compose project $project; it is not tracked" >&2
 }
 
 case $name in
@@ -223,12 +234,14 @@ case $name in
       else
         lane_label="lonca.lane=$LONCA_LANE" lane_compose="lonca-lane-$LONCA_LANE"
       fi
-      sub= skip= done= compose=
+      sub= skip= done= compose= target=
       for a do
         shift; set -- "$@" "$a"   # rotate: the argument list is rebuilt with the label inserted after run/create
         if [ -n "$done" ]; then continue; elif [ -n "$skip" ]; then skip=; continue; fi
         case $sub:$a in
-          :--config|:-c|:--context|:-H|:--host|:-l|:--log-level|:--tlscacert|:--tlscert|:--tlskey) skip=1 ;;
+          :--context|:-c|:-H|:--host) skip=1 target=1 ;;
+          :--host=*|:--context=*|:-H?*|:-c?*) target=1 ;;
+          :--config|:-l|:--log-level|:--tlscacert|:--tlscert|:--tlskey) skip=1 ;;
           :-*) ;;
           :container) sub=container ;;
           :run|:create|container:run|container:create) set -- "$@" --label "$lane_label"; done=1 ;;
@@ -258,7 +271,9 @@ EOF
               done
             fi
             export COMPOSE_PROJECT_NAME=${found:-$lane_compose} ;;
-          explicit:create|file:create) [ -z "$lane_id_ok" ] || lane_compose_record "$project" "$dir" "$from_file" ;;
+          explicit:create|file:create)   # a docker daemon other than the default one is not tracked: cleanup cannot reach it
+            [ -z "$lane_id_ok" ] || [ -n "$target" ] || [ -n "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] ||
+              lane_compose_run "$project" "$dir" "$from_file" "$@" ;;
         esac
       fi ;;
     esac ;;

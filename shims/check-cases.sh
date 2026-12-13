@@ -61,12 +61,18 @@ p "- compose -p=x up" x@0123456789abcdef0123456789abcdef docker compose -p=x up
 p "- compose -px up" x@0123456789abcdef0123456789abcdef docker compose -px up
 p "- compose --project-name x up" x@0123456789abcdef0123456789abcdef docker compose --project-name x up
 p "- compose --project-name=x up" x@0123456789abcdef0123456789abcdef docker compose --project-name=x up
-p "- --context c compose -f a.yml -p x up -p 80:80" x@0123456789abcdef0123456789abcdef docker --context c compose -f a.yml -p x up -p 80:80
+p "- --context c compose -f a.yml -p x up -p 80:80" "" docker --context c compose -f a.yml -p x up -p 80:80
+p "- compose -f a.yml -p x up -p 80:80" x@0123456789abcdef0123456789abcdef docker compose -f a.yml -p x up -p 80:80
 p "mine compose up -d" mine@0123456789abcdef0123456789abcdef env COMPOSE_PROJECT_NAME=mine docker compose up -d
 p "lonca-run-0123456789abcdef0123456789abcdef compose up -d" "" env COMPOSE_PROJECT_NAME=lonca-run-0123456789abcdef0123456789abcdef docker compose up -d
 p "- compose up -d" fromfile@0123456789abcdef0123456789abcdef env STUBNAME=fromfile docker compose up -d
 ID=0123456789abcdef0123456789abcdef
 # only create-type subcommands record; an own, non-file name is never taken for a default; a file's name is found again for ps
+p "- compose --file=a.yml --env-file e --project-directory /tmp -p x up -d" x@$ID docker compose --file=a.yml --env-file e --project-directory /tmp -p x up -d
+p "- -H unix:///x compose -p x up" "" docker -H unix:///x compose -p x up
+p "- compose -p x up" "" env DOCKER_HOST=unix:///x docker compose -p x up
+p "- compose -f a.yml -f b.yml --profile p -p x up" x@$ID docker compose -f a.yml -f b.yml --profile p -p x up
+d "lonca-lane-ml-x compose up" env LONCA_LANE=ml-x LONCA_LANE_ID=not-a-valid-id docker compose up
 p "- compose -p x ps" "" docker compose -p x ps
 p "- compose -p x logs" "" docker compose -p x logs
 p "lonca-run-$ID compose ps" "" docker compose ps
