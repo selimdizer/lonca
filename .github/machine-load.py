@@ -153,7 +153,8 @@ def test_slot(home):
     # -n 2: both run at once
     both = [subprocess.Popen([str(SRC / "bin/test-slot"), "-n", "2", "--", "sleep", "1"], env=env, stderr=subprocess.PIPE)
             for _ in range(2)]
-    assert all(p.wait(30) == 0 and not p.stderr.read() for p in both)
+    results = [(p.wait(30), p.stderr.read()) for p in both]
+    assert all(rc == 0 and not err for rc, err in results), results
     assert subprocess.run([SRC / "bin/test-slot", "-n", "0", "--", "true"], env=env, capture_output=True).returncode
     # --max-wait: no slot in time -> exit 75 without running the command; the config sets the default
     hold = subprocess.Popen(slot + ["sleep", "30"], env=dict(env, LONCA_LANE="lane-h\x1b[2J"))
