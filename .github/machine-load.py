@@ -501,7 +501,6 @@ def lane_containers(home):
     project = "lonca-run-" + closed["lane_id"]
     other_project = "lonca-run-" + other["lane_id"]
     volume = project + "_data"
-    named = project + "-mine"
     owners = home / "owners"   # someone's own stack whose project name equals the lane's name: never touched
     owners.mkdir()
     try:
@@ -513,44 +512,93 @@ def lane_containers(home):
         for lane in (closed, other):
             up = run(lane, "compose", "up", "-d")
             assert not up.returncode, up.stderr
-        # a lane that picks its own project name is still found by its run id
-        up = run(closed, "compose", "-p", "mine", "up", "-d")
-        assert not up.returncode, up.stderr
         (owners / "compose.yaml").write_text("services:\n  s:\n    image: busybox\n    command: sleep 300\n")
         assert not docker("compose", "-p", tag, "up", "-d", cwd=owners).returncode
         sys.path.insert(0, str(SRC / "bin"))
         from lonca_registry import lane_containers, legacy_lane_resources, remove_lane_containers, stop_lane_containers
-        assert set(lane_containers(closed)) == {f"container {names[0]}", f"container {project}-s-1", f"container {named}-s-1"}
+        assert set(lane_containers(closed)) == {f"container {names[0]}", f"container {project}-s-1"}
         legacy = {"name": tag}
         assert not lane_containers(legacy) and not stop_lane_containers(legacy) and not remove_lane_containers([legacy])
-        assert set(stop_lane_containers(closed)) == {f"stopped container {n} of lane {tag}" for n in (names[0], project + "-s-1", named + "-s-1")}
+        assert set(stop_lane_containers(closed)) == {f"stopped container {n} of lane {tag}" for n in (names[0], project + "-s-1")}
         assert docker("inspect", "-f", "{{.State.Running}}", names[2]).stdout.strip() == "true"
         assert not lane_containers(closed)
         assert set(lane_containers(other)) == {f"container {names[1]}", f"container {other_project}-s-1"}
         assert remove_lane_containers([closed], dry=True) and docker("inspect", names[0]).returncode == 0
         log = remove_lane_containers([closed])
-        assert len(log) == 7 and all("closed lane " + tag in line for line in log), log
+        assert len(log) == 4 and all("closed lane " + tag in line for line in log), log
         assert docker("inspect", "-f", "{{.State.Running}}", names[2]).stdout.strip() == "true"
         assert legacy_lane_resources({tag}) == [f"legacy resources of {tag} left for manual cleanup: container {names[2]}"]
         assert any("removed volume " + volume in line for line in log), log
         left = docker("ps", "-a", "--format", "{{.Names}}").stdout.split()
-        assert names[0] not in left and project + "-s-1" not in left and named + "-s-1" not in left, left
+        assert names[0] not in left and project + "-s-1" not in left, left
         assert {names[1], names[2], other_project + "-s-1", tag + "-s-1"}.issubset(left), left
         assert docker("volume", "inspect", volume).returncode, "the lane's compose volume removed"
         assert docker("network", "inspect", project + "_default").returncode, "the lane's compose network removed"
-        assert docker("network", "inspect", named + "_default").returncode, "the named project's network removed"
         assert docker("network", "inspect", tag + "_default", other_project + "_default").returncode == 0
         assert docker("volume", "inspect", other_project + "_data").returncode == 0
-        from lonca_registry import stale_networks
-        assert not docker("network", "create", "--label", "com.docker.compose.project=" + other_project, tag + "_net").returncode
-        assert not stale_networks({other["lane_id"]}, 0) or tag + "_net" not in stale_networks({other["lane_id"]}, 0)[0], "a live lane's"
-        assert tag + "_net" in stale_networks(set(), 0)[0] and not any(tag + "_net" in l for l in stale_networks(set(), 1))
-        assert docker("network", "inspect", tag + "_net").returncode == 0, "only reported"
     finally:
-        docker("network", "rm", tag + "_net")
-        docker("rm", "-f", *names, named + "-s-1", project + "-s-1", other_project + "-s-1", tag + "-s-1")
+        docker("rm", "-f", *names, project + "-s-1", other_project + "-s-1", tag + "-s-1")
         docker("volume", "rm", volume, other_project + "_data")
-        docker("network", "rm", named + "_default", project + "_default", other_project + "_default", tag + "_default")
+        docker("network", "rm", project + "_default", other_project + "_default", tag + "_default")
+
+
+def named_compose_projects(home):
+    """A lane keeps the Compose project name it chose; the shim records the name as the run's and closing the run removes it."""
+    if not shutil.which("docker") or docker("info").returncode:
+        assert not os.environ.get("CI"), "docker is needed in CI"
+        print("docker unavailable: named compose projects not checked")
+        return
+    tag = "nc" + secrets.token_hex(3)
+    a, b = {"name": "ml-" + tag, "lane_id": secrets.token_hex(16)}, {"name": "ml-" + tag, "lane_id": secrets.token_hex(16)}
+    shim, env = str(SRC / "shims/docker"), fixture_env(home)
+    stack = "services:\n  s:\n    image: busybox\n    command: sleep 300\n    stop_grace_period: 1s\n    volumes: [data:/data]\nvolumes:\n  data: {}\n"
+    (home / "app").mkdir()
+    (home / "app/compose.yaml").write_text(stack)
+    (home / "filed").mkdir()
+    (home / "filed/compose.yaml").write_text(f"name: {tag}file\n" + stack)
+    run = lambda lane, cwd, *args, **e: subprocess.run([shim, *args], env=dict(env, LONCA_LANE=lane["name"], LONCA_LANE_ID=lane["lane_id"], **e),
+                                                       capture_output=True, text=True, cwd=home / cwd)
+    # (lane, directory, project that must result, compose arguments, environment)
+    stacks = [(a, "app", tag + "p", ("-p", tag + "p"), {}), (a, "app", tag + "q", ("-p=" + tag + "q",), {}),
+              (a, "app", tag + "r", ("--project-name", tag + "r"), {}), (a, "app", tag + "m", ("--project-name=" + tag + "m",), {}),
+              (a, "app", tag + "env", (), {"COMPOSE_PROJECT_NAME": tag + "env"}), (a, "filed", tag + "file", (), {}),
+              (a, "app", "lonca-run-" + a["lane_id"], (), {}),
+              (a, "app", tag + "shared", ("-p", tag + "shared"), {}), (b, "app", tag + "shared", ("-p", tag + "shared"), {})]
+    projects = sorted({st[2] for st in stacks})
+    try:
+        records = home / ".local/state/lonca/compose-projects"
+        sys.path.insert(0, str(SRC / "bin"))
+        import lonca_registry as reg
+        reg.COMPOSE_RECORDS = records
+        for lane, cwd, project, args, e in stacks:
+            up = run(lane, cwd, "compose", *args, "up", "-d", **e)
+            assert not up.returncode, up.stderr
+            assert docker("inspect", f"{project}-s-1").returncode == 0, f"{project}-s-1: the name the lane chose stays"
+            assert docker("network", "inspect", f"{project}_default").returncode == 0
+        assert {f.name for f in records.iterdir()} == {f"{p}@{a['lane_id']}" for p in projects if not p.startswith("lonca-run-")} | {f"{tag}shared@{b['lane_id']}"}
+        assert any(tag + "p-s-1" in x for x in reg.lane_containers(a)) and tag + "shared-s-1" in " ".join(reg.lane_containers(b))
+        assert docker("network", "create", "--label", "com.docker.compose.project=" + tag + "shared", tag + "_net").returncode == 0
+        assert not any(tag + "_net" in line for line in reg.stale_networks({b["lane_id"]}, 0)), "a live lane's network"
+        assert any(tag + "_net" in line for line in reg.stale_networks(set(), 0))
+        assert docker("network", "inspect", tag + "_net").returncode == 0, "reported only"
+        log = reg.remove_lane_containers([a])   # the shared name has a live second owner: it stays
+        assert not any("could not" in line for line in log) and not any(tag + "shared" in line for line in log), log
+        for project in projects:
+            gone = project != tag + "shared"
+            assert (docker("inspect", f"{project}-s-1").returncode != 0) == gone, project
+            assert (docker("volume", "inspect", f"{project}_data").returncode != 0) == gone, project
+            assert (docker("network", "inspect", f"{project}_default").returncode != 0) == gone, project
+        assert {f.name for f in records.iterdir()} == {f"{tag}shared@{b['lane_id']}"}
+        log = reg.remove_lane_containers([b])
+        assert not any("could not" in line for line in log) and len(log) == 4, log   # container, volume, default network, the labelled extra one
+        assert docker("inspect", f"{tag}shared-s-1").returncode != 0 and not list(records.iterdir())
+    finally:
+        for project in projects:
+            ids = docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={project}").stdout.split()
+            ids and docker("rm", "-f", *ids)
+            docker("volume", "rm", f"{project}_data")
+            docker("network", "rm", f"{project}_default")
+        docker("network", "rm", tag + "_net")
 
 
 if __name__ == "__main__":
@@ -558,7 +606,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--smoke"]:
         print("SKIP lane_containers (requires the Ubuntu Docker/Compose fixture)")
     else:
-        tests += (lane_containers,)
+        tests += (lane_containers, named_compose_projects)
     with tempfile.TemporaryDirectory() as base:
         for t in tests:
             home = Path(base).resolve() / t.__name__

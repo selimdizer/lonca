@@ -621,16 +621,35 @@ def lane_id(rec):
     return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
 
 
-def compose_lane_id(project):
-    """The run id of a project named lonca-run-<id> or, where the lane picked its own name, lonca-run-<id>-<name>."""
-    m = re.fullmatch(re.escape(COMPOSE_RUN_PREFIX) + r"([0-9a-f]{32})(?:-.*)?", project)
-    return m.group(1) if m else None
+COMPOSE_RECORDS = STATE / "compose-projects"
 
 
-def container_rows(result):
+def recorded_projects():
+    """{project name: run ids}, from the records the docker shim writes (`<project>@<run id>`) for a Compose project a lane named itself."""
+    found = {}
+    try:
+        names = os.listdir(COMPOSE_RECORDS)
+    except OSError:
+        return found
+    for entry in names:
+        project, _, run_id = entry.rpartition("@")
+        if project and re.fullmatch(r"[0-9a-f]{32}", run_id):
+            found.setdefault(project, set()).add(run_id)
+    return found
+
+
+def project_owners(project, recorded):
+    """The runs that own a Compose project: those that recorded the name, and the one in `lonca-run-<id>`."""
+    owners = set(recorded.get(project, ()))
+    m = re.fullmatch(re.escape(COMPOSE_RUN_PREFIX) + r"([0-9a-f]{32})", project)
+    return owners | {m.group(1)} if m else owners
+
+
+def container_rows(result, recorded):
+    """(id, name, owning run ids, Compose project): the lane label wins over the project's owners."""
     for row in result.stdout.splitlines():
         cid, name, label, project = (row.split("\t") + ["", "", ""])[:4]
-        yield cid, name, label or compose_lane_id(project), project
+        yield cid, name, {label} if label else project_owners(project, recorded), project
 
 
 def legacy_lane_resources(names):
@@ -638,6 +657,7 @@ def legacy_lane_resources(names):
     if not names or docker_absent():
         return []
     found = {name: set() for name in names}
+    recorded = recorded_projects()
     projects = {LEGACY_COMPOSE_PREFIX + name: name for name in names}
     try:
         ps = subprocess.run(["docker", "ps", "-a", "--format",
@@ -646,7 +666,7 @@ def legacy_lane_resources(names):
         if not ps.returncode:
             for row in ps.stdout.splitlines():
                 name, label, run_id, project = (row.split("\t") + ["", "", ""])[:4]
-                if not run_id and not compose_lane_id(project):
+                if not run_id and not project_owners(project, recorded):
                     for lane in {label, projects.get(project)} & found.keys():
                         found[lane].add(f"container {name}")
         for kind in ("volume", "network"):
@@ -674,15 +694,19 @@ def remove_lane_containers(closed, dry=False):
         return [f"could not list containers (a docker daemon, but no docker command) for lane {', '.join(sorted(closed.values()))}"]
     if ps.returncode:
         return [f"could not list containers (docker ps failed) for lane {', '.join(sorted(closed.values()))}"]
+    recorded = recorded_projects()
+    # A run's resources go only when every run that owns the project (same name recorded by two runs) is closed.
+    def lane_of(owners):
+        return closed[min(owners)] if owners and owners <= closed.keys() else None
     out = []
-    for cid, cname, run_id, project in container_rows(ps):
-        if run_id not in closed:
+    for cid, cname, owners, project in container_rows(ps, recorded):
+        lane = lane_of(owners)
+        if not lane:
             continue
-        lane = closed[run_id]
         inspect = subprocess.run(["docker", "inspect", "-f",
                                   '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', cid],
                                  capture_output=True, text=True)
-        own = compose_lane_id(project) == run_id   # its compose volumes go below, its anonymous ones with `rm -v`
+        own = bool(project_owners(project, recorded))   # its compose volumes go below, its anonymous ones with `rm -v`
         volumes = [] if own else inspect.stdout.split()
         kept = f"; kept volumes: {' '.join(volumes)}" if volumes else ""
         if dry:
@@ -691,62 +715,59 @@ def remove_lane_containers(closed, dry=False):
             out.append(f"removed container {cname} of closed lane {lane}{kept}")
         else:
             out.append(f"could not remove container {cname} of closed lane {lane}")
-    ls = subprocess.run(["docker", "volume", "ls", "--format", COMPOSE_RESOURCE_FORMAT],
-                        capture_output=True, text=True)
-    if ls.returncode:
-        out.append(f"could not list volumes for lane {', '.join(sorted(closed.values()))}")
-    for row in ls.stdout.splitlines():
-        volume, _, project = row.partition("\t")
-        run_id = compose_lane_id(project)
-        if run_id not in closed:
-            continue
-        lane = closed[run_id]
-        if dry:
-            out.append(f"would remove volume {volume} of closed lane {lane}")
-        elif subprocess.run(["docker", "volume", "rm", volume], capture_output=True).returncode == 0:
-            out.append(f"removed volume {volume} of closed lane {lane}")
-        else:
-            out.append(f"could not remove volume {volume} of closed lane {lane}")
-    # compose networks hold no data, but each takes one of docker's few address pools
-    ls = subprocess.run(["docker", "network", "ls", "--format", '{{.Name}}\t{{.Label "com.docker.compose.project"}}'],
-                        capture_output=True, text=True)
-    if ls.returncode:
-        out.append(f"could not list networks of closed lane {', '.join(sorted(closed.values()))}")
-    for row in ls.stdout.splitlines():
-        net, _, project = row.partition("\t")
-        run_id = compose_lane_id(project)
-        if run_id not in closed:
-            continue
-        lane = closed[run_id]
-        if dry:
-            out.append(f"would remove network {net} of closed lane {lane}")
-        elif subprocess.run(["docker", "network", "rm", net], capture_output=True).returncode == 0:
-            out.append(f"removed network {net} of closed lane {lane}")
-        else:
-            out.append(f"could not remove network {net} of closed lane {lane}")
+    # compose volumes hold data, networks only an address pool (docker has few)
+    for kind in ("volume", "network"):
+        ls = subprocess.run(["docker", kind, "ls", "--format", COMPOSE_RESOURCE_FORMAT], capture_output=True, text=True)
+        if ls.returncode:
+            out.append(f"could not list {kind}s for lane {', '.join(sorted(closed.values()))}")
+        for row in ls.stdout.splitlines():
+            name, _, project = row.partition("\t")
+            lane = lane_of(project_owners(project, recorded))
+            if not lane:
+                continue
+            if dry:
+                out.append(f"would remove {kind} {name} of closed lane {lane}")
+            elif subprocess.run(["docker", kind, "rm", name], capture_output=True).returncode == 0:
+                out.append(f"removed {kind} {name} of closed lane {lane}")
+            else:
+                out.append(f"could not remove {kind} {name} of closed lane {lane}")
+    if not dry and not any(line.startswith("could not") for line in out):
+        for project, ids in recorded.items():   # nothing is left of them, or they own nothing: the records are done
+            for run_id in ids & closed.keys():
+                with contextlib.suppress(OSError):
+                    (COMPOSE_RECORDS / f"{project}@{run_id}").unlink()
     return out
 
 
 def stale_networks(live_ids, hours):
-    """Report (never remove) Docker networks with no container, older than `hours`, that no live lane owns: they take
-    docker's few address pools. Returns log lines."""
+    """Report (never remove) Docker networks with no container, older than `hours`, that no live lane owns: each takes
+    one of docker's few address pools. Returns log lines; a failed inventory is said, not skipped."""
     if docker_absent():
         return []
+    recorded = recorded_projects()
     try:
         ls = subprocess.run(["docker", "network", "ls", "-q", "--filter", "type=custom"], capture_output=True, text=True)
-        if ls.returncode or not ls.stdout.split():
+        if ls.returncode:
+            return [f"could not list docker networks: {ls.stderr.strip()}"]
+        if not ls.stdout.split():
             return []
         info = subprocess.run(["docker", "network", "inspect", "-f",
                                '{{.Name}}\t{{.Created.Unix}}\t{{len .Containers}}\t{{index .Labels "com.docker.compose.project"}}',
                                *ls.stdout.split()], capture_output=True, text=True)
     except FileNotFoundError:
         return []
+    out = []
+    if info.returncode:   # e.g. a network removed since the listing: the rows that did come back are still checked
+        out.append(f"could not inspect all docker networks: {info.stderr.strip()}")
     old = []
     for row in info.stdout.splitlines():
         name, created, used, project = (row.split("\t") + [""] * 4)[:4]
-        if used == "0" and created.isdigit() and time.time() - int(created) > hours * 3600 and compose_lane_id(project) not in live_ids:
+        if used == "0" and created.isdigit() and time.time() - int(created) > hours * 3600 \
+                and not project_owners(project, recorded) & set(live_ids):
             old.append(name)
-    return [f"unused docker networks older than {hours:g} h, owned by no live lane (not removed): {', '.join(sorted(old))}"] if old else []
+    if old:
+        out.append(f"unused docker networks older than {hours:g} h, owned by no live lane (not removed): {', '.join(sorted(old))}")
+    return out
 
 
 def lane_work(rec, fg_pid, shell_tools=True):
@@ -869,7 +890,7 @@ def running_lane_containers(rec):
         return [], "docker command not found: containers unknown"
     if ps.returncode:
         return [], "docker ps failed: containers unknown"   # not "nothing runs": the caller must not close on it
-    return [(cid, name) for cid, name, owner, _ in container_rows(ps) if owner == run_id], None
+    return [(cid, name) for cid, name, owners, _ in container_rows(ps, recorded_projects()) if run_id in owners], None
 
 
 def lane_containers(rec):

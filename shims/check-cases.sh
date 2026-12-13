@@ -15,7 +15,12 @@ for n in pkill hc; do
   echo 'exit 0' >> "$stubs/$n"
   chmod +x "$stubs/$n"
 done
-printf '#!/bin/sh\necho "${COMPOSE_PROJECT_NAME:--}" "$@"\n' > "$stubs/docker"; chmod +x "$stubs/docker"
+cat > "$stubs/docker" <<'STUB'
+#!/bin/sh
+case " $* " in *" config "*) printf '{\n  "name": "%s",\n  "x": 1\n}\n' "${STUBNAME:-$(basename "$PWD" | tr A-Z a-z | tr -cd 'a-z0-9_-' | sed 's/^[-_]*//')}"; exit 0 ;; esac
+echo "${COMPOSE_PROJECT_NAME:--}" "$@"
+STUB
+chmod +x "$stubs/docker"
 t() { want=$1; shift; PATH="$S:$stubs:$PATH" "$@" >/dev/null 2>&1; rc=$?; got=ok; [ $rc -eq 126 ] && got=blocked; [ "$got" = "$want" ] || { echo "FAIL: $* -> $got (want $want)"; fail=1; }; }
 t blocked lonca migrate
 t blocked lonca init fixture
@@ -47,10 +52,19 @@ d "- --context c container create --label lonca.lane.id=fixture-id busybox" env 
 d "- -H unix:///x run --label lonca.lane.id=fixture-id busybox run" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id docker -H unix:///x run busybox run
 d "- ps -a --filter name=run" env LONCA_LANE=ml-x docker ps -a --filter name=run
 d "lonca-run-fixture-id compose up -d" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id docker compose up -d
-d "lonca-run-fixture-id-mine compose up -d" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id COMPOSE_PROJECT_NAME=mine docker compose up -d
-d "lonca-run-fixture-id compose up -d" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id COMPOSE_PROJECT_NAME=lonca-run-fixture-id docker compose up -d
-d "- --context c compose -f a.yml -p lonca-run-fixture-id-x up -p 80:80" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id docker --context c compose -f a.yml -p x up -p 80:80
-d "- compose --project-name=lonca-run-fixture-id-x run s" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id docker compose --project-name=x run s
+# a lane's own project name stays as it is and is recorded as this run's; names that are the default are not
+rec="$repo/home/.local/state/lonca/compose-projects"
+p() { rm -rf "$repo/home"; want=$1 file=$2; shift 2; got=$(PATH="$S:$stubs:$PATH" HOME="$repo/home" LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id "$@" 2>&1)
+  [ "$got" = "$want" ] && { [ -z "$file" ] && [ ! -e "$rec" ] || [ -e "$rec/$file" ]; } || { echo "FAIL: $* -> '$got' (want '$want', record '$file')"; fail=1; }; }
+p "- compose -p x up -d" x@fixture-id docker compose -p x up -d
+p "- compose -p=x up" x@fixture-id docker compose -p=x up
+p "- compose -px up" x@fixture-id docker compose -px up
+p "- compose --project-name x up" x@fixture-id docker compose --project-name x up
+p "- compose --project-name=x up" x@fixture-id docker compose --project-name=x up
+p "- --context c compose -f a.yml -p x up -p 80:80" x@fixture-id docker --context c compose -f a.yml -p x up -p 80:80
+p "mine compose up -d" mine@fixture-id env COMPOSE_PROJECT_NAME=mine docker compose up -d
+p "lonca-run-fixture-id compose up -d" "" env COMPOSE_PROJECT_NAME=lonca-run-fixture-id docker compose up -d
+p "- compose up -d" fromfile@fixture-id env STUBNAME=fromfile docker compose up -d
 d "- run --label lonca.lane=ml-x busybox" env LONCA_LANE=ml-x docker run busybox
 d "lonca-lane-ml-x compose up -d" env LONCA_LANE=ml-x docker compose up -d
 d "- run busybox" env LONCA_LANE=1 docker run busybox

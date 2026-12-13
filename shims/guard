@@ -52,6 +52,48 @@ deny() { echo "lonca guard: blocked '$name$args'— $1. Stop and report to the o
 # run the real binary: PATH without this shims dir
 real_path=$(printf '%s' "$PATH" | tr ':' '\n' | grep -Fvx -e "$here" -e "$entry" | paste -sd: -)
 
+# Prints the compose project name an invocation uses when it is not the default one: -p/--project-name (also with =),
+# COMPOSE_PROJECT_NAME, or a compose file's `name:`. Nothing printed = the default (the directory's name).
+# shortcut: knows compose's own global options up to the subcommand, not every plugin's; "default" is the project
+# directory's name lower-cased with other characters dropped, so a file `name:` equal to it is not told apart.
+lane_compose_project() {
+  after= skip= fin= name= pdir= file=
+  for a do
+    shift
+    if [ -n "$fin" ]; then continue
+    elif [ -n "$skip" ]; then
+      case $skip in p) name=$a; skip=; continue ;; d) pdir=$a ;; f) file=${file:-$a} ;; esac
+      skip=
+    elif [ -z "$after" ]; then [ "$a" != compose ] || after=1
+    else
+      case $a in
+        -p|--project-name) skip=p; continue ;;
+        -p=*|--project-name=*) name=${a#*=}; continue ;;
+        -p?*) name=${a#-p}; continue ;;
+        --project-directory) skip=d ;;
+        --project-directory=*) pdir=${a#*=} ;;
+        -f|--file) skip=f ;;
+        --file=*) file=${file:-${a#*=}} ;;
+        --profile|--env-file|--ansi|--parallel|--progress) skip=1 ;;
+        -*) ;;
+        *) fin=1; continue ;;
+      esac
+    fi
+    set -- "$@" "$a"
+  done
+  name=${name:-${COMPOSE_PROJECT_NAME:-}}
+  if [ -z "$name" ]; then
+    cfg=$(env -u COMPOSE_PROJECT_NAME PATH="$real_path" docker "$@" config --format json 2>/dev/null) || return 0
+    name=$(printf '%s\n' "$cfg" | sed -n 's/^  "name": "\(.*\)",\{0,1\}$/\1/p' | head -n 1)
+    dir=${pdir:-$(dirname -- "${file:-./x}")}
+    dir=$(cd "$dir" 2>/dev/null && pwd) || return 0
+    default=$(basename "$dir" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9_-' | sed 's/^[-_]*//')
+    [ "$name" != "$default" ] || return 0
+  fi
+  case $name in ""|*[!a-z0-9_-]*|[-_]*) return 0 ;; esac
+  printf '%s\n' "$name"
+}
+
 case $name in
   pkill|killall) deny "stop only processes you started, by PID" ;;
   hc)   # --force types into a blocked program and answers its dialog; `lonca/bin/tell` waits and queues instead
@@ -158,33 +200,16 @@ case $name in
         esac
       done
       if [ -n "$compose" ]; then
-        # Every project of a lane lives under the lane's own prefix, even when the lane names it (-p, --project-name or
-        # COMPOSE_PROJECT_NAME), so closing the lane can find its containers, volumes and networks.
-        # shortcut: reads compose's global options up to the subcommand; the project name of a compose file's `name:` is
-        # overridden by the lane's COMPOSE_PROJECT_NAME.
-        after= skip= fin= named=
-        for a do
-          shift
-          if [ -n "$fin" ]; then :
-          elif [ -n "$skip" ]; then [ "$skip" != p ] || { a="$lane_compose-${a#"$lane_compose"-}"; named=1; }; skip=
-          elif [ -z "$after" ]; then [ "$a" != compose ] || after=1
-          else
-            case $a in
-              -p|--project-name) skip=p ;;
-              --project-name=*) a="--project-name=$lane_compose-${a#--project-name=}"; named=1 ;;
-              -f|--file|--profile|--project-directory|--env-file|--ansi|--parallel|--progress) skip=1 ;;
-              -*) ;;
-              *) fin=1 ;;
-            esac
-          fi
-          set -- "$@" "$a"
-        done
-        if [ -z "$named" ]; then
-          case ${COMPOSE_PROJECT_NAME:-} in
-            "") export COMPOSE_PROJECT_NAME=$lane_compose ;;
-            "$lane_compose"|"$lane_compose"-*) ;;
-            *) export COMPOSE_PROJECT_NAME="$lane_compose-$COMPOSE_PROJECT_NAME" ;;
-          esac
+        # The lane keeps the project name it chose (names such as x-db-1 and x_default stay predictable). The name is
+        # recorded as owned by this run, and cleanup of the closed run removes what carries it. A lane that names
+        # nothing gets lonca-run-<id>.
+        project=$(lane_compose_project "$@")
+        if [ -z "$project" ] || [ "$project" = "$lane_compose" ]; then
+          export COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-$lane_compose}
+        elif [ -n "${LONCA_LANE_ID:-}" ]; then
+          rec="${HOME:-/}/.local/state/lonca/compose-projects"
+          { mkdir -p "$rec" && printf '%s\n%s\n' "$LONCA_LANE" "$PWD" > "$rec/$project@$LONCA_LANE_ID"; } 2>/dev/null ||
+            echo "lonca guard: could not record compose project $project; closing the lane will not remove it" >&2
         fi
       fi ;;
     esac ;;
