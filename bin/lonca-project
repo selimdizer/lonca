@@ -286,7 +286,7 @@ while True:
                     enabled = plugins["lonca@lonca"]
                     break
             import lonca_agent
-            print(lonca_agent.claude_name(role, enabled))
+            print(lonca_agent.claude_name(role, enabled, repo or start))
             sys.exit(0)
         print(f"{name}\t{d}")
         sys.exit(0)

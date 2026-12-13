@@ -12,15 +12,18 @@ def plugin_roles():
     return sorted(p.stem for p in (Path(__file__).resolve().parent.parent / "agents").glob("*.md"))
 
 
-def claude_name(role, plugin_on):
-    """The name `claude --agent` gets (`lonca-project --claude-agent` prints it): `lonca:<role>` for a plugin role while the plugin is on,
-    else the bare role, which is a project-local `.claude/agents/<role>.md`. One rule, so the parser and the launch agree."""
+def claude_name(role, plugin_on, repo=None):
+    """The name `claude --agent` gets (`lonca-project --claude-agent` prints it): the project's own `.claude/agents/<role>.md` wins (the
+    bare name, as Claude runs it), else `lonca:<role>` for a plugin role while the plugin is on, else the bare role. One rule, so the
+    parser and the launch agree."""
+    if repo and (Path(repo) / ".claude/agents" / f"{role}.md").is_file():
+        return role
     return f"lonca:{role}" if plugin_on and role in plugin_roles() else role
 
 
 def roles(repo=None):
-    """The roles `claude --agent` can start: the plugin's agents and the project's own `.claude/agents/<role>.md`."""
-    return sorted(set(plugin_roles()) | ({p.stem for p in (Path(repo) / ".claude/agents").glob("*.md")} if repo else set()))
+    """The roles a lane can start: the plugin's agents and the project's own `.claude/agents/<role>.md`; the lead is not a lane role."""
+    return sorted((set(plugin_roles()) | ({p.stem for p in (Path(repo) / ".claude/agents").glob("*.md")} if repo else set())) - {"lead"})
 
 
 def parse(spec, repo=None):

@@ -1230,6 +1230,14 @@ finally:
         assert stat(state_of(ctemp))["closed_by"] == "lead"
         out = run(BIN / "lane-watch")   # its terminal finished (killed), no report: still never STALLED
         assert f"STALLED: close-{tag}" not in out, out
+    # no /proc (macOS): lane_work() cannot tell. The close still completes (marked closed, terminal stopped) and keeps worktree and temp
+    cwt, ctemp = new_lane("noproc")
+    terms.write_text(json.dumps({"lead-cwd": str(root), "close-noproc": {"state": "finished", "address": "t-np", "cwd": "x", "labels": {"lonca.run": str(ctemp)}, "exit_code": 129, "reason": "killed"}, "extra": []}))
+    noproc_close = ("import sys, runpy; sys.path.insert(0, %r); import lonca_registry; lonca_registry.lane_work = lambda *a, **k: None; "
+                    "sys.argv = ['lane-close', 'close-noproc', 'review round over']; runpy.run_path(%r, run_name='__main__')" % (str(BIN), str(BIN / "lane-close")))
+    r = subprocess.run(["python3", "-c", noproc_close], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and "closed close-noproc" in r.stdout and f"kept worktree {cwt} and lane temp: process scan unavailable" in r.stdout, r.stdout + r.stderr
+    assert cwt.is_dir() and ctemp.is_dir() and stat(state_of(ctemp))["closed_by"] == "lead", (r.stdout, stat(state_of(ctemp)))
     cwt, ctemp = new_lane("ignored")
     (cwt / ".env.local").touch()
     assert not run("git", "-C", cwt, "status", "--porcelain")
@@ -2178,7 +2186,16 @@ print("record ok")
     for plugin, expect in ((True, ("lonca:implementer", "myrole")), (False, ("implementer", "myrole"))):
         settings.write_text(json.dumps({"enabledPlugins": {"lonca@lonca": plugin}}))
         assert (named("implementer"), named("myrole")) == expect, (plugin, named("implementer"), named("myrole"))
+    (root / ".claude/agents/implementer.md").write_text("---\nname: implementer\n---\n")   # a project agent that shares a plugin role's name wins
+    for plugin in (True, False):
+        settings.write_text(json.dumps({"enabledPlugins": {"lonca@lonca": plugin}}))
+        assert named("implementer") == "implementer", (plugin, named("implementer"))
+    (root / ".claude/agents/implementer.md").unlink()
     settings.unlink()
+    # the lead is not a lane role, whatever the project has
+    (root / ".claude/agents/lead.md").write_text("---\nname: lead\n---\n")
+    assert spec("claude:lead", str(root)).returncode != 0 and spec("claude:lead:opus").returncode != 0
+    (root / ".claude/agents/lead.md").unlink()
     # no /proc (macOS): "cannot tell" is not "nothing runs": a gone terminal's lane is not handed over
     cwt, ctemp, res = paused_lane("hon")
     put()

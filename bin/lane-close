@@ -116,9 +116,7 @@ def work():
     left = lane_work(rec, None, shell_tools=str(rec.get("agent", "")).startswith("claude:"))
     return not left   # None (no /proc) ends the wait too
 wait(work)   # the stopped processes need a moment to exit
-if left is None:   # no /proc (macOS): cannot tell is not "nothing runs"
-    bad.append(f"cannot tell whether processes of {name} still run (no /proc here)")
-elif left:
+if left:   # None (no /proc): cannot tell; the close completes and keeps the worktree and temp below
     bad.append(f"still running for {name}: {', '.join(left[:5])}")
 
 if bad:   # the lane may still be alive: watch it again, keep everything
