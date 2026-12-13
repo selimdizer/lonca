@@ -52,6 +52,136 @@ deny() { echo "lonca guard: blocked '$name$args'— $1. Stop and report to the o
 # run the real binary: PATH without this shims dir
 real_path=$(printf '%s' "$PATH" | tr ':' '\n' | grep -Fvx -e "$here" -e "$entry" | paste -sd: -)
 
+# Prints five lines for a `docker compose` invocation: the subcommand kind (create: up, run, create; or other), how its
+# project name is known (explicit: -p/--project-name, also with =, or COMPOSE_PROJECT_NAME; file: a compose file's `name:`;
+# default: the directory's name; unknown: `compose config` failed), the name, 1 when the name came from the file, and the
+# project directory. `compose config` runs only for create-type subcommands (and for lanes without a run ID, which
+# have no records): it costs a docker call.
+# shortcut: knows compose's own global options up to the subcommand, not every plugin's; "default" is the project
+# directory's name lower-cased with other characters dropped, so a file `name:` equal to it is not told apart.
+lane_compose_info() {
+  after= skip= sub= name= pdir= file=
+  for a do
+    shift
+    if [ -n "$sub" ]; then continue
+    elif [ -n "$skip" ]; then
+      case $skip in p) name=$a; skip=; continue ;; d) pdir=$a ;; f) file=${file:-$a} ;; esac
+      skip=
+    elif [ -z "$after" ]; then [ "$a" != compose ] || after=1
+    else
+      case $a in
+        -p|--project-name) skip=p; continue ;;
+        -p=*|--project-name=*) name=${a#*=}; continue ;;
+        -p?*) name=${a#-p}; continue ;;
+        --project-directory) skip=d ;;
+        --project-directory=*) pdir=${a#*=} ;;
+        -f|--file) skip=f ;;
+        --file=*) file=${file:-${a#*=}} ;;
+        --profile|--env-file|--ansi|--parallel|--progress) skip=1 ;;
+        -*) ;;
+        *) sub=$a; continue ;;
+      esac
+    fi
+    set -- "$@" "$a"
+  done
+  dir=${pdir:-$(dirname -- "${file:-./x}")}
+  dir=$(cd "$dir" 2>/dev/null && pwd) || dir=$PWD
+  kind=other; case $sub in up|run|create) kind=create ;; esac
+  [ -n "$lane_id_ok" ] || kind=create
+  [ "$kind" = create ] || kind=other
+  how=explicit file=0
+  name=${name:-${COMPOSE_PROJECT_NAME:-}}
+  if [ -z "$name" ]; then
+    how=default
+    if [ "$kind" = create ]; then
+      cfg=$(env -u COMPOSE_PROJECT_NAME PATH="$real_path" docker "$@" config --format json 2>/dev/null) || how=unknown
+      if [ "$how" = default ]; then
+        name=$(printf '%s\n' "$cfg" | sed -n 's/^  "name": "\(.*\)",\{0,1\}$/\1/p' | head -n 1)
+        default=$(basename "$dir" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9_-' | sed 's/^[-_]*//')
+        if [ "$name" = "$default" ]; then name=; else how=file file=1; fi
+      fi
+    fi
+  fi
+  case $name in *[!a-z0-9_-]*|[-_]*) name= how=unknown ;; esac
+  printf '%s\n%s\n%s\n%s\n%s\n' "$kind" "$how" "$name" "$file" "$dir"
+}
+
+# The project's container, volume and network ids, one per line (`c|v|n <id or name>`), sorted; fails when docker does.
+lane_compose_snap() {
+  l="label=com.docker.compose.project=$1"
+  c=$(dk ps -aq --no-trunc --filter "$l" 2>/dev/null) &&
+  v=$(dk volume ls -q --filter "$l" 2>/dev/null) &&
+  n=$(dk network ls -q --no-trunc --filter "$l" 2>/dev/null) || return 1
+  { printf '%s\n' "$c" | sed -n 's/^./c &/p'; printf '%s\n' "$v" | sed -n 's/^./v &/p'; printf '%s\n' "$n" | sed -n 's/^./n &/p'; } | sort
+}
+
+# The docker daemon the lane's call talks to, as Docker resolves it: the --context/-c or -H flag, else DOCKER_CONTEXT (which beats
+# DOCKER_HOST), else DOCKER_HOST, else the current context of the config folder (--config, else DOCKER_CONFIG, else ~/.docker).
+# lane_target sets tflag, tval and cfg (the config folder only when one is named); it fails when it cannot tell.
+tab=$(printf '\t')
+lane_target() {
+  [ -n "$cfg" ] || cfg=${DOCKER_CONFIG:-}
+  if [ -z "$tflag" ]; then
+    if [ -n "${DOCKER_CONTEXT:-}" ]; then tflag=--context tval=$DOCKER_CONTEXT
+    elif [ -n "${DOCKER_HOST:-}" ]; then tflag=-H tval=$DOCKER_HOST
+    else tflag=--context tval=$(dk context show 2>/dev/null); fi
+  fi
+  [ -n "$tval" ]
+}
+dk() { env PATH="$real_path" docker ${cfg:+--config "$cfg"} ${tflag:+"$tflag" "$tval"} "$@"; }
+
+# Where a stack without a name of the lane's lives, when that is not the default daemon: cleanup visits it.
+lane_compose_target() {
+  lane_target && ! { [ "$tflag" = --context ] && [ "$tval" = default ] && [ -z "$cfg" ]; } || return 0
+  d="${HOME:-/}/.local/state/lonca/compose-targets"
+  { mkdir -p "$d" && printf '%s\n' "${cfg:+--config${tab}$cfg${tab}}$tflag${tab}$tval" > "$d/$LONCA_LANE_ID.$(printf '%s' "$cfg $tflag $tval" | cksum | cut -d' ' -f1)"; } 2>/dev/null ||
+    echo "lonca guard: could not record the docker daemon of this lane's stack; closing the lane will not clean it" >&2
+}
+
+# Runs a create-type compose command of a project the lane named, and records the ids that exist after it and not before it
+# (also when it fails) as the run's: cleanup of the closed run removes exactly those, never the rest of the project.
+# Without a working snapshot the command runs untracked. shortcut: a SIGKILL of the shim between the command and the second
+# snapshot loses the record; INT/TERM/HUP are passed to the command and the shim still records.
+lane_compose_run() {
+  rec="${HOME:-/}/.local/state/lonca/compose-projects" project=$1 dir=$2 from_file=$3; shift 3
+  tmp="$rec/.snap.$$"
+  lane_target || { echo "lonca guard: could not tell which docker daemon is used; compose project $project is not tracked" >&2; return 0; }
+  if mkdir -p "$rec" 2>/dev/null && lane_compose_snap "$project" > "$tmp.0"; then
+    trap : INT TERM HUP
+    env PATH="$real_path" docker "$@"; rc=$?
+    if lane_compose_snap "$project" > "$tmp.1"; then
+      comm -13 "$tmp.0" "$tmp.1" > "$tmp.new"
+      f="$rec/$project@$LONCA_LANE_ID"
+      # the record's time is refreshed on every call: the newest record of a folder is the stack the lane used last
+      now=$(python3 -c 'import time; print(time.time_ns())' 2>/dev/null) || now=$(date +%s)000000000
+      if [ -e "$f" ]; then { sed -n 1,3p "$f"; printf '%s\n' "$now"; sed -n '5,$p' "$f"; } > "$tmp.h"
+      else printf '%s\n%s\n%s\n%s\n%s\n' "$LONCA_LANE" "$dir" "$from_file" "$now" "${cfg:+--config${tab}$cfg${tab}}$tflag${tab}$tval" > "$tmp.h"; fi && mv "$tmp.h" "$f"
+      # A volume or network is the run's only when a container this call created uses it (w: that container's project
+      # folder, m: what it mounts or attaches); a user's `up` racing into the window brings containers of other folders.
+      while IFS=' ' read -r k id; do
+        [ "$k" = c ] || continue
+        info=$(dk inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{range .Mounts}}{{if eq .Type "volume"}}v {{.Name}};{{end}}{{end}}{{range $k, $v := .NetworkSettings.Networks}}n {{$v.NetworkID}};{{end}}' "$id" 2>/dev/null </dev/null) || continue
+        printf 'c %s\nw %s %s\n' "$id" "$id" "${info%%|*}"
+        printf '%s\n' "${info#*|}" | tr ';' '\n' | while IFS= read -r t; do
+          [ -n "$t" ] && grep -Fxq "$t" "$tmp.new" && printf 'm %s %s\n' "$id" "$t"
+        done
+      done < "$tmp.new" > "$tmp.new2"
+      { cat "$tmp.new2"
+        sed -n 's/^m [^ ]* v //p' "$tmp.new2" | sort -u | while IFS= read -r vol; do
+          printf 'v %s %s\n' "$vol" "$(dk volume inspect -f '{{.CreatedAt}}' "$vol" 2>/dev/null </dev/null)"
+        done
+        sed -n 's/^m [^ ]* n /n /p' "$tmp.new2" | sort -u; } > "$tmp.new"
+      cat "$tmp.new" >> "$f" 2>/dev/null || echo "lonca guard: could not record compose project $project; closing the lane will not remove it" >&2
+    else
+      echo "lonca guard: could not record compose project $project; closing the lane will not remove it" >&2
+    fi
+    rm -f "$tmp.0" "$tmp.1" "$tmp.new" "$tmp.new2" "$tmp.h"
+    exit $rc
+  fi
+  rm -f "$tmp.0"
+  echo "lonca guard: could not list docker for compose project $project; it is not tracked" >&2
+}
+
 case $name in
   pkill|killall) deny "stop only processes you started, by PID" ;;
   hc)   # --force types into a blocked program and answers its dialog; `lonca/bin/tell` waits and queues instead
@@ -139,24 +269,63 @@ case $name in
     # Use the launch ID for ownership. Resumed older lanes use their assigned ID for new resources.
     # shortcut: knows the global flags that take a value, not every plugin's.
     case ${LONCA_LANE:-1} in 1) ;; *)
-      if [ -n "${LONCA_LANE_ID:-}" ]; then
+      lane_id_ok=
+      case ${LONCA_LANE_ID:-} in *[!0-9a-f]*) ;; ????????????????????????????????) lane_id_ok=1 ;; esac
+      if [ -n "$lane_id_ok" ]; then
         lane_label="lonca.lane.id=$LONCA_LANE_ID" lane_compose="lonca-run-$LONCA_LANE_ID"
       else
         lane_label="lonca.lane=$LONCA_LANE" lane_compose="lonca-lane-$LONCA_LANE"
       fi
-      sub= skip= done=
+      sub= skip= done= compose= tflag= tval= want_t= cfg= want_c=
       for a do
         shift; set -- "$@" "$a"   # rotate: the argument list is rebuilt with the label inserted after run/create
-        if [ -n "$done" ]; then continue; elif [ -n "$skip" ]; then skip=; continue; fi
+        if [ -n "$done" ]; then continue; elif [ -n "$skip" ]; then skip=; [ -z "$want_t" ] || { tval=$a; want_t=; }; [ -z "$want_c" ] || { cfg=$a; want_c=; }; continue; fi
         case $sub:$a in
-          :--config|:-c|:--context|:-H|:--host|:-l|:--log-level|:--tlscacert|:--tlscert|:--tlskey) skip=1 ;;
+          :--context|:-c) skip=1 want_t=1 tflag=--context ;;
+          :-H|:--host) skip=1 want_t=1 tflag=-H ;;
+          :--context=*) tflag=--context tval=${a#*=} ;;
+          :--host=*) tflag=-H tval=${a#*=} ;;
+          :-H?*) tflag=-H tval=${a#-H} ;;
+          :-c?*) tflag=--context tval=${a#-c} ;;
+          :--config) skip=1 want_c=1 ;;
+          :--config=*) cfg=${a#*=} ;;
+          :-l|:--log-level|:--tlscacert|:--tlscert|:--tlskey) skip=1 ;;
           :-*) ;;
           :container) sub=container ;;
           :run|:create|container:run|container:create) set -- "$@" --label "$lane_label"; done=1 ;;
-          :compose) export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-$lane_compose}"; done=1 ;;
+          :compose) compose=1; done=1 ;;
           *) done=1 ;;
         esac
-      done ;;
+      done
+      if [ -n "$compose" ]; then
+        # The lane keeps the project name it chose (names such as x-db-1 and x_default stay predictable), and a compose
+        # file's `name:` is never overridden. A project the lane creates under a chosen name is recorded as the run's.
+        # A lane that names nothing gets lonca-run-<id>. When `compose config` fails nothing is exported or recorded:
+        # that stack is not tracked.
+        {
+          IFS= read -r kind; IFS= read -r how; IFS= read -r project; IFS= read -r from_file; IFS= read -r dir
+        } <<EOF
+$(lane_compose_info "$@")
+EOF
+        case $how:$kind in
+          default:create) export COMPOSE_PROJECT_NAME=$lane_compose; [ -z "$lane_id_ok" ] || lane_compose_target ;;
+          default:other)   # no name given: the newest stack this run made from this folder, else the lane's
+            found= newest=0
+            if [ -n "$lane_id_ok" ]; then
+              for f in "${HOME:-/}/.local/state/lonca/compose-projects"/*@"$LONCA_LANE_ID"; do
+                [ -f "$f" ] || continue
+                { IFS= read -r _; IFS= read -r d; IFS= read -r _; IFS= read -r t; } < "$f"
+                case $t in ""|*[!0-9]*) continue ;; esac
+                if [ "$d" = "$dir" ] && [ "$t" -ge "$newest" ]; then found=${f##*/}; found=${found%@*}; newest=$t; fi
+              done
+            fi
+            export COMPOSE_PROJECT_NAME=${found:-$lane_compose} ;;
+          explicit:create|file:create)   # the daemon the call uses is recorded with the ids; snapshots and cleanup go to the same one
+            if [ -z "$lane_id_ok" ]; then :
+            elif [ "$project" = "$lane_compose" ]; then lane_compose_target   # Lonca's own name: found by it
+            else lane_compose_run "$project" "$dir" "$from_file" "$@"; fi ;;
+        esac
+      fi ;;
     esac ;;
   lonca)
     case ${1:-} in init|remove|migrate) deny "manage project protections from the lead or owner shell" ;; esac
