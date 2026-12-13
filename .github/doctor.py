@@ -203,6 +203,7 @@ def broken(base):
     assert result.returncode == 1
     assert "claude plugin list failed in " in result.stdout, result.stdout
     assert "update Claude Code" in result.stdout
+    assert "claude: auth status unsupported" in result.stdout and "unknown option --json" in result.stdout, result.stdout
     assert "is not installed in" not in result.stdout
 
 

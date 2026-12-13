@@ -2018,14 +2018,16 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     r = handing("hoc", "codex:gpt-5", str(fix))
     assert r.returncode == 0 and "resumed close-hoc" in r.stdout and "NEW session" in r.stdout, r.stdout + r.stderr
     rl = run_line_of()
-    assert "codex --no-daemon" in rl and "--resume" not in rl and "--session-id" not in rl and "handoff.md" in rl, rl
+    assert f"--cwd {cwt}" in rl and "codex --no-daemon" in rl and "--resume" not in rl and "--session-id" not in rl and "handoff.md" in rl, rl
     h = (ctemp / "handoff.md").read_text()
     assert "first slice of work" in h and "half-done.txt" in h and "half way through the parser" in h and "5-hour limit" in h and "please build the thing" in h, h
     assert fake_secret not in h and "withheld" in h and str(fix) in h and "Original brief" in h, h
     assert (ctemp / "handoff.md").stat().st_mode & 0o777 == 0o600
     rec = json.loads(close_record("hoc").read_text()); st = stat(state_of(ctemp))
-    assert rec["agent"] == "codex:gpt-5" and rec["session"] == "" and rec["handoffs"][0]["from"] == "claude:implementer" and rec["handoffs"][0]["to"] == "codex:gpt-5", rec
+    assert rec["agent"] == "codex:gpt-5" and rec["session"] == "" and rec["handoffs"][0]["from"] == "claude:implementer" and rec["handoffs"][0]["to"] == "codex:gpt-5", (rec, r.stderr)
     assert "paused" not in st and st.get("session") is None and st["round_items"] == ["1. fix it"], st
+    assert "could not clear" not in r.stderr and any("close-hoc" in l for l in run(BIN / "lanes", "--all").splitlines())   # the record is rewritten in place: the registry still knows the lane
+    assert "paused" not in st and rec["handoffs"][0]["state"] == "done", rec
     # a handed-over lane has no stale claude session: the next watch reads the codex log, not the old transcript
     # codex -> omp, the lane's terminal is gone and it was never paused (a stuck or dead agent)
     cwt, ctemp, res = paused_lane("hoo", agent="codex:gpt", session="")
@@ -2036,11 +2038,12 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         {"type": "event_msg", "payload": {"type": "task_complete", "error": {"message": "You've hit your usage limit"}}}]) + "\n")
     put()
     handoff_run("hoo", cwt, ctemp)
-    r = handing("hoo", "omp:provider/model")
-    assert r.returncode == 0 and "omp --model provider/model" in run_line_of(), r.stdout + r.stderr
+    r = handing("hoo", "omp:provider/*")   # a glob character in the spec stays text (quoted everywhere in lane)
+    assert r.returncode == 0 and f"--cwd {cwt}" in run_line_of() and "omp --model provider/*" in run_line_of(), r.stdout + r.stderr
     h = (ctemp / "handoff.md").read_text()
     assert "codex says: wiring the parser" in h and "No fix request" in h, h
-    assert json.loads(close_record("hoo").read_text())["agent"] == "omp:provider/model" and "paused" not in stat(state_of(ctemp))
+    assert json.loads(close_record("hoo").read_text())["agent"] == "omp:provider/*" and "paused" not in stat(state_of(ctemp))
+    assert json.loads(close_record("hoo").read_text())["handoffs"][-1]["state"] == "done"
     # omp -> claude, the agent is live and idle (a limit message and a prompt): it is stopped first
     cwt, ctemp, res = paused_lane("hol", agent="omp:provider/model", session="")
     oplog = home / ".omp/agent/sessions/x/o.jsonl"; oplog.parent.mkdir(parents=True, exist_ok=True)
@@ -2056,7 +2059,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     (home / "killhook.py").unlink()
     assert r.returncode == 0 and "kill close-hol" in calls.read_text().splitlines(), r.stdout + r.stderr
     rl = run_line_of()
-    assert "claude --agent" in rl and "--session-id" in rl and "--resume" not in rl, rl
+    assert f"--cwd {cwt}" in rl and "claude --agent" in rl and "--session-id" in rl and "--resume" not in rl, rl
     h = (ctemp / "handoff.md").read_text()
     assert "omp says: parser tests next" in h and "402 monthly quota exceeded" in h, h
     new_sid = json.loads(close_record("hol").read_text())["session"]
@@ -2067,6 +2070,39 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     r = handing("how", "codex:gpt-5")
     assert r.returncode == 1 and "not idle" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stdout + r.stderr
     assert json.loads(close_record("how").read_text())["agent"] == "claude:implementer"
+    # a refused handoff stops nothing: every static refusal comes before the live idle agent is paused
+    def refused(tag, agent, why, **fields):
+        cwt, ctemp, res = paused_lane(tag)
+        edit(tag, **fields)
+        put(**{f"close-{tag}": at(tag, cwt, ctemp)})
+        calls.write_text("")
+        r = handing(tag, agent)
+        st = stat(state_of(ctemp))
+        assert r.returncode != 0 and why in r.stderr, (tag, r.stdout, r.stderr)
+        assert not any(l.startswith("kill") for l in calls.read_text().splitlines()) and "paused" not in st, (tag, calls.read_text(), st)
+        assert json.loads(close_record(tag).read_text())["agent"] == "claude:implementer" and not (ctemp / "handoff.md").exists()
+    refused("hob", "codex:gpt-5", "browser lane", browser=True)
+    refused("hom", "codex:gpt-5", "brief of close-hom is gone", brief=str(home / "no-such-brief.md"))
+    refused("hot", "codex:gpt-5", "temp folder of close-hot is gone", temp=str(home / "no-such-temp"))
+    refused("hor", "claude:no-such-role", "unknown Claude role")
+    refused("hog", "claude:implementer:bad/*", "bad Claude model")
+    # an agent that never reports ready: the attempt is `failed`, the lane keeps its agent, the next attempt records `from` correctly
+    cwt, ctemp, res = paused_lane("hof")
+    put(**{"close-hof": at("hof", cwt, ctemp)})
+    assert pausing("hof").returncode == 0
+    silent = dict(at("hof", cwt, ctemp), status=None, agent="claude")
+    put()
+    (home / "run.py").write_text("(home / 'terms.json').write_text(json.dumps(%r))" % {"lead-cwd": str(root), "close-hof": silent, "extra": [silent]})
+    r = subprocess.run([BIN / "lane", "--resume", "close-hof", "--agent", "codex:gpt-5"], cwd=home, env={**env, "LONCA_READY_WAIT": "3"}, text=True, capture_output=True)
+    rec = json.loads(close_record("hof").read_text())
+    assert r.returncode == 1 and rec["agent"] == "claude:implementer" and [h["state"] for h in rec["handoffs"]] == ["failed"], (r.stderr, rec)
+    put(); handoff_run("hof", cwt, ctemp)
+    (ctemp / "handoff.md").chmod(0o644)
+    r = handing("hof", "omp:provider/model")
+    rec = json.loads(close_record("hof").read_text())
+    assert r.returncode == 0 and rec["agent"] == "omp:provider/model", r.stderr
+    assert [(h["from"], h["to"], h["state"]) for h in rec["handoffs"]] == [("claude:implementer", "codex:gpt-5", "failed"), ("claude:implementer", "omp:provider/model", "done")], rec
+    assert (ctemp / "handoff.md").stat().st_mode & 0o777 == 0o600   # the first attempt's file was loosened below; rewritten tight
     # an unknown agent is refused before anything is touched
     r = handing("how", "nope:x")
     assert r.returncode == 2 and "unknown agent" in r.stderr, r.stderr

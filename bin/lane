@@ -61,7 +61,7 @@ if [ "${1:-}" = --resume ]; then
   [ $# -le 1 ] || { echo "$usage" >&2; exit 2; }
   [ -z "${1:-}" ] || [ -f "$1" ] || { echo "lane --resume: no fix file $1" >&2; exit 1; }
   [ -z "${1:-}" ] || fix=$(realpath "$1")
-  info=$(python3 "$(dirname "$(realpath "$0")")/lane-pause" info "$rname" ${newagent:+--handoff}) || exit 1
+  info=$(python3 "$(dirname "$(realpath "$0")")/lane-pause" info "$rname" ${newagent:+--handoff "$newagent"}) || exit 1
   eval "$info"   # r_*: the lane's record, shell-quoted by lane-pause
   # a refused resume must not leave lane-pause's "being resumed" mark (lane-watch would leave the lane alone for 5 min)
   trap '[ $? = 0 ] || python3 "$(dirname "$(realpath "$0")")/lane-pause" abort "$r_name" 2>/dev/null' EXIT
@@ -173,7 +173,7 @@ add_worktree() { git -C "$repo" -c gc.worktreePruneExpire=never worktree add "$@
 if [ $resume = 1 ] && [ -z "$r_session" ]; then   # no session to pick up: a new one, told what happened
   [ -f "$brief" ] || { echo "lane --resume: its session cannot be resumed and the brief $brief is gone" >&2; exit 1; }
   if [ -n "$newagent" ]; then
-    handoff=$(python3 "$(dirname "$(realpath "$0")")/lane-pause" handoff "$name" "${fix:--}") || exit 1
+    handoff=$(python3 "$(dirname "$(realpath "$0")")/lane-pause" handoff "$name" "${fix:--}" "$newagent") || exit 1
     prompt="$prompt This lane was handed over to you from another agent that could not go on. Your predecessor's work is in this worktree. Read $handoff first: the commits so far, the diff stat, the tail of its session and the fix request. Your last report path is $result. Your lead's message: $msg"
   else
   echo "lane --resume: no session id for $name ($agent): starting a NEW session with the brief, the last report and the commits" >&2
@@ -401,7 +401,7 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
       echo "lane: $name ended before it was ready: it stays paused (hc read $name; lane --resume $name tries again)" >&2; exit 1
     fi
     [ $ready != 0 ] || { echo "lane: $name runs but has not reported ready: it stays paused (lane-watch settles it; lane --pause $name stops it). It was started with the fix request as its first prompt." >&2; exit 1; }
-    { if [ -n "$r_session" ]; then python3 "$pause" resumed "$name"; else python3 "$pause" resumed "$name" "$sid" new $newagent; fi; } ||
+    { if [ -n "$r_session" ]; then python3 "$pause" resumed "$name"; else python3 "$pause" resumed "$name" "$sid" new ${newagent:+"$newagent"}; fi; } ||
       echo "lane: could not clear the paused mark of $name" >&2
   fi
   # The agent runs `lane-done --ack` once it has read the brief. Give it a full wait after readiness.

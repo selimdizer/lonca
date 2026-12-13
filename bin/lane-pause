@@ -10,7 +10,7 @@ Session ids: Claude gets one at start (`claude --session-id`, in the record); Co
 for the newest session whose working folder is the lane's worktree.
 info [--handoff]: the lane's record as shell assignments for `lane --resume`; --handoff (`--resume --agent`) also takes a lane that is not
 paused: an idle live agent is paused first, a working one is refused, a gone one is marked paused; no session is handed on.
-handoff <name> <fix-file|->: writes the handoff file for the new agent (commits, diff stat, redacted transcript tail) and prints its path.
+handoff <name> <fix-file|-> <new-agent>: writes the handoff file for the new agent (commits, diff stat, redacted transcript tail) and prints its path.
  resumed/abort/held: lane's own calls (clear the paused mark once the
 resumed agent runs; keep it paused; refuse a second lane on a paused lane's branch). The agent's status is looked at twice (before
 and after the mark), and only an idle agent is stopped, by the pid and terminal that second look saw (the residual is the few
@@ -127,7 +127,7 @@ def transcript_tail(rec, literals):
     return out[::-1]
 
 
-def handoff(name, fix):
+def handoff(name, fix, new_agent):
     """Write the handoff file for the agent that takes the lane over; print its path."""
     rec = find(name)
     wt, base = rec["worktree"], rec.get("base") or "main"
@@ -145,10 +145,35 @@ def handoff(name, fix):
              "", "## Uncommitted changes", *git("status", "--short"),
              "", f"## Tail of the {rec.get('agent')} session (redacted, newest last)", *(transcript_tail(rec, literals) or ["(no session log found)"])]
     out = Path(rec["temp"]) / "handoff.md"
-    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        os.fchmod(fd, 0o600)   # an existing file keeps its old mode otherwise
+    except OSError as e:
+        sys.exit(f"lane --resume: cannot write the handoff file {out}: {e.strerror or e} (a symlink or a missing temp folder?)")
     with os.fdopen(fd, "w") as f:
         f.write("\n".join(lines) + "\n")
+    note_attempt(rec, new_agent, state.get("screen_told", {}).get("limit"))
     print(out)
+
+
+def update_record(rec, change):
+    """Rewrite the lane's own record file IN PLACE: the registry receipt holds the file's inode, so a replaced file would unregister the lane."""
+    file = Path(rec["result"] + ".lane.json")
+    with state_lock(file):
+        with open(file, "r+") as f:
+            old = json.load(f)
+            new = change(old)
+            f.seek(0)
+            f.truncate()
+            json.dump(new, f)
+
+
+def note_attempt(rec, new_agent, why):
+    """The handoff history gets this attempt as `starting` (an earlier one that never finished is `failed`); `resumed` marks it `done`, `abort` `failed`."""
+    def change(old):
+        hist = [{**h, "state": "failed"} if h.get("state") == "starting" else h for h in old.get("handoffs", [])]
+        return {**old, "handoffs": [*hist, {"from": old.get("agent"), "to": new_agent, "at": time.time(), "why": why or "moved by the lead", "state": "starting"}]}
+    update_record(rec, change)
 
 
 def find(name):
@@ -261,6 +286,24 @@ def pause(name, auto):
     print(f"paused {name}: worktree {rec['worktree']} kept; {how}{note}")
 
 
+def handoff_checks(name, rec, agent):
+    """Every refusal `lane --resume --agent` can know from the record, before anything is stopped: a refused handoff leaves a live lane running."""
+    kind, _, rest = agent.partition(":")
+    if rec.get("browser") and kind != "claude":
+        sys.exit(f"lane --resume: {name} is a browser lane: only Claude agents have the browser")
+    if rec.get("browser") and not os.path.isfile(os.path.expanduser("~/lonca-local/mcp/chrome-devtools.json")):
+        sys.exit(f"lane --resume: {name} is a browser lane and ~/lonca-local/mcp/chrome-devtools.json is missing")
+    if kind == "claude":
+        role, _, model = rest.partition(":")
+        if any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._[]-" for c in model):
+            sys.exit(f"lane --resume: bad Claude model '{model}'")
+        if role not in ("implementer", "reviewer", "verifier", "security-auditor"):   # the roles `lane --help` lists
+            sys.exit(f"lane --resume: unknown Claude role '{role}' (implementer, reviewer, verifier, security-auditor)")
+    for what, path, test in (("brief", rec.get("brief"), os.path.isfile), ("worktree", rec.get("worktree"), os.path.isdir), ("temp folder", rec.get("temp"), os.path.isdir)):
+        if not path or not test(path):
+            sys.exit(f"lane --resume: the {what} of {name} is gone ({path}): not handing over")
+
+
 def handoff_prepare(name, rec, path):
     """`lane --resume --agent`: the lane's agent must not be working. An idle live one is paused (its own refusals apply), a gone one is marked paused."""
     term, known = hc_term(name)
@@ -276,10 +319,11 @@ def handoff_prepare(name, rec, path):
                 save(path, {**st, "paused": True, "paused_at": time.time()})
 
 
-def info(name, handoff=False):
+def info(name, handoff=None):
     rec = find(name)
     path = state_path(rec)
     if handoff:
+        handoff_checks(name, rec, handoff)
         handoff_prepare(name, rec, path)
     term, known = hc_term(name)
     with state_lock(path):   # lane-watch leaves a lane being resumed alone for a while
@@ -309,11 +353,8 @@ def resumed(name, sid=None, new=False, agent=None):
     with state_lock(path):
         cur = read_state(path)
         if agent:
-            file = Path(rec["result"] + ".lane.json")
-            old = read_state(file)
-            why = (cur.get("screen_told") or {}).get("limit") or "moved by the lead"
-            save(file, {**old, "agent": agent, "session": sid or "",
-                        "handoffs": [*old.get("handoffs", []), {"from": old.get("agent"), "to": agent, "at": time.time(), "why": why}]})
+            update_record(rec, lambda old: {**old, "agent": agent, "session": sid or "", "handoffs": [
+                {**h, "state": "done"} if h.get("state") == "starting" and h.get("to") == agent else h for h in old.get("handoffs", [])]})
         for k in ("paused", "paused_at", "resuming_at"):
             cur.pop(k, None)
         if new:
@@ -330,11 +371,14 @@ def forget(name):
 
 def abort(name):
     """The resumed agent ended before it was ready: it stays paused, and lane-watch need not wait for it."""
-    path = state_path(find(name))
+    rec = find(name)
+    path = state_path(rec)
     with state_lock(path):
         cur = read_state(path)
         cur.pop("resuming_at", None)
         save(path, cur)
+    if any(h.get("state") == "starting" for h in read_state(Path(rec["result"] + ".lane.json")).get("handoffs", [])):
+        update_record(rec, lambda old: {**old, "handoffs": [{**h, "state": "failed"} if h.get("state") == "starting" else h for h in old.get("handoffs", [])]})
 
 
 def held(repo, branch):
@@ -351,10 +395,10 @@ if len(args) == 3 and args[:2] == ["pause", "--auto"]:
     pause(args[2], True)
 elif len(args) == 2 and args[0] == "pause":
     pause(args[1], False)
-elif len(args) in (2, 3) and args[0] == "info" and args[2:] in ([], ["--handoff"]):
-    info(args[1], len(args) == 3)
-elif len(args) == 3 and args[0] == "handoff":
-    handoff(args[1], args[2] if args[2] != "-" else "")
+elif len(args) in (2, 4) and args[0] == "info" and (len(args) == 2 or args[2] == "--handoff"):
+    info(args[1], args[3] if len(args) == 4 else None)
+elif len(args) == 4 and args[0] == "handoff":
+    handoff(args[1], args[2] if args[2] != "-" else "", args[3])
 elif len(args) == 2 and args[0] == "forget":
     forget(args[1])
 elif len(args) == 2 and args[0] == "abort":

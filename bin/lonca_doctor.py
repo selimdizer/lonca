@@ -387,13 +387,18 @@ def providers_check():
             status = "not installed"
         else:
             p = run(*cmd)
+            first = next((l.strip() for l in ((p.stdout + "\n" + p.stderr) if p else "").splitlines() if l.strip()), "")[:80]
             if name == "claude" and p and p.returncode == 0:
                 try:
                     status = "logged in" if json.loads(p.stdout).get("loggedIn") else "NOT logged in"
                 except ValueError:
                     status = "status unreadable"
+            elif name == "claude" and p and re.search(r"unknown|unrecognized|invalid|unexpected|usage", first, re.I):
+                status = f"auth status unsupported (update Claude Code): {first}"
+            elif p and p.returncode == 0 and first:
+                status = first
             else:
-                status = (p.stdout or p.stderr).strip().splitlines()[0][:80] if p and p.returncode == 0 and (p.stdout or p.stderr).strip() else "NOT logged in or status unavailable"
+                status = f"NOT logged in or status unavailable: {first or 'no output'}"
         info(f"{name}: {status}")
     info(f"omp: {'provider config found' if tool('omp') and (omp_home / 'agent.db').exists() else 'not configured or not installed'}")
     for name, d in sorted(seen.items()):
