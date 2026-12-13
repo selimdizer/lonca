@@ -125,7 +125,7 @@ def links_check():
         if not link.is_symlink():
             fail(f"command {name} is not linked in {bin}", "run ~/lonca/install.sh --yes")
             bad += 1
-        elif Path(os.readlink(link)) != target:
+        elif (link.parent / os.readlink(link)).resolve() != target.resolve():
             fail(f"command {name} points to {os.readlink(link)}, not {target}", f"rm {link} and run ~/lonca/install.sh --yes")
             bad += 1
         elif not target.exists():
