@@ -102,6 +102,7 @@ if [ $resume = 1 ]; then card=$r_card; else card=$(sed -n 's/^Card:[[:space:]]*\
 prompt="$prompt Wait for CI with gh pr checks <n> --watch or gh run watch --exit-status, never a sleep loop over the GitHub API (5000 requests/h). For new comments on a PR or issue, run ~/lonca/bin/gh-wait-comments <repo> <n> --timeout 1800: it uses conditional requests (a 304 does not count against the limit) and gives up when the timeout runs out."
 prompt="$prompt Never print secret files or the values of secret-looking env names (*_KEY, *_SECRET, *_TOKEN, *PASSWORD*) in a command or the report: name them instead."
 prompt="$prompt Stay inside this project: no other project's Kanzo cards (never project \"all\" or another slug) and no other project's files or past sessions."
+case $agent in claude-api:*) prompt="$prompt Claude's Bash sandbox leaves empty placeholder files (.env*, package.json, .npmrc, yarn.lock, ...) in your worktree: never commit them; stage files by name, not with git add -A or git add ." ;; esac
 prompt="$prompt Your shell calls do not share variables: to keep one for later calls, append an export line to the file \$LONCA_LANE_ENV (e.g. your own test database URL; never real credentials). If a later call does not see it, start that call with: . \"\$LONCA_LANE_ENV\""
 
 # Quote a TOML string as one argument of the command passed to the lane shell.
@@ -252,7 +253,7 @@ else ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX")
 lenv="$ltmp/lane.env" benv="$ltmp/bash_env"
 sq() { printf '%s' "$1" | sed "s/'/'\\\\''/g"; }
 # a read lane has no one to notify here (its own DONE below reports the stop) and no session to pause
-wl=${HC_TERMINAL_ID:-} wm="--mark --full"; [ $ro = 0 ] || { wl=; wm=; }
+wl=${HC_TERMINAL_ID:-} wm="--mark --perms full"; [ $ro = 0 ] || { wl=; wm=; }
 wrap=; case $agent in claude-api:*) wrap="python3 '$(sq "$(dirname "$(realpath "$0")")")/lane-api' run '$(sq "$repo")' --lead '$wl' $wm --lane '$name' --log '$(sq "$ltmp")/api-stream.jsonl'" ;; esac
 if [ $resume = 0 ]; then
 printf '%s\n' "$lane_env" > "$lenv"

@@ -300,6 +300,12 @@ def lane_watch_path(rec):
     return STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
 
 
+# Empty files Claude's Bash sandbox (on whenever CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set) creates in the folder it runs in, as mount points for protected paths
+SANDBOX_PLACEHOLDERS = (".env", ".env.development", ".env.development.local", ".env.local", ".env.production", ".env.production.local", ".env.test",
+                        ".env.test.local", ".gitmodules", ".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml", "package.json", "package-lock.json",
+                        "pnpm-lock.yaml", "yarn.lock")
+
+
 def proc_start(pid, proc=Path("/proc")):
     """Start tick of a process (field 22 of /proc/<pid>/stat), None where /proc has none (macOS)."""
     try:

@@ -3,7 +3,7 @@
 import fnmatch, json, os, re, subprocess
 from pathlib import Path
 from lonca_secrets import declared, scan_diff, scan_text
-from lonca_registry import lane_watch_path, read_state, save, state_lock, timeout_from_env
+from lonca_registry import SANDBOX_PLACEHOLDERS, lane_watch_path, read_state, save, state_lock, timeout_from_env
 
 
 def fix_items(path):
@@ -137,6 +137,10 @@ def check(rec):
     scratch = [f for f in files if re.search(r"(^|/)\.tmp[^/]*$|\.(bak|orig)$", f)]
     if scratch:
         fails.append("scratch files committed: " + ", ".join(scratch[:3]))
+    empty = _git(wt, "diff", "--diff-filter=A", "--raw", "--no-abbrev", "--no-renames", before, head, "--") if before else None
+    placeholders = [l.split("\t")[-1] for l in (empty or "").splitlines() if l.split()[3:4] == ["e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"] and l.split("\t")[-1] in SANDBOX_PLACEHOLDERS]
+    if placeholders:
+        fails.append("empty placeholder files of Claude's Bash sandbox committed: " + ", ".join(placeholders[:5]) + " (git rm them; stage files by name, not git add -A)")
     home = str(Path.home()) + "/"
     added = [l for l in (diff or "").splitlines() if l.startswith("+") and home in l]
     if added:

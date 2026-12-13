@@ -14,10 +14,15 @@ KEY = "sk-test-" + "x" * 8   # lonca:allow-secret (a stub's value)
 STUB = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys
 d = os.environ["STUB_DIR"]
+if sys.argv[1:3] == ["mcp", "list"]:
+    print("Checking MCP server health…\n\nclaude.ai Claude Docs: https://x/mcp - ✔ Connected\nplugin:lonca:kanzo: kanzo mcp - ✔ Connected\nchrome: npx chrome-devtools - ✘ Failed to connect")
+    sys.exit(0)
 if sys.argv[1:] == ["--version"]:
     print(open(d + "/version").read().strip())
     sys.exit(0)
 mode = open(d + "/mode").read().strip()
+for name in (".env", "package.json", ".npmrc"):   # what the Bash sandbox leaves in the folder it runs in
+    open(name, "a").close()
 a = sys.argv[1:]
 settings = json.loads(a[a.index("--settings") + 1])
 # like Claude: the key comes from apiKeyHelper (a shell command), never from the environment
@@ -63,7 +68,7 @@ def main():
         home, stubs, bin_ = base / "home", base / "stub", base / "bin"
         for d in (home, stubs, bin_):
             d.mkdir()
-        for n in ("lane-api", "lonca-project"):
+        for n in ("lane-api", "lonca-project", "lonca_registry.py"):
             shutil.copy(SRC / "bin" / n, bin_ / n)
         (stubs / "version").write_text("2.1.346 (Claude Code)")
         (stubs / "claude").write_text(STUB)
@@ -129,18 +134,30 @@ def main():
         assert r.returncode == 0 and KEY not in r.stdout, r
         assert api("key", keyfile, "K").stdout.strip() == KEY   # the helper Claude runs
 
-        # tool permissions: SUBPROCESS_ENV_SCRUB forces Claude's default permission mode, so a full lane (not a read lane) is given allow rules in its settings
-        (proj / ".mcp.json").write_text(json.dumps({"mcpServers": {"chrome": {}}}))
+        # tool permissions: SUBPROCESS_ENV_SCRUB forces Claude's default permission mode, so the lane's settings carry allow rules by kind of run;
+        # MCP rules come from `claude mcp list` (every server it shows), not from a fixed list
         mode("ok")
-        for full, flag in ((True, ["--full"]), (False, [])):
-            api("run", proj, *flag, "--", "--settings", '{"permissions": {"allow": ["Read"], "deny": ["X"]}}', "p")
+        want = {"full": {"Read", "Grep", "Glob", "Bash", "Edit", "Write", "NotebookEdit", "mcp__claude_ai_Claude_Docs", "mcp__plugin_lonca_kanzo", "mcp__chrome"},
+                "check": {"Read", "Grep", "Glob", "Bash", "mcp__plugin_lonca_kanzo"}, "read": {"Read", "Grep", "Glob"}}
+        for perms in ("full", "check", "read"):
+            api("run", proj, "--perms", perms, "--", "--settings", '{"permissions": {"allow": ["Foo"], "deny": ["X"]}}', "p")
             a = json.loads((stubs / "seen").read_text())["argv"]
-            perms = json.loads(a[a.index("--settings") + 1])["permissions"]
-            if full:
-                assert perms["allow"][0] == "Read" and {"Bash", "Edit", "Write", "mcp__kanzo", "mcp__chrome"} <= set(perms["allow"]) and perms["deny"] == ["X"], perms
-            else:
-                assert perms == {"allow": ["Read"], "deny": ["X"]}, perms   # a read lane keeps its read-only tools
-        (proj / ".mcp.json").unlink()
+            cfg = json.loads(a[a.index("--settings") + 1])["permissions"]
+            allow = set(cfg["allow"])
+            assert cfg["allow"][0] == "Foo" and cfg["deny"] == ["X"] and want[perms] <= allow, (perms, cfg)
+            if perms != "full":
+                assert not allow & {"Edit", "Write", "NotebookEdit"}, (perms, cfg)
+            if perms == "read":
+                assert not any(x.startswith(("mcp__", "Bash")) for x in allow), cfg
+        assert api("run", proj, "--perms", "bogus", "--", "p").returncode == 2
+
+        # the Bash sandbox's empty placeholder files are removed after the run, but never a file that was there before or has content
+        (proj / ".npmrc").write_text("")
+        (proj / "yarn.lock").write_text("lock\n")
+        api("run", proj, "--", "p")
+        assert not (proj / ".env").exists() and not (proj / "package.json").exists(), "placeholders left behind"
+        assert (proj / ".npmrc").exists() and (proj / "yarn.lock").read_text() == "lock\n"
+        (proj / ".npmrc").unlink(); (proj / "yarn.lock").unlink()
 
         # a real recorded success: the key reaches claude only through apiKeyHelper, in no environment
         log = base / "stream.jsonl"

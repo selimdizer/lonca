@@ -207,6 +207,14 @@ def main():
     lane_json = Path(str(result) + ".lane.json")
     lane_json.write_text(json.dumps({**rec, "start_head": start}))
     assert "scratch" not in done(), done()
+    # empty placeholder files of Claude's Bash sandbox (an API lane) must not be committed; a real, non-empty package.json is fine
+    good = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    (wt / ".env").write_text(""); (wt / "package.json").write_text("{}\n"); (wt / "yarn.lock").write_text("")
+    run("git", "-C", wt, "add", "-A"); run("git", "-C", wt, "commit", "-qm", "placeholders")
+    out = done()
+    assert "empty placeholder files of Claude's Bash sandbox committed: .env, yarn.lock" in out and "package.json" not in out.split("committed: ")[1].split("(")[0], out
+    run("git", "-C", wt, "checkout", "-q", "-B", "lane", good)
+    assert "placeholder" not in done(), done()
     version = tuple(map(int, re.match(r"git version (\d+)\.(\d+)", run("git", "--version")).groups()))
     if version < (2, 38):
         print("SKIP diverged lane baseline: git merge-tree --write-tree requires Git 2.38+")
