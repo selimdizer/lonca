@@ -35,7 +35,6 @@ def project_of(path):
 
 if in_lane():
     sys.exit("lane --close: only the lead closes a lane, not a lane")
-caller = project_of(os.getcwd())
 for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.startswith(("CLAUDE_", "CODEX_COMPANION_"))]:
     del os.environ[k]   # hc must not start a core with an agent's variables
 
@@ -64,6 +63,7 @@ if sys.argv[1:] == ["--free"]:   # merge-pr: the worktree path on stdin (not in 
     reason = busy_reason(wt) if not Path("/proc").is_dir() else (None if wait(lambda: not path_busy(wt)) else busy_reason(wt))
     sys.exit(print(reason, file=sys.stderr) or 1 if reason else 0)
 
+caller = project_of(os.getcwd())
 if merged:
     lanes = list(records(registered()))
     names = set()
