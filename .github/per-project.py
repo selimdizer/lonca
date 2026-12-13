@@ -997,7 +997,7 @@ def migration(base):
     result = home / ".cache/ai-runs/fixture/run/pi-skills.result"
     run(SRC / "bin/lane", repo, "feat/pi-skills", "pi:x/y", brief, result, "with-skills")
     argv = json.loads((home / "terminal.json").read_bytes())
-    assert "pi --model x/y" in argv[-1] and "--approve" not in argv[-1], argv[-1]
+    assert "pi --model 'x/y'" in argv[-1] and "--approve" not in argv[-1], argv[-1]
     lane_env(home, base, repo, brief, main)
     lane_resources(home, base, repo, brief, main)
     # a nearly full disk: no lane starts, and nothing is created for it

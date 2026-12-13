@@ -128,8 +128,9 @@ class Stuck(types.SimpleNamespace):
     session_log = staticmethod(lambda rec: LOG[0])
 fake_stuck = types.SimpleNamespace(**{k: getattr(s, k) for k in dir(s) if not k.startswith("__")})
 fake_stuck.session_log = lambda rec: LOG[0]
-import lonca_secrets
-env = dict(watch_literals=lonca_secrets.declared, lru_cache=lru_cache, os=os, time=time, json=json, subprocess=fsub, lonca_stuck=fake_stuck, DRY=False, HERE="/h", GH_TIMEOUT=1, hc_term=lambda n: (TERM, True),
+import lonca_secrets, lonca_registry
+STATE_DIR = Path(tempfile.mkdtemp(prefix="stuck-state-"))
+env = dict(STATE=STATE_DIR, save=lonca_registry.save, read_state=lonca_registry.read_state, state_lock=lonca_registry.state_lock, watch_literals=lonca_secrets.declared, lru_cache=lru_cache, os=os, time=time, json=json, subprocess=fsub, lonca_stuck=fake_stuck, DRY=False, HERE="/h", GH_TIMEOUT=1, hc_term=lambda n: (TERM, True),
            hc_call=lambda *a: (0, SCREEN[0], ""), lead_of=lambda r: "lead-1", log=logged.extend, git=lambda *a: types.SimpleNamespace(returncode=1, stdout=""))
 exec(body, env)
 TERM = {"state": "live", "status": "blocked", "labels": {"lonca.run": "/t"}}
@@ -163,8 +164,11 @@ try:   # the session log of a lane that merely quotes the words: quiet; one with
     lg.write_text(json.dumps(claude_ok) + "\n" + json.dumps(err) + "\n"); env["stuck"](rec); env["stuck"](rec)
     assert len(sent) == 4 and "provider limit or overload" in sent[-1], sent
     assert literal not in sent[-1] and "withheld" in sent[-1]
+    kept = json.loads((STATE_DIR / "provider-limits.json").read_text())   # `lonca doctor` shows the last limit notice per provider
+    assert list(kept) == ["claude"] and kept["claude"]["lane"] == "read-x" and "withheld" in kept["claude"]["message"] and literal not in json.dumps(kept), kept
 finally:
     shutil.rmtree(d2)
+shutil.rmtree(STATE_DIR)
 LOG[0] = None
 aged = {"id": "7:abc", "since": time.time() - 360}
 rec = {"name": "lane-y", "base": "main", "branch": "b", "repo": os.getcwd(), "agent": "claude:x", "temp": "/t", "result": "/nonexistent/y.result.md",

@@ -42,10 +42,12 @@ def stubs(home, env, claude_version=None, without=()):
         "deja": "#!/bin/sh\nexit 0\n",
         "kanzo": '#!/bin/sh\nexit 0\n',
         "docker": '#!/bin/sh\necho "Docker version 27.0.0"\n',
-        "codex": '#!/bin/sh\necho "codex-cli 1.0.0"\n',
+        "codex": '#!/bin/sh\n[ "$1" = login ] && { echo "Logged in using ChatGPT"; exit 0; }\necho "codex-cli 1.0.0"\n',
         "omp": '#!/bin/sh\necho "omp/1.0.0"\n',
         "claude": '''#!/usr/bin/env python3
 import json, os, sys
+if sys.argv[1:3] == ["auth", "status"]:
+    print(json.dumps({"loggedIn": True})); sys.exit(0)
 if sys.argv[1:] == ["--version"]:
     print("2.0.0 (Claude Code)"); sys.exit(0)
 if sys.argv[1:3] == ["plugin", "list"]:
@@ -119,14 +121,25 @@ def healthy(base):
     run("sh", str(live / "install.sh"), "--yes", "--timers", env=env)
     for name in ("lane", "ai-cleanup", "lonca-config", "merge-evidence", "lonca"):
         assert (home / ".local/bin" / name).is_symlink(), name
+    state = home / ".local/state/lonca"; state.mkdir(parents=True, exist_ok=True)
+    (state / "provider-limits.json").write_text(json.dumps({"codex": {"at": 1.8e9, "message": "usage limit reached", "lane": "demo-lane"}}))
     before = snapshot(home, live)
     result = doctor(home, env)
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "No problems found." in result.stdout
-    for section in ("tools", "commands", "hooks", "timers", "~/lonca checkout", "plugin"):
+    assert "claude: logged in" in result.stdout and "codex: Logged in using ChatGPT" in result.stdout, result.stdout
+    assert "last limit notice for codex" in result.stdout and "demo-lane" in result.stdout and "usage limit reached" in result.stdout, result.stdout
+    assert "omp: not configured or not installed" in result.stdout, result.stdout
+    for section in ("providers", "tools", "commands", "hooks", "timers", "~/lonca checkout", "plugin"):
         assert section in result.stdout, section
     assert "plugin " in result.stdout and str(repo) in result.stdout
     assert snapshot(home, live) == before, "doctor changed the checkout, the registry or the state folder"
+    # a corrupt or wrong-shape provider-limits.json is information, never a traceback or a failure
+    for text, expect in (("{not json", "provider-limits.json is unreadable"), ("[1, 2]", "provider-limits.json is unreadable"),
+                         (json.dumps({"codex": "oops", "omp": {"at": "soon"}}), "has the wrong shape")):
+        (state / "provider-limits.json").write_text(text)
+        result = doctor(home, env)
+        assert result.returncode == 0 and "Traceback" not in result.stdout + result.stderr and expect in result.stdout, (text, result.stdout, result.stderr)
 
 
 def broken(base):
@@ -196,6 +209,7 @@ def broken(base):
     assert result.returncode == 1
     assert "claude plugin list failed in " in result.stdout, result.stdout
     assert "update Claude Code" in result.stdout
+    assert "claude: auth status unsupported" in result.stdout and "unknown option --json" in result.stdout, result.stdout
     assert "is not installed in" not in result.stdout
 
 

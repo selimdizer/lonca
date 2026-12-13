@@ -22,7 +22,8 @@ A live lane that is stuck gets one `STUCK: <lane> — <why>` per episode (via te
 a short redacted line of the screen goes along), a quota/credit/limit error in the agent's own session log (Claude transcript `isApiErrorMessage`, Codex
 rollout `rate_limit_reached_type` set, or a provider error in `task_complete`, omp message `stopReason: error` with 402/429), its pushed
 PR CONFLICTING or UNKNOWN with no checks for 5+ min while the lane is idle or blocked, or a third round with a NEEDS_WORK
-verdict ("repeated finding: change approach"). No screen text is classified.
+verdict ("repeated finding: change approach"). No screen text is classified. Each limit notice is also kept per provider in
+~/.local/state/lonca/provider-limits.json (`lonca doctor` shows it).
 A session (outside the lanes) whose agent has background shells older than STALE_HOURS gets one `STALE: …` line
 (program names and pids, never command lines) per set of root shells, in its own input (label `lonca.keep-shells` silences it).
 It also delivers the messages `tell` queued for a blocked terminal, and refreshes every project's deja scope (deja-scope --refresh).
@@ -471,6 +472,10 @@ def stuck(rec):
                                       env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
             told[f] = sig   # not delivered: tell again next run
             log([msg])
+            if f == "limit":   # the last limit notice per provider: `lonca doctor` shows it (no quota spent to ask)
+                seen = STATE / "provider-limits.json"
+                with state_lock(seen):
+                    save(seen, {**read_state(seen), lonca_stuck.harness_of(rec.get("agent")): {"at": time.time(), "message": sig, "lane": rec["name"]}})
 
 
 def log(lines):
@@ -633,7 +638,7 @@ for _, rec in lanes:
             why = f"its terminal {'is gone' if not term else 'finished' + (f' ({how})' if how else '')} and there is no report"
             if running:
                 why += f"; still running ({len(running)}): {', '.join(running[:5])}"
-        elif status != "working" and lane_worktree(rec) and not running:   # waiting on its own background command is not stalled
+        elif status != "working" and lane_worktree(rec) and running is not None and not running:   # waiting on its own background command is not stalled; None (no /proc) cannot tell: never idle
             idle = (now - newest_change(rec["worktree"])) / 60
             if idle >= IDLE_MIN and (now - rec.get("started", now)) / 60 >= IDLE_MIN:
                 cause = "idle"

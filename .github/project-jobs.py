@@ -971,16 +971,23 @@ with contextlib.ExitStack() as stack:
         path = rec["temp"] + "/lane.env"
         legacy = start(stack, ["sleep", "600"], dict(test_env, LONCA_LANE_ID="", LONCA_LANE_ENV=path))
         wait_for(legacy.pid, "LONCA_LANE_ENV=" + path, sleep=1)
+    lonca_registry.HELPER_GRACE_S = float(sys.argv[5]) if len(sys.argv) > 5 else 120
     print(json.dumps(lane_work(rec, agent.pid, shell_tools=sys.argv[3] != "direct")))
 """
     helper = "tail -f /dev/null & sleep 500 & "   # direct non-shell children
     tool = "sh -c 'tail -f /dev/null; true' mcp-server & "     # a tool shell's command, mentioning mcp-server
-    def probed(script, mode="shell", **expected):
-        return json.loads(run("python3", "-c", probe, str(BIN), script + "wait", mode, json.dumps(expected)))
+    def probed(script, mode="shell", grace="120", **expected):
+        return json.loads(run("python3", "-c", probe, str(BIN), script + "wait", mode, json.dumps(expected), grace))
     assert probed(helper, tail=1, sleep=1) == [], "a helper counted as work"
     assert probed(helper + tool, tail=2, sleep=1) == ["tail"], "tool command missed or helper counted"
     # an agent that runs its tool commands as direct children (no shell) is judged by start-up time instead
     assert probed("sleep 500 & ", "direct", sleep=1) == [], "start-up child counted"
+    # omp's own `omp __omp_worker_daemon_broker` child (started long after the agent) is not work; any other late direct child is
+    broker = home / "omp"; broker.write_text("#!/bin/sh\nsleep 500\n"); broker.chmod(0o755)
+    assert probed(f"sh {broker} __omp_worker_daemon_broker & ", "direct", "0", sleep=1) == [], "omp's broker daemon counted as work"
+    assert probed("sleep 500 & ", "direct", "0", sleep=1) == ["sleep"], "a late direct child is not a helper"
+    assert probed(f"sh {broker} -a -b __omp_worker_daemon_broker & ", "direct", "0", sleep=1) == [], "a flag before the broker name"
+    assert probed(f"sh {broker} --other-flag & ", "direct", "0", sleep=1) == ["sh", "sleep"], "only the broker is excluded"
     assert probed(helper, "detached") == ["sleep"], "a detached job missed"
     assert probed(helper, "legacy") == ["sleep"], "the legacy lane's private env path was missed"
     # stale_shells: a tool shell of the agent older than min_age (and what runs in it) is reported; helpers and young shells are not
@@ -1223,6 +1230,14 @@ finally:
         assert stat(state_of(ctemp))["closed_by"] == "lead"
         out = run(BIN / "lane-watch")   # its terminal finished (killed), no report: still never STALLED
         assert f"STALLED: close-{tag}" not in out, out
+    # no /proc (macOS): lane_work() cannot tell. The close still completes (marked closed, terminal stopped) and keeps worktree and temp
+    cwt, ctemp = new_lane("noproc")
+    terms.write_text(json.dumps({"lead-cwd": str(root), "close-noproc": {"state": "finished", "address": "t-np", "cwd": "x", "labels": {"lonca.run": str(ctemp)}, "exit_code": 129, "reason": "killed"}, "extra": []}))
+    noproc_close = ("import sys, runpy; sys.path.insert(0, %r); import lonca_registry; lonca_registry.lane_work = lambda *a, **k: None; "
+                    "sys.argv = ['lane-close', 'close-noproc', 'review round over']; runpy.run_path(%r, run_name='__main__')" % (str(BIN), str(BIN / "lane-close")))
+    r = subprocess.run(["python3", "-c", noproc_close], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and "closed close-noproc" in r.stdout and f"kept worktree {cwt} and lane temp: process scan unavailable" in r.stdout, r.stdout + r.stderr
+    assert cwt.is_dir() and ctemp.is_dir() and stat(state_of(ctemp))["closed_by"] == "lead", (r.stdout, stat(state_of(ctemp)))
     cwt, ctemp = new_lane("ignored")
     (cwt / ".env.local").touch()
     assert not run("git", "-C", cwt, "status", "--porcelain")
@@ -1779,7 +1794,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     for f in BIN.iterdir():
         (home / "lonca/bin" / f.name).symlink_to(f)
     (home / "lonca/bin/lonca").unlink()
-    (home / "lonca/bin/lonca").write_text("#!/bin/sh\nexit 0\n"); (home / "lonca/bin/lonca").chmod(0o755)
+    (home / "lonca/bin/lonca").write_text('#!/bin/sh\n[ "$4" = codex ] && [ -e "$HOME/no-codex" ] && { echo "lane: ask your lead to run lonca init --agents codex" >&2; exit 1; }\nexit 0\n'); (home / "lonca/bin/lonca").chmod(0o755)
     (home / "lonca/shims").symlink_to(BIN.parent / "shims")
     # `lane --resume`: a new terminal in the same worktree with the same name, the same session, the fix request as its first prompt
     def resuming(tag, *a):
@@ -1993,6 +2008,206 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     r = subprocess.run([BIN / "lane", "--resume", "close-nr", str(fix)], cwd=home, env={**env, "LONCA_READY_WAIT": "3"}, text=True, capture_output=True)
     assert r.returncode == 1 and "has not reported ready" in r.stderr and stat(state_of(ctemp))["paused"], r.stdout + r.stderr
     assert "send close-nr" not in calls.read_text()
+    # `lane --resume --agent`: another agent takes the lane over in the same worktree and branch (lonca#1555)
+    fake_secret = "AKIA" + "IOSFODNN7EXAMPLE"   # built at run time: a fake AWS key id in the old agent's transcript
+    def handing(tag, agent, *a):
+        return subprocess.run([BIN / "lane", "--resume", f"close-{tag}", "--agent", agent, *a], cwd=home, env=env, text=True, capture_output=True)
+    def handoff_run(tag, cwt, ctemp):
+        arrive(tag, cwt, ctemp); calls.write_text("")
+    def run_line_of():
+        return calls.read_text()[calls.read_text().index("run --bg"):]
+    # claude -> codex: a paused lane; the transcript holds a secret and the quota error
+    cwt, ctemp, res = paused_lane("hoc")
+    tlog = home / f".claude/projects/p/{sid}.jsonl"; tlog.parent.mkdir(parents=True, exist_ok=True)
+    tlog.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "user", "message": {"role": "user", "content": "please build the thing"}},
+        {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": f"I set aws_access_key_id={fake_secret} for the test"}]}},
+        {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "half way through the parser"}]}},
+        {"type": "assistant", "isApiErrorMessage": True, "apiError": "usage_limit_reached",
+         "message": {"role": "assistant", "content": [{"type": "text", "text": "You've hit your 5-hour limit"}]}}]) + "\n")
+    run("git", "-C", cwt, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "first slice of work")
+    (cwt / "half-done.txt").write_text("x")
+    put(**{"close-hoc": at("hoc", cwt, ctemp)})
+    assert pausing("hoc").returncode == 0
+    handoff_run("hoc", cwt, ctemp)
+    r = handing("hoc", "codex:gpt-5", str(fix))
+    assert r.returncode == 0 and "resumed close-hoc" in r.stdout and "NEW session" in r.stdout, r.stdout + r.stderr
+    rl = run_line_of()
+    assert f"--cwd {cwt}" in rl and "codex --no-daemon" in rl and "--resume" not in rl and "--session-id" not in rl and "handoff.md" in rl, rl
+    h = (ctemp / "handoff.md").read_text()
+    assert "first slice of work" in h and "half-done.txt" in h and "half way through the parser" in h and "5-hour limit" in h and "please build the thing" in h, h
+    assert fake_secret not in h and "withheld" in h and str(fix) in h and "Original brief" in h, h
+    assert (ctemp / "handoff.md").stat().st_mode & 0o777 == 0o600
+    rec = json.loads(close_record("hoc").read_text()); st = stat(state_of(ctemp))
+    assert rec["agent"] == "codex:gpt-5" and rec["session"] == "" and rec["handoffs"][0]["from"] == "claude:implementer" and rec["handoffs"][0]["to"] == "codex:gpt-5", (rec, r.stderr)
+    assert "paused" not in st and st.get("session") is None and st["round_items"] == ["1. fix it"], st
+    assert "could not clear" not in r.stderr and any("close-hoc" in l for l in run(BIN / "lanes", "--all").splitlines())   # the record is rewritten in place: the registry still knows the lane
+    assert "paused" not in st and rec["handoffs"][0]["state"] == "done", rec
+    # a handed-over lane has no stale claude session: the next watch reads the codex log, not the old transcript
+    # codex -> omp, the lane's terminal is gone and it was never paused (a stuck or dead agent)
+    cwt, ctemp, res = paused_lane("hoo", agent="codex:gpt", session="")
+    rollout = home / ".codex/sessions/2026/12/12/rollout-x.jsonl"; rollout.parent.mkdir(parents=True, exist_ok=True)
+    rollout.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "session_meta", "payload": {"id": "c-1", "cwd": str(cwt), "timestamp": "2026-12-12T00:00:00Z"}},
+        {"type": "event_msg", "payload": {"type": "agent_message", "message": "codex says: wiring the parser"}},
+        {"type": "event_msg", "payload": {"type": "task_complete", "error": {"message": "You've hit your usage limit"}}}]) + "\n")
+    put()
+    handoff_run("hoo", cwt, ctemp)
+    (cwt / "provider").mkdir(); (cwt / "provider/ma").write_text("x")   # a path the unquoted spec would expand to
+    r = handing("hoo", "omp:provider/m[ab]")
+    assert r.returncode == 0 and f"--cwd {cwt}" in run_line_of() and "omp --model 'provider/m[ab]'" in run_line_of(), r.stdout + r.stderr
+    h = (ctemp / "handoff.md").read_text()
+    assert "codex says: wiring the parser" in h and "No fix request" in h, h
+    assert json.loads(close_record("hoo").read_text())["agent"] == "omp:provider/m[ab]" and "paused" not in stat(state_of(ctemp))
+    assert json.loads(close_record("hoo").read_text())["handoffs"][-1]["state"] == "done"
+    # omp -> claude, the agent is live and idle (a limit message and a prompt): it is stopped first
+    cwt, ctemp, res = paused_lane("hol", agent="omp:provider/model", session="")
+    oplog = home / ".omp/agent/sessions/x/o.jsonl"; oplog.parent.mkdir(parents=True, exist_ok=True)
+    oplog.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "session", "id": "o-1", "cwd": str(cwt), "timestamp": "2026-12-12T00:00:00Z"},
+        {"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "omp says: parser tests next"}]}},
+        {"type": "message", "message": {"role": "assistant", "stopReason": "error", "errorStatus": 402, "errorMessage": "402 monthly quota exceeded"}}]) + "\n")
+    put(**{"close-hol": at("hol", cwt, ctemp)})
+    calls.write_text("")
+    (home / "run.py").write_text("(home / 'terms.json').write_text(json.dumps(%r))" % {"lead-cwd": str(root), "close-hol": at("hol", cwt, ctemp), "extra": [at("hol", cwt, ctemp)]})
+    (home / "killhook.py").write_text("(home / 'terms.json').write_text(json.dumps({'lead-cwd': %r})); (home / 'killed.json').unlink()" % str(root))   # the kill lands at once; the new terminal is not "killed"
+    r = handing("hol", "claude:implementer")
+    (home / "killhook.py").unlink()
+    assert r.returncode == 0 and "kill close-hol" in calls.read_text().splitlines(), r.stdout + r.stderr
+    rl = run_line_of()
+    assert f"--cwd {cwt}" in rl and "claude --agent" in rl and "--session-id" in rl and "--resume" not in rl, rl
+    h = (ctemp / "handoff.md").read_text()
+    assert "omp says: parser tests next" in h and "402 monthly quota exceeded" in h, h
+    new_sid = json.loads(close_record("hol").read_text())["session"]
+    assert re.fullmatch(r"[0-9a-f-]{36}", new_sid) and stat(state_of(ctemp))["session"] == new_sid
+    # a lane whose agent is still working is refused, nothing changes
+    cwt, ctemp, res = paused_lane("how")
+    put(**{"close-how": at("how", cwt, ctemp, status="working")})
+    r = handing("how", "codex:gpt-5")
+    assert r.returncode == 1 and "not idle" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stdout + r.stderr
+    assert json.loads(close_record("how").read_text())["agent"] == "claude:implementer"
+    # a refused handoff stops nothing: every static refusal comes before the live idle agent is paused
+    def refused(tag, agent, why, **fields):
+        cwt, ctemp, res = paused_lane(tag)
+        edit(tag, **fields)
+        put(**{f"close-{tag}": at(tag, cwt, ctemp)})
+        calls.write_text("")
+        r = handing(tag, agent)
+        st = stat(state_of(ctemp))
+        assert r.returncode != 0 and why in r.stderr, (tag, r.stdout, r.stderr)
+        assert not any(l.startswith("kill") for l in calls.read_text().splitlines()) and "paused" not in st, (tag, calls.read_text(), st)
+        assert json.loads(close_record(tag).read_text())["agent"] == "claude:implementer" and not (ctemp / "handoff.md").exists()
+    refused("hob", "codex:gpt-5", "browser lane", browser=True)
+    refused("hom", "codex:gpt-5", "brief of close-hom is gone", brief=str(home / "no-such-brief.md"))
+    refused("hot", "codex:gpt-5", "temp folder of close-hot is gone", temp=str(home / "no-such-temp"))
+    refused("hor", "claude:no-such-role", "unknown Claude role")
+    refused("hog", "claude:implementer:bad/*", "bad agent spec")
+    refused("hoe", "omp:", "bad agent spec")
+    refused("hoq", "omp:a*", "bad agent spec")
+    (home / "no-codex").touch()   # the project is not set up for codex: refused before the live idle agent is touched
+    refused("hop", "codex:gpt-5", "ask your lead to run lonca init --agents codex")
+    assert "handoffs" not in json.loads(close_record("hop").read_text())
+    (home / "no-codex").unlink()
+    # an agent that never reports ready: the attempt is `failed`, the lane keeps its agent, the next attempt records `from` correctly
+    cwt, ctemp, res = paused_lane("hof")
+    put(**{"close-hof": at("hof", cwt, ctemp)})
+    assert pausing("hof").returncode == 0
+    silent = dict(at("hof", cwt, ctemp), status=None, agent="claude")
+    put()
+    (home / "run.py").write_text("(home / 'terms.json').write_text(json.dumps(%r))" % {"lead-cwd": str(root), "close-hof": silent, "extra": [silent]})
+    r = subprocess.run([BIN / "lane", "--resume", "close-hof", "--agent", "codex:gpt-5"], cwd=home, env={**env, "LONCA_READY_WAIT": "3"}, text=True, capture_output=True)
+    rec = json.loads(close_record("hof").read_text())
+    assert r.returncode == 1 and rec["agent"] == "claude:implementer" and [h["state"] for h in rec["handoffs"]] == ["failed"], (r.stderr, rec)
+    put(); handoff_run("hof", cwt, ctemp)
+    (ctemp / "handoff.md").chmod(0o644)
+    r = handing("hof", "omp:provider/model")
+    rec = json.loads(close_record("hof").read_text())
+    assert r.returncode == 0 and rec["agent"] == "omp:provider/model", r.stderr
+    assert [(h["from"], h["to"], h["state"]) for h in rec["handoffs"]] == [("claude:implementer", "codex:gpt-5", "failed"), ("claude:implementer", "omp:provider/model", "done")], rec
+    assert (ctemp / "handoff.md").stat().st_mode & 0o777 == 0o600   # the first attempt's file was loosened below; rewritten tight
+    # the record is rewritten atomically and stays registered; a crash mid-write leaves the old record
+    probe = """
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import lonca_registry as r
+def mine():
+    return [x for _, x in r.records(r.registered()) if x["name"] == "close-hof"]
+rec = mine()[0]
+f = Path(rec["result"] + ".lane.json"); before = f.read_bytes()
+real = os.replace
+def crash(a, b, *k):
+    if str(b) == str(f):
+        raise OSError("crash")
+    return real(a, b, *k)
+os.replace = crash
+try:
+    r.rewrite_record(rec, lambda o: {**o, "x": 1}); sys.exit("no crash")
+except OSError:
+    pass
+os.replace = real
+assert f.read_bytes() == before and mine(), "the old record and its registration survive a crash"
+assert not [p for p in f.parent.iterdir() if p.name.startswith(f.name + ".")], "no temp file left"
+r.rewrite_record(rec, lambda o: {**o, "x": 1})
+assert json.loads(f.read_bytes())["x"] == 1 and mine(), "rewritten and still registered"
+real_save = r.save
+def flaky(path, data, **k):   # a crash after the rename, before the receipt names only the new file
+    if "alt" not in data and "identity" in data and "path" in data:
+        raise OSError("crash")
+    return real_save(path, data, **k)
+r.save = flaky
+r.rewrite_record(rec, lambda o: {**o, "y": 2})
+r.save = real_save
+assert json.loads(f.read_bytes())["y"] == 2 and mine(), "between the rename and the second receipt write the lane is still registered"
+r.save = flaky   # a second crash right after the first: the receipt still names the file that is there
+(f.parent / (f.name + ".leftover")).write_text("x")
+r.rewrite_record(rec, lambda o: {**o, "z": 3})
+r.save = real_save
+assert json.loads(f.read_bytes())["z"] == 3 and mine(), "a chained crash keeps the lane registered"
+assert not (f.parent / (f.name + ".leftover")).exists(), "leftover temp files are removed by the next rewrite"
+print("record ok")
+"""
+    r = subprocess.run(["python3", "-c", probe, str(BIN)], env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and "record ok" in r.stdout, r.stdout + r.stderr
+    # a spec reaches the launch command as one quoted word (plain starts too): no raw ${agent#...} splice is left in bin/lane
+    assert not re.findall(r'cmd="[^"]*\$\{agent#', (BIN / "lane").read_text()), "unquoted agent spec in the launch command"
+    (home / "g").mkdir(exist_ok=True); (home / "g/ma").write_text("x")   # the unquoted spec would expand to this path
+    sq_line = re.search(r"^sq\(\) .*$", (BIN / "lane").read_text(), re.M).group(0)
+    sq = subprocess.run(["sh", "-c", sq_line + "\n" + 'eval "printf %s $(sq "g/m[ab] it")"'], cwd=home, text=True, capture_output=True)
+    assert sq.stdout == "g/m[ab] it", (sq.stdout, sq.stderr)
+    # roles come from the plugin's agents and the project's own `.claude/agents/<role>.md`: a spec that started before still starts
+    spec = lambda *a: subprocess.run(["python3", "-I", str(BIN / "lonca_agent.py"), *a], text=True, capture_output=True)
+    assert spec("claude:implementer:sonnet", str(root)).returncode == 0 and spec("claude:myrole", str(root)).returncode != 0
+    (root / ".claude/agents").mkdir(parents=True, exist_ok=True); (root / ".claude/agents/myrole.md").write_text("---\nname: myrole\n---\n")
+    assert spec("claude:myrole:opus", str(root)).returncode == 0 and spec("claude:myrole").returncode != 0
+    # the role resolves to the agent the lane starts: `lonca:<role>` for a plugin role while the plugin is on, a bare name for a project-local one
+    settings = root / ".claude/settings.local.json"; settings.parent.mkdir(exist_ok=True)
+    named = lambda role: subprocess.run([BIN / "lonca-project", "--claude-agent", role, str(root)], text=True, capture_output=True).stdout.strip()
+    for plugin, expect in ((True, ("lonca:implementer", "myrole")), (False, ("implementer", "myrole"))):
+        settings.write_text(json.dumps({"enabledPlugins": {"lonca@lonca": plugin}}))
+        assert (named("implementer"), named("myrole")) == expect, (plugin, named("implementer"), named("myrole"))
+    (root / ".claude/agents/implementer.md").write_text("---\nname: implementer\n---\n")   # a project agent that shares a plugin role's name wins
+    for plugin in (True, False):
+        settings.write_text(json.dumps({"enabledPlugins": {"lonca@lonca": plugin}}))
+        assert named("implementer") == "implementer", (plugin, named("implementer"))
+    (root / ".claude/agents/implementer.md").unlink()
+    settings.unlink()
+    # the lead is not a lane role, whatever the project has
+    (root / ".claude/agents/lead.md").write_text("---\nname: lead\n---\n")
+    assert spec("claude:lead", str(root)).returncode != 0 and spec("claude:lead:opus").returncode != 0
+    (root / ".claude/agents/lead.md").unlink()
+    # no /proc (macOS): "cannot tell" is not "nothing runs": a gone terminal's lane is not handed over
+    cwt, ctemp, res = paused_lane("hon")
+    put()
+    noproc = ("import sys, runpy; sys.path.insert(0, %r); import lonca_registry; lonca_registry.lane_work = lambda *a, **k: None; "
+              "sys.argv = ['lane-pause', 'prepare', 'close-hon']; runpy.run_path(%r, run_name='__main__')" % (str(BIN), str(BIN / "lane-pause")))
+    r = subprocess.run(["python3", "-c", noproc], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode != 0 and "cannot tell whether" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stdout + r.stderr
+    r = subprocess.run([BIN / "lane-pause", "prepare", "close-hon"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and stat(state_of(ctemp))["paused"], r.stdout + r.stderr   # with /proc and nothing running it goes on
+    # an unknown agent is refused before anything is touched
+    r = handing("how", "nope:x")
+    assert r.returncode != 0 and "unknown agent" in r.stderr, r.stderr
     # round 2. ai-cleanup removing a merged paused lane's worktree takes the paused state with it
     cwt, ctemp, _ = paused_lane("mrg")
     put(**{"close-mrg": at("mrg", cwt, ctemp)})

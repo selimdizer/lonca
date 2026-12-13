@@ -3,7 +3,8 @@
 Checks the required tools and versions, the command links install.sh makes, the plugin hooks and each
 registered project's Codex hooks, the timer manager's jobs (lane-watch, ai-cleanup, kanzo-sync), the state of
 the ~/lonca checkout (clean, on main, equal to origin/main) and each project folder's installed plugin
-version against ~/lonca/.claude-plugin/plugin.json. Exit 0 when healthy, 1 when anything is wrong.
+version against ~/lonca/.claude-plugin/plugin.json. It also lists which agent providers are logged in and the last quota notice
+lane-watch recorded per provider (information only, asked of the CLIs' own status commands: no quota is spent). Exit 0 when healthy, 1 when anything is wrong.
 
 Never changes anything: no fetch, no plugin command that writes, no timer command that is not a read.
 """
@@ -373,8 +374,53 @@ def plugin_check():
         info(f"plugin {want}: no registered project uses it")
 
 
+def providers_check():
+    """Provider availability for routing a lane (lane --resume --agent): login status and the last limit notice; never a FAIL."""
+    print("providers")
+    seen = {}
+    try:
+        seen = json.loads((REGISTRY.parent / "provider-limits.json").read_text())
+        if not isinstance(seen, dict):
+            raise ValueError("not a JSON object")
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        info(f"provider-limits.json is unreadable ({e}): last limit notices not shown")
+        seen = {}
+    omp_home = Path(os.environ.get("PI_CODING_AGENT_DIR") or HOME / ".omp/agent")
+    for name, cmd in (("claude", ("claude", "auth", "status")), ("codex", ("codex", "login", "status"))):
+        if not tool(name):
+            status = "not installed"
+        else:
+            p = run(*cmd)
+            first = next((l.strip() for l in ((p.stdout + "\n" + p.stderr) if p else "").splitlines() if l.strip()), "")[:80]
+            try:
+                logged = json.loads(p.stdout).get("loggedIn") if name == "claude" and p else None   # whenever it parses, whatever the exit code
+            except (ValueError, AttributeError):
+                logged = None
+            if logged is not None:
+                status = "logged in" if logged else "NOT logged in"
+            elif name == "claude" and p and p.returncode == 0:
+                status = "status unreadable"
+            elif name == "claude" and p and re.search(r"unknown|unrecognized|invalid|unexpected|usage", first, re.I):
+                status = f"auth status unsupported (update Claude Code): {first}"
+            elif p and p.returncode == 0 and first:
+                status = first
+            else:
+                status = f"NOT logged in or status unavailable: {first or 'no output'}"
+        info(f"{name}: {status}")
+    info(f"omp: {'provider config found' if tool('omp') and (omp_home / 'agent.db').exists() else 'not configured or not installed'}")
+    for name, d in sorted(seen.items()):
+        try:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(d["at"])))
+            info(f"last limit notice for {name}: {when} (lane {d.get('lane', '?')}): {str(d.get('message', ''))[:120]}")
+        except (TypeError, ValueError, KeyError, OverflowError, OSError):
+            info(f"provider-limits.json: the entry for {name} has the wrong shape: skipped")
+
+
 def doctor():
     tools_check()
+    providers_check()
     links_check()
     hooks_check()
     timers_check()

@@ -183,12 +183,15 @@ def names(projects):
     return result
 
 
-def save(path, data):
+def save(path, data, *, sync=False):
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, "w") as out:
             json.dump(data, out)
+            if sync:
+                out.flush()
+                os.fsync(out.fileno())
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
@@ -255,7 +258,7 @@ def resources(root, kind):
         try:
             data = json.loads(receipt.read_bytes())
             path = Path(data["path"])
-            if path.resolve() == path and receipt.stem == key(path) and data["identity"] == identity(path):
+            if path.resolve() == path and receipt.stem == key(path) and (data["identity"] == identity(path) or identity(path) in data.get("alt", [])):
                 if kind == "temp":
                     marker = path / ".lonca-temp-owner"
                     if marker.is_symlink() or not marker.is_file() or marker.read_text() != data["token"]:
@@ -263,6 +266,43 @@ def resources(root, kind):
                 yield path
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):
             continue
+
+
+def rewrite_record(rec, change):
+    """Change a lane's own record file atomically AND keep it registered at every instant. The registry receipt holds the file's inode:
+    before the rename it also accepts the new file's identity (`alt`), after it the receipt names only the new one. A crash at any
+    point leaves a valid record that the receipt matches; nothing is truncated in place; if the receipt cannot be updated the old file stays."""
+    file = Path(rec["result"] + ".lane.json")
+    receipt = STATE / "activity" / key(Path(rec["project"])) / "lane" / (key(file) + ".json")
+    with state_lock(file):
+        for left in file.parent.glob(file.name + ".*"):   # temp files of an earlier crashed rewrite
+            left.unlink(missing_ok=True)
+        new = change(json.loads(file.read_bytes()))
+        fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=file.name + ".")
+        before = receipt.read_bytes() if receipt.is_file() else None
+        try:
+            with os.fdopen(fd, "w") as out:
+                json.dump(new, out)
+                out.flush()
+                os.fsync(out.fileno())
+            os.chmod(tmp, file.stat().st_mode & 0o777)
+            data = json.loads(before) if before is not None else None
+            if data is not None:
+                save(receipt, {**data, "alt": [identity(file), identity(Path(tmp))]}, sync=True)   # both: a chained crash keeps the lane registered
+            try:
+                os.replace(tmp, file)
+            except OSError:
+                if before is not None:
+                    save(receipt, json.loads(before), sync=True)
+                raise
+            if data is not None:
+                try:
+                    save(receipt, {"path": data["path"], "identity": identity(file)}, sync=True)
+                except OSError:
+                    pass   # the receipt still accepts the new file through `alt`
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
 
 def read_lane_record(file):
@@ -974,6 +1014,10 @@ def stale_networks(live_ids, hours, now=time.time):
     return out
 
 
+HELPER_GRACE_S = 120   # a direct child that started this soon after the agent is its helper (agents that run tool commands as children)
+OMP_BROKER = b"__omp_worker_daemon_broker"   # omp's own worker daemon: `omp __omp_worker_daemon_broker`, a direct child of an idle omp agent
+
+
 def lane_work(rec, fg_pid, shell_tools=True):
     """What a lane still runs besides its idle agent: short labels (program names and container names, never command
     lines: they may hold tokens), or None where /proc is missing (macOS).
@@ -1014,11 +1058,14 @@ def lane_work(rec, fg_pid, shell_tools=True):
                     pids.add(int(p.name))
         except OSError:
             pass   # gone meanwhile, or not ours to read
-    info = {}   # pid -> (ppid, start tick, program name)
+    info, brokers = {}, set()   # pid -> (ppid, start tick, program name); omp's broker daemons
     for pid in pids - {fg_pid}:
         try:
             rest = (proc / str(pid) / "stat").read_text(errors="replace").rpartition(")")[2].split()
-            argv0 = (proc / str(pid) / "cmdline").read_bytes().split(b"\0")[0].decode(errors="replace")
+            argv = (proc / str(pid) / "cmdline").read_bytes().split(b"\0")
+            argv0 = argv[0].decode(errors="replace")
+            if OMP_BROKER in argv[1:]:
+                brokers.add(pid)
             if rest[0] not in "ZX" and argv0:
                 info[pid] = (int(rest[1]), int(rest[19]), os.path.basename(argv0).lstrip("-"))
         except (OSError, IndexError, ValueError):
@@ -1027,7 +1074,7 @@ def lane_work(rec, fg_pid, shell_tools=True):
         fg_start = int((proc / str(fg_pid) / "stat").read_text().rpartition(")")[2].split()[19])
     except (OSError, IndexError, ValueError):
         fg_start = None
-    grace = 120 * os.sysconf("SC_CLK_TCK")
+    grace = HELPER_GRACE_S * os.sysconf("SC_CLK_TCK")
     shells = {"sh", "bash", "zsh", "fish", "dash", "ash", "ksh"}
     helpers, grew = set(), True
     while grew:   # the agent's helpers, and what they start
@@ -1035,7 +1082,7 @@ def lane_work(rec, fg_pid, shell_tools=True):
         for pid, (ppid, start, prog) in info.items():
             if pid in helpers:
                 continue
-            direct = ppid == fg_pid and (prog not in shells if shell_tools else fg_start is not None and start - fg_start < grace)
+            direct = ppid == fg_pid and (pid in brokers or (prog not in shells if shell_tools else fg_start is not None and start - fg_start < grace))
             if direct or ppid in helpers:
                 helpers.add(pid)
                 grew = True
