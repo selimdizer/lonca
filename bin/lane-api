@@ -16,12 +16,17 @@ result: budget, turns, 402 no credit, or a failed run) sends one notice to --lea
 import json, os, re, shlex, stat, subprocess, sys
 
 BIN = os.path.dirname(os.path.realpath(__file__))
-MIN_CLAUDE = (2, 1, 83)   # first version whose -p mode honours apiKeyHelper from --settings
+MIN_CLAUDE = (2, 1, 110)   # api_error_status (the 402 credit stop) is in the result from here; apiKeyHelper in -p mode needs 2.1.83
+REFUSED_ENV = ("ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")   # another provider or account
+SCRUBBED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS")   # credentials that would win over apiKeyHelper
+
+
+class Refuse(Exception):
+    """A start that must not happen; `run` turns it into the one notice, `main` into a message."""
 
 
 def die(msg, code=1):
-    print(f"lane-api: {msg}", file=sys.stderr)
-    sys.exit(code)
+    raise Refuse(msg, code)
 
 
 def settings(directory):
@@ -64,11 +69,13 @@ def check_version():
         die("cannot run `claude --version`")
     m = re.match(r"(\d+)\.(\d+)\.(\d+)", out.strip())
     if not m or tuple(map(int, m.groups())) < MIN_CLAUDE:
-        die(f"claude {out.strip() or '(unknown version)'} is older than {'.'.join(map(str, MIN_CLAUDE))}: its -p mode would not use apiKeyHelper; update claude")
+        die(f"claude {out.strip() or '(unknown version)'} is older than {'.'.join(map(str, MIN_CLAUDE))}: older ones lack api_error_status in the result (the no-credit stop) and apiKeyHelper in -p mode; update claude")
 
 
 def notice(lead, lane, text, key, mark):
-    msg = f"API lane {lane or 'headless'} stopped: {text}".replace(key, "[REDACTED]")
+    msg = f"API lane {lane or 'headless'} stopped: {text}"
+    if key:
+        msg = msg.replace(key, "[REDACTED]")
     print(msg, file=sys.stderr)
     if mark and lane:
         subprocess.run([os.path.join(BIN, "lane-pause"), "mark", lane], check=False)
@@ -96,16 +103,32 @@ def run(directory, argv):
     while argv and argv[0] in opts:
         if argv[0] == "--mark":
             opts["--mark"], argv = True, argv[1:]
+        elif len(argv) < 2 or argv[1] == "--":
+            die(f"{argv[0]} needs a value: " + USAGE_RUN, 2)
         else:
             opts[argv[0]], argv = argv[1], argv[2:]
     if argv[:1] != ["--"] or len(argv) < 2:
-        die("usage: lane-api run <dir> [--lead T] [--lane N] [--mark] [--log F] [--answer F] -- <claude args...>", 2)
-    keyfile, var, usd, turns = settings(directory)
-    key = read_key(keyfile, var)   # checked now; Claude's helper reads it again when it needs it
-    check_version()
+        die("usage: " + USAGE_RUN, 2)
+    key = None
+
+    def stop(code, why):
+        msg = notice(opts["--lead"], opts["--lane"], why, key, opts["--mark"])
+        if opts["--answer"]:
+            with open(opts["--answer"], "w", encoding="utf-8") as f:
+                f.write(msg + "\n")
+        return code
+
+    try:
+        keyfile, var, usd, turns = settings(directory)
+        key = read_key(keyfile, var)   # checked now; Claude's helper reads it again when it needs it
+        check_version()
+        if bad := [v for v in REFUSED_ENV if os.environ.get(v)]:
+            die(f"{', '.join(bad)} is set: the run could go to another provider or account than this project's API key; unset it (lane.env or the lane's environment)")
+    except Refuse as e:   # the lane is up: tell the lead once, mark it resumable, like any stop
+        return stop(1, f"not started: {e.args[0]}; fix it, then lane --resume.")
     helper = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.join(BIN, 'lane-api'))} key {shlex.quote(keyfile)} {shlex.quote(var)}"
     cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(usd), "--max-turns", str(turns), *with_helper(argv[1:], helper)]
-    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}   # it would win over apiKeyHelper
+    env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV}
     env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"
     clean = lambda t: str(t).replace(key, "[REDACTED]")
     log = open(opts["--log"], "a", encoding="utf-8") if opts["--log"] else None
@@ -128,14 +151,6 @@ def run(directory, argv):
     cost = r.get("total_cost_usd") or 0
     text = clean(r["result"]) if isinstance(r.get("result"), str) else ""
     # a read lane has no lead here: its launcher reports the failed run itself, and the reason is in its answer file
-    lead = opts["--lead"]
-
-    def stop(code, why):
-        msg = notice(lead, opts["--lane"], why, key, opts["--mark"])
-        if opts["--answer"]:
-            with open(opts["--answer"], "w", encoding="utf-8") as f:
-                f.write(msg + "\n")
-        return code
 
     if r.get("is_error") and r.get("api_error_status") == 402:
         return stop(4, f"the provider reports no API credit (HTTP 402); top up the account, then lane --resume. Spent ${cost:.2f}.")
@@ -155,8 +170,10 @@ def run(directory, argv):
     return 0
 
 
-if __name__ == "__main__":
-    a = sys.argv[1:]
+USAGE_RUN = "lane-api run <dir> [--lead T] [--lane N] [--mark] [--log F] [--answer F] -- <claude args...>"
+
+
+def main(a):
     if len(a) == 2 and a[0] == "check":
         keyfile, var, usd, turns = settings(a[1])
         read_key(keyfile, var)
@@ -167,4 +184,12 @@ if __name__ == "__main__":
     elif len(a) >= 2 and a[0] == "run":
         sys.exit(run(a[1], a[2:]))
     else:
-        die("usage: lane-api check <dir> | run <dir> [--lead T] [--lane N] [--mark] [--log F] [--answer F] -- <claude args...>", 2)
+        die("usage: lane-api check <dir> | " + USAGE_RUN + " | key <key-file> <NAME>", 2)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Refuse as e:
+        print(f"lane-api: {e.args[0]}", file=sys.stderr)
+        sys.exit(e.args[1])

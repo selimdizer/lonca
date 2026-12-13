@@ -21,7 +21,7 @@ settings = json.loads(a[a.index("--settings") + 1])
 key = subprocess.run(settings["apiKeyHelper"], shell=True, capture_output=True, text=True).stdout.strip()
 # a tool shell of the run: what environment it would see
 tool_env = subprocess.run(["env"], capture_output=True, text=True).stdout
-open(d + "/seen", "w").write(json.dumps({"argv": a, "key": key, "env_has_key": key in tool_env or "ANTHROPIC_API_KEY" in tool_env, "scrub": os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB")}))
+open(d + "/seen", "w").write(json.dumps({"argv": a, "key": key, "env_has_key": key in tool_env or any(n in tool_env for n in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS")), "scrub": os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB")}))
 if mode in ("ok", "turns", "budget", "over"):
     lines = open(os.environ["STREAMS"] + "/" + {"over": "ok"}.get(mode, mode) + ".jsonl").read().splitlines()
     for l in lines:
@@ -62,7 +62,7 @@ def main():
         proj = base / "proj"
         proj.mkdir()
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), GIT_CONFIG_GLOBAL=str(home / ".gitconfig"),
-                   STUB_DIR=str(stubs), STREAMS=str(SRC / ".github/api-streams"), ANTHROPIC_API_KEY="sk-inherited", PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}")
+                   STUB_DIR=str(stubs), STREAMS=str(SRC / ".github/api-streams"), ANTHROPIC_API_KEY="sk-inherited", ANTHROPIC_AUTH_TOKEN="tok-inherited", ANTHROPIC_CUSTOM_HEADERS="x: y", PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}")
         env.pop("LONCA_PROJECT", None)
         run = lambda *a: subprocess.run([sys.executable, *map(str, a)], capture_output=True, text=True, env=env, cwd=proj)
         api = lambda *a: run(bin_ / "lane-api", *a)
@@ -109,10 +109,10 @@ def main():
         r = api("check", proj)
         assert r.returncode == 1 and "K is not set" in r.stderr, r
         keyfile.write_text(f"OTHER=1\nexport K='{KEY}'\n")
-        (stubs / "version").write_text("2.1.82 (Claude Code)")
+        (stubs / "version").write_text("2.1.109 (Claude Code)")
         r = api("check", proj)
-        assert r.returncode == 1 and "older than 2.1.83" in r.stderr, r
-        (stubs / "version").write_text("2.1.83 (Claude Code)")
+        assert r.returncode == 1 and "older than 2.1.110" in r.stderr and "api_error_status" in r.stderr, r
+        (stubs / "version").write_text("2.1.110 (Claude Code)")
         r = api("check", proj)
         assert r.returncode == 0 and KEY not in r.stdout, r
         assert api("key", keyfile, "K").stdout.strip() == KEY   # the helper Claude runs
@@ -136,6 +136,22 @@ def main():
         # the key is in no file the run left (log, answer, notices, helper settings) and was never in the environment
         for f in (log, ans, stubs / "seen"):
             assert KEY not in f.read_text() or f.name == "seen", f
+
+        # another provider or account: refused at the start, with the one notice and the lane marked; nothing reaches claude
+        for v in ("ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
+            for f in ("tell", "marks", "seen"):
+                (stubs / f).unlink(missing_ok=True)
+            mode("ok")
+            r = subprocess.run([sys.executable, bin_ / "lane-api", "run", proj, "--lead", "t7h", "--lane", "demo-x", "--mark", "--", "p"],
+                               capture_output=True, text=True, env={**env, v: "1"}, cwd=proj)
+            sent = (stubs / "tell").read_text().splitlines()
+            assert r.returncode == 1 and len(sent) == 1 and v in sent[0] and "not started" in sent[0], (v, r, sent)
+            assert (stubs / "marks").read_text().strip() == "mark demo-x" and not (stubs / "seen").exists(), v
+        # a missing option value is a usage line, not a traceback
+        r = api("run", proj, "--lead")
+        assert r.returncode == 2 and "needs a value" in r.stderr and "Traceback" not in r.stderr, r
+        for f in ("tell", "marks"):
+            (stubs / f).unlink(missing_ok=True)
 
         # a finished run is not a stop, whatever it cost; the model's own words never count as "no credit"
         for m in ("over", "text402"):

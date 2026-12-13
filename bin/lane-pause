@@ -16,7 +16,7 @@ tens of milliseconds between that look and `hc kill`; `tell` queues what is sent
 import datetime, json, os, secrets, shlex, subprocess, sys, time
 from pathlib import Path
 from lonca_registry import (save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
-                            hc_terminals, lane_worktree, stop_lane_terminal, lane_watch_path as state_path)
+                            hc_terminals, lane_worktree, stop_lane_terminal, proc_start, lane_watch_path as state_path)
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 WAIT = float(os.environ.get("LONCA_CLOSE_WAIT", 20))   # seconds a stop may take to land
@@ -107,7 +107,7 @@ def unmark(path, paused_at=None, prior=None):
     with state_lock(path):
         cur = read_state(path)
         if paused_at is None or cur.get("paused_at") == paused_at:
-            for k in ("paused", "paused_at", "resuming_at"):
+            for k in ("paused", "paused_at", "resuming_at", "paused_owner"):
                 cur.pop(k, None)
             if prior is not None:
                 cur.pop("session", None)
@@ -192,7 +192,9 @@ def mark(name):
     with state_lock(path):
         cur = read_state(path)
         ids = discover(rec, cur)
-        save(path, {**cur, "paused": True, "paused_at": time.time(), "session": ids[0] if ids else None})
+        # lane-watch leaves the mark alone while its owner (the lane-api that is still sending its notice) runs
+        save(path, {**cur, "paused": True, "paused_at": time.time(), "session": ids[0] if ids else None,
+                    "paused_owner": {"pid": os.getppid(), "start": proc_start(os.getppid())}})
 
 
 def info(name):
@@ -224,7 +226,7 @@ def resumed(name, sid=None, new=False):
     path = state_path(rec)
     with state_lock(path):
         cur = read_state(path)
-        for k in ("paused", "paused_at", "resuming_at"):
+        for k in ("paused", "paused_at", "resuming_at", "paused_owner"):
             cur.pop(k, None)
         if new:
             cur["session"], cur["session_since"] = sid, time.time()

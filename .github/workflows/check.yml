@@ -238,6 +238,8 @@ jobs:
           python3 --version
           echo "SKIP live deja process scan (/proc), systemd timers and btrfs fixtures (Linux)"
           python3 .github/per-project.py --smoke
+      - name: Headless API lanes (the no-tomllib settings fallback, key file checks)
+        run: python3 .github/api-lane.py
       - name: Test slots and small fixes
         run: |
           python3 .github/machine-load.py --smoke
