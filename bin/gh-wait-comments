@@ -178,7 +178,7 @@ def main():
     reviews_url = f"repos/{gh.owner}/{gh.name}/pulls/{n}/reviews?per_page={PAGE}"
     pr_url = f"https://github.com/{gh.nwo}/pull/{n}"
     waiter = None                       # checked once, when the target turns out to be a pull request
-    warned = [False]
+    warned = False
     deadline = time.monotonic() + args.timeout if args.timeout > 0 else None
 
     def wanted(item):
@@ -190,23 +190,25 @@ def main():
         return when is not None and when > since
 
     def comments(state, known):
+        nonlocal warned
         data, etag = gh.api(comments_url, state.get("comment_etag"))
         if data is None:
             return None, None
         items = list(data)
         page, last = 1, items
         # A full page may hide newer-than-known comments on the next one (newest first).
-        while len(last) == PAGE and page < MAX_PAGES and (since is not None or
-                                                          (known is not None and min(c["id"] for c in last) > known)):
+        def more():
+            return len(last) == PAGE and (since is not None or
+                                          (known is not None and min(c["id"] for c in last) > known))
+
+        while page < MAX_PAGES and more():
             page += 1
             last, _ = gh.api(f"{comments_url}&page={page}")
             items.extend(last)
-            if not last:
-                break
-        if since is not None and page == MAX_PAGES and last and len(last) == PAGE and not warned[0]:
-            print(f"gh-wait-comments: stopped after {MAX_PAGES * PAGE} comments; older ones are not shown -- narrow --since",
+        if page == MAX_PAGES and more() and not warned:
+            print(f"gh-wait-comments: stopped after {MAX_PAGES * PAGE} comments; older ones are not shown",
                   file=sys.stderr)
-            warned[0] = True
+            warned = True
         return items, etag
 
     def reviews(state):

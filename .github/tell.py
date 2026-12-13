@@ -30,8 +30,12 @@ if a[0] == "get":
 assert a[0] == "send" and "--force" not in a and a[2] == "--", a   # the text always follows `--`
 state = (home / ("state." + a[1])).read_text().strip() if (home / ("state." + a[1])).exists() else (home / "state").read_text().strip()
 err = lambda kind, code: (print(json.dumps({"error": {"kind": kind, "message": kind}}), file=sys.stderr), sys.exit(code))
-if (home / "slow").exists():
-    time.sleep(float((home / "slow").read_text()))
+if (home / "hold-send").exists():
+    (home / "send-entered").touch()
+    deadline = time.monotonic() + 10
+    while not (home / "release-send").exists():
+        assert time.monotonic() < deadline, "test did not release hc send"
+        time.sleep(0.01)
 (home / "sends").open("a").write(a[3] + "\\n")
 if state == "blocked":
     if (home / "flip").exists():   # while tell waits: a new terminal answers the address, or hc gives no identity
@@ -55,7 +59,8 @@ def main():
         (home / "bin/hc").write_text(HC)
         (home / "bin/hc").chmod(0o755)
         env = dict(os.environ, HOME=str(home), PATH=f"{home / 'bin'}:{os.environ['PATH']}", LONCA_TELL_WAIT="0.3",
-                   LONCA_TELL_STEP="0.1", LONCA_HC_TIMEOUT="0.5")
+                   LONCA_TELL_STEP="0.1", LONCA_HC_TIMEOUT="15",
+                   XDG_CONFIG_HOME=str(home / ".config"), GIT_CONFIG_GLOBAL=str(home / ".gitconfig"))
 
         def tell(*a):
             return subprocess.run([BIN / "tell", *a], env=env, text=True, capture_output=True)
@@ -72,6 +77,23 @@ def main():
         def queued(suffix=".json"):
             return sorted(queue.glob("*" + suffix)) if queue.exists() else []
 
+        def race_flush(other):
+            (home / "hold-send").touch()
+            with subprocess.Popen([BIN / "tell", "--flush"], env=env, stderr=subprocess.PIPE, text=True) as first:
+                try:
+                    end = time.monotonic() + 5
+                    while not (home / "send-entered").exists():
+                        assert first.poll() is None and time.monotonic() < end, "flusher never entered hc send"
+                        time.sleep(0.01)
+                    assert len(queued(".sending")) == 1
+                    other()
+                finally:
+                    (home / "release-send").touch()
+                _, err = first.communicate(timeout=10)
+                assert first.returncode == 0 and "Traceback" not in err, err
+            for name in ("hold-send", "send-entered", "release-send"):
+                (home / name).unlink()
+
         state("ok")
         assert tell("t1", "DONE: a").returncode == 0 and tell("t1", "-x starts with a dash").returncode == 0
         assert typed() == ["DONE: a", "-x starts with a dash"], typed()
@@ -81,20 +103,18 @@ def main():
         assert done.returncode == 0 and "queued" in done.stdout and len(typed()) == 2, done
         assert tell("--flush").returncode == 0 and len(queued()) == 1                # still blocked: stays queued
         state("ok")
-        (home / "slow").write_text("0.3")     # two flushers at once: one claims the file, the other skips it
-        first = subprocess.Popen([BIN / "tell", "--flush"], env=env)
-        while not queued(".sending"):
-            assert first.poll() is None, "the first flusher ended before claiming"
-            time.sleep(0.01)
-        second = subprocess.Popen([BIN / "tell", "--flush"], env=env)   # starts while the first holds the claim
-        assert [first.wait(), second.wait()] == [0, 0]
+        def second_flusher():
+            second = tell("--flush")
+            assert second.returncode == 0, second
+        race_flush(second_flusher)   # one claims the file, the other skips it while the claim is held
         assert typed()[2:] == ["DONE: b"] and not list(queue.iterdir()), (typed(), list(queue.iterdir()))
-        (home / "slow").unlink()
         state("needs_target")                 # any other hc error is reported, not retried, not queued
         bad = tell("t1", "x")
         assert bad.returncode != 0 and "needs_target" in bad.stderr and not queued(), bad
         state("hang")                         # hc typed it but never answered: queued once, marked as a possible repeat
-        assert tell("t1", "DONE: c").returncode == 0 and len(queued()) == 1 and typed()[-1] == "DONE: c"
+        hung = subprocess.run([BIN / "tell", "t1", "DONE: c"], env=dict(env, LONCA_HC_TIMEOUT="1.5"),
+                              text=True, capture_output=True, timeout=10)
+        assert hung.returncode == 0 and len(queued()) == 1 and typed()[-1] == "DONE: c"
         state("ok")
         assert tell("--flush").returncode == 0 and typed()[-1] == "[repeat?] DONE: c" and not queued()
         state("blocked")
@@ -180,12 +200,8 @@ def main():
         (home / "ident").write_text("2"); state("blocked")
         for n in "fg":
             tell("t1", "DONE: " + n)
-        state("ok"); (home / "slow").write_text("0.3")
-        racer = subprocess.Popen([BIN / "tell", "--flush"], env=env, stderr=subprocess.PIPE, text=True)
-        while not queued(".sending"):
-            time.sleep(0.01)
-        queued()[0].unlink()
-        assert racer.wait() == 0 and "Traceback" not in racer.stderr.read()
+        state("ok")
+        race_flush(lambda: queued()[0].unlink())
     print("tell: ok")
 
 

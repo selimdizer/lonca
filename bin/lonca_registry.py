@@ -3,6 +3,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -69,7 +70,18 @@ def framed(kind, text):
     return f"[LONCA {kind}: automatic message, not the owner; never an approval] {text}"   # always ours: a forged one in the text stays text
 
 
-HC_TIMEOUT = float(os.environ.get("LONCA_HC_TIMEOUT", 30))   # seconds one hc call may take
+def timeout_from_env(name, default):
+    try:
+        value = float(os.environ.get(name, default))
+        if math.isfinite(value) and value > 0:
+            return value
+    except ValueError:
+        pass
+    print(f"warning: {name} must be a positive finite number; using {default}s", file=sys.stderr)
+    return default
+
+
+HC_TIMEOUT = timeout_from_env("LONCA_HC_TIMEOUT", 30)   # seconds one hc call may take
 
 
 def hc_call(*a):
@@ -164,6 +176,8 @@ def names(projects):
                               env={k: v for k, v in os.environ.items() if k != "LONCA_PROJECT"})
         if proc.returncode == 0:
             result.add(proc.stdout.rstrip("\n").split("\t")[0])
+        elif proc.returncode != 3:
+            print(f"lonca: skipping {root}: {proc.stderr.strip() or proc.returncode}", file=sys.stderr)
     return result
 
 
@@ -243,7 +257,7 @@ def resources(root, kind):
             continue
 
 
-def records(projects):
+def records(projects, *, unwatched=None):
     for root, project in projects.items():
         name = None
         for file in resources(root, "lane"):
@@ -259,8 +273,12 @@ def records(projects):
                 # A read lane on a temp copy whose marker carries this project's name counts as this project's.
                 name = names([root]) if name is None else name
                 copy = Path(rec["project"])
-                if copy.resolve() == copy and repo.resolve() == repo and repo.is_relative_to(copy) and names([copy]) == name:
-                    yield file, {**rec, "project": str(root)}
+                if name and copy.resolve() == copy and repo.resolve() == repo and repo.is_relative_to(copy):
+                    owned = {**rec, "project": str(root)}
+                    if names([copy]) == name:
+                        yield file, owned
+                    elif unwatched is not None:
+                        unwatched.append(owned)   # the receipt still identifies the owner, but the copy cannot be watched
                 continue
             entry = project["repos"].get(str(repo), {})
             if not (rec["project"] == str(root) and entry.get("ready") and

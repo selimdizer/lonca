@@ -2,7 +2,7 @@
 
 Nothing here classifies screen text (a screen cannot tell an error from quoted text). The signals are structured:
   permission prompt or dialog: hc status `blocked`; one redacted screen line goes along.
-  quota / credit / usage limit: the lane's own session log, tail only: Claude transcript entry `isApiErrorMessage`, Codex rollout
+  provider limit or overload: the lane's own session log, tail only: Claude transcript entry `isApiErrorMessage`, Codex rollout
     `token_count.rate_limits.rate_limit_reached_type` and the error of a failed `task_complete`, omp session message with
     `stopReason: error` and a 402/429 status or quota wording. A later real output of the agent ends the episode.
   PR CONFLICTING / UNKNOWN without checks (gh), a 3rd NEEDS_WORK round (verdict files)."""
@@ -13,7 +13,7 @@ from lonca_secrets import scan_line
 TAIL_BYTES = 256 * 1024   # how much of a session log is read
 _BOX = re.compile(r"[│╭╮╰╯─┃┏┓┗┛▐▌]")
 _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-_QUOTA = re.compile(r"limit|quota|credit|billing|capacity|overloaded|too many requests|payment", re.I)   # on the provider's own message field
+_PROVIDER_LIMIT = re.compile(r"limit|quota|credit|billing|capacity|overloaded|too many requests|payment", re.I)   # provider's own message field
 
 
 def harness_of(agent):
@@ -109,7 +109,7 @@ def limit_message(kind, entries):
                 text = " ".join(c.get("text", "") for c in m.get("content") or [] if isinstance(c, dict))
                 if e.get("isApiErrorMessage") is True:
                     state = text if (e.get("apiError") == "usage_limit_reached" or e.get("apiErrorStatus") in (402, 429, 529)
-                                     or e.get("error") in ("billing_error", "rate_limit") or _QUOTA.search(text)) else None
+                                     or e.get("error") in ("billing_error", "rate_limit") or _PROVIDER_LIMIT.search(text)) else None
                 elif m.get("content"):
                     state = None
         elif kind == "codex":
@@ -121,7 +121,7 @@ def limit_message(kind, entries):
                 state = f"rate limit reached ({r['rate_limit_reached_type']})" if r.get("rate_limit_reached_type") else None   # a window at 100% alone is not a stop
             elif p.get("type") == "task_complete":   # a failed turn ends with its error here
                 msg = str((p.get("error") or {}).get("message") or "")
-                state = msg if _QUOTA.search(msg) else None
+                state = msg if _PROVIDER_LIMIT.search(msg) else None
             elif p.get("type") in ("agent_message", "task_started", "user_message"):
                 state = None
         elif kind == "omp":
@@ -129,7 +129,7 @@ def limit_message(kind, entries):
             if e.get("type") == "message" and m.get("role") == "assistant":
                 if m.get("stopReason") == "error":
                     msg = str(m.get("errorMessage") or "")
-                    state = (f"{m.get('provider', '?')}/{m.get('model', '?')}: {msg}" if m.get("errorStatus") in (402, 429) or _QUOTA.search(msg) else None)
+                    state = (f"{m.get('provider', '?')}/{m.get('model', '?')}: {msg}" if m.get("errorStatus") in (402, 429) or _PROVIDER_LIMIT.search(msg) else None)
                 else:
                     state = None
     return safe(state) if state else None
@@ -167,8 +167,3 @@ def needs_work_heads(run_dir, lane):
                     out.append(l[5:].strip())
                 verdict = None
     return out
-
-
-def rounds(heads, full=lambda h: h):
-    """Distinct commits with a NEEDS_WORK verdict (a verify and a review of one commit are one round); full() makes a short sha whole."""
-    return len({full(h) for h in heads})

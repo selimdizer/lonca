@@ -803,7 +803,13 @@ def unscoped_deja(servers, root, policy):
                     print(f"  warning: {cwd}/.git is unreadable ({e}); its deja server is not checked")
                     gitfile = ""
                 repo = Path(gitfile.removeprefix("gitdir:").strip().split("/.git/worktrees/")[0])
-                owners[cwd] = "" if not repo.is_relative_to(root) else subprocess.run([SRC / "bin/lonca-project", cwd], capture_output=True, text=True).stdout.rstrip("\n").split("\t")[-1]
+                owners[cwd] = ""
+                if repo.is_relative_to(root):
+                    p = subprocess.run([SRC / "bin/lonca-project", cwd], capture_output=True, text=True)
+                    if p.returncode == 0:
+                        owners[cwd] = p.stdout.rstrip("\n").split("\t")[-1]
+                    elif p.returncode != 3:
+                        print(f"  warning: cannot resolve the project of {cwd}: {p.stderr.strip() or p.returncode}")
             if owners[cwd] != str(root):
                 continue
         out.append(pid)
@@ -956,9 +962,11 @@ def report_former_projects():
         if not root.exists():
             print(f"  former project folder missing: {root}")
         elif (root / ".git").exists():
-            result = subprocess.run([SRC / "bin/lonca-project", root], capture_output=True)
-            if result.returncode:
+            result = subprocess.run([SRC / "bin/lonca-project", root], capture_output=True, text=True)
+            if result.returncode == 3:
                 print(f"  {root} lost Git-only project status; run lonca init to opt in")
+            elif result.returncode:
+                print(f"  warning: cannot resolve the project of {root}: {result.stderr.strip() or result.returncode}")
 
 
 def migration_roots(explicit):
@@ -1115,8 +1123,10 @@ def questions(argv):
         if not re.fullmatch(r"Q-\d+", args.id):
             parser.error(f"expected an id like Q-3, got {args.id!r}")
     p = subprocess.run([SRC / "bin/lonca-project", args.dir], capture_output=True, text=True)
-    if p.returncode:
+    if p.returncode == 3:
         parser.error(f"not in a Lonca project: {args.dir.resolve()}")
+    if p.returncode:
+        parser.error(p.stderr.strip() or f"cannot resolve the project of {args.dir.resolve()}")
     name, root = p.stdout.rstrip("\n").split("\t")
     root = Path(root)
     ledger = plain(root / LEDGER)
@@ -1199,6 +1209,8 @@ def default_root():
     p = subprocess.run([SRC / "bin/lonca-project", here], capture_output=True, text=True)
     if p.returncode == 0:
         return Path(p.stdout.rstrip("\n").split("\t")[1]).resolve()
+    if p.returncode != 3:
+        sys.exit(p.stderr.strip() or f"lonca: cannot resolve the project of {here}")
     p = subprocess.run(["git", "-C", here, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     return Path(p.stdout.strip()).resolve() if p.returncode == 0 else here
 
@@ -1237,9 +1249,14 @@ def main():
     commands.add_parser("outside-session", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.command == "outside-session":
-        if not legacy_settings(Path.cwd()) and subprocess.run(
-                [SRC / "bin/lonca-project", Path.cwd()], stdout=subprocess.DEVNULL).returncode:
+        here = Path.cwd()
+        p = subprocess.run([SRC / "bin/lonca-project", here], capture_output=True, text=True)
+        if p.returncode == 3 and not legacy_settings(here):
             print("outside a Lonca project: no Lonca rules here; say 'set this up for Lonca' to add it")
+        elif p.returncode == 2:
+            print(f"lonca: broken project marker: {p.stderr.strip() or here}")
+        elif p.returncode not in (0, 3):
+            print(f"lonca: cannot resolve the project of {here}: {p.stderr.strip() or p.returncode}", file=sys.stderr)
         return
     if args.command in ("init", "remove", "migrate"):
         from lonca_registry import in_lane
@@ -1257,6 +1274,8 @@ def main():
     if args.command == "status":
         if root:
             p = subprocess.run([SRC / "bin/lonca-project", root], capture_output=True, text=True)
+            if p.returncode not in (0, 3):
+                sys.exit(p.stderr.strip() or f"lonca: cannot resolve the project of {root}")
             project_root = Path(p.stdout.rstrip("\n").split("\t")[1]) if p.returncode == 0 else root
             if args.lane:
                 agents = Project(project_root).data["agents"]

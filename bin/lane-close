@@ -28,12 +28,13 @@ BIN = os.path.dirname(os.path.realpath(__file__))
 
 def project_of(path):
     p = subprocess.run([os.path.join(BIN, "lonca-project"), path], capture_output=True, text=True)
+    if p.returncode not in (0, 3):
+        sys.exit(f"lane --close: {p.stderr.strip() or f'could not resolve the project of {path}'}")
     return p.stdout.split("\t")[0] if p.returncode == 0 else ""
 
 
 if in_lane():
     sys.exit("lane --close: only the lead closes a lane, not a lane")
-caller = project_of(os.getcwd())
 for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.startswith(("CLAUDE_", "CODEX_COMPANION_"))]:
     del os.environ[k]   # hc must not start a core with an agent's variables
 
@@ -62,6 +63,7 @@ if sys.argv[1:] == ["--free"]:   # merge-pr: the worktree path on stdin (not in 
     reason = busy_reason(wt) if not Path("/proc").is_dir() else (None if wait(lambda: not path_busy(wt)) else busy_reason(wt))
     sys.exit(print(reason, file=sys.stderr) or 1 if reason else 0)
 
+caller = project_of(os.getcwd())
 if merged:
     lanes = list(records(registered()))
     names = set()
@@ -92,7 +94,8 @@ found = [rec for _, rec in records(registered()) if rec["name"] == name]
 if len(found) != 1:
     sys.exit(f"lane --close: {'no' if not found else 'several'} registered lane named {name}")
 rec = found[0]
-if caller and caller != project_of(rec["repo"]):
+project = project_of(rec["repo"])
+if caller and caller != project:
     sys.exit(f"lane --close: {name} belongs to another project than {caller}")
 state_path = lane_watch_path(rec)
 MARKS = ("closed", "closed_by", "close_reason", "closed_at")

@@ -27,6 +27,13 @@ def die(msg):
     sys.exit(f"lane --check: {msg}")
 
 
+def project(path):
+    p = run(os.path.join(BIN, "lonca-project"), path)
+    if p.returncode not in (0, 3):
+        die(p.stderr.strip() or f"could not resolve the project of {path}")
+    return p.stdout.split("\t")[0]
+
+
 here = run("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
 here_repo = os.path.dirname(here.stdout.strip()) if here.returncode == 0 else None
 lanes = [r for _, r in records(registered()) if r.get("base") != "-"]
@@ -48,10 +55,13 @@ if len(found) != 1:
     die(f"{'no' if not found else 'several'} registered lane for {target}")
 rec = found[0]
 repo = rec["repo"]
-named = run(os.path.join(BIN, "lonca-project"), repo).stdout.split("\t")[0]
-caller = run(os.path.join(BIN, "lonca-project"), os.getcwd()).stdout.split("\t")[0]
+named = project(repo)
+caller = project(os.getcwd())
 if caller and caller != named:
     die(f"{rec['name']} belongs to another project than {caller}")
+agent = run(os.path.join(BIN, "lonca-project"), "--claude-agent", role, repo)
+if agent.returncode:
+    die(agent.stderr.strip() or f"could not resolve the {role} role for {repo}")
 fetched = run("git", "-c", "gc.worktreePruneExpire=never", "fetch", "-q", "origin", cwd=repo)
 if fetched.returncode:
     die(f"cannot fetch origin: {fetched.stderr.strip()}")
@@ -76,5 +86,5 @@ if done.returncode:
     os.rmdir(temp)
     die(f"could not record the copy: {done.stderr.strip()}")
 print(wt)
-print(run(os.path.join(BIN, "lonca-project"), "--claude-agent", role, str(wt)).stdout.strip())
+print(agent.stdout.strip())
 print(f"cd {shlex.quote(str(wt))} && {shlex.quote(os.path.join(BIN, 'lonca-role'))} {role} <brief-file>")

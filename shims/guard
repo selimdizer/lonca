@@ -136,7 +136,7 @@ case $name in
     else printf '%s\n' "$kept"; fi
     exit 0 ;;
   docker)
-    # Use the launch ID for ownership. A resumed older lane keeps its old Compose project so it can still manage it.
+    # Use the launch ID for ownership. Resumed older lanes use their assigned ID for new resources.
     # shortcut: knows the global flags that take a value, not every plugin's.
     case ${LONCA_LANE:-1} in 1) ;; *)
       if [ -n "${LONCA_LANE_ID:-}" ]; then
