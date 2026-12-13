@@ -353,7 +353,8 @@ long for full integration or end-to-end suites. A short suite waits for the shor
 no long suite waits, it may take a free long slot. The class is self-declared and does not apply to
 `--resource` locks. The load and memory limits apply to both. While another project waits for a long slot, one project holds at most
 `test_slots` - 1 long slots (the short slot is extra), so no project fills the machine (with `test_slots = 1` there is nothing to
-share). A waiter that stops refreshing its queue entry (stopped or hung) stops counting after 15 seconds. The wait message shows the class, the queue position, this rule and the holders; `lonca status`
+share). The share limit uses the caller's `-n`, so callers should agree on it. A slot whose holder is not registered yet, or whose registration cannot be read, is charged to the caller's own project, so a free slot can sit idle for a moment (availability over fairness). `lonca status` lists the registered holders; a short suite on a long slot shows as `short-on-long`.
+A waiter that stops refreshing its queue entry (stopped or hung) stops counting after 15 seconds. The wait message shows the class, the queue position, this rule and the holders; `lonca status`
 lists the held slots per class.
 
 Use `~/lonca/bin/test-slot --resource <name> -- <command>` for exclusive use of a shared resource.

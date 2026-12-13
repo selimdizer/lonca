@@ -671,8 +671,71 @@ def queue_entries(home):
         assert all(w.wait(60) == 0 for w in waiters)
 
 
+def probe_safety(home):
+    """The class never changes a resource lock; an unreadable lock is never read as free; tmp leftovers are swept."""
+    env = fixture_env(home)
+    (home / ".config/lonca").mkdir(parents=True)
+    (home / ".config/lonca/config.toml").write_text(LIMITS_OFF + "test_slots = 2\n")
+    exe = str(SRC / "bin/test-slot")
+    h = subprocess.Popen([exe, "--class", "short", "--resource", "db", "--", "sh", "-c", "echo ready; cat >/dev/null"], env=env,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert read_line(h.stdout) == "ready\n"
+        for flags in ((), ("--class", "short"), ("--class", "long")):
+            r = subprocess.run([exe, "--max-wait", "0", *flags, "--resource", "db", "--", "true"], env=env, capture_output=True, text=True)
+            assert r.returncode == 75, (flags, r)
+    finally:
+        h.stdin.close()
+        assert h.wait(30) == 0
+    # a registration that cannot be opened is not free: it is not removed and its slot stays counted
+    import errno
+    import lonca_test_resource as L
+    folder = home / ".local/state/lonca/test-slots"
+    long_holder = subprocess.Popen([exe, "--", "sh", "-c", "echo ready; cat >/dev/null"], env=dict(env, LONCA_PROJECT="a"),
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert read_line(long_holder.stdout) == "ready\n"
+        real_open = os.open
+
+        def failing(path, *a, **k):
+            if "holders" in str(path):
+                raise OSError(errno.EMFILE, "too many open files")
+            return real_open(path, *a, **k)
+        os.open = failing
+        try:
+            assert L.probe(next((folder / "holders").iterdir())) is L.UNKNOWN
+            L.sweep_holders(folder)
+            known, unknown = L.held_slots(folder)
+        finally:
+            os.open = real_open
+        assert known == [] and unknown == {"long": 1, "short": 0}, (known, unknown)
+        assert len(list((folder / "holders").iterdir())) == 1, "the registration survived the failed probe"
+        # `lonca status` tag for a short suite on a long slot
+        (folder / "tmp").mkdir(exist_ok=True)
+        old = folder / "tmp" / "old"
+        old.write_text("")
+        os.utime(old, (1, 1))
+        short = subprocess.Popen([exe, "--class", "short", "--", "sh", "-c", "echo ready; cat >/dev/null"], env=dict(env, LONCA_PROJECT="a"),
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            assert read_line(short.stdout) == "ready\n"
+            short2 = subprocess.Popen([exe, "--class", "short", "--", "sh", "-c", "echo ready; cat >/dev/null"], env=dict(env, LONCA_PROJECT="a"),
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            try:
+                assert read_line(short2.stdout) == "ready\n"
+                assert sorted(k[0] for k in L.held_slots(folder)[0]) == ["long", "short", "short-on-long"]
+            finally:
+                short2.stdin.close(); short2.wait(30)
+        finally:
+            short.stdin.close(); short.wait(30)
+        assert not old.exists(), "tmp leftovers older than a day are swept"
+    finally:
+        long_holder.stdin.close()
+        long_holder.wait(30)
+
+
 if __name__ == "__main__":
-    tests = (test_slot_pressure, named_slots, test_slot, slot_classes, queue_entries, merge_pr_unknown, merge_checks_events, lane_env_fallback, resource_setup)
+    tests = (test_slot_pressure, named_slots, test_slot, slot_classes, queue_entries, probe_safety, merge_pr_unknown, merge_checks_events, lane_env_fallback, resource_setup)
     if sys.argv[1:] == ["--smoke"]:
         print("SKIP lane_containers (requires the Ubuntu Docker/Compose fixture)")
     else:

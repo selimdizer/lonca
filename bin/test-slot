@@ -33,7 +33,7 @@ from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))
-from lonca_test_resource import RESOURCE_NAME, resource_dir, resource_held, held_slots, slots_dir, waiting_projects
+from lonca_test_resource import RESOURCE_NAME, resource_dir, resource_held, held_slots, slots_dir, sweep_holders, waiting_projects
 
 args = sys.argv[1:]
 n = max_wait = resource = None
@@ -138,6 +138,7 @@ if max_wait is not None:
 if cls not in ("long", "short"):
     sys.exit(f"test-slot: --class must be short or long, not {cls!r}")
 if resource is not None:
+    cls = "long"   # the class does not apply: one code path, the same lock file as plain --resource
     if not RESOURCE_NAME.fullmatch(resource):
         sys.exit("test-slot: resource name must be 1–64 letters, digits, underscores or hyphens, starting with a letter or digit")
     if n is not None:
@@ -249,8 +250,9 @@ def share_blocked():
         return False
     if all(p == project_name() for p in waiting_projects(queue)):
         return False   # nobody else waits: do not probe the slot locks, which would make a starting job miss a free slot
+    sweep_holders(folder)
     known, unknown = held_slots(folder)
-    mine = unknown["long"] + sum(1 for c, p, _ in known if c == "long" and p == project_name())
+    mine = unknown["long"] + sum(1 for c, p, _ in known if c != "short" and p == project_name())
     return mine >= n - 1
 
 
@@ -265,14 +267,24 @@ def join_line():
     place = queue / f"{time.time_ns():020d}-{os.getpid()}"
     # Complete and locked before it is visible: a scanner never sees an empty or unlocked entry of a live waiter.
     entry, tmp = tmp_file()
-    os.write(entry, project_name().encode())
-    os.rename(tmp, place)
+    try:
+        os.write(entry, project_name().encode())
+        os.rename(tmp, place)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def tmp_file():
     """A new locked file under a temp name, outside every scanned folder; the caller renames it into place."""
     tmp_dir = folder / "tmp"
     tmp_dir.mkdir(mode=0o700, exist_ok=True)
+    for old in tmp_dir.iterdir():   # left by a process killed between create and rename
+        try:
+            if time.time() - old.lstat().st_mtime > 86400:
+                old.unlink()
+        except OSError:
+            pass
     tmp = tmp_dir / f"{time.time_ns()}-{os.getpid()}"
     fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
@@ -322,8 +334,12 @@ def run(fd, name):
         # the command with the slot lock, so both outlive a SIGKILLed wrapper. A short suite on a long slot counts as long.
         (folder / "holders").mkdir(mode=0o700, exist_ok=True)
         reg, tmp = tmp_file()
-        os.write(reg, f"{'short' if name.startswith('short-') else 'long'}\n{project}\nsince {stamp} {holder}\n".encode())
-        os.rename(tmp, folder / "holders" / tmp.name)
+        try:
+            os.write(reg, f"{'short' if name.startswith('short-') else 'short-on-long' if cls == 'short' else 'long'}\n{project}\nsince {stamp} {holder}\n".encode())
+            os.rename(tmp, folder / "holders" / tmp.name)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         pass_fds.append(reg)
     else:
         marker = f"{resource}:{os.getpid()}:{time.time_ns()}"
