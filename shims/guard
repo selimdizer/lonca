@@ -122,6 +122,11 @@ lane_compose_snap() {
 lane_compose_run() {
   rec="${HOME:-/}/.local/state/lonca/compose-projects" project=$1 dir=$2 from_file=$3; shift 3
   tmp="$rec/.snap.$$"
+  # the current docker context must be the default one: cleanup talks to the default daemon
+  if [ "$(env PATH="$real_path" docker context show 2>/dev/null)" != default ]; then
+    echo "lonca guard: docker context is not the default one; compose project $project is not tracked" >&2
+    return 0
+  fi
   if mkdir -p "$rec" 2>/dev/null && lane_compose_snap "$project" > "$tmp.0"; then
     trap : INT TERM HUP
     env PATH="$real_path" docker "$@"; rc=$?
@@ -129,11 +134,26 @@ lane_compose_run() {
       comm -13 "$tmp.0" "$tmp.1" > "$tmp.new"
       f="$rec/$project@$LONCA_LANE_ID"
       [ -e "$f" ] || { printf '%s\n%s\n%s\n%s\n' "$LONCA_LANE" "$dir" "$from_file" "$(date +%s)" > "$tmp.h" && mv "$tmp.h" "$f"; }
+      # A volume or network is the run's only when a container this call created uses it (w: that container's project
+      # folder, m: what it mounts or attaches); a user's `up` racing into the window brings containers of other folders.
+      while IFS=' ' read -r k id; do
+        [ "$k" = c ] || continue
+        info=$(env PATH="$real_path" docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{range .Mounts}}{{if eq .Type "volume"}}v {{.Name}};{{end}}{{end}}{{range $k, $v := .NetworkSettings.Networks}}n {{$v.NetworkID}};{{end}}' "$id" 2>/dev/null </dev/null) || continue
+        printf 'c %s\nw %s %s\n' "$id" "$id" "${info%%|*}"
+        printf '%s\n' "${info#*|}" | tr ';' '\n' | while IFS= read -r t; do
+          [ -n "$t" ] && grep -Fxq "$t" "$tmp.new" && printf 'm %s %s\n' "$id" "$t"
+        done
+      done < "$tmp.new" > "$tmp.new2"
+      { cat "$tmp.new2"
+        sed -n 's/^m [^ ]* v //p' "$tmp.new2" | sort -u | while IFS= read -r vol; do
+          printf 'v %s %s\n' "$vol" "$(env PATH="$real_path" docker volume inspect -f '{{.CreatedAt}}' "$vol" 2>/dev/null </dev/null)"
+        done
+        sed -n 's/^m [^ ]* n /n /p' "$tmp.new2" | sort -u; } > "$tmp.new"
       cat "$tmp.new" >> "$f" 2>/dev/null || echo "lonca guard: could not record compose project $project; closing the lane will not remove it" >&2
     else
       echo "lonca guard: could not record compose project $project; closing the lane will not remove it" >&2
     fi
-    rm -f "$tmp.0" "$tmp.1" "$tmp.new" "$tmp.h"
+    rm -f "$tmp.0" "$tmp.1" "$tmp.new" "$tmp.new2" "$tmp.h"
     exit $rc
   fi
   rm -f "$tmp.0"
@@ -261,13 +281,14 @@ $(lane_compose_info "$@")
 EOF
         case $how:$kind in
           default:create) export COMPOSE_PROJECT_NAME=$lane_compose ;;
-          default:other)   # no name given: the stack a create-type command made from this folder under a file's name, else the lane's
-            found=
+          default:other)   # no name given: the newest stack this run made from this folder, else the lane's
+            found= newest=0
             if [ -n "$lane_id_ok" ]; then
               for f in "${HOME:-/}/.local/state/lonca/compose-projects"/*@"$LONCA_LANE_ID"; do
                 [ -f "$f" ] || continue
-                { IFS= read -r _; IFS= read -r d; IFS= read -r imp; } < "$f"
-                if [ "$imp" = 1 ] && [ "$d" = "$dir" ]; then found=${f##*/}; found=${found%@*}; break; fi
+                { IFS= read -r _; IFS= read -r d; IFS= read -r _; IFS= read -r t; } < "$f"
+                case $t in ""|*[!0-9]*) continue ;; esac
+                if [ "$d" = "$dir" ] && [ "$t" -ge "$newest" ]; then found=${f##*/}; found=${found%@*}; newest=$t; fi
               done
             fi
             export COMPOSE_PROJECT_NAME=${found:-$lane_compose} ;;

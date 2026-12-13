@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 
 HOME = Path.home().resolve()
 STATE = HOME / ".local/state/lonca"
@@ -625,10 +626,15 @@ def lane_id(rec):
 COMPOSE_RECORDS = STATE / "compose-projects"
 
 
+RECORD_DAYS = 14   # a record that still lists resources nothing can remove (in use by a kept container) expires
+
+
 def recorded_projects():
-    """{project name: {run id: ids the run's own compose calls created}}, from the records the docker shim writes
-    (`<project>@<run id>`: lane, folder, name-from-file flag, time, then `c|v|n <id or name>` per container, volume and
-    network that appeared during one of the run's up/run/create calls)."""
+    """{project name: {run id: record}}, from the files the docker shim writes (`<project>@<run id>`: lane, folder,
+    name-from-file flag, time, then one line per thing the run's own up/run/create calls created: `c <container id>`,
+    `v <volume> <CreatedAt>`, `n <network id>`; `w <container id> <its project folder>`; `m <container id> v <volume>|n <network id>`
+    when that container mounts or attaches it). A volume or network is the run's only if a container of the same
+    call, in the lane's folders, uses it."""
     found = {}
     try:
         names = os.listdir(COMPOSE_RECORDS)
@@ -639,11 +645,33 @@ def recorded_projects():
         if not project or not re.fullmatch(r"[0-9a-f]{32}", run_id):
             continue
         try:
-            lines = (COMPOSE_RECORDS / entry).read_text().splitlines()[4:]
-        except OSError:
+            lines = (COMPOSE_RECORDS / entry).read_text().splitlines()
+            when = int(lines[3])
+        except (OSError, IndexError, ValueError):
             continue
-        found.setdefault(project, {})[run_id] = {line for line in lines if line[:2] in ("c ", "v ", "n ")}
+        rec = types.SimpleNamespace(when=when, tokens=set(), links=set(), folders={})
+        for line in lines[4:]:
+            kind, _, rest = line.partition(" ")
+            if kind in ("c", "v", "n"):
+                rec.tokens.add(line)
+            elif kind == "w":
+                cid, _, folder = rest.partition(" ")
+                rec.folders[cid] = folder
+            elif kind == "m":
+                cid, _, resource = rest.partition(" ")
+                rec.links.add((cid, resource))
+        found.setdefault(project, {})[run_id] = rec
     return found
+
+
+def inside(path, roots):
+    return any(os.path.commonpath([os.path.realpath(path), r]) == r for r in roots)
+
+
+def used_in_lane(rec, resource, roots):
+    """A container created in the same call as the volume or network (`v <name>` / `n <id>`) uses it, and its project
+    folder is inside the lane's folders (when the lane's folders are known)."""
+    return any(r == resource and (not roots or rec.folders.get(cid) and inside(rec.folders[cid], roots)) for cid, r in rec.links)
 
 
 def lane_project(project, recorded):
@@ -657,7 +685,7 @@ def resource_owners(project, token, recorded):
     m = re.fullmatch(re.escape(COMPOSE_RUN_PREFIX) + r"([0-9a-f]{32})", project)
     if m:
         return {m.group(1)}
-    return {run_id for run_id, tokens in recorded.get(project, {}).items() if token in tokens}
+    return {run_id for run_id, rec in recorded.get(project, {}).items() if token in rec.tokens}
 
 
 def container_rows(result, recorded):
@@ -719,8 +747,7 @@ def remove_lane_containers(closed, dry=False):
         lane = lane_of(owners)
         if not lane:
             continue
-        if project in recorded and roots[min(owners)] and folder and not any(
-                os.path.commonpath([os.path.realpath(folder), r]) == r for r in roots[min(owners)]):
+        if project in recorded and roots[min(owners)] and folder and not inside(folder, roots[min(owners)]):
             out.append(f"kept container {cname} of closed lane {lane}: its project folder {folder} is outside the lane's folders")
             continue
         inspect = subprocess.run(["docker", "inspect", "-f",
@@ -744,7 +771,16 @@ def remove_lane_containers(closed, dry=False):
             out.append(f"could not list {kind}s for lane {', '.join(sorted(closed.values()))}")
         for row in ls.stdout.splitlines():
             name, project, key = (row.split("\t") + ["", ""])[:3]
-            lane = lane_of(resource_owners(project, f"{kind[0]} {key}", recorded))
+            if project in recorded:
+                # a volume's identity is its name and CreatedAt: a volume recreated under the same name is not the lane's
+                created = ""
+                if kind == "volume":
+                    created = " " + subprocess.run(["docker", "volume", "inspect", "-f", "{{.CreatedAt}}", name], capture_output=True, text=True).stdout.strip()
+                owners = {run_id for run_id in resource_owners(project, f"{kind[0]} {key}{created}", recorded)
+                          if used_in_lane(recorded[project][run_id], f"{kind[0]} {key}", roots.get(run_id))}
+            else:
+                owners = resource_owners(project, f"{kind[0]} {key}", recorded)
+            lane = lane_of(owners)
             if not lane:
                 continue
             if dry:
@@ -753,9 +789,16 @@ def remove_lane_containers(closed, dry=False):
                 out.append(f"removed {kind} {name} of closed lane {lane}")
             else:
                 out.append(f"could not remove {kind} {name} of closed lane {lane}")
-    if not dry and not any(line.startswith("could not") for line in out):
-        for project, ids in recorded.items():   # what they list is removed: the records are done
-            for run_id in set(ids) & closed.keys():
+    failed = any(line.startswith("could not") for line in out)
+    if not dry:
+        for project, runs in recorded.items():
+            for run_id, rec in runs.items():
+                if run_id not in closed:
+                    continue
+                if failed and time.time() - rec.when < RECORD_DAYS * 86400:
+                    continue   # something is still there: the record is the only way to find it
+                if failed:
+                    out.append(f"dropped the record of compose project {project} of closed lane {closed[run_id]}: still in use after {RECORD_DAYS} days")
                 with contextlib.suppress(OSError):
                     (COMPOSE_RECORDS / f"{project}@{run_id}").unlink()
     return out

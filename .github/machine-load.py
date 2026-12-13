@@ -620,6 +620,41 @@ def named_compose_projects(home):
                 assert (docker("volume", "inspect", f"{project}_data").returncode != 0) == gone, project
             assert (docker("network", "inspect", f"{project}_default").returncode != 0) == gone, project
         assert not [f for f in records.iterdir() if f.name.endswith("@" + a["lane_id"])], "records of the closed run are gone"
+        # a volume recreated under the same name by someone else is not the lane's: the record has name and CreatedAt
+        e = {"name": a["name"], "lane_id": secrets.token_hex(16)}
+        reused = tag + "reuse"
+        projects.append(reused)
+        assert not run(e, "app", "compose", "-p", reused, "up", "-d").returncode
+        assert f"v {reused}_data " in (records / f"{reused}@{e['lane_id']}").read_text(), "the volume is recorded with its CreatedAt"
+        assert not docker("compose", "-p", reused, "down", "-v", cwd=home / "app").returncode
+        time.sleep(2)
+        assert not docker("volume", "create", "--label", "com.docker.compose.project=" + reused, f"{reused}_data").returncode
+        log = reg.remove_lane_containers([e])
+        assert not any("could not" in line for line in log) and docker("volume", "inspect", f"{reused}_data").returncode == 0, log
+        # a volume of a raced user `up` that no container of the lane's call uses is not recorded as the lane's
+        f = {"name": a["name"], "lane_id": secrets.token_hex(16)}
+        raced = tag + "raced"
+        projects.append(raced)
+        assert not docker("volume", "create", "--label", "com.docker.compose.project=" + raced, f"{raced}_rv").returncode
+        created = docker("volume", "inspect", "-f", "{{.CreatedAt}}", f"{raced}_rv").stdout.strip()
+        (records / f"{raced}@{f['lane_id']}").write_text(f"x\n{home}\n0\n{int(time.time())}\nv {raced}_rv {created}\n")
+        log = reg.remove_lane_containers([f])
+        assert docker("volume", "inspect", f"{raced}_rv").returncode == 0 and not log, log
+        docker("volume", "rm", f"{raced}_rv")
+        # a record that still lists a volume nothing can remove expires after 14 days, with one log line
+        g = {"name": a["name"], "lane_id": secrets.token_hex(16)}
+        stuck = tag + "stuck"
+        projects.append(stuck)
+        assert not docker("volume", "create", "--label", "com.docker.compose.project=" + stuck, f"{stuck}_v").returncode
+        assert not docker("run", "-d", "--name", f"{stuck}-user", "-v", f"{stuck}_v:/d", "busybox", "sleep", "300").returncode
+        created = docker("volume", "inspect", "-f", "{{.CreatedAt}}", f"{stuck}_v").stdout.strip()
+        record = records / f"{stuck}@{g['lane_id']}"
+        for age, expired in ((1, False), (15, True)):
+            record.write_text(f"x\n{home}\n0\n{int(time.time()) - age * 86400}\nc 0\nw 0 {home}\nm 0 v {stuck}_v\nv {stuck}_v {created}\n")
+            log = reg.remove_lane_containers([g])
+            assert any("could not remove volume" in line for line in log) and any("dropped the record" in line for line in log) == expired and record.exists() != expired, log
+        docker("rm", "-f", f"{stuck}-user")
+        docker("volume", "rm", f"{stuck}_v")
         # a project folder outside the lane's folders: its container stays
         c = {"name": a["name"], "lane_id": secrets.token_hex(16), "worktree": str(home / "app")}
         outside = Path(tempfile.mkdtemp(prefix="lonca-outside-"))

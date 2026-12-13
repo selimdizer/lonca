@@ -17,6 +17,7 @@ for n in pkill hc; do
 done
 cat > "$stubs/docker" <<'STUB'
 #!/bin/sh
+case " $* " in " context show ") echo "${STUBCTX:-default}"; exit 0 ;; esac
 case " $* " in *" config "*) [ -z "$STUBFAIL" ] || exit 1; printf '{\n  "name": "%s",\n  "x": 1\n}\n' "${STUBNAME:-$(basename "$PWD" | tr A-Z a-z | tr -cd 'a-z0-9_-' | sed 's/^[-_]*//')}"; exit 0 ;; esac
 echo "${COMPOSE_PROJECT_NAME:--}" "$@"
 STUB
@@ -73,6 +74,19 @@ p "- -H unix:///x compose -p x up" "" docker -H unix:///x compose -p x up
 p "- compose -p x up" "" env DOCKER_HOST=unix:///x docker compose -p x up
 p "- compose -f a.yml -f b.yml --profile p -p x up" x@$ID docker compose -f a.yml -f b.yml --profile p -p x up
 d "lonca-lane-ml-x compose up" env LONCA_LANE=ml-x LONCA_LANE_ID=not-a-valid-id docker compose up
+p "- --context=c compose -p x up" "" docker --context=c compose -p x up
+p "- -c c compose -p x up" "" docker -c c compose -p x up
+p "lonca guard: docker context is not the default one; compose project x is not tracked
+- compose -p x up" "" env STUBCTX=other docker compose -p x up
+p "- compose -p x up" "" env DOCKER_CONTEXT=c docker compose -p x up
+p "- compose --project-directory /tmp up" fromfile@$ID env STUBNAME=fromfile docker compose --project-directory /tmp up
+got=$(PATH="$S:$stubs:$PATH" HOME="$repo/home" LONCA_LANE=ml-x LONCA_LANE_ID=$ID docker compose --project-directory /tmp ps 2>&1)
+[ "$got" = "fromfile compose --project-directory /tmp ps" ] || { echo "FAIL: a file's name from a project directory is found again: '$got'"; fail=1; }
+# a bare ps after `-p x up` in the same folder resolves to the newest record of that folder
+p "- compose -p older up" older@$ID docker compose -p older up
+sleep 1; PATH="$S:$stubs:$PATH" HOME="$repo/home" LONCA_LANE=ml-x LONCA_LANE_ID=$ID docker compose -p newer up >/dev/null 2>&1
+got=$(PATH="$S:$stubs:$PATH" HOME="$repo/home" LONCA_LANE=ml-x LONCA_LANE_ID=$ID docker compose ps 2>&1)
+[ "$got" = "newer compose ps" ] || { echo "FAIL: bare ps does not resolve to the newest record: '$got'"; fail=1; }
 p "- compose -p x ps" "" docker compose -p x ps
 p "- compose -p x logs" "" docker compose -p x logs
 p "lonca-run-$ID compose ps" "" docker compose ps
