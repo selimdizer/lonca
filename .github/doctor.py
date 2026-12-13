@@ -134,6 +134,10 @@ def broken(base):
     run("sh", str(live / "install.sh"), "--yes", "--timers", env=env)
     (home / ".local/bin/lane").unlink()
     (home / ".local/bin/lane").symlink_to("/bin/true")
+    (home / ".local/bin/tell").unlink()
+    (home / ".local/bin/tell").write_text("not a link\n")
+    (home / ".local/bin/lanes").unlink()
+    (home / ".local/bin/lanes").mkdir()
     if sys.platform == "darwin":
         (home / "Library/LaunchAgents/dev.lonca.kanzo-sync.plist").unlink()
         (home / "Library/LaunchAgents/dev.lonca.ai-cleanup.plist").write_text("not a plist")
@@ -142,6 +146,9 @@ def broken(base):
         cleanup = home / ".config/systemd/user/ai-cleanup.timer"
         cleanup.unlink()
         cleanup.symlink_to("/etc/hostname")
+        service = home / ".config/systemd/user/ai-cleanup.service"
+        service.unlink()
+        service.symlink_to("/etc/hostname")
     (live / "README.md").open("a").write("\nlocal edit\n")
     run("git", "-C", str(live), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
         "commit", "-qam", "local commit", env=env)
@@ -162,10 +169,14 @@ def broken(base):
                      else "timer kanzo-sync is not installed")
     for expected in ("command lane points to /bin/true", missing_timer,
                      "uncommitted change", "detached HEAD", "ahead of origin/main", "Codex hooks are missing",
-                     "plugin 0.0.1 in ", "fix: "):
+                     "plugin 0.0.1 in ", "fix: ", "command tell at ", "is a file, not Lonca's link",
+                     "command lanes at ", "is a folder, not Lonca's link"):
         assert expected in out, (expected, out)
     assert "last fetch" in out or "no fetch recorded" in out
-    assert "--yes --timers" in out and "rm " in out
+    assert "--yes --timers" in out and "rm " in out and "rm -r " in out
+    if sys.platform != "darwin":
+        assert "unit ai-cleanup.service points to /etc/hostname" in out, out
+        assert "timer ai-cleanup points to /etc/hostname" in out, out
     assert out.count("FAIL") >= 6, out
     assert "No problems found." not in out
     (home / "stubs/claude").write_text("#!/bin/sh\necho 'unknown option --json' >&2\nexit 1\n")
@@ -176,11 +187,33 @@ def broken(base):
     assert "is not installed in" not in result.stdout
 
 
+def ahead(base):
+    """A clean checkout with local commits: the printed fix moves them to a branch and doctor turns green."""
+    home = base / "ahead"
+    home.mkdir()
+    env = fixture(home)
+    stubs(home, env)
+    live = checkout(home, env)
+    run("sh", str(live / "install.sh"), "--yes", "--timers", env=env)
+    run("git", "-C", str(live), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-q", "--allow-empty", "-m", "local commit", env=env)
+    result = doctor(home, env)
+    assert result.returncode == 1 and "1 ahead of origin/main" in result.stdout, (result.stdout, result.stderr)
+    fix = next(line.split("fix: ", 1)[1] for line in result.stdout.splitlines()
+               if "fix: " in line and "branch -f main" in line)
+    assert "switch -c local-install" in fix and "push" not in fix, fix
+    run("sh", "-c", fix, env=env)
+    result = doctor(home, env)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert run("git", "-C", str(live), "branch", "--show-current", env=env).stdout.strip() == "main"
+
+
 if __name__ == "__main__":
     base = Path(tempfile.mkdtemp(prefix="lonca-doctor-"))
     try:
         healthy(base)
         broken(base)
+        ahead(base)
     finally:
         shutil.rmtree(base)
     print(f"doctor passed on {sys.platform}")

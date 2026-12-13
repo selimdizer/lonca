@@ -123,15 +123,22 @@ def links_check():
     bad = 0
     for name in names:
         link, target = bin / name, LIVE / "bin" / name
-        if not link.is_symlink():
+        if link.is_symlink():
+            if (link.parent / os.readlink(link)).resolve() != target.resolve():
+                fail(f"command {name} points to {os.readlink(link)}, not {target}",
+                     f"rm {link} && {LIVE}/install.sh --yes")
+                bad += 1
+            elif not target.exists():
+                fail(f"command {name} links to a missing file: {target}", "clone Lonca into ~/lonca from origin/main")
+                bad += 1
+        elif link.is_dir():
+            fail(f"command {name} at {link} is a folder, not Lonca's link", f"rm -r {link} && {LIVE}/install.sh --yes")
+            bad += 1
+        elif link.exists():
+            fail(f"command {name} at {link} is a file, not Lonca's link", f"rm {link} && {LIVE}/install.sh --yes")
+            bad += 1
+        else:
             fail(f"command {name} is not linked in {bin}", f"{LIVE}/install.sh --yes")
-            bad += 1
-        elif (link.parent / os.readlink(link)).resolve() != target.resolve():
-            fail(f"command {name} points to {os.readlink(link)}, not {target}",
-                 f"rm {link} && {LIVE}/install.sh --yes")
-            bad += 1
-        elif not target.exists():
-            fail(f"command {name} links to a missing file: {target}", "clone Lonca into ~/lonca from origin/main")
             bad += 1
     if not bad:
         ok(f"{len(names)} commands linked in {bin}")
@@ -205,19 +212,31 @@ def timers_check():
         info("no systemd user manager: timers are not available on this machine")
         return
     units = HOME / ".config/systemd/user"
+
+    def linked(unit, target, label):
+        if unit.is_symlink():
+            if (unit.parent / os.readlink(unit)).resolve() == target.resolve():
+                return True
+            fail(f"{label} points to {os.readlink(unit)}, not {target}", f"rm {unit} && {LIVE}/install.sh --yes --timers")
+        elif unit.is_dir():
+            fail(f"{label} at {unit} is a folder, not Lonca's link", f"rm -r {unit} && {LIVE}/install.sh --yes --timers")
+        elif unit.exists():
+            fail(f"{label} at {unit} is a file, not Lonca's link", f"rm {unit} && {LIVE}/install.sh --yes --timers")
+        else:
+            fail(f"{label} is not installed", f"{LIVE}/install.sh --yes --timers")
+        return False
+
     for name in names:
         unit, target = units / f"{name}.timer", LIVE / f"config/systemd/{name}.timer"
+        service, service_target = units / f"{name}.service", LIVE / f"config/systemd/{name}.service"
+        service_ok = linked(service, service_target, f"unit {name}.service")
+        timer_ok = linked(unit, target, f"timer {name}")
+        if not timer_ok:
+            continue
         state = stdout("systemctl", "--user", "is-enabled", f"{name}.timer")
-        if unit.is_symlink() and (unit.parent / os.readlink(unit)).resolve() != target.resolve():
-            fail(f"timer {name} points to {os.readlink(unit)}, not {target}",
-                 f"rm {unit} && {LIVE}/install.sh --yes --timers")
-        elif unit.exists() and not unit.is_symlink():
-            fail(f"timer {name} is {unit}, not a symlink to {target}", f"rm {unit} && {LIVE}/install.sh --yes --timers")
-        elif not unit.exists():
-            fail(f"timer {name} is not installed", f"{LIVE}/install.sh --yes --timers")
-        elif state != "enabled":
+        if state != "enabled":
             fail(f"timer {name} is {state or 'not enabled'}", f"systemctl --user enable --now {name}.timer")
-        else:
+        elif service_ok:
             ok(f"timer {name} enabled")
 
 
@@ -261,7 +280,8 @@ def checkout_check():
         if ahead == "0":
             fix = "git -C ~/lonca pull --ff-only"
         else:
-            fix = ("git -C ~/lonca switch -c local-install, then git -C ~/lonca switch main && git -C ~/lonca pull --ff-only")
+            fix = ("git -C ~/lonca switch -c local-install && git -C ~/lonca branch -f main origin/main "
+                   "&& git -C ~/lonca switch main")
         fail(f"~/lonca is {state} origin/main", fix)
     if not count and branch == "main" and head == origin:
         ok("~/lonca is clean, on main and equal to origin/main")
