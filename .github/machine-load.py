@@ -486,7 +486,10 @@ def lane_containers(home):
         print("docker absent: container cleanup not checked")
         return
     info = docker("info")
-    assert not info.returncode, info.stderr
+    if info.returncode:
+        assert not os.environ.get("CI"), info.stderr
+        print("docker daemon unavailable: container cleanup not checked")
+        return
     tag = "ml-" + secrets.token_hex(4)
     closed = {"name": tag, "lane_id": secrets.token_hex(16)}
     other = {"name": tag, "lane_id": secrets.token_hex(16)}

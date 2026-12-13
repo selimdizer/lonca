@@ -20,6 +20,8 @@ if duplicate("memory-context", event):
 home = Path.home()
 project = subprocess.run([home / "lonca/bin/lonca-project", event.get("cwd") or os.getcwd()],
                          capture_output=True, text=True)
+if project.returncode not in (0, 3):
+    print(f"memory-context: {project.stderr.strip() or 'could not resolve the current project'}", file=sys.stderr)
 if project.returncode == 0:
     group, root = project.stdout.rstrip("\n").split("\t")
     if group not in ("owner", "setup", "personal"):

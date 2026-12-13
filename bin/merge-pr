@@ -60,7 +60,9 @@ if [ -n "$in_lane" ] && [ "$dry" = 0 ]; then
   [ -z "$main" ] || echo "$me: run it from the main checkout: $main" >&2
   exit 1
 fi
-project=$("$L/lonca-project" "$repo") || { echo "$me: no Lonca project marker for $repo" >&2; exit 1; }
+project_rc=0; project=$("$L/lonca-project" "$repo") || project_rc=$?
+if [ "$project_rc" = 3 ]; then echo "$me: no Lonca project marker for $repo" >&2; exit 1; fi
+[ "$project_rc" = 0 ] || exit 1
 project_root=${project#*	}
 mkdir -p "$STATE"
 hold_dir=$STATE/merge-holds/$(python3 -I -c 'import hashlib,os,sys; print(hashlib.sha256(os.fsencode(sys.argv[1])).hexdigest())' "$project_root")

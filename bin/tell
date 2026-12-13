@@ -61,17 +61,25 @@ def working(to):
 
 
 def fix_request(name, fix):
-    """Mark the fix round of the live lane `name` and return the message that carries the request."""
+    """(message, mark) for a fix request to the live lane `name`; mark() starts its fix round (only when the fix file has
+    numbered items, else there is nothing to compare). The round is marked only after the send, so a failed send leaves none."""
     from lonca_registry import registered, records
     found = [r for _, r in records(registered()) if r["name"] == name]
-    if len(found) != 1 or not os.path.isfile(fix):
-        sys.exit(f"tell --fix: {'no' if not found else 'several'} registered lane named {name}" if len(found) != 1 else f"tell --fix: no fix file {fix}")
+    if len(found) != 1:
+        sys.exit(f"tell --fix: {'no' if not found else 'several'} registered lane named {name}")
+    if not os.path.isfile(fix):
+        sys.exit(f"tell --fix: no fix file {fix}")
     here = os.path.dirname(os.path.realpath(__file__))
-    r = subprocess.run([os.path.join(here, "lane-done"), "--round", found[0]["result"], fix])
-    if r.returncode:
-        sys.exit(r.returncode)
+    numbered = re.search(r"^\s*\d+[.)]\s", Path(fix).read_text(errors="replace"), re.M)
+
+    def mark():
+        if not numbered:
+            return print(f"tell --fix: {fix} has no numbered items (1. ...): sent without marking a fix round", file=sys.stderr)
+        r = subprocess.run([os.path.join(here, "lane-done"), "--round", found[0]["result"], fix])
+        if r.returncode:
+            sys.exit(r.returncode)
     return (f"Your lead sent you a fix request. Read {os.path.realpath(fix)} and fix what it lists in this worktree. "
-            f"Then update your report at {found[0]['result']} and send DONE as before.")
+            f"Then update your report at {found[0]['result']} and send DONE as before."), mark
 
 
 def queue(to, text, who, unsure=False, notice=False):
@@ -178,10 +186,12 @@ def main():
         return listing()
     if len(sys.argv) < 3:
         sys.exit("usage: tell <terminal> <text> | tell --fix <lane> <fix-file> | tell --flush | tell --list")
+    mark = None
     if sys.argv[1] == "--fix":
         if len(sys.argv) != 4:
             sys.exit("usage: tell --fix <lane> <fix-file>")
-        sys.argv[1:] = [sys.argv[2], fix_request(sys.argv[2], sys.argv[3])]
+        text, mark = fix_request(sys.argv[2], sys.argv[3])
+        sys.argv[1:] = [sys.argv[2], text]
     lane = os.environ.get("LONCA_LANE")
     as_ = os.environ.get("LONCA_TELL_AS")   # a Lonca tool that sends through tell names itself
     to, text = sys.argv[1], framed(as_ or (f"lane {lane} via tell" if lane else f"terminal {os.environ.get('HC_TERMINAL_ID', '?')} via tell"), " ".join(sys.argv[2:]))
@@ -202,6 +212,8 @@ def main():
     if r != OK:
         queue(to, text, who, unsure=r == UNSURE)
         print(f"tell: {to} is blocked or silent; queued, lane-watch delivers it when it is free")
+    if mark:
+        mark()   # sent or queued: the round starts now
 
 
 if __name__ == "__main__":

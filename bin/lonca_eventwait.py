@@ -16,7 +16,7 @@ STRIKES = 3             # instant returns before the listener is given up
 
 class Waiter:
     def __init__(self, step, name, stderr=None):
-        self.step = step                    # the polling interval used between read
+        self.step = step                    # the polling interval used between reads
         self.name = name                    # printed before a message, e.g. "merge-checks"
         self.stderr = stderr if stderr is not None else sys.stderr
         self.live = True

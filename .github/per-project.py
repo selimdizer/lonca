@@ -129,6 +129,9 @@ printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
         r = subprocess.run([SRC / "bin/lonca-project", broken], capture_output=True, text=True,
                            env={k: v for k, v in os.environ.items() if k != "LONCA_PROJECT"})
         assert r.returncode == 2 and "[lane.env]" not in r.stderr and str(broken / ".lonca.toml") in r.stderr, r.stderr
+        r = subprocess.run([SRC / "bin/lonca", "outside-session"], cwd=broken, capture_output=True, text=True,
+                           env={k: v for k, v in os.environ.items() if k != "LONCA_PROJECT"})
+        assert r.returncode == 0 and "broken project marker" in r.stdout and not r.stderr, r
         # a parse error names the table it stopped in, an error on a header line included; never a fixed one
         clean = {k: v for k, v in os.environ.items() if k != "LONCA_PROJECT"}
         for name, text, flag, want in (
@@ -657,15 +660,15 @@ from pathlib import Path
 home = Path(os.environ["HOME"])
 if sys.argv[1] == "run":
     (home / "terminal.json").write_text(json.dumps(sys.argv[1:]))
-if sys.argv[1] == "run" and os.environ.get("ACK_STUB"):   # the agent that read its brief: runs `lane-done --ack '<result>'` from its prompt
-    import re
-    for a in sys.argv:   # the prompt sits inside the launcher's quoting: --ack '\\''<result>'\\''
-        for path in re.findall(r"--ack (?:'\\\\'')?([^'\\s]+)", a):
-            if path.startswith("/"):   # a stray match must not create a file in the working folder
-                Path(path + ".ack").touch()
 if sys.argv[1] == "ls":   # report ready as soon as the launch is recorded
     run = json.loads((home / "terminal.json").read_bytes())
-    print(json.dumps({"terminals": [{"name": run[run.index("--name") + 1], "status": "idle"}]}))
+    status = "idle"
+    if os.environ.get("ACK_AFTER_READY"):
+        checks = home / "readiness-checks"
+        count = (int(checks.read_text()) if checks.exists() else 0) + 1
+        checks.write_text(str(count))
+        status = "idle" if count >= 3 else ""
+    print(json.dumps({"terminals": [{"name": run[run.index("--name") + 1], "status": status}]}))
 if sys.argv[1] == "send":
     with (home / "hc-sent").open("a") as sent:
         sent.write(" ".join(sys.argv[2:]) + "\\n")
@@ -999,8 +1002,17 @@ def migration(base):
     ack = home / ".cache/ai-runs/fixture/run/ack.result"
     quiet = subprocess.run([SRC / "bin/lane", repo, "feat/ack", "omp:example/small", brief, ack, main], capture_output=True, text=True)
     assert quiet.returncode == 0 and "has not confirmed reading the brief" in quiet.stderr, quiet
-    near = subprocess.run([SRC / "bin/lane", repo, "feat/ack2", "omp:example/small", brief, ack, main], capture_output=True, text=True,
-                          env={**os.environ, "LONCA_ACK_WAIT": "20", "ACK_STUB": "1"})
+    # The fixture uses three waits: two for readiness, then a separate wait for acknowledgement.
+    sleep = base / "bin/sleep"
+    sleep.write_text('#!/bin/sh\n[ "$(cat "$HOME/readiness-checks")" -lt 3 ] || touch "$ACK_AFTER_READY"\n')
+    sleep.chmod(0o755)
+    try:
+        near = subprocess.run([SRC / "bin/lane", repo, "feat/ack2", "omp:example/small", brief, ack, main],
+                              capture_output=True, text=True,
+                              env={**os.environ, "LONCA_ACK_WAIT": "1", "ACK_AFTER_READY": str(ack) + ".ack",
+                                   "LONCA_HC_TIMEOUT": "bogus"})
+    finally:
+        sleep.unlink()
     assert near.returncode == 0 and "read the brief" in near.stdout and "not confirmed" not in near.stderr, near
     git(repo, "branch", "feat/left", main)
     left = home / ".herdr/worktrees/leftover"

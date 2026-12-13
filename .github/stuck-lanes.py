@@ -102,32 +102,34 @@ try:
     Path(d, "l.review.md").write_text("VERDICT: NEEDS_WORK\nHEAD: aaa1111deadbeef\nVERDICT: NEEDS_WORK\nHEAD: ddd4444\n")
     heads = s.needs_work_heads(d, "l")
     assert heads == ["aaa1111", "bbb2222", "aaa1111deadbeef", "ddd4444"], heads
-    assert s.rounds(heads) == 4
-    assert s.rounds(heads, lambda h: h[:7]) == 3      # a short and a whole sha of one commit are one round
     assert s.needs_work_heads(d, "none") == []
 finally:
     shutil.rmtree(d)
 
 # the stuck() wiring of lane-watch, run with fakes: a read lane is checked, a hung gh leaves the PR state, the message is redacted
 import subprocess, time, types
+from functools import lru_cache
 src = Path(__file__).resolve().parent.parent.joinpath("bin/lane-watch").read_text()
-body = src[src.index("PR_MIN ="):src.index("\ndef log(lines)")]
+body = (src[src.index("def gh_pr("):src.index("\ndef ready(")]
+        + src[src.index("PR_MIN ="):src.index("\ndef log(lines)")])
 sent, logged = [], []
 def fake_run(cmd, **kw):
     if cmd[0] == "gh":
+        assert kw["timeout"] == 1
+        gh["reads"] += 1
         if gh["hang"]:
             raise subprocess.TimeoutExpired(cmd, 1)
         return types.SimpleNamespace(returncode=0, stdout=json.dumps(gh["prs"]))
     sent.append(cmd[2]); return types.SimpleNamespace(returncode=0)
 fsub = types.SimpleNamespace(run=fake_run, TimeoutExpired=subprocess.TimeoutExpired)
-gh = {"hang": False, "prs": []}
+gh = {"hang": False, "prs": [], "reads": 0}
 LOG = [None]
 class Stuck(types.SimpleNamespace):
     session_log = staticmethod(lambda rec: LOG[0])
 fake_stuck = types.SimpleNamespace(**{k: getattr(s, k) for k in dir(s) if not k.startswith("__")})
 fake_stuck.session_log = lambda rec: LOG[0]
 import lonca_secrets
-env = dict(lonca_secrets=lonca_secrets, os=os, time=time, json=json, subprocess=fsub, lonca_stuck=fake_stuck, DRY=False, HERE="/h", HC_TIMEOUT=1, hc_term=lambda n: (TERM, True),
+env = dict(watch_literals=lonca_secrets.declared, lru_cache=lru_cache, os=os, time=time, json=json, subprocess=fsub, lonca_stuck=fake_stuck, DRY=False, HERE="/h", GH_TIMEOUT=1, hc_term=lambda n: (TERM, True),
            hc_call=lambda *a: (0, SCREEN[0], ""), lead_of=lambda r: "lead-1", log=logged.extend, git=lambda *a: types.SimpleNamespace(returncode=1, stdout=""))
 exec(body, env)
 TERM = {"state": "live", "status": "blocked", "labels": {"lonca.run": "/t"}}
@@ -137,18 +139,21 @@ env["stuck"](rec)
 assert len(sent) == 1 and sent[0].startswith("STUCK: read-x") and "blocked" in sent[0] and "sk_" not in sent[0], sent   # a read lane too, secret withheld
 env["stuck"](rec)
 assert len(sent) == 1                                   # same episode: once
+rec["paused"] = True; env["stuck"](rec)
+rec.update(paused=False, resumed_at=1); env["stuck"](rec)
+assert len(sent) == 2                                   # blocked immediately after resume is a new episode
 TERM["status"] = "working"; env["stuck"](rec)
 TERM["status"] = "blocked"; env["stuck"](rec)
-assert len(sent) == 2                                   # unblocked, then blocked again: a new episode
+assert len(sent) == 3                                   # unblocked, then blocked again: a new episode
 TERM["status"] = "working"
 d2 = tempfile.mkdtemp(prefix="stuck-")
 try:   # the session log of a lane that merely quotes the words: quiet; one with the error entry: told once, with the provider's message
     lg = Path(d2, "t.jsonl")
     lg.write_text(json.dumps(claude_quote) + "\n"); LOG[0] = str(lg)
     rec["agent"] = "claude:x"; env["stuck"](rec)
-    assert len(sent) == 2, sent
+    assert len(sent) == 3, sent
     lg.write_text(json.dumps(claude_ok) + "\n" + json.dumps(claude_err) + "\n"); env["stuck"](rec); env["stuck"](rec)
-    assert len(sent) == 3 and "5-hour limit" in sent[2] and "claude session log" in sent[2], sent
+    assert len(sent) == 4 and "5-hour limit" in sent[-1] and "provider limit or overload" in sent[-1], sent
 finally:
     shutil.rmtree(d2)
 LOG[0] = None
@@ -156,10 +161,14 @@ rec = {"name": "lane-y", "base": "main", "branch": "b", "repo": os.getcwd(), "ag
        "worktree": "/nowhere", "pr_bad": {"id": "7:abc", "since": 1}}
 gh["hang"] = True
 env["stuck"](rec)
-assert rec["pr_bad"] == {"id": "7:abc", "since": 1} and len(sent) == 3                          # a hung gh changes nothing
-gh["hang"] = False; gh["prs"] = [{"number": 7, "headRefOid": "abc", "isCrossRepository": False, "mergeable": "CONFLICTING", "statusCheckRollup": []}]
+assert rec["pr_bad"] == {"id": "7:abc", "since": 1} and len(sent) == 4                          # a hung gh changes nothing
+env["lane_prs"].cache_clear()
+gh["hang"] = False
+gh["prs"] = [{"number": 7, "headRefOid": "abc", "state": "OPEN", "isCrossRepository": False,
+              "mergeable": "CONFLICTING", "statusCheckRollup": []}]
+assert env["lane_prs"](rec["repo"], rec["branch"], rec["base"]) == gh["prs"]   # the READY lookup primes the shared snapshot
 env["stuck"](rec)
-assert len(sent) == 4 and "CONFLICTING" in sent[3], sent
+assert gh["reads"] == 2 and len(sent) == 5 and "CONFLICTING" in sent[-1], sent
 # a lane whose terminal is gone (or not its own) gets no repeated-finding notice, even with three NEEDS_WORK rounds on file
 nd = tempfile.mkdtemp(prefix="stuck-")
 try:

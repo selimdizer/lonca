@@ -49,6 +49,8 @@ if [ "${1:-}" = --resume ]; then
   [ -z "${3:-}" ] || fix=$(realpath "$3")
   info=$(python3 "$(dirname "$(realpath "$0")")/lane-pause" info "$2") || exit 1
   eval "$info"   # r_*: the lane's record, shell-quoted by lane-pause
+  # a refused resume must not leave lane-pause's "being resumed" mark (lane-watch would leave the lane alone for 5 min)
+  trap '[ $? = 0 ] || python3 "$(dirname "$(realpath "$0")")/lane-pause" abort "$r_name" 2>/dev/null' EXIT
   resume=1 browser=$r_browser repo=$r_repo branch=$r_branch agent=$r_agent brief=$r_brief result=$r_result base=$r_base name=$r_name
   # The message is the agent's first prompt, never typed into a box that may not take text yet (lonca#1557).
   if [ -n "$fix" ]; then msg="Your lead resumed you for a fix round. Read $fix and fix what it lists in this worktree. Then update your report at $result and send DONE as before."
@@ -64,15 +66,15 @@ fi
 repo=$(realpath "$repo")
 # [lane.env] in the project marker, read first: a bad marker stops the lane with its own message, nothing created
 lane_env=$("$HOME/lonca/bin/lonca-project" --lane-env "$repo") || exit 1
+project_rc=0; project=$("$HOME/lonca/bin/lonca-project" "$repo") || project_rc=$?
+if [ "$project_rc" = 3 ]; then echo "lane: no Lonca project marker for $repo" >&2; exit 1; fi
+[ "$project_rc" = 0 ] || exit 1   # lonca-project already reported the lookup failure
+proot=${project#*	}
 # Read lanes only read files (also temp copies outside Git): no Git guards to check.
 if [ $ro = 0 ] && ! "$HOME/lonca/bin/lonca" status --lane --agent "${agent%%:*}" "$repo" >/dev/null; then
-  root=$("$HOME/lonca/bin/lonca-project" "$repo" || true)
-  root=${root#*	}
-  python3 -I -c 'import shlex,sys; print("lane: ask your lead to run lonca init " + shlex.quote(sys.argv[1]), file=sys.stderr)' "${root:-$repo}"
+  python3 -I -c 'import shlex,sys; print("lane: ask your lead to run lonca init " + shlex.quote(sys.argv[1]), file=sys.stderr)' "$proot"
   exit 1
 fi
-project=$("$HOME/lonca/bin/lonca-project" "$repo") || { echo "lane: no Lonca project marker for $repo" >&2; exit 1; }
-proot=${project#*	}
 # A project may cap its lanes lower (or higher) than 16G: a full web test run hit the shared cap and kept being killed.
 mmax=$("$HOME/lonca/bin/lonca-project" --memory-max "$repo") || exit 1
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
@@ -315,7 +317,10 @@ PY
       "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief" "$sid" "$browser") || exit 1
   fi
   [ $resume = 1 ] || rm -f "$result.ack"   # an earlier run's confirmation must not count
-  [ $resume = 0 ] || [ -z "$fix" ] || python3 "$(dirname "$(realpath "$0")")/lane-done" --round "$result" "$fix" >/dev/null || exit 1   # the round starts here: the old report no longer counts
+  if [ $resume = 1 ] && [ -n "$fix" ]; then   # the round starts here: the old report no longer counts; a prose fix file is sent without a round
+    if grep -qE '^[[:space:]]*[0-9]+[.)][[:space:]]' "$fix"; then python3 "$(dirname "$(realpath "$0")")/lane-done" --round "$result" "$fix" >/dev/null || exit 1
+    else echo "lane --resume: $fix has no numbered items (1. ...): resuming without marking a fix round" >&2; fi
+  fi
   set -- "$@" --label "lonca.run=$ltmp"
   # --outlive-parent: a lane keeps running if the lead's session ends; its exit is noted in the lead's input
   # Expand the child shell's PATH and positional argument inside hc.
@@ -378,9 +383,9 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
     { if [ -n "$r_session" ]; then python3 "$pause" resumed "$name"; else python3 "$pause" resumed "$name" "$sid" new; fi; } ||
       echo "lane: could not clear the paused mark of $name" >&2
   fi
-  # The agent runs `lane-done --ack` once it has read the brief (its prompt says so): say when it did not, within what is left of 90 s
+  # The agent runs `lane-done --ack` once it has read the brief. Give it a full wait after readiness.
   if [ $ro = 0 ] && [ $resume = 0 ]; then
-    j=$i; while [ ! -e "$result.ack" ] && [ $j -le "${LONCA_ACK_WAIT:-90}" ]; do sleep 1; j=$((j+1)); done   # LONCA_ACK_WAIT is for tests
+    j=0; while [ ! -e "$result.ack" ] && [ $j -lt "${LONCA_ACK_WAIT:-90}" ]; do sleep 1; j=$((j+1)); done   # LONCA_ACK_WAIT is for tests
     [ -e "$result.ack" ] && echo "lane: $name read the brief" ||
       echo "lane: WARNING: $name has not confirmed reading the brief (no lane-done --ack in time); check: hc read $name --lines 40" >&2
   fi
