@@ -581,9 +581,28 @@ def named_compose_projects(home):
         assert not any(tag + "_net" in line for line in reg.stale_networks({b["lane_id"]}, 0)), "a live lane's network"
         assert any(tag + "_net" in line for line in reg.stale_networks(set(), 0))
         assert docker("network", "inspect", tag + "_net").returncode == 0, "reported only"
+        assert any(tag + "_net" in line for line in reg.stale_networks(set(), 100, now=lambda: time.time() + 101 * 3600))
+        assert not any(tag + "_net" in line for line in reg.stale_networks(set(), 100)), "an hours-old network is not stale yet"
+        # a user's own stack: the lane looks at it and adds a service, and closing the lane leaves the user's resources
+        user = tag + "user"
+        projects.append(user)
+        (home / "user").mkdir()
+        (home / "user/compose.yaml").write_text(stack)
+        assert not docker("compose", "-p", user, "up", "-d", cwd=home / "user").returncode
+        (home / "extra").mkdir()
+        (home / "extra/compose.yaml").write_text("services:\n  extra:\n    image: busybox\n    command: sleep 300\n    stop_grace_period: 1s\n")
+        assert not run(a, "app", "compose", "-p", user, "ps").returncode
+        assert not (records / f"{user}@{a['lane_id']}").exists(), "ps records nothing"
+        up = run(a, "extra", "compose", "-p", user, "up", "-d")
+        assert not up.returncode and (records / f"{user}@{a['lane_id']}").exists(), up.stderr
         log = reg.remove_lane_containers([a])   # the shared name has a live second owner: it stays
-        assert not any("could not" in line for line in log) and not any(tag + "shared" in line for line in log), log
+        assert not any("could not" in line for line in log) and not any(tag + "shared" in line or user in line and "extra" not in line for line in log), log
         for project in projects:
+            if project == user:
+                assert docker("inspect", f"{user}-extra-1").returncode != 0, "the lane's own container goes"
+                assert all(docker(*c).returncode == 0 for c in (("inspect", f"{user}-s-1"), ("volume", "inspect", f"{user}_data"),
+                                                                  ("network", "inspect", f"{user}_default"))), "the user's stack stays"
+                continue
             gone = project != tag + "shared"
             assert (docker("inspect", f"{project}-s-1").returncode != 0) == gone, project
             assert (docker("volume", "inspect", f"{project}_data").returncode != 0) == gone, project

@@ -17,7 +17,7 @@ for n in pkill hc; do
 done
 cat > "$stubs/docker" <<'STUB'
 #!/bin/sh
-case " $* " in *" config "*) printf '{\n  "name": "%s",\n  "x": 1\n}\n' "${STUBNAME:-$(basename "$PWD" | tr A-Z a-z | tr -cd 'a-z0-9_-' | sed 's/^[-_]*//')}"; exit 0 ;; esac
+case " $* " in *" config "*) [ -z "$STUBFAIL" ] || exit 1; printf '{\n  "name": "%s",\n  "x": 1\n}\n' "${STUBNAME:-$(basename "$PWD" | tr A-Z a-z | tr -cd 'a-z0-9_-' | sed 's/^[-_]*//')}"; exit 0 ;; esac
 echo "${COMPOSE_PROJECT_NAME:--}" "$@"
 STUB
 chmod +x "$stubs/docker"
@@ -47,24 +47,35 @@ t ok env -u LONCA_LANE hc send --force t1 hi
 # docker in a lane: run/create get the lane's label, compose gets the lane as its project; outside lanes nothing changes
 unset LONCA_LANE_ID COMPOSE_PROJECT_NAME
 d() { want=$1; shift; got=$(PATH="$S:$stubs:$PATH" "$@" 2>&1); [ "$got" = "$want" ] || { echo "FAIL: $* -> '$got' (want '$want')"; fail=1; }; }
-d "- run --label lonca.lane.id=fixture-id --rm -e A=1 busybox true" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id docker run --rm -e A=1 busybox true
-d "- --context c container create --label lonca.lane.id=fixture-id busybox" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id docker --context c container create busybox
-d "- -H unix:///x run --label lonca.lane.id=fixture-id busybox run" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id docker -H unix:///x run busybox run
+d "- run --label lonca.lane.id=0123456789abcdef0123456789abcdef --rm -e A=1 busybox true" env LONCA_LANE=ml-x LONCA_LANE_ID=0123456789abcdef0123456789abcdef docker run --rm -e A=1 busybox true
+d "- --context c container create --label lonca.lane.id=0123456789abcdef0123456789abcdef busybox" env LONCA_LANE=ml-x LONCA_LANE_ID=0123456789abcdef0123456789abcdef docker --context c container create busybox
+d "- -H unix:///x run --label lonca.lane.id=0123456789abcdef0123456789abcdef busybox run" env LONCA_LANE=ml-x LONCA_LANE_ID=0123456789abcdef0123456789abcdef docker -H unix:///x run busybox run
 d "- ps -a --filter name=run" env LONCA_LANE=ml-x docker ps -a --filter name=run
-d "lonca-run-fixture-id compose up -d" env LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id docker compose up -d
+d "lonca-run-0123456789abcdef0123456789abcdef compose up -d" env LONCA_LANE=ml-x LONCA_LANE_ID=0123456789abcdef0123456789abcdef docker compose up -d
 # a lane's own project name stays as it is and is recorded as this run's; names that are the default are not
 rec="$repo/home/.local/state/lonca/compose-projects"
-p() { rm -rf "$repo/home"; want=$1 file=$2; shift 2; got=$(PATH="$S:$stubs:$PATH" HOME="$repo/home" LONCA_LANE=ml-x LONCA_LANE_ID=fixture-id "$@" 2>&1)
+p() { rm -rf "$repo/home"; want=$1 file=$2; shift 2; got=$(PATH="$S:$stubs:$PATH" HOME="$repo/home" LONCA_LANE=ml-x LONCA_LANE_ID=0123456789abcdef0123456789abcdef "$@" 2>&1)
   [ "$got" = "$want" ] && { [ -z "$file" ] && [ ! -e "$rec" ] || [ -e "$rec/$file" ]; } || { echo "FAIL: $* -> '$got' (want '$want', record '$file')"; fail=1; }; }
-p "- compose -p x up -d" x@fixture-id docker compose -p x up -d
-p "- compose -p=x up" x@fixture-id docker compose -p=x up
-p "- compose -px up" x@fixture-id docker compose -px up
-p "- compose --project-name x up" x@fixture-id docker compose --project-name x up
-p "- compose --project-name=x up" x@fixture-id docker compose --project-name=x up
-p "- --context c compose -f a.yml -p x up -p 80:80" x@fixture-id docker --context c compose -f a.yml -p x up -p 80:80
-p "mine compose up -d" mine@fixture-id env COMPOSE_PROJECT_NAME=mine docker compose up -d
-p "lonca-run-fixture-id compose up -d" "" env COMPOSE_PROJECT_NAME=lonca-run-fixture-id docker compose up -d
-p "- compose up -d" fromfile@fixture-id env STUBNAME=fromfile docker compose up -d
+p "- compose -p x up -d" x@0123456789abcdef0123456789abcdef docker compose -p x up -d
+p "- compose -p=x up" x@0123456789abcdef0123456789abcdef docker compose -p=x up
+p "- compose -px up" x@0123456789abcdef0123456789abcdef docker compose -px up
+p "- compose --project-name x up" x@0123456789abcdef0123456789abcdef docker compose --project-name x up
+p "- compose --project-name=x up" x@0123456789abcdef0123456789abcdef docker compose --project-name=x up
+p "- --context c compose -f a.yml -p x up -p 80:80" x@0123456789abcdef0123456789abcdef docker --context c compose -f a.yml -p x up -p 80:80
+p "mine compose up -d" mine@0123456789abcdef0123456789abcdef env COMPOSE_PROJECT_NAME=mine docker compose up -d
+p "lonca-run-0123456789abcdef0123456789abcdef compose up -d" "" env COMPOSE_PROJECT_NAME=lonca-run-0123456789abcdef0123456789abcdef docker compose up -d
+p "- compose up -d" fromfile@0123456789abcdef0123456789abcdef env STUBNAME=fromfile docker compose up -d
+ID=0123456789abcdef0123456789abcdef
+# only create-type subcommands record; an own, non-file name is never taken for a default; a file's name is found again for ps
+p "- compose -p x ps" "" docker compose -p x ps
+p "- compose -p x logs" "" docker compose -p x logs
+p "lonca-run-$ID compose ps" "" docker compose ps
+p "- compose up -d" fromfile@$ID env STUBNAME=fromfile docker compose up -d
+got=$(PATH="$S:$stubs:$PATH" HOME="$repo/home" LONCA_LANE=ml-x LONCA_LANE_ID=$ID docker compose ps 2>&1)
+[ "$got" = "fromfile compose ps" ] || { echo "FAIL: a file's project name is not found again for ps: '$got'"; fail=1; }
+sed -n 1,4p "$rec/fromfile@$ID" | tail -2 | tr '\n' ' ' | grep -q '^1 [0-9]* $' || { echo "FAIL: record has no flag and time"; fail=1; }
+p "- compose up -d" "" env STUBFAIL=1 docker compose up -d   # config failed: nothing exported, nothing recorded
+p "- run --label lonca.lane.id=$ID busybox" "" docker run busybox
 d "- run --label lonca.lane=ml-x busybox" env LONCA_LANE=ml-x docker run busybox
 d "lonca-lane-ml-x compose up -d" env LONCA_LANE=ml-x docker compose up -d
 d "- run busybox" env LONCA_LANE=1 docker run busybox

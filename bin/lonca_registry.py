@@ -1,5 +1,6 @@
 """Private project registrations and the resources created for their sessions."""
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import json
@@ -625,7 +626,9 @@ COMPOSE_RECORDS = STATE / "compose-projects"
 
 
 def recorded_projects():
-    """{project name: run ids}, from the records the docker shim writes (`<project>@<run id>`) for a Compose project a lane named itself."""
+    """{project name: {run id: (time, what the project already held when the run first touched it)}}, from the records the docker
+    shim writes (`<project>@<run id>`: lane, folder, name-from-file flag, time, then `c|v|n <id or name>` per
+    container, volume and network)."""
     found = {}
     try:
         names = os.listdir(COMPOSE_RECORDS)
@@ -633,8 +636,14 @@ def recorded_projects():
         return found
     for entry in names:
         project, _, run_id = entry.rpartition("@")
-        if project and re.fullmatch(r"[0-9a-f]{32}", run_id):
-            found.setdefault(project, set()).add(run_id)
+        if not project or not re.fullmatch(r"[0-9a-f]{32}", run_id):
+            continue
+        try:
+            lines = (COMPOSE_RECORDS / entry).read_text().splitlines()
+            when = int(lines[3])
+        except (OSError, IndexError, ValueError):
+            continue
+        found.setdefault(project, {})[run_id] = (when, {line for line in lines[4:] if line[:2] in ("c ", "v ", "n ")})
     return found
 
 
@@ -643,6 +652,14 @@ def project_owners(project, recorded):
     owners = set(recorded.get(project, ()))
     m = re.fullmatch(re.escape(COMPOSE_RUN_PREFIX) + r"([0-9a-f]{32})", project)
     return owners | {m.group(1)} if m else owners
+
+
+def preexisting(project, recorded):
+    """What a recorded project already held before the first run that recorded it touched it (later runs saw the first
+    one's resources as already there): None for a project that is the lane's own (lonca-run-<id>: all of it is the lane's)."""
+    if project not in recorded:
+        return None
+    return min(recorded[project].values(), key=lambda r: r[0])[1]
 
 
 def container_rows(result, recorded):
@@ -701,7 +718,8 @@ def remove_lane_containers(closed, dry=False):
     out = []
     for cid, cname, owners, project in container_rows(ps, recorded):
         lane = lane_of(owners)
-        if not lane:
+        pre = preexisting(project, recorded)
+        if not lane or pre and f"c {cid}" in pre:   # a container the project held before the lane touched it is not the lane's
             continue
         inspect = subprocess.run(["docker", "inspect", "-f",
                                   '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', cid],
@@ -716,14 +734,18 @@ def remove_lane_containers(closed, dry=False):
         else:
             out.append(f"could not remove container {cname} of closed lane {lane}")
     # compose volumes hold data, networks only an address pool (docker has few)
-    for kind in ("volume", "network"):
-        ls = subprocess.run(["docker", kind, "ls", "--format", COMPOSE_RESOURCE_FORMAT], capture_output=True, text=True)
+    for kind, fmt in (("volume", '{{.Name}}\t{{.Label "com.docker.compose.project"}}\t{{.Name}}'),
+                      ("network", '{{.Name}}\t{{.Label "com.docker.compose.project"}}\t{{.ID}}')):
+        ls = subprocess.run(["docker", kind, "ls", "--no-trunc", "--format", fmt] if kind == "network" else ["docker", kind, "ls", "--format", fmt],
+                            capture_output=True, text=True)
         if ls.returncode:
             out.append(f"could not list {kind}s for lane {', '.join(sorted(closed.values()))}")
         for row in ls.stdout.splitlines():
-            name, _, project = row.partition("\t")
+            name, project, key = (row.split("\t") + ["", ""])[:3]
             lane = lane_of(project_owners(project, recorded))
-            if not lane:
+            pre = preexisting(project, recorded)
+            # a project that held anything before the lane touched it is shared: its volumes and networks stay
+            if not lane or pre and (any(x[:2] == "c " for x in pre) or f"{kind[0]} {key}" in pre):
                 continue
             if dry:
                 out.append(f"would remove {kind} {name} of closed lane {lane}")
@@ -733,13 +755,22 @@ def remove_lane_containers(closed, dry=False):
                 out.append(f"could not remove {kind} {name} of closed lane {lane}")
     if not dry and not any(line.startswith("could not") for line in out):
         for project, ids in recorded.items():   # nothing is left of them, or they own nothing: the records are done
-            for run_id in ids & closed.keys():
+            for run_id in set(ids) & closed.keys():
                 with contextlib.suppress(OSError):
                     (COMPOSE_RECORDS / f"{project}@{run_id}").unlink()
     return out
 
 
-def stale_networks(live_ids, hours):
+def network_age(created, now):
+    """Seconds since a network's `Created` (an RFC 3339 string with up to 9 fractional digits, as JSON), None if unreadable."""
+    try:
+        text = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), json.loads(created)).replace("Z", "+00:00")
+        return now - datetime.datetime.fromisoformat(text).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def stale_networks(live_ids, hours, now=time.time):
     """Report (never remove) Docker networks with no container, older than `hours`, that no live lane owns: each takes
     one of docker's few address pools. Returns log lines; a failed inventory is said, not skipped."""
     if docker_absent():
@@ -752,7 +783,7 @@ def stale_networks(live_ids, hours):
         if not ls.stdout.split():
             return []
         info = subprocess.run(["docker", "network", "inspect", "-f",
-                               '{{.Name}}\t{{.Created.Unix}}\t{{len .Containers}}\t{{index .Labels "com.docker.compose.project"}}',
+                               '{{.Name}}\t{{json .Created}}\t{{len .Containers}}\t{{index .Labels "com.docker.compose.project"}}',
                                *ls.stdout.split()], capture_output=True, text=True)
     except FileNotFoundError:
         return []
@@ -762,7 +793,8 @@ def stale_networks(live_ids, hours):
     old = []
     for row in info.stdout.splitlines():
         name, created, used, project = (row.split("\t") + [""] * 4)[:4]
-        if used == "0" and created.isdigit() and time.time() - int(created) > hours * 3600 \
+        age = network_age(created, now())
+        if used == "0" and age is not None and age > hours * 3600 \
                 and not project_owners(project, recorded) & set(live_ids):
             old.append(name)
     if old:
