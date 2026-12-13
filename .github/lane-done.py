@@ -9,7 +9,7 @@ BIN = Path(__file__).resolve().parent.parent / "bin"
 
 def main():
     home = Path(tempfile.mkdtemp(prefix="lane-done-"))
-    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), GIT_CONFIG_GLOBAL=str(home / ".gitconfig"),
+    env = dict({k: v for k, v in os.environ.items() if k != "LONCA_LANE"}, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), GIT_CONFIG_GLOBAL=str(home / ".gitconfig"),
                GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1", GIT_AUTHOR_NAME="T", GIT_AUTHOR_EMAIL="t@e.invalid",
                GIT_COMMITTER_NAME="T", GIT_COMMITTER_EMAIL="t@e.invalid")
     stubs = home / "bin"
@@ -97,6 +97,9 @@ def main():
     empty = run_dir / "empty.md"
     empty.write_text("no numbered items\n")
     run(BIN / "lane-done", "--round", result, empty, ok=False)
+    # inside a lane the round is the lead's: refused, nothing marked
+    inlane = subprocess.run([str(BIN / "lane-done"), "--round", str(result), str(fix)], env=dict(env, LONCA_LANE="x"), text=True, capture_output=True)
+    assert inlane.returncode != 0 and "for the lead" in inlane.stderr, inlane
     assert "starts at " + head[:9] + ", 2 numbered item(s)" in run(BIN / "lane-done", "--round", result, fix)
     assert "FAIL: fix round: no new commit since the round started (2 item(s))" in done()
     (wt / "other.txt").write_text("fixed")

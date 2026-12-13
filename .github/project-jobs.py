@@ -1537,6 +1537,11 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     put(**{"close-pause": at("pause", cwt, ctemp)}, extra=[{"address": "t-pkid", "name": "pkid", "parent": "t-pause", "state": "live"}])
     r = pausing("pause")
     assert r.returncode == 1 and "still runs terminal pkid" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stdout + r.stderr
+    # a broken marker where the caller stands is refused, never read as "no project" (lonca-project exit 2 vs 3)
+    broken = home / "broken-marker"; broken.mkdir(); (broken / ".lonca.toml").write_text("name = [unclosed")
+    put(**{"close-pause": at("pause", cwt, ctemp)})
+    r = subprocess.run([BIN / "lane", "--pause", "close-pause"], cwd=broken, env=env, text=True, capture_output=True)
+    assert r.returncode == 1 and "cannot tell the project of" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stdout + r.stderr
     put(**{"close-pause": at("pause", cwt, ctemp)})
     calls.write_text("")
     r = pausing("pause")
@@ -1601,6 +1606,11 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     put(**{"close-auto": at("auto", cwt, ctemp)}, extra=[{"address": "t-akid", "name": "akid", "parent": "t-auto", "state": "live"}])
     assert "paused close-auto" not in run(BIN / "lane-watch") and "paused" not in stat(state_of(ctemp))   # runs a terminal of its own
     put(**{"close-auto": at("auto", cwt, ctemp)})
+    # the idle clock starts at the resume (or the fix request), not at the old report time (the future stands for "just now": pause_idle_min is 0.6 s here)
+    for field in ("resumed_at", "round_at"):
+        f = state_of(ctemp); f.parent.mkdir(parents=True, exist_ok=True); f.write_text(json.dumps({**stat(f), field: time.time() + 3600}))
+        assert "would pause close-auto" not in run(BIN / "lane-watch", "--dry-run"), field
+        f.write_text(json.dumps({k: v for k, v in stat(f).items() if k != field}))
     assert "would pause close-auto" in run(BIN / "lane-watch", "--dry-run") and "paused" not in stat(state_of(ctemp))
     out = run(BIN / "lane-watch")
     assert "paused close-auto" in out and stat(state_of(ctemp))["paused"] and "kill close-auto" in calls.read_text().splitlines(), out
@@ -1625,17 +1635,27 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     # `lane --resume`: a new terminal in the same worktree with the same name, the same session, the fix request typed in
     def resuming(tag, *a):
         return subprocess.run([BIN / "lane", "--resume", f"close-{tag}", *a], cwd=home, env=env, text=True, capture_output=True)
-    fix = home / "fix.md"; fix.write_text("fix it")
+    fix = home / "fix.md"; fix.write_text("1. fix it\n")
     calls.write_text("")
     ctemp_auto = temp / "lane-close-auto"
     cwt, ctemp = wt_base / "close-auto", ctemp_auto
     arrive("auto", cwt, ctemp)
     r = resuming("auto", str(fix))
-    assert r.returncode == 0 and f"session {sid}" in r.stdout, r.stdout + r.stderr
+    assert r.returncode == 0 and next(l for l in r.stdout.splitlines() if l.startswith("lane: resumed")).count(sid) == 1, (r.returncode, r.stderr[-600:], r.stdout[-300:])   # the id once
     run_line = calls.read_text()[calls.read_text().index("run --bg"):]   # the multi-line script is one logged call
     assert "--name close-auto" in run_line and f"--cwd {cwt}" in run_line and f"--resume '{sid}'" in run_line and "--session-id" not in run_line, run_line
     assert f"LONCA_LANE_ID={close_id('auto')}" in run_line
-    assert any(l.startswith("send close-auto -- ") and "Your lead resumed you for a fix round. Read " + str(fix) in l for l in calls.read_text().splitlines()), calls.read_text()
+    # the fix request is the CLI's first prompt, right after its resume id; nothing is typed into the box (lonca#1557)
+    assert run_line.index(f"--resume '{sid}'") < run_line.index(f"'Your lead resumed you for a fix round. Read {fix} and fix"), run_line
+    assert "send close-auto" not in calls.read_text(), calls.read_text()
+    rs = stat(state_of(ctemp))   # the round is marked by the resume itself, and the idle clock starts there
+    assert rs["round_items"] == ["1. fix it"] and rs["round_at"] > time.time() - 60 and rs["resumed_at"] > time.time() - 60, rs
+    assert "lane-done: " not in r.stderr
+    # a lane on a fix round is `working`, not `report`, until a report newer than the round lands
+    row = lambda: next(l for l in run(BIN / "lanes", "--all").splitlines() if "close-auto" in l)
+    assert " working " in row(), row()
+    os.utime(Path(str(home / ".cache/ai-runs/test/close-auto/result")), None)
+    assert " working " not in row(), row()
     assert "paused" not in stat(state_of(ctemp)) and ctemp.is_dir() and stat(state_of(ctemp))["session"] == sid
     r = resuming("auto")
     assert r.returncode == 1 and "is not paused" in r.stderr, r.stderr
@@ -1650,6 +1670,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     r = resuming("ot", str(fix))
     assert r.returncode == 0 and "NEW session" in r.stdout + r.stderr, r.stdout + r.stderr
     run_line = calls.read_text()[calls.read_text().index("run --bg"):]   # the multi-line script is one logged call
+    assert f"message: Your lead resumed you for a fix round. Read {fix}" in run_line and "send close-ot" not in calls.read_text(), run_line
     assert "was paused and is resumed as a NEW session" in run_line and "--resume" not in run_line, run_line
     resumed_state = stat(state_of(ctemp_ot))
     upgraded_id = resumed_state["resumed_lane_id"]

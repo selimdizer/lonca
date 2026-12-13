@@ -28,6 +28,8 @@ for f in glob.glob(os.path.expanduser("~/.cache/ai-runs/**/*.lane.json"), recurs
     st = st.get("state") if isinstance(st, dict) else st
     state = "report" if done else (term.get("state") or "gone") if not st else st
     watch = read_state(STATE / "activity" / key(r["project"]) / "watch" / (key(r["temp"]) + ".json")) if r.get("project") and r.get("temp") else {}
+    if done and watch.get("round_at", 0) > os.path.getmtime(r["result"]):
+        state = "working"   # on a fix round: the report is the old one until a newer one lands
     if watch.get("paused") and not watch.get("closed"):
         state, term = "paused", {"state": "paused"}   # its terminal is gone on purpose; `lane --resume <name>` continues it
     if not ALL and (not term or term.get("state") == "finished") and done:
