@@ -38,7 +38,7 @@ jobs:
       # Owner-shell operations. Lane shims deliberately block init, migrate and remove.
       - name: Project setup, migration preview, migration and uninstall (disposable HOME)
         run: python3 .github/per-project.py
-      - name: lonca doctor (healthy and broken homes: tools, links, hooks, timers, checkout, plugin version)
+      - name: lonca doctor (healthy and broken homes - tools, links, hooks, timers, checkout, plugin version)
         run: python3 .github/doctor.py
       - name: Survey fixes (card slug, memory group, rmtemp, lane memory cap)
         run: python3 .github/small-fixes.py
