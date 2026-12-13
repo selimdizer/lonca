@@ -240,6 +240,44 @@ def kanzo_less(base):
     assert "timer kanzo-sync is not installed" not in result.stdout
 
 
+def spaced(base):
+    """A HOME with a space: the printed fix lines still run when pasted."""
+    home = base / "home with space"
+    home.mkdir()
+    env = fixture(home)
+    stubs(home, env)
+    live = checkout(home, env)
+    run("sh", str(live / "install.sh"), "--yes", "--timers", env=env)
+    link = home / ".local/bin/lane"
+    link.unlink()
+    link.symlink_to("/bin/true")
+    result = doctor(home, env)
+    assert result.returncode == 1 and "command lane points to /bin/true" in result.stdout, result.stdout
+    lines = result.stdout.splitlines()
+    at = next(i for i, line in enumerate(lines) if "command lane points" in line)
+    fix = lines[at + 1].split("fix: ", 1)[1]
+    run("sh", "-c", fix, env=env)
+    assert link.is_symlink() and link.resolve() == (live / "bin/lane").resolve()
+    result = doctor(home, env)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def old_installer(base):
+    """An older checkout without --list-links: the fix updates it, not clones over it."""
+    home = base / "old-installer"
+    home.mkdir()
+    env = fixture(home)
+    stubs(home, env)
+    live = checkout(home, env)
+    run("sh", str(live / "install.sh"), "--yes", "--timers", env=env)
+    (live / "install.sh").write_text("#!/bin/sh\nexit 2\n")
+    result = doctor(home, env)
+    assert result.returncode == 1
+    fix = next(line.split("fix: ", 1)[1] for line in result.stdout.splitlines()
+               if "older than this doctor" in line)
+    assert "pull --ff-only" in fix and "clone" not in fix, fix
+
+
 if __name__ == "__main__":
     base = Path(tempfile.mkdtemp(prefix="lonca-doctor-"))
     try:
@@ -247,6 +285,8 @@ if __name__ == "__main__":
         broken(base)
         ahead(base)
         kanzo_less(base)
+        spaced(base)
+        old_installer(base)
     finally:
         shutil.rmtree(base)
     print(f"doctor passed on {sys.platform}")

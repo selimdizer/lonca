@@ -39,6 +39,13 @@ def fail(message, fix):
     print(f"       fix: {fix}")
 
 
+def q(path):
+    return shlex.quote(str(path))
+
+
+INSTALL = q(LIVE / "install.sh")
+
+
 def run(*args, cwd=None, timeout=10):
     try:
         return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
@@ -89,7 +96,7 @@ def tools_check():
     p = run("hc", "--version")
     if not tool("hc") or p is None or p.returncode:
         fail("hc (herdr-core) is not installed: lane refuses to start without it",
-             "install Herdr and herdr-core (https://herdr.dev), then run ~/lonca/install.sh --yes")
+             f"install Herdr and herdr-core (https://herdr.dev), then run {INSTALL} --yes")
     else:
         ok(f"hc {p.stdout.split()[-1]}")
     for name in OPTIONAL:
@@ -110,8 +117,12 @@ def installer_list(option):
 def listed(option, what):
     names = installer_list(option)
     if names is None:
-        fail(f"cannot read the {what} list from {LIVE}/install.sh {option}",
-             "clone Lonca into ~/lonca from origin/main and run ~/lonca/install.sh --yes")
+        if (LIVE / "install.sh").is_file():
+            fail(f"cannot read the {what} list from {LIVE}/install.sh {option}",
+                 f"the checkout is older than this doctor: git -C {q(LIVE)} pull --ff-only, then {INSTALL} --yes")
+        else:
+            fail(f"{LIVE}/install.sh is missing",
+                 f"git clone https://github.com/selimdizer/lonca {q(LIVE)} && {q(LIVE / 'install.sh')} --yes")
     return names
 
 
@@ -127,19 +138,19 @@ def links_check():
         if link.is_symlink():
             if (link.parent / os.readlink(link)).resolve() != target.resolve():
                 fail(f"command {name} points to {os.readlink(link)}, not {target}",
-                     f"rm {link} && {LIVE}/install.sh --yes")
+                     f"rm {q(link)} && {INSTALL} --yes")
                 bad += 1
             elif not target.exists():
                 fail(f"command {name} links to a missing file: {target}", "clone Lonca into ~/lonca from origin/main")
                 bad += 1
         elif link.is_dir():
-            fail(f"command {name} at {link} is a folder, not Lonca's link", f"rm -r {link} && {LIVE}/install.sh --yes")
+            fail(f"command {name} at {link} is a folder, not Lonca's link", f"rm -r {q(link)} && {INSTALL} --yes")
             bad += 1
         elif link.exists():
-            fail(f"command {name} at {link} is a file, not Lonca's link", f"rm {link} && {LIVE}/install.sh --yes")
+            fail(f"command {name} at {link} is a file, not Lonca's link", f"rm {q(link)} && {INSTALL} --yes")
             bad += 1
         else:
-            fail(f"command {name} is not linked in {bin}", f"{LIVE}/install.sh --yes")
+            fail(f"command {name} is not linked in {bin}", f"{INSTALL} --yes")
             bad += 1
     if not bad:
         ok(f"{len(names)} commands linked in {bin}")
@@ -175,7 +186,7 @@ def hooks_check():
             continue
         for repo in rec.get("repos", {}):
             if not (Path(repo) / ".codex/hooks.json").is_file():
-                fail(f"Codex hooks are missing in {repo}", f"run lonca init {rec.get('root', repo)}")
+                fail(f"Codex hooks are missing in {repo}", f"run lonca init {q(rec.get('root', repo))}")
                 break
 
 
@@ -211,7 +222,7 @@ def timers_check():
             label = f"dev.lonca.{name}"
             plist = agents / f"{label}.plist"
             if not plist.is_file():
-                fail(f"launchd job {label} is not installed", f"{LIVE}/install.sh --yes --timers")
+                fail(f"launchd job {label} is not installed", f"{INSTALL} --yes --timers")
                 continue
             try:
                 args = plistlib.loads(plist.read_bytes()).get("ProgramArguments", [])
@@ -221,11 +232,11 @@ def timers_check():
             wanted = program(name)
             if not wanted or args != wanted:
                 fail(f"launchd job {label} runs {args or 'nothing'}, not the installer's {wanted}",
-                     f"rm {plist} && {LIVE}/install.sh --yes --timers")
+                     f"rm {q(plist)} && {INSTALL} --yes --timers")
                 continue
             loaded = run("launchctl", "print", f"gui/{uid}/{label}")
             if loaded is None or loaded.returncode:
-                fail(f"launchd job {label} is not loaded", f"launchctl bootstrap gui/{uid} {plist}")
+                fail(f"launchd job {label} is not loaded", f"launchctl bootstrap gui/{uid} {q(plist)}")
             else:
                 ok(f"launchd job {label} loaded")
         skipped()
@@ -240,13 +251,13 @@ def timers_check():
         if unit.is_symlink():
             if (unit.parent / os.readlink(unit)).resolve() == target.resolve():
                 return True
-            fail(f"{label} points to {os.readlink(unit)}, not {target}", f"rm {unit} && {LIVE}/install.sh --yes --timers")
+            fail(f"{label} points to {os.readlink(unit)}, not {target}", f"rm {q(unit)} && {INSTALL} --yes --timers")
         elif unit.is_dir():
-            fail(f"{label} at {unit} is a folder, not Lonca's link", f"rm -r {unit} && {LIVE}/install.sh --yes --timers")
+            fail(f"{label} at {unit} is a folder, not Lonca's link", f"rm -r {q(unit)} && {INSTALL} --yes --timers")
         elif unit.exists():
-            fail(f"{label} at {unit} is a file, not Lonca's link", f"rm {unit} && {LIVE}/install.sh --yes --timers")
+            fail(f"{label} at {unit} is a file, not Lonca's link", f"rm {q(unit)} && {INSTALL} --yes --timers")
         else:
-            fail(f"{label} is not installed", f"{LIVE}/install.sh --yes --timers")
+            fail(f"{label} is not installed", f"{INSTALL} --yes --timers")
         return False
 
     for name in names:
@@ -267,7 +278,7 @@ def timers_check():
 def checkout_check():
     print("~/lonca checkout")
     if not LIVE.exists():
-        fail(f"{LIVE} does not exist", "clone Lonca: git clone https://github.com/selimdizer/lonca ~/lonca && ~/lonca/install.sh --yes")
+        fail(f"{LIVE} does not exist", f"git clone https://github.com/selimdizer/lonca {q(LIVE)} && {q(LIVE / 'install.sh')} --yes")
         return
     if stdout("git", "-C", LIVE, "rev-parse", "--is-inside-work-tree") != "true":
         fail(f"{LIVE} is not a Git checkout", "clone Lonca into ~/lonca from origin/main")
@@ -277,16 +288,16 @@ def checkout_check():
     head = stdout("git", "-C", LIVE, "rev-parse", "HEAD")
     origin = stdout("git", "-C", LIVE, "rev-parse", "--verify", "origin/main")
     if dirty is None or branch is None or head is None:
-        fail(f"cannot read the state of {LIVE}", "check the checkout by hand: git -C ~/lonca status")
+        fail(f"cannot read the state of {LIVE}", f"check the checkout by hand: git -C {q(LIVE)} status")
         return
     count = len(dirty.splitlines())
     if count:
         fail(f"~/lonca has {count} uncommitted change(s): agents load its rules from here",
              "commit or discard them in ~/lonca so every agent reads the same rules")
     if branch == "HEAD":
-        fail("~/lonca is on a detached HEAD, not main", "git -C ~/lonca switch main")
+        fail("~/lonca is on a detached HEAD, not main", f"git -C {q(LIVE)} switch main")
     elif branch != "main":
-        fail(f"~/lonca is on branch {branch}, not main", "git -C ~/lonca switch main")
+        fail(f"~/lonca is on branch {branch}, not main", f"git -C {q(LIVE)} switch main")
     gitdir = stdout("git", "-C", LIVE, "rev-parse", "--absolute-git-dir")
     fetched = Path(gitdir) / "FETCH_HEAD" if gitdir else None
     if fetched and fetched.is_file():
@@ -295,18 +306,18 @@ def checkout_check():
     else:
         info("no fetch recorded; run git fetch to compare with origin/main")
     if origin is None:
-        fail("~/lonca has no origin/main", "git -C ~/lonca remote add origin https://github.com/selimdizer/lonca && git -C ~/lonca fetch origin")
+        fail("~/lonca has no origin/main", f"git -C {q(LIVE)} remote add origin https://github.com/selimdizer/lonca && git -C {q(LIVE)} fetch origin")
     elif head != origin:
         counts = stdout("git", "-C", LIVE, "rev-list", "--left-right", "--count", "origin/main...HEAD")
         behind, ahead = (counts or "0\t0").split()
         state = ", ".join(part for part in (f"{behind} behind" if behind != "0" else "",
                                             f"{ahead} ahead of" if ahead != "0" else "") if part) or "differs from"
         if ahead == "0":
-            fix = "git -C ~/lonca pull --ff-only"
+            fix = f"git -C {q(LIVE)} pull --ff-only"
         else:
             saved = f"local-install-{time.strftime('%Y-%m-%d')}-{head[:7]}"
-            fix = (f"git -C ~/lonca switch -c {saved} && git -C ~/lonca branch -f main origin/main "
-                   "&& git -C ~/lonca switch main")
+            fix = (f"git -C {q(LIVE)} switch -c {saved} && git -C {q(LIVE)} branch -f main origin/main "
+                   f"&& git -C {q(LIVE)} switch main")
         fail(f"~/lonca is {state} origin/main", fix)
     if not count and branch == "main" and head == origin:
         ok("~/lonca is clean, on main and equal to origin/main")
@@ -352,10 +363,10 @@ def plugin_check():
                 continue
             checked += 1
             if not found:
-                fail(f"Lonca plugin is not installed in {repo}", f"cd {repo} && claude plugin install lonca@lonca --scope local")
+                fail(f"Lonca plugin is not installed in {repo}", f"cd {q(repo)} && claude plugin install lonca@lonca --scope local")
             elif found[0].get("version") != want:
                 fail(f"plugin {found[0].get('version')} in {repo} is not {want} (the checkout's version)",
-                     f"cd {repo} && claude plugin marketplace update lonca && claude plugin update lonca@lonca --scope local")
+                     f"cd {q(repo)} && claude plugin marketplace update lonca && claude plugin update lonca@lonca --scope local")
             else:
                 ok(f"plugin {want} in {repo}")
     if not checked:
