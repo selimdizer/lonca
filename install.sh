@@ -5,11 +5,33 @@
 #   --memory-review   also enable review of registered projects' recent messages
 #   --sui             install Sui version selection and the Move LSP launcher
 #   --uninstall       restore registered projects and remove the tools and legacy installation
+#   --list-links      print the commands this installer links, one per line (for lonca doctor)
+#   --list-timers     print the timer jobs lonca doctor checks, one per line
 set -eu
 timers=0 review=0 sui=0 uninstall=0
+link_names="lonca lane lanes leads tell lonca-project deja-scope lonca-role merge-pr merge-tier merge-evidence kanzo-sync rmtemp lane-done gh-wait-comments ai-cleanup lonca-config"
+timer_skip() {
+  # the jobs the installer skips on this machine: a missing tool means its timers are not installed
+  skip=""
+  command -v deja >/dev/null || skip="$skip deja-index"
+  command -v hc >/dev/null || skip="$skip lane-watch"
+  command -v kanzo >/dev/null || skip="$skip kanzo-sync kanzo-backup monthly-card"
+  [ "$review" = 1 ] || skip="$skip memory-review"
+  printf '%s' "$skip"
+}
 for arg in "$@"; do
   case $arg in
     --yes) ;; --timers) timers=1 ;; --memory-review) review=1 ;; --sui) sui=1 ;; --uninstall) uninstall=1 ;;
+    --list-links) printf '%s\n' $link_names; exit 0 ;;
+    --list-timers)
+      src=$(cd "$(dirname "$0")" && pwd -P)
+      skip=$(timer_skip)
+      for timer in "$src"/config/systemd/*.timer; do
+        n=${timer##*/}; n=${n%.timer}
+        case " $skip " in *" $n "*) continue ;; esac
+        printf '%s\n' "$n"
+      done
+      exit 0 ;;
     --agent-tmpdir) echo "Project sessions manage their own temporary directories." ;;
     --help|-h) sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# *//'; exit 0 ;;
     *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
@@ -18,7 +40,7 @@ done
 src=$(cd "$(dirname "$0")" && pwd -P)
 L=$HOME/lonca
 links() {
-  for c in lonca lane lanes leads tell lonca-project deja-scope lonca-role merge-pr merge-tier kanzo-sync rmtemp lane-done gh-wait-comments; do
+  for c in $link_names; do
     link "$L/bin/$c" "$HOME/.local/bin/$c"
   done
 }
@@ -70,11 +92,7 @@ if [ ! -e "$HOME/ai-memory" ]; then
 fi
 if [ "$timers" = 1 ]; then
   "$L/bin/tmpdir-marker" --adopt
-  skip=""
-  command -v deja >/dev/null || skip="$skip deja-index"
-  command -v hc >/dev/null || skip="$skip lane-watch"
-  command -v kanzo >/dev/null || skip="$skip kanzo-sync kanzo-backup monthly-card"
-  [ "$review" = 1 ] || skip="$skip memory-review"
+  skip=$(timer_skip)
   if [ "$(uname)" = Darwin ]; then
     python3 "$L/bin/launchd-units" install $skip
   elif command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then

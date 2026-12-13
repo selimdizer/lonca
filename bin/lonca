@@ -1249,12 +1249,16 @@ def main():
     init.add_argument("--adopt-tmpdir", action="store_true", help="let ai-cleanup sweep the configured `tmpdir` even if it is not a temp or cache folder")
     init.add_argument("dir", type=Path, nargs="?", help="default: the project containing the current folder, else its git top level, else the folder")
     commands.add_parser("remove").add_argument("dir", type=Path, nargs="?", help="default: as for init")
+    commands.add_parser("doctor", help="read-only report of the installation, with one fix line per problem")
     status_cmd = commands.add_parser("status")
     status_cmd.add_argument("--agent", help=argparse.SUPPRESS)
     status_cmd.add_argument("--lane", action="store_true", help=argparse.SUPPRESS)
     status_cmd.add_argument("dir", type=Path, nargs="?")
     commands.add_parser("outside-session", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.command == "doctor":
+        from lonca_doctor import doctor as report
+        return sys.exit(report())
     if args.command == "outside-session":
         here = Path.cwd()
         p = subprocess.run([SRC / "bin/lonca-project", here], capture_output=True, text=True)
