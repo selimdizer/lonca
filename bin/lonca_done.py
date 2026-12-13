@@ -25,20 +25,18 @@ def _git(wt, *a, ok=(0,)):
 
 
 def lane_span(wt, head, start, base):
-    """Compare with the lane's starting tree updated by the base changes already in HEAD."""
+    """The tree to compare, and the commit from which to count work on the lane."""
     common = _git(wt, "merge-base", f"origin/{base}", head)
     if not start or _git(wt, "merge-base", "--is-ancestor", start, head) is None:
-        return common, [common] if common else []
-    exclude = [start]
+        return common, common
     if not common or _git(wt, "merge-base", "--is-ancestor", common, start) is not None:
-        return start, exclude
-    exclude.append(common)
+        return start, start
     if _git(wt, "merge-base", "--is-ancestor", start, common) is not None:
-        return common, exclude
+        return common, start
     # An existing lane branch can already have work at launch. Join both baselines, so neither those changes nor
     # the incoming base appear in the diff. A conflicted virtual merge still has a tree to compare the resolution to.
     merged = _git(wt, "merge-tree", "--write-tree", "--no-messages", start, common, ok=(0, 1))
-    return merged.splitlines()[0] if merged else None, exclude
+    return merged.splitlines()[0] if merged else None, start
 
 
 def brief_paths(brief):
@@ -96,14 +94,14 @@ def check(rec):
         warns.append("uncommitted changes in the worktree")
     if state.get("round_head") == head:
         fails.append(f"fix round: no new commit since the round started ({len(state.get('round_items', []))} item(s))")
-    before, exclude = lane_span(wt, head, rec.get("start_head"), base)
+    before, since = lane_span(wt, head, rec.get("start_head"), base)
     diff = _git(wt, "diff", "-U0", before, head, "--") if before else None
     if diff is None:   # fail closed: an unread diff is not a clean one
         fails.append("secret scan could not run: git diff failed")
     hits += scan_diff(diff or "", lits)
     if hits:   # rule and place only; `lonca redact <file> <rule>` cleans a file
         fails.append(f"secret scan: {len(hits)} hit(s): " + ", ".join(hits[:5]))
-    ahead = _git(wt, "rev-list", "--count", head, "--not", *exclude) if exclude else None
+    ahead = _git(wt, "rev-list", "--first-parent", "--count", f"{since}..{head}") if since else None
     if ahead is None:
         fails.append("could not count the lane's commits")
     elif ahead == "0":

@@ -167,7 +167,7 @@ def lead_of(rec):
         print(f"lane-watch: cannot resolve the project of {rec['name']}: {p.stderr.strip() or p.returncode}", file=sys.stderr)
         return None
     proj = p.stdout.split("\t")[0] if p.returncode == 0 else ""
-    if any(l["address"] == lead and l.get("project") == (proj or "-") for l in _leads):
+    if any(l["address"] == lead and (not proj or l.get("project") == proj) for l in _leads):
         return lead   # still a session of this project (a tab reused for another project does not count)
     now = [l["address"] for l in _leads if proj and l.get("project") == proj and l.get("role") == "lead"]
     if not now and any(l["address"] == lead and l.get("project") == "-" for l in _leads):
