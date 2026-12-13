@@ -111,7 +111,8 @@ printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
                     b'[lane.env]\nDATABASE_URL = postgres://unquoted\n',
                     *(f'[lane.env]\n{n} = "x"\n'.encode() for n in ("LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "IFS",
                       "CDPATH", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "LD_AUDIT", "BASH_FUNC_x",
-                      "BASH_XTRACEFD", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "NODE_OPTIONS", "PYTHONPATH"))):
+                      "BASH_XTRACEFD", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "NODE_OPTIONS", "PYTHONPATH",
+                      "GIT_SSH", "GIT_SSH_COMMAND", "JDK_JAVA_OPTIONS"))):
             marker.write_bytes(original + b"\n" + bad)
             refused = subprocess.run([SRC / "bin/lane", repo, "feat/env-bad", "omp:example/small", brief,
                                       home / ".cache/ai-runs/fixture/run/env-bad.result", main], capture_output=True, text=True)

@@ -23,6 +23,8 @@ if a[0] == "get":
         print(json.dumps({"error": {"kind": "not_found", "message": "no terminal"}}), file=sys.stderr)
         sys.exit(3)
     term = {"address": a[1], "status": (home / "status").read_text().strip() if (home / "status").exists() else "idle", "pid": 7, "created_ms": int(ident), "labels": {"lonca.role": "machine"}, "foreground": {"cwd": "/", "pid": 100}}
+    if term["status"] == "working":
+        (home / "working-reads").open("a").write("get\\n")
     if (home / "nofields").exists() and a[1] == "t1":
         del term["created_ms"]
     print(json.dumps(term))
@@ -189,10 +191,20 @@ def main():
                 f.unlink()
         # a lead that is merely working is waited for: the message is typed once it is idle, not into the running turn (lonca#1557)
         state("ok"); (home / "status").write_text("working"); (home / "typed").unlink(missing_ok=True)
-        waiter = subprocess.Popen([BIN / "tell", "t1", "DONE: w"], env=dict(env, LONCA_TELL_WAIT="5", LONCA_TELL_WORKING_WAIT="5"), text=True, stdout=subprocess.PIPE)
-        time.sleep(0.5); assert typed() == [], typed()
-        (home / "status").write_text("idle")
-        assert waiter.wait(timeout=3) == 0 and typed() == ["DONE: w"], typed()
+        with subprocess.Popen([BIN / "tell", "t1", "DONE: w"], env=dict(env, LONCA_TELL_WAIT="15", LONCA_TELL_WORKING_WAIT="15"),
+                              text=True, stdout=subprocess.PIPE) as waiter:
+            reads = home / "working-reads"
+            try:
+                deadline = time.monotonic() + 10
+                while not reads.exists() or reads.read_text().count("\n") < 3:
+                    assert waiter.poll() is None and time.monotonic() < deadline, "tell did not wait for the working lead"
+                    time.sleep(0.01)
+                assert typed() == [], typed()
+                (home / "status").write_text("idle")
+                assert waiter.wait(timeout=5) == 0 and typed() == ["DONE: w"], typed()
+            finally:
+                if waiter.poll() is None:
+                    waiter.kill()
         # ... but only for LONCA_TELL_WORKING_WAIT: after that it is sent as before
         (home / "status").write_text("working"); (home / "typed").unlink()
         late = subprocess.run([BIN / "tell", "t1", "DONE: x"], env=dict(env, LONCA_TELL_WORKING_WAIT="0.3"), text=True, capture_output=True)
