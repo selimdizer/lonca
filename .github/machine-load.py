@@ -4,6 +4,7 @@ import json, os, secrets, select, shutil, signal, subprocess, sys, tempfile, tim
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC / "bin"))
 
 
 def fixture_env(home):
@@ -93,7 +94,7 @@ def test_slot_pressure(home):
                               stderr=subprocess.PIPE, text=True) as waiting:
             try:
                 stderr = read_line(waiting.stderr)
-                assert "waiting for a test slot" in stderr and not ran.exists(), stderr
+                assert "waiting for a long test slot" in stderr and not ran.exists(), stderr
                 load.write_text(low_load)
                 memory.write_text(enough_mem)
                 assert waiting.wait(15) == 0 and ran.exists()
@@ -122,7 +123,7 @@ def test_slot(home):
     assert a.wait(30) == 0 and b.wait(30) == 7, "exit codes are passed through"
     waited += b.stderr.read()
     assert log.read_text().split() == ["a-start", "a-end", "b-start"], log.read_text()
-    assert waited.count("waiting for a test slot (queue position 1)") == 1 and "lane-a: sh -c" in waited, waited
+    assert waited.count("waiting for a long test slot (queue position 1") == 1 and "lane-a: sh -c" in waited, waited
     assert not a.stderr.read()
     # the queue position is only shown: any waiter takes a free slot, so a stopped waiter ahead blocks nobody;
     # a stray directory or FIFO in the queue folder is not a waiter
@@ -134,11 +135,11 @@ def test_slot(home):
     try:
         assert read_line(a.stdout) == "ready\n"
         b = subprocess.Popen(slot + ["sh", "-c", f"echo b >> {log}"], env=env, stderr=subprocess.PIPE, text=True)
-        assert "(queue position 1)" in read_line(b.stderr)
+        assert "(queue position 1" in read_line(b.stderr)
         (queue / "0-dir").mkdir()
         os.mkfifo(queue / "0-fifo")
         c = subprocess.Popen(slot + ["sh", "-c", f"echo c >> {log}"], env=env, stderr=subprocess.PIPE, text=True)
-        assert "(queue position 2)" in read_line(c.stderr)
+        assert "(queue position 2" in read_line(c.stderr)
         b.send_signal(signal.SIGSTOP)
     finally:
         a.stdin.close()
@@ -152,7 +153,8 @@ def test_slot(home):
     # -n 2: both run at once
     both = [subprocess.Popen([str(SRC / "bin/test-slot"), "-n", "2", "--", "sleep", "1"], env=env, stderr=subprocess.PIPE)
             for _ in range(2)]
-    assert all(p.wait(30) == 0 and not p.stderr.read() for p in both)
+    results = [(p.wait(30), p.stderr.read()) for p in both]
+    assert all(rc == 0 and not err for rc, err in results), results
     assert subprocess.run([SRC / "bin/test-slot", "-n", "0", "--", "true"], env=env, capture_output=True).returncode
     # --max-wait: no slot in time -> exit 75 without running the command; the config sets the default
     hold = subprocess.Popen(slot + ["sleep", "30"], env=dict(env, LONCA_LANE="lane-h\x1b[2J"))
@@ -171,7 +173,7 @@ def test_slot(home):
             assert r.returncode == 75 and time.monotonic() - t0 < wait + 5 and not ran.exists(), (r.returncode, r.stderr)
             # stdout too: `... | grep` drops the exit code and stderr, and the greps people use match this line
             assert r.stdout.startswith("NOT RUN: test-slot FAILED") and "0 tests passed" in r.stdout and "touch" in r.stdout, r.stdout
-            assert f"no test slot after {wait} s (queue position 1)" in r.stderr, r.stderr
+            assert f"no long test slot after {wait} s (queue position 1" in r.stderr, r.stderr
             assert "lane-h?[2J: sleep 30" in r.stderr and "\x1b" not in r.stderr, r.stderr
     finally:
         hold.terminate(); hold.wait(10)   # test-slot passes SIGTERM on to its sleep
@@ -741,9 +743,205 @@ exec {real} "$@"
             docker("network", "rm", f"{project}_default")
         docker("network", "rm", tag + "_net")
 
+def slot_classes(home):
+    """--class short beside the long slots, and the per-project share of the long slots."""
+    env = fixture_env(home)
+    (home / ".config/lonca").mkdir(parents=True)
+    config = home / ".config/lonca/config.toml"
+    config.write_text(LIMITS_OFF + "test_slots = 2\n")
+    exe = str(SRC / "bin/test-slot")
+
+    def hold(project, *flags):
+        p = subprocess.Popen([exe, *flags, "--", "sh", "-c", "echo ready; cat >/dev/null"], env=dict(env, LONCA_PROJECT=project),
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert read_line(p.stdout) == "ready\n"
+        return p
+
+    def attempt(project, *flags, wait="0", cmd=("true",), fresh="600"):
+        # fresh: how long a waiter's entry counts after its last refresh (default 15 s, too slow to wait out in a test)
+        return subprocess.run([exe, "--max-wait", wait, *flags, "--", *cmd], env=dict(env, LONCA_PROJECT=project, LONCA_WAIT_FRESH=fresh),
+                              capture_output=True, text=True, timeout=60)
+
+    def release(*procs):
+        for p in procs:
+            p.stdin.close()
+            if p.poll() is None:
+                p.wait(30)
+
+    # a short suite runs while every long slot is taken, and short suites share one slot
+    holders = [hold("a"), hold("a")]
+    try:
+        assert attempt("b").returncode == 75
+        assert attempt("b", "--class", "short").returncode == 0
+        short = hold("b", "--class", "short")
+        holders.append(short)
+        r = attempt("b", "--class", "short")
+        assert r.returncode == 75 and "short test slot" in r.stderr and " b / no lane: sh -c" in r.stderr, r
+        assert "-n sets the long slots" in attempt("b", "--class", "short", "-n", "2").stderr
+        assert attempt("b", "--class", "huge").returncode
+        assert attempt("b", "--class", "short", "--resource", "x").returncode == 0, "the class does not apply to a resource"
+        short.kill()   # a killed wrapper leaves its command holding the short slot
+        assert attempt("b", "--class", "short").returncode == 75
+    finally:
+        release(*holders)
+    # the short slot is busy, a long slot is free and no long suite waits: a short suite takes the long slot
+    holders = [hold("b", "--class", "short"), hold("a")]
+    try:
+        assert attempt("b", "--class", "short").returncode == 0
+    finally:
+        release(*holders)
+    # fair share: a at its share (1 of 2 slots), c holds the other, b waits: a may not take the slot c frees
+    a, c, sh = hold("a"), hold("c"), hold("c", "--class", "short")
+    waiter = subprocess.Popen([exe, "--", "true"], env=dict(env, LONCA_PROJECT="b"), stderr=subprocess.PIPE, text=True)
+    try:
+        assert "(queue position 1; while another project waits, one project holds at most 1 of 2 long slots)" in read_line(waiter.stderr)
+        waiter.send_signal(signal.SIGSTOP)   # b stays a live waiter for a while, so a free slot is not taken by it
+        a.kill()                             # the wrapper dies, its command keeps the slot and the project
+        release(c)
+        r = attempt("a", wait="3")
+        assert r.returncode == 75 and "(queue position 2 (this project is at its share" in r.stderr, r
+        r = attempt("c"); assert r.returncode == 0, ("another project is not held back", r)
+        assert attempt("c", "--class", "short").returncode == 75, "a long suite waits: the short suite keeps to its slot"
+        # a stopped waiter stops counting once it has not refreshed its entry for a while
+        time.sleep(2)
+        r = attempt("a", wait="40", fresh="1")
+        assert r.returncode == 0, r
+        assert attempt("c", "--class", "short", fresh="1").returncode == 0, "no fresh long waiter: the short suite takes a long slot"
+    finally:
+        waiter.send_signal(signal.SIGCONT)
+        release(a, sh)
+    assert waiter.wait(30) == 0, "b runs once it is alive again"
+    # a held slot whose holder is not registered yet counts as the prober's own project
+    ghost = subprocess.Popen([sys.executable, "-c", "import fcntl,os,sys;f=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT);"
+                              "fcntl.flock(f,fcntl.LOCK_EX);print('ready',flush=True);sys.stdin.read()",
+                              str(home / ".local/state/lonca/test-slots/slot-0")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    c = hold("c")
+    waiter = subprocess.Popen([exe, "--", "true"], env=dict(env, LONCA_PROJECT="b"), stderr=subprocess.PIPE, text=True)
+    try:
+        assert read_line(ghost.stdout) == "ready\n"
+        read_line(waiter.stderr)
+        waiter.send_signal(signal.SIGSTOP)
+        release(c)
+        assert attempt("a", wait="2").returncode == 75, "the unregistered holder may be a's: a is at its share"
+    finally:
+        waiter.send_signal(signal.SIGCONT)
+        release(ghost)
+    assert waiter.wait(30) == 0
+    # three projects: a holds two of three slots, b one; c waits; a's second waiter goes after c
+    config.write_text(LIMITS_OFF + "test_slots = 3\n")
+    log = home / "order"
+    a1, a2, b = hold("a"), hold("a"), hold("b")
+    c = subprocess.Popen([exe, "--", "sh", "-c", f"echo c >> {log}"], env=dict(env, LONCA_PROJECT="c"), stderr=subprocess.PIPE, text=True)
+    a3 = None
+    try:
+        read_line(c.stderr)
+        a3 = subprocess.Popen([exe, "--", "sh", "-c", f"echo a3 >> {log}"], env=dict(env, LONCA_PROJECT="a"), stderr=subprocess.PIPE, text=True)
+        said, deadline = "", time.time() + 20
+        while "(this project is at its share" not in said and time.time() < deadline:
+            said += read_line(a3.stderr)
+        assert "(this project is at its share" in said, said
+        release(b)
+        assert c.wait(30) == 0 and a3.wait(30) == 0
+    finally:
+        release(a1, a2)
+    assert log.read_text().split() == ["c", "a3"], log.read_text()
+
+
+def queue_entries(home):
+    """Waiters joining while others scan: a live waiter's entry is always complete and never removed."""
+    env = fixture_env(home)
+    (home / ".config/lonca").mkdir(parents=True)
+    (home / ".config/lonca/config.toml").write_text(LIMITS_OFF + "test_slots = 1\n")
+    sys.path.insert(0, str(SRC / "bin"))
+    from lonca_test_resource import waiting_projects
+    exe = str(SRC / "bin/test-slot")
+    h = subprocess.Popen([exe, "--", "sh", "-c", "echo ready; cat >/dev/null"], env=env, stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True)
+    assert read_line(h.stdout) == "ready\n"
+    queue = home / ".local/state/lonca/test-slots/queue"
+    waiters = [subprocess.Popen([exe, "--", "true"], env=dict(env, LONCA_PROJECT=f"p{i}"), stderr=subprocess.DEVNULL)
+               for i in range(12)]
+    try:
+        seen, deadline = 0, time.time() + 20
+        while seen < 12 and time.time() < deadline:
+            projects = waiting_projects(queue)
+            assert all(p.startswith("p") for p in projects), projects   # never an empty entry
+            assert len(projects) >= seen, "a live waiter's entry vanished"
+            seen = len(projects)
+        assert seen == 12, seen
+    finally:
+        h.stdin.close()
+        assert h.wait(30) == 0
+        assert all(w.wait(60) == 0 for w in waiters)
+
+
+def probe_safety(home):
+    """The class never changes a resource lock; an unreadable lock is never read as free; tmp leftovers are swept."""
+    env = fixture_env(home)
+    (home / ".config/lonca").mkdir(parents=True)
+    (home / ".config/lonca/config.toml").write_text(LIMITS_OFF + "test_slots = 2\n")
+    exe = str(SRC / "bin/test-slot")
+    h = subprocess.Popen([exe, "--class", "short", "--resource", "db", "--", "sh", "-c", "echo ready; cat >/dev/null"], env=env,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert read_line(h.stdout) == "ready\n"
+        for flags in ((), ("--class", "short"), ("--class", "long")):
+            r = subprocess.run([exe, "--max-wait", "0", *flags, "--resource", "db", "--", "true"], env=env, capture_output=True, text=True)
+            assert r.returncode == 75, (flags, r)
+    finally:
+        h.stdin.close()
+        assert h.wait(30) == 0
+    # a registration that cannot be opened is not free: it is not removed and its slot stays counted
+    import errno
+    import lonca_test_resource as L
+    folder = home / ".local/state/lonca/test-slots"
+    long_holder = subprocess.Popen([exe, "--", "sh", "-c", "echo ready; cat >/dev/null"], env=dict(env, LONCA_PROJECT="a"),
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert read_line(long_holder.stdout) == "ready\n"
+        real_open = os.open
+
+        def failing(path, *a, **k):
+            if "holders" in str(path):
+                raise OSError(errno.EMFILE, "too many open files")
+            return real_open(path, *a, **k)
+        os.open = failing
+        try:
+            assert L.probe(next((folder / "holders").iterdir())) is L.UNKNOWN
+            L.sweep_holders(folder)
+            known, unknown = L.held_slots(folder)
+        finally:
+            os.open = real_open
+        assert known == [] and unknown == {"long": 1, "short": 0}, (known, unknown)
+        assert len(list((folder / "holders").iterdir())) == 1, "the registration survived the failed probe"
+        # `lonca status` tag for a short suite on a long slot
+        (folder / "tmp").mkdir(exist_ok=True)
+        old = folder / "tmp" / "old"
+        old.write_text("")
+        os.utime(old, (1, 1))
+        short = subprocess.Popen([exe, "--class", "short", "--", "sh", "-c", "echo ready; cat >/dev/null"], env=dict(env, LONCA_PROJECT="a"),
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            assert read_line(short.stdout) == "ready\n"
+            short2 = subprocess.Popen([exe, "--class", "short", "--", "sh", "-c", "echo ready; cat >/dev/null"], env=dict(env, LONCA_PROJECT="a"),
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            try:
+                assert read_line(short2.stdout) == "ready\n"
+                known, unknown = L.held_slots(folder)
+                assert sorted(k[0] for k in known) == ["long", "short", "short-on-long"], known
+                assert unknown == {"long": 0, "short": 0}, unknown   # the short-on-long holder fills one long slot, once
+            finally:
+                short2.stdin.close(); short2.wait(30)
+        finally:
+            short.stdin.close(); short.wait(30)
+        assert not old.exists(), "tmp leftovers older than a day are swept"
+    finally:
+        long_holder.stdin.close()
+        long_holder.wait(30)
+
 
 if __name__ == "__main__":
-    tests = (test_slot_pressure, named_slots, test_slot, merge_pr_unknown, merge_checks_events, lane_env_fallback, resource_setup)
+    tests = (test_slot_pressure, named_slots, test_slot, slot_classes, queue_entries, probe_safety, merge_pr_unknown, merge_checks_events, lane_env_fallback, resource_setup)
     if sys.argv[1:] == ["--smoke"]:
         print("SKIP lane_containers (requires the Ubuntu Docker/Compose fixture)")
     else:
