@@ -443,7 +443,7 @@ base = HOME / ".cache/ai-runs"
 slugs = {str(root): names([root]) for root in projects}
 for folder, members in runs.items():
     if (any(folder.parent.name not in slugs[rec["project"]] for rec in members) or folder.parent.parent != base or folder.parent.name == "setup"
-            or any(rec["run_id"] != identity(folder) or rec.get("base") != "-" and Path(rec["worktree"]).exists() for rec in members)
+            or any(rec.get("run_id") != identity(folder) or rec.get("base") != "-" and Path(rec["worktree"]).exists() for rec in members)
             or set(folder.glob("*.lane.json")) != {Path(rec["result"] + ".lane.json") for rec in members}):
         continue
     if safe_to_sweep(folder, 30 * 24):

@@ -178,31 +178,44 @@ if [ $ro = 1 ]; then
   quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
 else
 # Worktrees live under ~/.herdr/worktrees: Claude already trusts that folder (no trust prompt in lanes).
-# <parent>-<repo> keeps same-named repos of different projects apart
-wt="$HOME/.herdr/worktrees/$rkey/$(printf '%s' "$branch" | tr '/' '-')"
-[ $resume = 0 ] || wt=$r_worktree   # the recorded path, not a recomputed one
+if [ $resume = 0 ]; then
+  wt=$(python3 "$(dirname "$(realpath "$0")")/lonca_registry.py" --branch-path "$repo" "$branch")
+else
+  wt=$r_worktree   # the recorded path, not a recomputed one
+fi
 mkdir -p "$(dirname "$wt")"
 [ $resume = 1 ] || python3 "$(dirname "$(realpath "$0")")/lane-pause" held "$repo" "$branch" || exit 1   # a paused lane has this branch
 [ $resume = 0 ] || [ -d "$wt" ] || { echo "lane --resume: the worktree $wt of $name is gone" >&2; exit 1; }
 [ $resume = 1 ] || git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin   # a resumed lane has its worktree; no new branch to start
 [ -n "$base" ] || base=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD | sed 's|^origin/||')
 [ -n "$base" ] || base=main
-if [ -d "$wt" ] && git -C "$wt" rev-parse -q --verify HEAD >/dev/null 2>&1; then
-  [ "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" = "$repo/.git" ] &&
-    [ "$(git -C "$wt" branch --show-current)" = "$branch" ] ||
-    { echo "lane: existing worktree does not match $repo and $branch ($wt); if it holds nothing you need: git -C \"$repo\" worktree remove \"$wt\" (git refuses when it has changes), then start the lane again" >&2; exit 1; }
-  :                                                         # worktree of an earlier run of this lane: reuse it
-elif git -C "$repo" show-ref -q --verify "refs/heads/$branch"; then
-  # the branch is still checked out in a leftover worktree of an earlier lane: reuse it when it is clean, else say what to do
-  other=$(git -C "$repo" worktree list --porcelain | awk -v b="refs/heads/$branch" '$1=="worktree"{p=substr($0,10)} $1=="branch"&&$2==b{print p}')
+if [ $resume = 0 ]; then
+  # Git knows where this branch is checked out, including lanes started with the old folder names.
+  worktrees=$(git -C "$repo" worktree list --porcelain)
+  other=$(printf '%s\n' "$worktrees" | awk -v b="refs/heads/$branch" '$1=="worktree"{p=substr($0,10)} $1=="branch"&&$2==b{print p}')
   if [ -n "$other" ]; then
-    case $other in "$HOME/.herdr/worktrees/"*) ;; *) echo "lane: branch $branch is checked out in $other, outside the lane worktrees; switch that folder to another branch (git -C $other switch -), then start the lane again" >&2; exit 1 ;; esac
-    [ -z "$(git -C "$other" status --porcelain)" ] ||
-      { echo "lane: branch $branch is checked out in $other with uncommitted changes; commit or discard them there, or remove it: git -C $repo worktree remove $other" >&2; exit 1; }
-    wt=$other                                                 # clean leftover worktree of this branch: reuse it
-  else
-    add_worktree -q "$wt" "$branch"                  # rerun of an existing lane branch
+    case $other in "$HOME/.herdr/worktrees/"*) wt=$other ;;
+      *) echo "lane: branch $branch is checked out in $other, outside the lane worktrees; switch that folder to another branch (git -C $other switch -), then start the lane again" >&2; exit 1 ;;
+    esac
   fi
+fi
+if [ $resume = 1 ] || [ -n "$other" ] || [ -e "$wt" ] || [ -L "$wt" ]; then
+  if { [ $resume = 0 ] && [ -z "$other" ]; } ||
+     [ "$(realpath "$wt")" != "$wt" ] ||
+     [ "$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" != "$wt" ] ||
+     [ "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" != "$repo/.git" ] ||
+     [ "$(git -C "$wt" branch --show-current)" != "$branch" ] ||
+     ! git -C "$wt" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    echo "lane: existing worktree does not match $repo and $branch ($wt); move the conflicting path aside or remove its Git worktree before starting the lane again" >&2
+    exit 1
+  fi
+  if [ $resume = 0 ]; then
+    dirty=$(git --no-optional-locks -C "$wt" status --porcelain)
+    [ -z "$dirty" ] ||
+      { echo "lane: branch $branch is checked out in $wt with uncommitted changes; commit or discard them there, or remove it: git -C \"$repo\" worktree remove \"$wt\"" >&2; exit 1; }
+  fi
+elif git -C "$repo" show-ref -q --verify "refs/heads/$branch"; then
+  add_worktree -q "$wt" "$branch"                  # rerun of an existing lane branch
 elif git -C "$repo" show-ref -q --verify "refs/remotes/origin/$branch"; then
   echo "lane: WARNING: $branch already exists on origin (last commit by $(git -C "$repo" log -1 --format='%an, %ar' "origin/$branch" | LC_ALL=C tr -d '[:cntrl:]' | cut -c1-60)); the lane starts on it and may push to it" >&2
   from=origin/$branch

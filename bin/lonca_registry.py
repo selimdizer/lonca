@@ -261,39 +261,59 @@ def resources(root, kind):
                     if marker.is_symlink() or not marker.is_file() or marker.read_text() != data["token"]:
                         continue
                 yield path
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
             continue
+
+
+def read_lane_record(file):
+    """Read one lane record, including older ones that lack optional fields."""
+    strings = ("name", "worktree", "result", "repo", "project", "temp", "base", "branch",
+               "card", "agent", "lead", "brief", "check_of", "session", "start_head")
+    try:
+        rec = json.loads(file.read_bytes())
+        if not isinstance(rec, dict) or "name" not in rec:
+            return None
+        for field in strings:
+            if field in rec:
+                value = rec[field]
+                if not isinstance(value, str) or b"\0" in os.fsencode(value):
+                    return None
+        started = rec.get("started", 0)
+        if isinstance(started, (int, float)) and math.isfinite(started):
+            return rec
+    except (OSError, ValueError, OverflowError, RecursionError):
+        pass
+    return None
 
 
 def records(projects, *, unwatched=None):
     for root, project in projects.items():
         name = None
         for file in resources(root, "lane"):
+            rec = read_lane_record(file)
+            if rec is None or not all(k in rec for k in ("worktree", "result", "repo", "project", "temp", "base", "branch")):
+                continue
             try:
-                rec = json.loads(file.read_bytes())
-                # Fields every record reader uses; anything else is not a lane record.
-                if not all(isinstance(rec[k], str) for k in ("name", "worktree", "result", "repo", "project", "temp")):
-                    continue
                 repo = Path(rec["repo"])
-            except (OSError, ValueError, KeyError, TypeError):
+                if rec["project"] != str(root) and rec["base"] == "-" and file == Path(rec["result"] + ".lane.json"):
+                    # A read lane on a temp copy whose marker carries this project's name counts as this project's.
+                    name = names([root]) if name is None else name
+                    copy = Path(rec["project"])
+                    if copy.resolve() == copy and repo.resolve() == repo and repo.is_relative_to(copy):
+                        owned = {**rec, "project": str(root)}
+                        if name and names([copy]) == name:
+                            yield file, owned
+                        elif unwatched is not None:
+                            unwatched.append({**owned, "owner_marker_unresolved": not name})
+                    continue
+                entry = project["repos"].get(str(repo), {})
+                common = repo / ".git"
+                if (rec["project"] == str(root) and entry.get("ready") and
+                        file == Path(rec["result"] + ".lane.json") and repo.resolve() == repo and
+                        common.is_dir() and identity(common) == entry["identity"]):
+                    yield file, rec
+            except (OSError, RuntimeError):
                 continue
-            if rec["project"] != str(root) and rec.get("base") == "-" and file == Path(rec["result"] + ".lane.json"):
-                # A read lane on a temp copy whose marker carries this project's name counts as this project's.
-                name = names([root]) if name is None else name
-                copy = Path(rec["project"])
-                if copy.resolve() == copy and repo.resolve() == repo and repo.is_relative_to(copy):
-                    owned = {**rec, "project": str(root)}
-                    if name and names([copy]) == name:
-                        yield file, owned
-                    elif unwatched is not None:
-                        unwatched.append({**owned, "owner_marker_unresolved": not name})
-                continue
-            entry = project["repos"].get(str(repo), {})
-            if not (rec["project"] == str(root) and entry.get("ready") and
-                    file == Path(rec["result"] + ".lane.json") and repo.resolve() == repo and
-                    (repo / ".git").is_dir() and identity(repo / ".git") == entry["identity"]):
-                continue
-            yield file, rec
 
 
 def lane_watch_path(rec):
@@ -316,13 +336,21 @@ def clear_paused(rec):
             save(path, cur)
 
 
+def branch_worktree(repo, branch):
+    parent = HOME / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}"
+    label = re.sub(r"[^A-Za-z0-9_.-]", "-", branch)[:64]
+    # Git forbids ~ in refs, so the new names cannot shadow a legacy checkout.
+    return parent / (label + "~" + key(f"{repo}\0{branch}"))
+
+
 def lane_worktree(rec):
     repo, wt = Path(rec["repo"]), Path(rec["worktree"])
     if rec.get("base") == "-":
         return False
     branch = rec["branch"]
-    expected = HOME / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}" / branch.replace("/", "-")
-    if not wt.is_dir() or wt.resolve() != wt or wt != expected or identity(wt) != rec.get("worktree_id"):
+    expected = branch_worktree(repo, branch)
+    legacy = expected.parent / branch.replace("/", "-")
+    if wt not in (expected, legacy) or not wt.is_dir() or wt.resolve() != wt or identity(wt) != rec.get("worktree_id"):
         return False
     git = subprocess.run(["git", "-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir",
                           "--symbolic-full-name", "HEAD"], capture_output=True, text=True)
@@ -1042,9 +1070,16 @@ def lane_containers(rec):
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Check whether Git can safely remove a checkout")
-    parser.add_argument("worktree")
+    parser.add_argument("worktree", nargs="?")
     parser.add_argument("--scratch", action="store_true")
+    parser.add_argument("--branch-path", nargs=2, metavar=("REPO", "BRANCH"))
     args = parser.parse_args()
+    if args.branch_path:
+        repo, branch = args.branch_path
+        print(branch_worktree(Path(repo), branch))
+        sys.exit(0)
+    if args.worktree is None:
+        parser.error("worktree is required")
     reason = worktree_removal_reason(args.worktree, scratch=args.scratch)
     if reason:
         print(reason)
