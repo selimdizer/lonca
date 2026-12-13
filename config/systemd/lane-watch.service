@@ -3,5 +3,5 @@ Description=Tell the lead about lanes that stopped without a report - ~/lonca/bi
 
 [Service]
 Type=oneshot
-Environment=PATH=%h/.local/share/mise/command-wrappers/bin:%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/lonca/bin/lane-watch
