@@ -676,6 +676,7 @@ if sys.argv[1] == "send":
 if sys.argv[1] == "get":
     live = home / "live" / sys.argv[2]
     if not live.is_file():
+        print(json.dumps({"error": {"kind": "not_found"}}), file=sys.stderr)
         sys.exit(3)
     print(json.dumps({"state": "live", "cwd": live.read_text()}))
 """)
@@ -757,6 +758,21 @@ def smoke(base):
     policy = run(SRC / "bin/deja-scope", repo, env=env)
     assert Path(policy).is_file() and f"DEJA_POLICY_FILE={policy}" in argv
     assert run(mcp, cwd=wt, env=mcp_env) == policy
+    if Path("/proc").is_dir():   # lane --close keeps the copy when it cannot inspect running processes
+        for command, script in (("gh", "echo '[]'"), ("docker", "exit 0")):
+            stub = stubs / command
+            stub.write_text(f"#!/bin/sh\n{script}\n")
+            stub.chmod(0o755)
+        linked_env = {**env, "HOME": str(alias)}
+        opened = json.loads(read.with_suffix(".md.lane.json").read_bytes())
+        output = run("lane", "--close", opened["name"], cwd=repo, env=linked_env)
+        assert not read_wt.exists() and f"removed the read copy {read_wt}" in output, output
+        run("lane", "--read", repo, "linked-cleanup", "omp:fixture", brief, read, "main", env=linked_env)
+        read_wt = Path(json.loads(read.with_suffix(".md.lane.json").read_bytes())["worktree"])
+        assert read_wt.parent == wt.parent and read_wt.is_dir()
+        config.write_text("min_free_gb = 0\nworktree_age_hours = 0\n")
+        output = run("ai-cleanup", cwd=repo, env=linked_env)
+        assert not read_wt.exists() and f"removed worktree {read_wt} " in output, output
     print("per-project smoke passed (install, init, fake hc launch, deja MCP inside and outside)")
 
 
