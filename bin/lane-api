@@ -157,8 +157,14 @@ def run(directory, argv):
                 proc.wait()
                 return stop(1, f"lane did not authenticate with the project API key: source {clean(str(d.get('apiKeySource')))[:40]}; nothing was run; check the lane's environment, then lane --resume.")
         if isinstance(d, dict) and d.get("type") == "result":
+            if not inited:   # no auth proof: fail closed
+                proc.kill()
+                proc.wait()
+                return stop(1, "lane did not authenticate with the project API key: the stream gave a result before any init event; check the lane's environment, then lane --resume.")
             result = d
     rc = proc.wait()
+    if not inited:
+        return stop(1, "lane did not authenticate with the project API key: the stream ended without an init event; check the lane's environment, then lane --resume.")
     r = result or {}
     cost = r.get("total_cost_usd") or 0
     text = clean(r["result"]) if isinstance(r.get("result"), str) else ""

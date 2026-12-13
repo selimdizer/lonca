@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Headless API lanes (lonca#1558): .lonca.toml settings, key file checks, the key never in an environment, budget/credit stops, redaction.
+"""Headless API lanes (lonca#1558): .lonca.toml settings, key file checks, the key reaching only Claude's own API calls (apiKeyHelper; no credential variable in its environment), budget/credit stops, redaction.
 A stub `claude` replays real recorded `claude -p --output-format stream-json --verbose` streams (.github/api-streams, from a subscription login,
 ids stripped); no real key."""
-import json, os, shutil, subprocess, sys, tempfile
+import importlib.machinery, importlib.util, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_loader("lane_api", importlib.machinery.SourceFileLoader("lane_api", str(SRC / "bin/lane-api")))
+lane_api = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(lane_api)   # SCRUBBED_ENV and REFUSED_ENV themselves: every name is exercised
 KEY = "sk-test-" + "x" * 8   # lonca:allow-secret (a stub's value)
 
 STUB = r'''#!/usr/bin/env python3
@@ -21,7 +24,7 @@ settings = json.loads(a[a.index("--settings") + 1])
 key = subprocess.run(settings["apiKeyHelper"], shell=True, capture_output=True, text=True).stdout.strip()
 # a tool shell of the run: what environment it would see
 tool_env = subprocess.run(["env"], capture_output=True, text=True).stdout
-open(d + "/seen", "w").write(json.dumps({"argv": a, "key": key, "env_has_key": key in tool_env or any(n in tool_env for n in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH", "ANTHROPIC_FOUNDRY_API_KEY")), "scrub": os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB")}))
+open(d + "/seen", "w").write(json.dumps({"argv": a, "key": key, "env_has_key": key in tool_env or any(l.split("=")[0] in os.environ["STUB_NAMES"].split() for l in tool_env.splitlines()), "scrub": os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB")}))
 if mode in ("ok", "turns", "budget", "over", "oauth"):
     lines = open(os.environ["STREAMS"] + "/" + {"over": "ok"}.get(mode, mode).replace("oauth", "ok") + ".jsonl").read().splitlines()
     for l in lines:
@@ -32,6 +35,13 @@ if mode in ("ok", "turns", "budget", "over", "oauth"):
             r["total_cost_usd"] = 7.25   # a finished run that cost more than the cap
         print(json.dumps(r))
     sys.exit(1 if mode in ("turns", "budget") else 0)
+if mode in ("noinit", "eof"):   # no auth proof: a result before any init event, or the stream ending without one
+    if mode == "noinit":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "unproven", "total_cost_usd": 0.1}))
+    sys.exit(0)
+INIT = json.dumps({"type": "system", "subtype": "init", "apiKeySource": "apiKeyHelper"})
+if mode in ("credit", "text402", "leak", "crash"):
+    print(INIT)
 if mode == "credit":
     print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 402, "result": "whatever the model says", "total_cost_usd": 0.1}))
     sys.exit(1)
@@ -64,7 +74,7 @@ def main():
         proj = base / "proj"
         proj.mkdir()
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), GIT_CONFIG_GLOBAL=str(home / ".gitconfig"),
-                   STUB_DIR=str(stubs), STREAMS=str(SRC / ".github/api-streams"), ANTHROPIC_API_KEY="sk-inherited", ANTHROPIC_AUTH_TOKEN="tok-inherited", ANTHROPIC_CUSTOM_HEADERS="x: y", CLAUDE_CODE_OAUTH_TOKEN="oauth-inherited", CLAUDE_CODE_OAUTH_REFRESH_TOKEN="r", ANTHROPIC_FOUNDRY_API_KEY="f", PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}")
+                   STUB_DIR=str(stubs), STREAMS=str(SRC / ".github/api-streams"), STUB_NAMES=" ".join(lane_api.SCRUBBED_ENV), **{n: "inherited" for n in lane_api.SCRUBBED_ENV}, PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}")
         env.pop("LONCA_PROJECT", None)
         run = lambda *a: subprocess.run([sys.executable, *map(str, a)], capture_output=True, text=True, env=env, cwd=proj)
         api = lambda *a: run(bin_ / "lane-api", *a)
@@ -140,7 +150,7 @@ def main():
             assert KEY not in f.read_text() or f.name == "seen", f
 
         # another provider or account: refused at the start, with the one notice and the lane marked; nothing reaches claude
-        for v in ("ANTHROPIC_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS"):
+        for v in lane_api.REFUSED_ENV:
             for f in ("tell", "marks", "seen"):
                 (stubs / f).unlink(missing_ok=True)
             mode("ok")
@@ -166,6 +176,16 @@ def main():
         assert (stubs / "marks").read_text().strip() == "mark demo-x" and "source none" in ans.read_text() and "ok\n" != ans.read_text()
         for f in ("tell", "marks"):
             (stubs / f).unlink(missing_ok=True)
+
+        for m in ("noinit", "eof"):
+            mode(m)
+            ans.unlink(missing_ok=True)
+            r = api("run", proj, "--lead", "t7h", "--lane", "demo-x", "--mark", "--answer", ans, "--", "p")
+            sent = (stubs / "tell").read_text().splitlines()
+            assert r.returncode == 1 and len(sent) == 1 and "did not authenticate" in sent[0] and "unproven" not in ans.read_text(), (m, r, sent)
+            assert (stubs / "marks").read_text().strip() == "mark demo-x", m
+            for f in ("tell", "marks"):
+                (stubs / f).unlink(missing_ok=True)
 
         # a finished run is not a stop, whatever it cost; the model's own words never count as "no credit"
         for m in ("over", "text402"):
