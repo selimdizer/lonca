@@ -52,7 +52,7 @@ def main():
             root = (W / n).resolve()
             (reg / (hashlib.sha256(os.fsencode(root)).hexdigest() + ".json")).write_text(json.dumps({"root": str(root)}))
         log = d / "log"
-        env = {**{k: v for k, v in os.environ.items() if k != "LONCA_LANE"}, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+        env = {**{k: v for k, v in os.environ.items() if k not in ("LONCA_LANE", "LONCA_PROJECT")}, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
                "GIT_CONFIG_GLOBAL": str(home / ".gitconfig"), "LOG": str(log), "W": str(W), "HC_TERMINAL_ID": "t1",
                "PATH": ":".join([str(d)] + [x for x in os.environ["PATH"].split(":") if not x.endswith("/shims")])}
 
@@ -243,11 +243,13 @@ def main():
         before = {f.name: f.stat().st_mtime_ns for f in nd.glob("*.log") if f.name != "dhl.log"}
         run("--done", "sc")
         assert before == {f.name: f.stat().st_mtime_ns for f in nd.glob("*.log") if f.name != "dhl.log"}
+        odd_folder = nd / ".seen" / "odd"
+        odd_folder.write_text("a file where the terminal's folder belongs")
         stale = nd / ".seen" / "t20" / "old"
         stale.write_text("")
         os.utime(stale, (1, 1))
         run("--notice", "prune", "--affects", "dhl", "--id", "pr")
-        assert not stale.exists()
+        assert not stale.exists() and odd_folder.is_file()
         # a folder outside every project has no notices; the same terminal then enters a project and sees them (no cached "no project")
         outside = d / "elsewhere"
         outside.mkdir()

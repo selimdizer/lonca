@@ -149,19 +149,30 @@ TERM["status"] = "working"
 d2 = tempfile.mkdtemp(prefix="stuck-")
 try:   # the session log of a lane that merely quotes the words: quiet; one with the error entry: told once, with the provider's message
     lg = Path(d2, "t.jsonl")
+    project = Path(d2, "project")
+    project.mkdir()
+    (project / ".lonca.toml").write_text('name = "test"\nsecrets = ["./values.txt"]\n')
+    literal = "a locally declared test value"
+    (project / "values.txt").write_text(literal + "\n")
+    rec["project"] = str(project)
     lg.write_text(json.dumps(claude_quote) + "\n"); LOG[0] = str(lg)
     rec["agent"] = "claude:x"; env["stuck"](rec)
     assert len(sent) == 3, sent
-    lg.write_text(json.dumps(claude_ok) + "\n" + json.dumps(claude_err) + "\n"); env["stuck"](rec); env["stuck"](rec)
-    assert len(sent) == 4 and "5-hour limit" in sent[-1] and "provider limit or overload" in sent[-1], sent
+    err = j(claude_err)[0]
+    err["message"]["content"][0]["text"] += " " + literal
+    lg.write_text(json.dumps(claude_ok) + "\n" + json.dumps(err) + "\n"); env["stuck"](rec); env["stuck"](rec)
+    assert len(sent) == 4 and "provider limit or overload" in sent[-1], sent
+    assert literal not in sent[-1] and "withheld" in sent[-1]
 finally:
     shutil.rmtree(d2)
 LOG[0] = None
+aged = {"id": "7:abc", "since": time.time() - 360}
 rec = {"name": "lane-y", "base": "main", "branch": "b", "repo": os.getcwd(), "agent": "claude:x", "temp": "/t", "result": "/nonexistent/y.result.md",
-       "worktree": "/nowhere", "pr_bad": {"id": "7:abc", "since": 1}}
+       "worktree": "/nowhere", "pr_bad": aged}
+TERM["status"] = "idle"
 gh["hang"] = True
 env["stuck"](rec)
-assert rec["pr_bad"] == {"id": "7:abc", "since": 1} and len(sent) == 4                          # a hung gh changes nothing
+assert rec["pr_bad"] == aged and len(sent) == 4                          # a hung gh changes nothing
 env["lane_prs"].cache_clear()
 gh["hang"] = False
 gh["prs"] = [{"number": 7, "headRefOid": "abc", "state": "OPEN", "isCrossRepository": False,
@@ -169,6 +180,21 @@ gh["prs"] = [{"number": 7, "headRefOid": "abc", "state": "OPEN", "isCrossReposit
 assert env["lane_prs"](rec["repo"], rec["branch"], rec["base"]) == gh["prs"]   # the READY lookup primes the shared snapshot
 env["stuck"](rec)
 assert gh["reads"] == 2 and len(sent) == 5 and "CONFLICTING" in sent[-1], sent
+for status in ("working", None):
+    TERM["status"] = status
+    env["stuck"](dict(rec, screen_told={}))
+    assert len(sent) == 5, sent
+TERM["status"] = "working"
+env["stuck"](rec)
+assert "pr_bad" not in rec
+for status in ("idle", {"state": "done"}):
+    TERM["status"] = status
+    env["stuck"](rec)
+    assert len(sent) == 5, sent   # work ended recently, so a new wait starts
+TERM["status"] = "idle"
+rec["pr_bad"]["since"] -= 360
+env["stuck"](rec)
+assert len(sent) == 6 and "CONFLICTING" in sent[-1], sent
 # a lane whose terminal is gone (or not its own) gets no repeated-finding notice, even with three NEEDS_WORK rounds on file
 nd = tempfile.mkdtemp(prefix="stuck-")
 try:

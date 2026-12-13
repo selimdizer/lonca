@@ -5,6 +5,7 @@ import re
 import stat
 import time
 from pathlib import Path
+from lonca_registry import timeout_from_env
 
 RESOURCE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 COMMAND_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
@@ -37,7 +38,8 @@ def resource_held(name):
     return False
 
 
-WAIT_FRESH = 15   # seconds: a waiter refreshes its queue entry every poll (2 s); a stopped or hung one stops counting. LONCA_WAIT_FRESH overrides it (tests)
+# A waiter refreshes its entry every poll (2 s); a stopped or hung one stops counting.
+WAIT_FRESH = timeout_from_env("LONCA_WAIT_FRESH", 15)   # override for tests
 
 
 UNKNOWN = "unknown"   # probe could not tell (EMFILE, permission, ...): never treated as free
@@ -114,6 +116,6 @@ def waiting_projects(queue):
     now = time.time()
     for entry in entries:
         info = probe(entry)
-        if isinstance(info, tuple) and now - info[1] < float(os.environ.get("LONCA_WAIT_FRESH") or WAIT_FRESH):
+        if isinstance(info, tuple) and now - info[1] < WAIT_FRESH:
             found.append(info[0])
     return found

@@ -3,6 +3,7 @@
 name; memory-context follows the group the memory index assigns to the folder; `bin/rmtemp` removes only a directory it
 is allowed to remove; a project's `lane_memory_max` reaches the lane's systemd scope."""
 import hashlib, json, os, select, shutil, subprocess, sys, tempfile
+from pwd import getpwuid
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -129,7 +130,7 @@ def rmtemp(home):
     """`bin/rmtemp` removes a directory only when it is a temp, ours, no mount point and unused, and only where
     ai-cleanup may sweep: a cache folder is not a deletion target except Lonca's own tmpdir."""
     # Fixture homes live under TMPDIR, itself a temp root: the temp root here is its own, outside every fixed one.
-    outside_root = Path(tempfile.mkdtemp(dir=os.path.expanduser("~"))).resolve()
+    outside_root = Path(tempfile.mkdtemp(dir=getpwuid(os.getuid()).pw_dir)).resolve()
     try:
         temp = outside_root / "cache"
         tmpdir = temp / "lonca/tmp"
@@ -222,6 +223,9 @@ def lane_memory_max(home):
     marker.write_text('name = "p"\nlane_memory_max = "8G"\n')
     r = old_python()
     assert r.returncode == 0 and r.stdout.strip() == "8G", (r.stdout, r.stderr)
+    marker.write_text('name = "p"\n[lane]\nlane_memory_max = 8\n')
+    for r in (run(SRC / "bin/lonca-project", "--memory-max", root, env=env, ok=False), old_python()):
+        assert r.returncode == 0 and not r.stdout and not r.stderr, r
 
 
 def claude_settings(home):
@@ -236,7 +240,8 @@ def claude_settings(home):
         assert r.returncode == 2 and "settings.local.json" in r.stderr and "Traceback" not in r.stderr, (text, r.stderr)
 
 
-base = Path(tempfile.mkdtemp()).resolve()
+# rmtemp fixtures need a known system temp root, not the calling lane's own TMPDIR.
+base = Path(tempfile.mkdtemp(dir="/tmp")).resolve()
 try:
     for t in (kanzo_set, memory_group, rmtemp, lane_memory_max, claude_settings):
         home = base / t.__name__

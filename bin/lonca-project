@@ -9,7 +9,8 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
   lonca-project --lane-env <dir>   the marker's [lane.env] table as shell `export` lines (`lane` gives them to every
                                    lane); exits with an error rather than skip an entry it cannot apply.
   lonca-project --resources <dir>  the names of the marker's `[resources.<name>]` tables, one per line (test-slot resources).
-  lonca-project --memory-max <dir> the marker's `lane_memory_max` (e.g. "8G"); nothing when unset. `lane` uses it
+  lonca-project --memory-max <dir> the marker's `lane_memory_max` (e.g. "8G"); exit 0 with no output without a marker
+                                   or a configured cap. `lane` uses it
                                    for its systemd scope instead of 16G.
   lonca-project --resource-shims <folder> <dir> makes PATH shims for the marker's [resources.<name>] commands.
 """
@@ -52,8 +53,19 @@ def marker_value(path, key):
             except tomllib.TOMLDecodeError as e:
                 fail(f"lonca-project: {toml_error(path, e)}")
     except ImportError:  # older Python (macOS ships 3.9): the one key Lonca reads
-        m = re.search(r"^\s*" + re.escape(key) + r"\s*=\s*[\"']([^\"']*)[\"']", open(path).read(), re.M)
-        return m.group(1) if m else None
+        with open(path, encoding="utf-8") as file:
+            for line in file:
+                if line.lstrip().startswith("["):
+                    break   # a key under a TOML table is never a top-level setting
+                match = re.fullmatch(r"[ \t]*" + re.escape(key) + r"[ \t]*=[ \t]*(.*?)[ \t]*(?:#.*)?", line.rstrip("\r\n"))
+                if match:
+                    raw = match.group(1)
+                    quoted = re.fullmatch(r"""(?:"([^"\\]*)"|'([^']*)')""", raw)
+                    if quoted:
+                        return quoted.group(1) if quoted.group(1) is not None else quoted.group(2)
+                    if key == "lane_memory_max":
+                        fail(f"lonca-project: lane_memory_max in {path}: must be a quoted systemd size such as \"8G\"")
+                    return None
 
 def marker_name(path):
     return marker_value(path, "name")
@@ -61,15 +73,7 @@ def marker_name(path):
 def lane_memory_max(path):
     value = marker_value(path, "lane_memory_max")
     if value is None:
-        # Without tomllib (Python < 3.11) marker_value finds no bare value; a quoted one it returns. Either way, a key
-        # whose value is not a quoted string is an error, not an absent cap (a bare 8 is bytes, not a size we accept).
-        m = re.search(r"^\s*lane_memory_max\s*=\s*(.+?)\s*(?:#.*)?$", open(path).read(), re.M)
-        if not m:
-            return None
-        raw = m.group(1)
-        if not re.fullmatch(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'", raw):
-            fail(f"lonca-project: lane_memory_max in {path}: {raw} must be a quoted systemd size such as \"8G\"")
-        value = raw[1:-1]
+        return None
     if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*[KMGTP]?", value):
         fail(f"lonca-project: lane_memory_max in {path}: {value!r} is not a systemd size such as \"8G\" (a positive number, optional K/M/G/T/P)")
     return value
@@ -132,7 +136,8 @@ def lane_env(path):
         if (name in ("LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "IFS", "CDPATH", "ENV", "SHELLOPTS", "BASHOPTS",
                      "PS4", "PROMPT_COMMAND", "BASH_XTRACEFD", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "NODE_OPTIONS",
                      "GCONV_PATH", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PERL5OPT", "PERL5LIB", "PERLLIB",
-                     "RUBYOPT", "RUBYLIB", "NODE_PATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS")
+                     "RUBYOPT", "RUBYLIB", "NODE_PATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+                     "GIT_SSH", "GIT_SSH_COMMAND")
                 or name.startswith(("DYLD_", "BASH_FUNC_"))):
             bad(f"{name} changes how the lane's shells or programs run; not allowed here")
         if not isinstance(value, str) or "\0" in value:

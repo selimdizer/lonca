@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from pwd import getpwuid
 
 from lead_shell import lead_shell  # noqa: E402
 
@@ -28,7 +29,7 @@ def disk_pressure(home):
     stubs.mkdir()
     btrfs = stubs / "btrfs"
     btrfs.write_text('#!/bin/sh\n[ "$LC_ALL" = C ] && [ "$#" = 4 ] && [ "$*" = "filesystem usage -b $HOME" ] || exit 2\n'
-                     'printf "unprivileged overview only\\n" >&2\ncat "$HOME/btrfs-usage"\n')
+                     'printf "usage\\n" >> "$HOME/btrfs-calls"\nprintf "unprivileged overview only\\n" >&2\ncat "$HOME/btrfs-usage"\n')
     btrfs.chmod(0o755)
     env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1",
@@ -70,12 +71,32 @@ with patch('lonca_disk._btrfs_mount', return_value=Path.home() if sys.argv[2] ==
     assert "btrfs balance start -dusage=10 -musage=5" in refused.stderr and "btrfsmaintenance" in refused.stderr, refused
     probe = run("probe")
     assert probe.returncode == 0 and probe.stdout.strip() == "0 930 1000", probe
+    calls = home / "btrfs-calls"
+    calls.write_text("")
     status = run("lonca", "status")
     assert status.returncode == 0 and status.stdout.count(warning) == 1, status
+    assert calls.read_text().splitlines() == ["usage"]
     cleanup = run("ai-cleanup")
     assert cleanup.returncode == 0 and cleanup.stdout.count(warning) == 1, cleanup
     log = home / ".cache/ai-runs/setup/cleanup.log"
     assert log.read_text().count(warning) == 1, log.read_text()
+    # Use the file descriptor's mount ID rather than choosing an earlier mount over the same path.
+    mount_probe = r"""
+import os, sys
+from pathlib import Path
+from unittest.mock import mock_open, patch
+sys.path.insert(0, sys.argv[1])
+from lonca_disk import _btrfs_mount
+mounts = '51 1 0:8 / /some\\040mount rw - ext4 dev rw\n52 1 0:9 / /some\\040mount rw - btrfs dev rw\n'
+with patch('lonca_disk.os.open', return_value=4) as start, patch('lonca_disk.os.close') as close, \
+     patch('lonca_disk.Path.read_text', autospec=True, return_value='mnt_id:\t52\n') as fdinfo, \
+     patch('lonca_disk.open', mock_open(read_data=mounts)):
+    assert _btrfs_mount('/some mount/dir') == Path('/some mount')
+    start.assert_called_once_with('/some mount/dir', os.O_PATH)
+    fdinfo.assert_called_once_with(Path('/proc/self/fdinfo/4'))
+    close.assert_called_once_with(4)
+"""
+    subprocess.run(["python3", "-c", mount_probe, str(BIN)], env=env, check=True)
     for unallocated, metadata in ((20 * 2**30, high), (0, "Metadata,DUP: Size:1000, Used:899 (89.90%)"),
                                   (0, "Metadata,DUP: Size:1000, Used:900 (90.00%)"), (0, "no metadata"),
                                   ("unknown", high), (0, high + "\nMetadata,RAID1: truncated")):
@@ -207,7 +228,7 @@ print(legacy.directory)
     assert not (home / "docs/.lonca-tmpdir").exists()
     # --adopt marks only a folder strictly inside a temp or cache folder (even an empty one); other folders need --force
     # (`lonca init --adopt-tmpdir`); a shared temp folder, HOME or anything holding them is never marked.
-    elsewhere = Path(tempfile.mkdtemp(dir=BIN.parent, prefix=".adopt-test-"))
+    elsewhere = Path(tempfile.mkdtemp(dir=getpwuid(os.getuid()).pw_dir, prefix=".adopt-test-")).resolve()
     try:
         for folder, files in ((elsewhere, True), (elsewhere / "empty", False)):
             folder.mkdir(exist_ok=True)
@@ -732,6 +753,8 @@ if sys.argv[1] == "send" and (home / "send.sleep").exists():
 if sys.argv[1] == "send" and (home / "send.fail").exists():   # hc says the terminal is gone
     print(json.dumps({"error": {"kind": "not_found", "message": "no terminal"}}), file=sys.stderr)
     sys.exit(3)
+if sys.argv[1] == "send" and (home / "send.blocked").exists():
+    sys.exit(9)
 if sys.argv[1] == "kill":
     killed[sys.argv[2]] = time.time(); (home / "killed.json").write_text(json.dumps(killed))
     if (home / "killhook.py").exists():
@@ -753,6 +776,10 @@ elif sys.argv[1] == "get":
 """)
     terms = home / "terms.json"
     terms.write_text(json.dumps({"lead-cwd": str(root)}))
+    def state_of(temp_dir):
+        key = lambda p: hashlib.sha256(os.fsencode(p)).hexdigest()
+        return home / ".local/state/lonca/activity" / key(root) / "watch" / (key(temp_dir) + ".json")
+
     lanes = {}
     for lane, name in (("copy-ours", "test"), ("copy-stranger", "stranger")):
         copy = home / "copies" / lane / "src"
@@ -774,6 +801,9 @@ elif sys.argv[1] == "get":
     copy_marker = home / "copies/copy-ours/src/.lonca.toml"
     saved_marker = copy_marker.read_bytes()
     notice = "UNWATCHED: copy-ours"
+    copy_state = state_of(temp / "lane-copy-ours")
+    copy_state.parent.mkdir(parents=True, exist_ok=True)
+    copy_state.write_text(json.dumps({"paused": True}))
     for _ in range(2):  # a repaired copy rejoins the watcher and may report a later break
         before = len(calls.read_text())
         copy_marker.write_bytes(b"\xff")
@@ -784,6 +814,23 @@ elif sys.argv[1] == "get":
         assert "get copy-ours" not in sent, sent  # uncertain copy identity must not drive terminal or worktree actions
         copy_marker.write_bytes(saved_marker)
         assert notice not in run(BIN / "lane-watch")
+        assert json.loads(copy_state.read_text()) == {"paused": True}
+
+    # The receipt still identifies the owner of a valid copy even when its own marker cannot be read.
+    owner_marker = root / ".lonca.toml"
+    saved_owner = owner_marker.read_bytes()
+    owner_marker.write_bytes(b"\xff")
+    before = len(calls.read_text())
+    assert notice + " —" in run(BIN / "lane-watch")
+    assert notice not in run(BIN / "lane-watch")
+    assert notice not in calls.read_text()[before:]
+    assert json.loads(copy_state.read_text()).get("unwatched_pending")
+    owner_marker.write_bytes(saved_owner)
+    copy_marker.write_bytes(b"\xff")
+    assert notice in run(BIN / "lane-watch")   # now the registered lead can be verified
+    copy_marker.write_bytes(saved_marker)
+    assert notice not in run(BIN / "lane-watch")
+    copy_state.unlink()
     for result in lanes.values():
         result.write_text("report")
         os.utime(result, (time.time() - 700, time.time() - 700))
@@ -974,7 +1021,21 @@ finally:
             run(BIN / "lane-watch")
             assert not sent(), "a young shell was reported"
             lw_env = dict(env, LONCA_STALE_HOURS="0")
-            out = subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True).stdout
+            # A manual watcher and the timer can overlap while the first send is still in hc.
+            (home / "send.sleep").write_text("1")
+            cmd = [str(BIN / "lane-watch")]
+            with subprocess.Popen(cmd, env=lw_env, stdout=subprocess.PIPE, text=True) as first:
+                try:
+                    deadline = time.monotonic() + 15
+                    while not sent() and first.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    assert len(sent()) == 1 and first.poll() is None
+                    second = subprocess.run(cmd, env=lw_env, capture_output=True, text=True, check=True, timeout=30)
+                    out = first.communicate(timeout=30)[0] + second.stdout
+                finally:
+                    if first.poll() is None:
+                        first.kill()
+                    (home / "send.sleep").unlink()
             assert len(sent()) == 1 and "sleep" in sent()[0] and "hunter2" not in out + sent()[0], out
             subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True)
             assert len(sent()) == 1, "told again for the same shells"
@@ -1091,10 +1152,6 @@ finally:
         running.wait()
         running.stdout.close()
     # `lane --close`: the lead ends a lane on purpose. lane-watch never calls it STALLED; nothing is lost.
-    def state_of(temp_dir):
-        return Path(run("python3", "-c", "import sys; sys.path.insert(0, sys.argv[3]); from lonca_registry import STATE, key; "
-                        "print(STATE / 'activity' / key(sys.argv[1]) / 'watch' / (key(sys.argv[2]) + '.json'))",
-                        str(root), str(temp_dir), str(BIN)).strip())
     def close_record(tag):
         return home / f".cache/ai-runs/test/close-{tag}/result.lane.json"
 
@@ -1398,7 +1455,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     quick = {**env, "LONCA_HC_TIMEOUT": "1"}
     t0 = time.time()
     out = subprocess.run([BIN / "lane-watch"], cwd=home, env=quick, text=True, capture_output=True, check=True).stdout
-    assert cwt.is_dir() and "closed close-hung" not in out and "STALLED: close-hung" not in out and time.time() - t0 < 25, out
+    assert cwt.is_dir() and "close-hung: hc did not answer" in out and "STALLED: close-hung" not in out and time.time() - t0 < 25, out
     (home / "hang").write_text("ls --json")   # the terminal list: cannot tell what the lane started
     out = subprocess.run([BIN / "lane-watch"], cwd=home, env=quick, text=True, capture_output=True, check=True).stdout
     assert cwt.is_dir() and "closed close-hung" not in out, out
@@ -1424,6 +1481,10 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         assert r.returncode == 0 and "could not list networks" in r.stdout and not cwt.exists(), r.stdout + r.stderr
         (stubs / "docker").write_text("#!/bin/sh\nexit 1\n")
         assert "docker ps failed" in probed_docker(stubs, nosock)
+        (stubs / "docker").write_text("#!/bin/sh\nexec /bin/sleep 30\n")
+        hung_docker = subprocess.run(["python3", "-c", probe_docker, str(BIN), str(stubs), str(nosock)],
+                                     env={**env, "LONCA_DOCKER_TIMEOUT": "0.2"}, capture_output=True, text=True, timeout=10)
+        assert hung_docker.returncode == 0 and hung_docker.stdout.count("docker did not answer") == 2, hung_docker
     finally:
         (stubs / "docker").unlink()
     # lane-watch closing a lane never overwrites the closed_at a `lane --close` wrote while it looked
@@ -1735,6 +1796,20 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     prose = home / "prose.md"; prose.write_text("just prose, no list\n")
     r = tellfix("close-auto", str(prose))
     assert r.returncode == 0 and "no numbered items" in r.stderr and "round_at" not in stat(state_of(ctemp)), r.stderr
+    prose.write_text("1.\nJust prose under it.\n")
+    r = tellfix("close-auto", str(prose))
+    assert r.returncode == 0 and "no numbered items" in r.stderr and "round_at" not in stat(state_of(ctemp)), r.stderr
+    t = stat(terms)
+    t["close-auto"].update(created_ms=123, foreground={"pid": 42})
+    terms.write_text(json.dumps(t))
+    (home / "send.blocked").touch()
+    r = tellfix("close-auto", str(fix))
+    assert r.returncode == 0 and "queued" in r.stdout and "round_at" not in stat(state_of(ctemp)), r
+    run(BIN / "tell", "--flush")
+    assert "round_at" not in stat(state_of(ctemp))
+    (home / "send.blocked").unlink()
+    run(BIN / "tell", "--flush")
+    assert stat(state_of(ctemp))["round_items"] == ["1. fix it"]
     # An older run gains a launch ID in its watch state. Its registered launch record stays intact.
     ctemp_ot = temp / "lane-close-ot"
     cwt = wt_base / "close-ot"
@@ -1922,6 +1997,10 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     run(BIN / "lane-watch", "--dry-run")
     run(BIN / "ai-cleanup", "--dry-run")   # the other record readers accept the mapped record
     run(BIN / "kanzo-sync", "--dry-run")
+    (stubs / "kanzo").write_text("#!/bin/sh\nexec /bin/sleep 30\n")
+    hung_kanzo = subprocess.run([BIN / "kanzo-sync", "--dry-run"], env={**env, "LONCA_KANZO_SYNC_TIMEOUT": "0.2"},
+                                 capture_output=True, text=True, timeout=10)
+    assert hung_kanzo.returncode == 0 and "kanzo export did not answer" in hung_kanzo.stdout, hung_kanzo
     gone_result = home / ".cache/ai-runs/test/gone/result"
     gone_result.parent.mkdir()
     Path(str(gone_result) + ".lane.json").write_text(json.dumps({
@@ -1937,6 +2016,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="disk pressure ") as folder:
             disk_pressure(Path(folder).resolve())
         print("btrfs disk pressure passed")
-    with tempfile.TemporaryDirectory() as folder:
+    # The tmpdir-marker fixture needs an isolated HOME outside the lane's TMPDIR.
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         check(Path(folder).resolve())
     print("project job boundaries passed")

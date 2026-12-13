@@ -20,13 +20,15 @@ A lane with a report and an open PR whose checks are complete for its current he
 evidence for the tier) gets one `READY: <repo>#<pr> head <sha> — run merge-pr` per head to its lead.
 A live lane that is stuck gets one `STUCK: <lane> — <why>` per episode (via tell, lonca_stuck): hc status `blocked` (a permission prompt or dialog;
 a short redacted line of the screen goes along), a quota/credit/limit error in the agent's own session log (Claude transcript `isApiErrorMessage`, Codex
-rollout `rate_limit_reached_type` set, or a failed `task_complete`, omp message `stopReason: error` with 402/429), its pushed PR CONFLICTING or UNKNOWN with
-no checks for 5+ min, or a third round with a NEEDS_WORK verdict ("repeated finding: change approach"). No screen text is classified.
+rollout `rate_limit_reached_type` set, or a provider error in `task_complete`, omp message `stopReason: error` with 402/429), its pushed
+PR CONFLICTING or UNKNOWN with no checks for 5+ min while the lane is idle or blocked, or a third round with a NEEDS_WORK
+verdict ("repeated finding: change approach"). No screen text is classified.
 A session (outside the lanes) whose agent has background shells older than STALE_HOURS gets one `STALE: …` line
 (program names and pids, never command lines) per set of root shells, in its own input (label `lonca.keep-shells` silences it).
 It also delivers the messages `tell` queued for a blocked terminal, and refreshes every project's deja scope (deja-scope --refresh).
 """
-import copy, json, os, shlex, subprocess, sys, time
+import copy, json, os, shlex, shutil, subprocess, sys, time
+from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 import lonca_done, lonca_stuck, lonca_secrets
@@ -289,6 +291,7 @@ def close_if_empty(rec):
     if rec.get("base") == "-":          # read lane: no worktree; remove its finished terminal 10 min after the report
         term, known = hc_term(name)
         if not known:
+            print(f"{name}: hc did not answer about its terminal; skipped this run")
             return False                 # hc did not answer: not proof the terminal is gone; look again next run
         if not term:
             remove_read_copy(rec, term)
@@ -306,6 +309,7 @@ def close_if_empty(rec):
         return not os.path.isdir(wt)
     term, known = hc_term(name)
     if not known:
+        print(f"{name}: hc did not answer about its terminal; skipped this run")
         return False                     # hc did not answer: look again next run
     st = term.get("status"); st = st.get("state") if isinstance(st, dict) else st
     running = work_of(term, rec)
@@ -416,9 +420,11 @@ def stuck(rec):
         told = rec.setdefault("screen_told", {})
         lits = watch_literals(rec.get("project"))
         if status == "blocked":   # a permission prompt or another dialog: hc says so, the screen is only context
-            code, screen, _ = hc_call("read", rec["name"])
-            if code == 0:
-                episode = rec.get("resumed_at") or "blocked"
+            episode = rec.get("resumed_at") or "blocked"
+            if told.get("blocked") != episode:
+                code, screen, _ = hc_call("read", rec["name"])
+                if code != 0:
+                    screen = ""
                 problems.append(("blocked", episode, f"blocked on a prompt or dialog (first line of the screen end: {lonca_stuck.blocked_context(screen, literals=lits)})"))
         else:
             told.pop("blocked", None)
@@ -429,7 +435,11 @@ def stuck(rec):
             problems.append(("limit", message, f"{lonca_stuck.harness_of(rec.get('agent'))} session log reports a provider limit or overload: {message}"))
         else:
             told.pop("limit", None)
-        prs = lane_prs(rec.get("repo"), rec.get("branch"), rec.get("base"))
+        if status in ("idle", "done", "blocked"):
+            prs = lane_prs(rec.get("repo"), rec.get("branch"), rec.get("base"))
+        else:
+            rec.pop("pr_bad", None)
+            told.pop("pr", None)
         if prs is not None:
             bad = lonca_stuck.pr_issue(open_prs(prs))
             if not bad:
@@ -478,10 +488,17 @@ def report_unwatched(rec):
         state = read_state(path)
         if state.get("closed") or state.get("unwatched"):
             return
+        msg = f"UNWATCHED: {rec['name']} — its temporary copy no longer resolves to its registered project."
         lead = lead_of(rec, project_root=rec["project"])
         if not lead:
+            pending = f"{msg} Waiting for a verified lead for {rec['project']}."
+            if DRY:
+                print(pending)
+            elif not state.get("unwatched_pending"):
+                save(path, {**state, "unwatched_pending": True})
+                print(pending)
+                log([pending])
             return
-        msg = f"UNWATCHED: {rec['name']} — its temporary copy no longer resolves to its registered project."
         if DRY:
             print(msg)
         elif subprocess.run([os.path.join(HERE, "tell"), lead, msg],
@@ -552,6 +569,8 @@ now = time.time()
 projects = registered()
 if not projects:
     sys.exit(0)
+if not shutil.which("hc"):
+    sys.exit("lane-watch: herdr-core (hc) is not installed")
 unwatched = []
 # A checker's copy goes with its lane (remove_check_copies).
 lanes = [(f, r) for f, r in records(projects, unwatched=unwatched) if not r.get("check_of")]
@@ -563,6 +582,13 @@ for _, rec in lanes:
     # separately so a timer interruption cannot corrupt that launch record.
     state_path = lane_watch_path(rec)
     previous = read_state(state_path)
+    if not DRY and (previous.get("unwatched") or previous.get("unwatched_pending")):
+        # Resolution has recovered regardless of whether this lane needs any work below.
+        with state_lock(state_path):
+            previous = read_state(state_path)
+            previous.pop("unwatched", None)
+            previous.pop("unwatched_pending", None)
+            save(state_path, previous)
     rec.update(copy.deepcopy(previous))   # nested values (screen_told, nw_seen) must not be shared with `previous`, or a change never compares as one
     if rec.get("closed"):
         continue
@@ -637,8 +663,7 @@ for _, rec in lanes:
                 rec["notified_causes"] = sorted(notified)
                 delivery = msg
         state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "lead", "checked", "screen_told", "pr_bad", "nw_seen") if k in rec}
-        recovered = current.pop("unwatched", False)
-        if not DRY and (state != previous or recovered):
+        if not DRY and state != previous:
             save(state_path, {**current, **state})
         if delivery:
             log([delivery])
@@ -672,31 +697,27 @@ def tell_stale_shells():
     if stale is None:
         return
     path = STATE / "stale-shells.json"
-    told = read_state(path)
-    seen = {t["address"] for t in terminals}
-    now_told = {a: v for a, v in told.items() if a in seen}   # a session hc no longer lists is forgotten; one it could not describe keeps its entry
-    for address, pid in sessions.items():
-        roots, names = stale.get(pid, ([], []))
-        ids = [f"{p}:{start}" for p, start in roots]
-        now_told.pop(address, None)
-        if not ids:
-            continue
-        now_told[address] = ids
-        if told.get(address) == ids:
-            continue
-        msg = (f"STALE: {len(ids)} background shell(s) of this session have run for over {STALE_HOURS:g} h "
-               f"(pids {', '.join(i.split(':')[0] for i in ids[:8])}; running: {', '.join(names[:5])}). "
-               f"Check with ps -o pid,etime,args -p <pid>; stop the ones you no longer need, by PID (kill <pid>). "
-               f"If they should run (a dev server), silence this: hc label {address} lonca.keep-shells=1")
-        print(f"{address}: {msg}")
-        if DRY or hc("send", address, framed("lane-watch", msg))[0] != 0:
-            now_told[address] = told.get(address, [])   # not delivered: try again next run
-            if not now_told[address]:
-                del now_told[address]
-    if not DRY:
-        with state_lock(path):
-            if now_told != read_state(path):
-                save(path, now_told)
+    with nullcontext() if DRY else state_lock(path):
+        told = read_state(path)
+        seen = {t["address"] for t in terminals}
+        now_told = {a: v for a, v in told.items() if a in seen}   # a session hc no longer lists is forgotten; one it could not describe keeps its entry
+        for address, pid in sessions.items():
+            roots, names = stale.get(pid, ([], []))
+            ids = [f"{p}:{start}" for p, start in roots]
+            if not ids:
+                now_told.pop(address, None)
+                continue
+            if told.get(address) == ids:
+                continue
+            msg = (f"STALE: {len(ids)} background shell(s) of this session have run for over {STALE_HOURS:g} h "
+                   f"(pids {', '.join(i.split(':')[0] for i in ids[:8])}; running: {', '.join(names[:5])}). "
+                   f"Check with ps -o pid,etime,args -p <pid>; stop the ones you no longer need, by PID (kill <pid>). "
+                   f"If they should run (a dev server), silence this: hc label {address} lonca.keep-shells=1")
+            print(f"{address}: {msg}")
+            if not DRY and hc("send", address, framed("lane-watch", msg))[0] == 0:
+                now_told[address] = ids
+        if not DRY and now_told != told:
+            save(path, now_told)
 
 
 tell_stale_shells()

@@ -9,11 +9,12 @@ Human cards are left alone. Writes go through `kanzo mcp`; reads use `kanzo expo
 """
 from pathlib import Path
 from urllib.parse import urlsplit
-from lonca_registry import names, registered, records, identity
+from lonca_registry import names, registered, records, identity, timeout_from_env
 import datetime, json, os, re, subprocess, sys, threading, time
 
 DRY = "--dry-run" in sys.argv
 LOG = os.path.expanduser("~/.cache/ai-runs/setup/kanzo-sync.log")
+COMMAND_TIMEOUT = timeout_from_env("LONCA_KANZO_SYNC_TIMEOUT", 30)
 URL = re.compile(r"https://([^/]+)/([^/]+/[^/]+)/(pull|issues)/(\d+)")
 GH = next((os.path.join(d, "gh") for d in os.environ["PATH"].split(":") if "lonca/shims" not in d and os.path.exists(os.path.join(d, "gh"))), None)
 if sys.argv[1:2] in (["-h"], ["--help"]):
@@ -62,8 +63,17 @@ def log(msg):
             f.write(time.strftime("%Y-%m-%d %H:%M ") + msg + "\n")
 
 
+def command(*args, cwd=None):
+    try:
+        return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        message = f"{os.path.basename(args[0])} {args[1]} did not answer in {COMMAND_TIMEOUT:g}s"
+        log(message)
+        return subprocess.CompletedProcess(args, 124, "", message)
+
+
 def gh(path, host="github.com"):
-    r = subprocess.run([GH, "api", "--hostname", host, path], capture_output=True, text=True)
+    r = command(GH, "api", "--hostname", host, path)
     if r.returncode:
         raise RuntimeError(r.stderr.strip()[-200:])
     return json.loads(r.stdout)
@@ -94,9 +104,8 @@ def link_lane_prs():
         card, branch, repo = rec.get("card"), rec.get("branch"), rec.get("repo")
         if not (card and branch and repo) or card not in urls or urls[card]:
             continue
-        r = subprocess.run([GH, "pr", "list", "--head", branch, "--state", "all", "--json", "url", "-q", ".[0].url"],
-                           capture_output=True, text=True, cwd=repo)
-        url = r.stdout.strip()
+        r = command(GH, "pr", "list", "--head", branch, "--state", "all", "--json", "url", "-q", ".[0].url", cwd=repo)
+        url = r.stdout.strip() if r.returncode == 0 else ""
         if url:
             log(f"{card}: url -> {url} (lane {rec['name']})")
             if k:
@@ -115,7 +124,7 @@ for root, project in projects.items():
         common = Path(path) / ".git"
         if not entry.get("ready") or not common.is_dir() or common.resolve() != common or identity(common) != entry["identity"]:
             continue
-        remote = subprocess.run(["git", "-C", path, "remote", "get-url", "origin"], text=True, capture_output=True)
+        remote = command("git", "-C", path, "remote", "get-url", "origin")
         url = remote.stdout.strip()
         if "://" not in url:
             match = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(.+)", url)
@@ -130,16 +139,21 @@ for root, project in projects.items():
 
 board = {"projects": []}
 for slug in sorted(slugs):
-    result = subprocess.run(["kanzo", "export", "--project", slug, "--format", "json"], capture_output=True, text=True)
+    result = command("kanzo", "export", "--project", slug, "--format", "json")
     if result.returncode == 0:
         board["projects"].extend(p for p in json.loads(result.stdout)["projects"] if p["slug"] == slug)
 if not board["projects"] or not origins:
     sys.exit(0)
 k = None if DRY else Kanzo()
-HOSTS = re.findall(r"Logged in to (\S+) account", subprocess.run([GH, "auth", "status"], capture_output=True, text=True).stdout
-                   + subprocess.run([GH, "auth", "status"], capture_output=True, text=True).stderr) or ["github.com"]
+auth = command(GH, "auth", "status")
+HOSTS = re.findall(r"Logged in to (\S+) account", auth.stdout + auth.stderr) or ["github.com"]
 HOSTS = [h for h in HOSTS if any(host == h.lower() for pairs in origins.values() for host, _ in pairs)]
-me = {h: gh("user", h)["login"] for h in HOSTS}
+me = {}
+for host in HOSTS:
+    try:
+        me[host] = gh("user", host)["login"]
+    except RuntimeError as e:
+        log(f"{host}: cannot identify the GitHub account: {e}")
 
 
 link_lane_prs()
@@ -178,7 +192,7 @@ for proj in board["projects"]:
                 k.call("update_task", id=t["key"], status=new)
                 k.call("add_comment", id=t["key"], body=why)
     for repo in proj.get("repos") or []:
-        host = next((h for h in HOSTS if (h.lower(), repo.lower()) in allowed), None)
+        host = next((h for h in me if (h.lower(), repo.lower()) in allowed), None)
         if not host:
             continue
         try:

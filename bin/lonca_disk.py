@@ -44,11 +44,7 @@ def _btrfs_mount(path):
         return None
 
 
-def _btrfs_space(path):
-    command = shutil.which("btrfs")
-    mount = _btrfs_mount(path) if command else None
-    if mount is None:
-        return None
+def _btrfs_usage(command, mount):
     try:
         usage = subprocess.check_output([command, "filesystem", "usage", "-b", mount], text=True,
                                         stderr=subprocess.DEVNULL, env=dict(os.environ, LC_ALL="C"))
@@ -78,10 +74,16 @@ def _btrfs_space(path):
     return None
 
 
-def disk_space(path, *, check_btrfs=True):
+def disk_space(path, *, check_btrfs=True, btrfs_cache=None):
     """Return (statfs free bytes, optional BtrfsSpace) for an existing path."""
     free = shutil.disk_usage(path).free
-    return free, _btrfs_space(path) if check_btrfs else None
+    if not check_btrfs or not (command := shutil.which("btrfs")) or (mount := _btrfs_mount(path)) is None:
+        return free, None
+    if btrfs_cache is None:
+        return free, _btrfs_usage(command, mount)
+    if mount not in btrfs_cache:
+        btrfs_cache[mount] = _btrfs_usage(command, mount)
+    return free, btrfs_cache[mount]
 
 
 def _config(key, default):
@@ -124,7 +126,7 @@ def btrfs_warning(tmpdir=None):
         return str(error)
     except (OSError, subprocess.CalledProcessError):
         return None
-    messages = []
+    messages, usages = [], {}
     for target in (Path(tmpdir), Path.home() / ".herdr/worktrees"):
         if not target.is_absolute():
             continue
@@ -132,7 +134,7 @@ def btrfs_warning(tmpdir=None):
             # Check the enclosing filesystem before lane creates the directory.
             target = target.resolve()
             path = next(p for p in (target, *target.parents) if p.exists())
-            _, usage = disk_space(path)
+            _, usage = disk_space(path, btrfs_cache=usages)
         except (OSError, RuntimeError, StopIteration):
             continue
         message = _pressure(usage, minimum)
@@ -152,8 +154,9 @@ def check_lane(min_free, paths):
         sys.exit(f"lane: {error}")
     except subprocess.CalledProcessError as error:
         sys.exit(error.stderr.strip() or str(error))
+    usages = {}
     for path in paths:
-        free, usage = disk_space(path, check_btrfs=minimum > 0)
+        free, usage = disk_space(path, check_btrfs=minimum > 0, btrfs_cache=usages)
         free /= 1e9
         if free < need:
             sys.exit(f"lane: only {free:.1f} GB free on the disk of {path}, need {need:g} GB (min_free_gb); not starting a lane.\n"
