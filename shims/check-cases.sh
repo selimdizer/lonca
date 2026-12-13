@@ -70,21 +70,26 @@ p "- compose up -d" fromfile@0123456789abcdef0123456789abcdef env STUBNAME=fromf
 ID=0123456789abcdef0123456789abcdef
 # only create-type subcommands record; an own, non-file name is never taken for a default; a file's name is found again for ps
 p "- compose --file=a.yml --env-file e --project-directory /tmp -p x up -d" x@$ID docker compose --file=a.yml --env-file e --project-directory /tmp -p x up -d
-p "- -H unix:///x compose -p x up" "" docker -H unix:///x compose -p x up
-p "- compose -p x up" "" env DOCKER_HOST=unix:///x docker compose -p x up
+p "- -H unix:///x compose -p x up" x@$ID docker -H unix:///x compose -p x up
+[ "$(sed -n 5p "$rec/x@$ID")" = "-H unix:///x" ] || { echo "FAIL: -H not recorded as the target"; fail=1; }
+p "- compose -p x up" x@$ID env DOCKER_HOST=unix:///x docker compose -p x up
+[ "$(sed -n 5p "$rec/x@$ID")" = "-H unix:///x" ] || { echo "FAIL: DOCKER_HOST not recorded as the target"; fail=1; }
 p "- compose -f a.yml -f b.yml --profile p -p x up" x@$ID docker compose -f a.yml -f b.yml --profile p -p x up
 d "lonca-lane-ml-x compose up" env LONCA_LANE=ml-x LONCA_LANE_ID=not-a-valid-id docker compose up
-p "- --context=c compose -p x up" "" docker --context=c compose -p x up
-p "- -c c compose -p x up" "" docker -c c compose -p x up
-p "lonca guard: docker context is not the default one; compose project x is not tracked
-- compose -p x up" "" env STUBCTX=other docker compose -p x up
-p "- compose -p x up" "" env DOCKER_CONTEXT=c docker compose -p x up
+p "- --context=c compose -p x up" x@$ID docker --context=c compose -p x up
+[ "$(sed -n 5p "$rec/x@$ID")" = "--context c" ] || { echo "FAIL: --context= not recorded as the target"; fail=1; }
+p "- -c c compose -p x up" x@$ID docker -c c compose -p x up
+[ "$(sed -n 5p "$rec/x@$ID")" = "--context c" ] || { echo "FAIL: -c not recorded as the target"; fail=1; }
+p "- compose -p x up" x@$ID env STUBCTX=other docker compose -p x up
+[ "$(sed -n 5p "$rec/x@$ID")" = "--context other" ] || { echo "FAIL: the current context is not recorded as the target"; fail=1; }
+p "- compose -p x up" x@$ID env DOCKER_CONTEXT=c docker compose -p x up
+[ "$(sed -n 5p "$rec/x@$ID")" = "--context c" ] || { echo "FAIL: DOCKER_CONTEXT not recorded as the target"; fail=1; }
 p "- compose --project-directory /tmp up" fromfile@$ID env STUBNAME=fromfile docker compose --project-directory /tmp up
 got=$(PATH="$S:$stubs:$PATH" HOME="$repo/home" LONCA_LANE=ml-x LONCA_LANE_ID=$ID docker compose --project-directory /tmp ps 2>&1)
 [ "$got" = "fromfile compose --project-directory /tmp ps" ] || { echo "FAIL: a file's name from a project directory is found again: '$got'"; fail=1; }
 # a bare ps after `-p x up` in the same folder resolves to the newest record of that folder
 p "- compose -p older up" older@$ID docker compose -p older up
-sleep 1; PATH="$S:$stubs:$PATH" HOME="$repo/home" LONCA_LANE=ml-x LONCA_LANE_ID=$ID docker compose -p newer up >/dev/null 2>&1
+PATH="$S:$stubs:$PATH" HOME="$repo/home" LONCA_LANE=ml-x LONCA_LANE_ID=$ID docker compose -p newer up >/dev/null 2>&1
 got=$(PATH="$S:$stubs:$PATH" HOME="$repo/home" LONCA_LANE=ml-x LONCA_LANE_ID=$ID docker compose ps 2>&1)
 [ "$got" = "newer compose ps" ] || { echo "FAIL: bare ps does not resolve to the newest record: '$got'"; fail=1; }
 p "- compose -p x ps" "" docker compose -p x ps

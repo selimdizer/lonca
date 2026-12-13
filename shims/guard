@@ -109,11 +109,14 @@ lane_compose_info() {
 # The project's container, volume and network ids, one per line (`c|v|n <id or name>`), sorted; fails when docker does.
 lane_compose_snap() {
   l="label=com.docker.compose.project=$1"
-  c=$(env PATH="$real_path" docker ps -aq --no-trunc --filter "$l" 2>/dev/null) &&
-  v=$(env PATH="$real_path" docker volume ls -q --filter "$l" 2>/dev/null) &&
-  n=$(env PATH="$real_path" docker network ls -q --no-trunc --filter "$l" 2>/dev/null) || return 1
+  c=$(dk ps -aq --no-trunc --filter "$l" 2>/dev/null) &&
+  v=$(dk volume ls -q --filter "$l" 2>/dev/null) &&
+  n=$(dk network ls -q --no-trunc --filter "$l" 2>/dev/null) || return 1
   { printf '%s\n' "$c" | sed -n 's/^./c &/p'; printf '%s\n' "$v" | sed -n 's/^./v &/p'; printf '%s\n' "$n" | sed -n 's/^./n &/p'; } | sort
 }
+
+# The docker daemon the lane's call talks to: --context/-H, else DOCKER_HOST, DOCKER_CONTEXT, else the current context.
+dk() { env PATH="$real_path" docker "$tflag" "$tval" "$@"; }
 
 # Runs a create-type compose command of a project the lane named, and records the ids that exist after it and not before it
 # (also when it fails) as the run's: cleanup of the closed run removes exactly those, never the rest of the project.
@@ -122,23 +125,28 @@ lane_compose_snap() {
 lane_compose_run() {
   rec="${HOME:-/}/.local/state/lonca/compose-projects" project=$1 dir=$2 from_file=$3; shift 3
   tmp="$rec/.snap.$$"
-  # the current docker context must be the default one: cleanup talks to the default daemon
-  if [ "$(env PATH="$real_path" docker context show 2>/dev/null)" != default ]; then
-    echo "lonca guard: docker context is not the default one; compose project $project is not tracked" >&2
-    return 0
+  if [ -z "$tflag" ]; then
+    if [ -n "${DOCKER_HOST:-}" ]; then tflag=-H tval=$DOCKER_HOST
+    elif [ -n "${DOCKER_CONTEXT:-}" ]; then tflag=--context tval=$DOCKER_CONTEXT
+    else tflag=--context tval=$(env PATH="$real_path" docker context show 2>/dev/null); fi
   fi
+  case $tval in "")
+    echo "lonca guard: could not tell which docker daemon is used; compose project $project is not tracked" >&2; return 0 ;; esac
   if mkdir -p "$rec" 2>/dev/null && lane_compose_snap "$project" > "$tmp.0"; then
     trap : INT TERM HUP
     env PATH="$real_path" docker "$@"; rc=$?
     if lane_compose_snap "$project" > "$tmp.1"; then
       comm -13 "$tmp.0" "$tmp.1" > "$tmp.new"
       f="$rec/$project@$LONCA_LANE_ID"
-      [ -e "$f" ] || { printf '%s\n%s\n%s\n%s\n' "$LONCA_LANE" "$dir" "$from_file" "$(date +%s)" > "$tmp.h" && mv "$tmp.h" "$f"; }
+      # the record's time is refreshed on every call: the newest record of a folder is the stack the lane used last
+      now=$(python3 -c 'import time; print(time.time_ns())' 2>/dev/null) || now=$(date +%s)000000000
+      if [ -e "$f" ]; then { sed -n 1,3p "$f"; printf '%s\n' "$now"; sed -n '5,$p' "$f"; } > "$tmp.h"
+      else printf '%s\n%s\n%s\n%s\n%s %s\n' "$LONCA_LANE" "$dir" "$from_file" "$now" "$tflag" "$tval" > "$tmp.h"; fi && mv "$tmp.h" "$f"
       # A volume or network is the run's only when a container this call created uses it (w: that container's project
       # folder, m: what it mounts or attaches); a user's `up` racing into the window brings containers of other folders.
       while IFS=' ' read -r k id; do
         [ "$k" = c ] || continue
-        info=$(env PATH="$real_path" docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{range .Mounts}}{{if eq .Type "volume"}}v {{.Name}};{{end}}{{end}}{{range $k, $v := .NetworkSettings.Networks}}n {{$v.NetworkID}};{{end}}' "$id" 2>/dev/null </dev/null) || continue
+        info=$(dk inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{range .Mounts}}{{if eq .Type "volume"}}v {{.Name}};{{end}}{{end}}{{range $k, $v := .NetworkSettings.Networks}}n {{$v.NetworkID}};{{end}}' "$id" 2>/dev/null </dev/null) || continue
         printf 'c %s\nw %s %s\n' "$id" "$id" "${info%%|*}"
         printf '%s\n' "${info#*|}" | tr ';' '\n' | while IFS= read -r t; do
           [ -n "$t" ] && grep -Fxq "$t" "$tmp.new" && printf 'm %s %s\n' "$id" "$t"
@@ -146,7 +154,7 @@ lane_compose_run() {
       done < "$tmp.new" > "$tmp.new2"
       { cat "$tmp.new2"
         sed -n 's/^m [^ ]* v //p' "$tmp.new2" | sort -u | while IFS= read -r vol; do
-          printf 'v %s %s\n' "$vol" "$(env PATH="$real_path" docker volume inspect -f '{{.CreatedAt}}' "$vol" 2>/dev/null </dev/null)"
+          printf 'v %s %s\n' "$vol" "$(dk volume inspect -f '{{.CreatedAt}}' "$vol" 2>/dev/null </dev/null)"
         done
         sed -n 's/^m [^ ]* n /n /p' "$tmp.new2" | sort -u; } > "$tmp.new"
       cat "$tmp.new" >> "$f" 2>/dev/null || echo "lonca guard: could not record compose project $project; closing the lane will not remove it" >&2
@@ -254,13 +262,17 @@ case $name in
       else
         lane_label="lonca.lane=$LONCA_LANE" lane_compose="lonca-lane-$LONCA_LANE"
       fi
-      sub= skip= done= compose= target=
+      sub= skip= done= compose= tflag= tval= want_t=
       for a do
         shift; set -- "$@" "$a"   # rotate: the argument list is rebuilt with the label inserted after run/create
-        if [ -n "$done" ]; then continue; elif [ -n "$skip" ]; then skip=; continue; fi
+        if [ -n "$done" ]; then continue; elif [ -n "$skip" ]; then skip=; [ -z "$want_t" ] || { tval=$a; want_t=; }; continue; fi
         case $sub:$a in
-          :--context|:-c|:-H|:--host) skip=1 target=1 ;;
-          :--host=*|:--context=*|:-H?*|:-c?*) target=1 ;;
+          :--context|:-c) skip=1 want_t=1 tflag=--context ;;
+          :-H|:--host) skip=1 want_t=1 tflag=-H ;;
+          :--context=*) tflag=--context tval=${a#*=} ;;
+          :--host=*) tflag=-H tval=${a#*=} ;;
+          :-H?*) tflag=-H tval=${a#-H} ;;
+          :-c?*) tflag=--context tval=${a#-c} ;;
           :--config|:-l|:--log-level|:--tlscacert|:--tlscert|:--tlskey) skip=1 ;;
           :-*) ;;
           :container) sub=container ;;
@@ -292,9 +304,8 @@ EOF
               done
             fi
             export COMPOSE_PROJECT_NAME=${found:-$lane_compose} ;;
-          explicit:create|file:create)   # a docker daemon other than the default one is not tracked: cleanup cannot reach it
-            [ -z "$lane_id_ok" ] || [ -n "$target" ] || [ -n "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] ||
-              lane_compose_run "$project" "$dir" "$from_file" "$@" ;;
+          explicit:create|file:create)   # the daemon the call uses is recorded with the ids; snapshots and cleanup go to the same one
+            [ -z "$lane_id_ok" ] || lane_compose_run "$project" "$dir" "$from_file" "$@" ;;
         esac
       fi ;;
     esac ;;

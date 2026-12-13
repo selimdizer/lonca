@@ -631,7 +631,7 @@ RECORD_DAYS = 14   # a record that still lists resources nothing can remove (in 
 
 def recorded_projects():
     """{project name: {run id: record}}, from the files the docker shim writes (`<project>@<run id>`: lane, folder,
-    name-from-file flag, time, then one line per thing the run's own up/run/create calls created: `c <container id>`,
+    name-from-file flag, time in ns, the daemon (`--context <name>` or `-H <host>`), then one line per thing the run's own up/run/create calls created: `c <container id>`,
     `v <volume> <CreatedAt>`, `n <network id>`; `w <container id> <its project folder>`; `m <container id> v <volume>|n <network id>`
     when that container mounts or attaches it). A volume or network is the run's only if a container of the same
     call, in the lane's folders, uses it."""
@@ -646,11 +646,14 @@ def recorded_projects():
             continue
         try:
             lines = (COMPOSE_RECORDS / entry).read_text().splitlines()
-            when = int(lines[3])
+            when = int(lines[3]) / 1e9
+            flag, _, value = lines[4].partition(" ")
         except (OSError, IndexError, ValueError):
             continue
-        rec = types.SimpleNamespace(when=when, tokens=set(), links=set(), folders={})
-        for line in lines[4:]:
+        # the daemon the run's calls used: [] for the default context, else the flags that select it
+        target = () if (flag, value) == ("--context", "default") or flag not in ("--context", "-H") or not value else (flag, value)
+        rec = types.SimpleNamespace(when=when, target=target, tokens=set(), links=set(), folders={})
+        for line in lines[5:]:
             kind, _, rest = line.partition(" ")
             if kind in ("c", "v", "n"):
                 rec.tokens.add(line)
@@ -727,18 +730,32 @@ def legacy_lane_resources(names):
 
 def remove_lane_containers(closed, dry=False):
     """Remove closed runs' containers and their Compose volumes and networks. Legacy name-only resources stay:
-    Docker has no information that can tell two runs with the same name apart. Returns log lines."""
+    Docker has no information that can tell two runs with the same name apart. Each recorded stack is cleaned on the daemon
+    its run's calls used. Returns log lines."""
     roots = {run_id: [os.path.realpath(rec[k]) for k in ("worktree", "temp") if rec.get(k)] for rec in closed if (run_id := lane_id(rec))}
     closed = {run_id: rec["name"] for rec in closed if (run_id := lane_id(rec))}
     if not closed or docker_absent():
         return []
+    everything = recorded_projects()
+    targets = [()] + sorted({rec.target for runs in everything.values() for run_id, rec in runs.items() if run_id in closed and rec.target})
+    out = []
+    for target in targets:
+        # on the default daemon too: the lane's labelled containers and lonca-run-<id> stacks; elsewhere only recorded stacks
+        recorded = {p: {r: rec for r, rec in runs.items() if rec.target == target} for p, runs in everything.items()}
+        out += _remove_on(target, closed, roots, {p: runs for p, runs in recorded.items() if runs}, dry)
+    return out
+
+
+def _remove_on(target, closed, roots, recorded, dry):
+    docker = ["docker", *target]
+    where = f" on docker {' '.join(target)}" if target else ""
     try:
-        ps = subprocess.run(["docker", "ps", "-a", "--no-trunc", "--format", CONTAINER_FORMAT], capture_output=True, text=True)
+        ps = subprocess.run([*docker, "ps", "-a", "--no-trunc", "--format", CONTAINER_FORMAT], capture_output=True, text=True)
     except FileNotFoundError:
         return [f"could not list containers (a docker daemon, but no docker command) for lane {', '.join(sorted(closed.values()))}"]
-    if ps.returncode:
-        return [f"could not list containers (docker ps failed) for lane {', '.join(sorted(closed.values()))}"]
-    recorded = recorded_projects()
+    if ps.returncode:   # an unreachable daemon: the records stay (until they expire)
+        return [f"could not list containers{where} (docker ps failed) for lane {', '.join(sorted(closed.values()))}"] + \
+            _expire(recorded, closed, True, dry)
     # Only what the closed run's own compose calls created goes (see resource_owners); a resource with a live owner stays.
     def lane_of(owners):
         return closed[min(owners)] if owners and owners <= closed.keys() else None
@@ -747,10 +764,11 @@ def remove_lane_containers(closed, dry=False):
         lane = lane_of(owners)
         if not lane:
             continue
-        if project in recorded and roots[min(owners)] and folder and not inside(folder, roots[min(owners)]):
-            out.append(f"kept container {cname} of closed lane {lane}: its project folder {folder} is outside the lane's folders")
+        # fail closed: a recorded stack's container is the lane's only with a project folder inside the lane's folders
+        if project in recorded and (not folder or roots[min(owners)] and not inside(folder, roots[min(owners)])):
+            out.append(f"kept container {cname} of closed lane {lane}: its project folder {folder} is not inside the lane's folders" if folder else f"kept container {cname} of closed lane {lane}: it has no project folder label")
             continue
-        inspect = subprocess.run(["docker", "inspect", "-f",
+        inspect = subprocess.run([*docker, "inspect", "-f",
                                   '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', cid],
                                  capture_output=True, text=True)
         own = lane_project(project, recorded)   # its compose volumes go below, its anonymous ones with `rm -v`
@@ -758,14 +776,14 @@ def remove_lane_containers(closed, dry=False):
         kept = f"; kept volumes: {' '.join(volumes)}" if volumes else ""
         if dry:
             out.append(f"would remove container {cname} of closed lane {lane}{kept}")
-        elif subprocess.run(["docker", "rm", "-f", *(["-v"] if own else []), cid], capture_output=True).returncode == 0:
+        elif subprocess.run([*docker, "rm", "-f", *(["-v"] if own else []), cid], capture_output=True).returncode == 0:
             out.append(f"removed container {cname} of closed lane {lane}{kept}")
         else:
             out.append(f"could not remove container {cname} of closed lane {lane}")
     # compose volumes hold data, networks only an address pool (docker has few)
     for kind, fmt in (("volume", '{{.Name}}\t{{.Label "com.docker.compose.project"}}\t{{.Name}}'),
                       ("network", '{{.Name}}\t{{.Label "com.docker.compose.project"}}\t{{.ID}}')):
-        ls = subprocess.run(["docker", kind, "ls", "--no-trunc", "--format", fmt] if kind == "network" else ["docker", kind, "ls", "--format", fmt],
+        ls = subprocess.run([*docker, kind, "ls", "--no-trunc", "--format", fmt] if kind == "network" else [*docker, kind, "ls", "--format", fmt],
                             capture_output=True, text=True)
         if ls.returncode:
             out.append(f"could not list {kind}s for lane {', '.join(sorted(closed.values()))}")
@@ -775,7 +793,7 @@ def remove_lane_containers(closed, dry=False):
                 # a volume's identity is its name and CreatedAt: a volume recreated under the same name is not the lane's
                 created = ""
                 if kind == "volume":
-                    created = " " + subprocess.run(["docker", "volume", "inspect", "-f", "{{.CreatedAt}}", name], capture_output=True, text=True).stdout.strip()
+                    created = " " + subprocess.run([*docker, "volume", "inspect", "-f", "{{.CreatedAt}}", name], capture_output=True, text=True).stdout.strip()
                 owners = {run_id for run_id in resource_owners(project, f"{kind[0]} {key}{created}", recorded)
                           if used_in_lane(recorded[project][run_id], f"{kind[0]} {key}", roots.get(run_id))}
             else:
@@ -785,11 +803,17 @@ def remove_lane_containers(closed, dry=False):
                 continue
             if dry:
                 out.append(f"would remove {kind} {name} of closed lane {lane}")
-            elif subprocess.run(["docker", kind, "rm", name], capture_output=True).returncode == 0:
+            elif subprocess.run([*docker, kind, "rm", name], capture_output=True).returncode == 0:
                 out.append(f"removed {kind} {name} of closed lane {lane}")
             else:
                 out.append(f"could not remove {kind} {name} of closed lane {lane}")
-    failed = any(line.startswith("could not") for line in out)
+    return out + _expire(recorded, closed, any(line.startswith("could not") for line in out), dry)
+
+
+def _expire(recorded, closed, failed, dry):
+    """Delete the closed runs' records once their resources are removed; with something left (`failed`) a record stays until
+    it is RECORD_DAYS old, then it is dropped with one log line."""
+    out = []
     if not dry:
         for project, runs in recorded.items():
             for run_id, rec in runs.items():

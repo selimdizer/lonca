@@ -637,7 +637,7 @@ def named_compose_projects(home):
         projects.append(raced)
         assert not docker("volume", "create", "--label", "com.docker.compose.project=" + raced, f"{raced}_rv").returncode
         created = docker("volume", "inspect", "-f", "{{.CreatedAt}}", f"{raced}_rv").stdout.strip()
-        (records / f"{raced}@{f['lane_id']}").write_text(f"x\n{home}\n0\n{int(time.time())}\nv {raced}_rv {created}\n")
+        (records / f"{raced}@{f['lane_id']}").write_text(f"x\n{home}\n0\n{time.time_ns()}\n--context default\nv {raced}_rv {created}\n")
         log = reg.remove_lane_containers([f])
         assert docker("volume", "inspect", f"{raced}_rv").returncode == 0 and not log, log
         docker("volume", "rm", f"{raced}_rv")
@@ -650,11 +650,71 @@ def named_compose_projects(home):
         created = docker("volume", "inspect", "-f", "{{.CreatedAt}}", f"{stuck}_v").stdout.strip()
         record = records / f"{stuck}@{g['lane_id']}"
         for age, expired in ((1, False), (15, True)):
-            record.write_text(f"x\n{home}\n0\n{int(time.time()) - age * 86400}\nc 0\nw 0 {home}\nm 0 v {stuck}_v\nv {stuck}_v {created}\n")
+            record.write_text(f"x\n{home}\n0\n{time.time_ns() - age * 86400 * 10**9}\n--context default\nc 0\nw 0 {home}\nm 0 v {stuck}_v\nv {stuck}_v {created}\n")
             log = reg.remove_lane_containers([g])
             assert any("could not remove volume" in line for line in log) and any("dropped the record" in line for line in log) == expired and record.exists() != expired, log
         docker("rm", "-f", f"{stuck}-user")
         docker("volume", "rm", f"{stuck}_v")
+        # fail closed: a container of a recorded project without a project folder label is never the lane's
+        h = {"name": a["name"], "lane_id": secrets.token_hex(16), "worktree": str(home)}
+        nolabel = tag + "nolabel"
+        projects.append(nolabel)
+        cid = docker("run", "-d", "--name", f"{nolabel}-c", "--label", "com.docker.compose.project=" + nolabel, "busybox", "sleep", "300").stdout.strip()
+        assert cid
+        (records / f"{nolabel}@{h['lane_id']}").write_text(f"x\n{home}\n0\n{time.time_ns()}\n--context default\nc {cid}\n")
+        log = reg.remove_lane_containers([h])
+        assert docker("inspect", f"{nolabel}-c").returncode == 0 and any("no project folder label" in line for line in log), log
+        docker("rm", "-f", f"{nolabel}-c")
+        # the record-time filter against a real race: a user's `up` lands in the lane's snapshot window with a container of
+        # another folder, its volume and its network; none of it is removed when the lane closes
+        wrap = home / "wrapbin"
+        wrap.mkdir()
+        race = tag + "race"
+        projects.append(race)
+        real = shutil.which("docker")
+        (wrap / "docker").write_text(f"""#!/bin/sh
+case " $* " in *" up "*)
+  {real} volume create --label com.docker.compose.project={race} {race}_rv >/dev/null
+  {real} network create --label com.docker.compose.project={race} {race}_rn >/dev/null
+  {real} run -d --name {race}-raced --label com.docker.compose.project={race} --label com.docker.compose.project.working_dir=/elsewhere -v {race}_rv:/d --network {race}_rn busybox sleep 300 >/dev/null ;;
+esac
+exec {real} "$@"
+""")
+        (wrap / "docker").chmod(0o755)
+        i = {"name": a["name"], "lane_id": secrets.token_hex(16), "worktree": str(home)}
+        up = run(i, "app", "compose", "-p", race, "up", "-d", PATH=f"{wrap}:{env['PATH']}")
+        assert not up.returncode, up.stderr
+        text = (records / f"{race}@{i['lane_id']}").read_text()
+        assert f"w " in text and "/elsewhere" in text, text
+        log = reg.remove_lane_containers([i])
+        assert docker("inspect", f"{race}-s-1").returncode != 0, "the lane's container goes"
+        assert all(docker(*c).returncode == 0 for c in (("inspect", f"{race}-raced"), ("volume", "inspect", f"{race}_rv"),
+                                                          ("network", "inspect", f"{race}_rn"))), log
+        docker("rm", "-f", f"{race}-raced")
+        docker("volume", "rm", f"{race}_rv")
+        docker("network", "rm", f"{race}_rn")
+        # a second docker context on the same socket: calls through it are recorded with it and cleaned through it
+        cfg = home / "dockercfg"
+        host = docker("context", "inspect", "-f", "{{.Endpoints.docker.Host}}").stdout.strip()
+        assert not docker("--config", str(cfg), "context", "create", tag + "ctx", "--docker", f"host={host}").returncode
+        ctxp = tag + "ctxp"
+        projects.append(ctxp)
+        j = {"name": a["name"], "lane_id": secrets.token_hex(16), "worktree": str(home)}
+        up = run(j, "app", "--context", tag + "ctx", "compose", "-p", ctxp, "up", "-d", DOCKER_CONFIG=str(cfg))
+        assert not up.returncode, up.stderr
+        assert (records / f"{ctxp}@{j['lane_id']}").read_text().splitlines()[4] == "--context " + tag + "ctx"
+        os.environ["DOCKER_CONFIG"] = str(cfg)
+        try:
+            log = reg.remove_lane_containers([j])
+        finally:
+            del os.environ["DOCKER_CONFIG"]
+        assert docker("inspect", f"{ctxp}-s-1").returncode != 0 and not any("could not" in line for line in log), log
+        # an unreachable recorded daemon: reported, the record stays
+        k = {"name": a["name"], "lane_id": secrets.token_hex(16), "worktree": str(home)}
+        (records / f"gone@{k['lane_id']}").write_text(f"x\n{home}\n0\n{time.time_ns()}\n--context {tag}missing\nc 0\n")
+        log = reg.remove_lane_containers([k])
+        assert any("could not list containers on docker --context" in line for line in log) and (records / f"gone@{k['lane_id']}").exists(), log
+        (records / f"gone@{k['lane_id']}").unlink()
         # a project folder outside the lane's folders: its container stays
         c = {"name": a["name"], "lane_id": secrets.token_hex(16), "worktree": str(home / "app")}
         outside = Path(tempfile.mkdtemp(prefix="lonca-outside-"))
