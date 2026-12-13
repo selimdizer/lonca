@@ -2052,7 +2052,8 @@ case "$*" in
   "auth status") echo "Logged in to example.invalid account fixture" ;;
   *" user") echo '{"login":"fixture"}' ;;
   "pr list --head main "*) echo "https://example.invalid/own/repo/pull/2" ;;
-  *"/pulls/2") echo '{"state":"open"}' ;;
+  *"/issues/1") echo '{"state":"closed"}' ;;
+  *"/issues/2") echo '{"state":"open","pull_request":{}}' ;;
   *) echo '[]' ;;
 esac
 """)
@@ -2062,6 +2063,7 @@ esac
     assert "valid-fixture" in listed and "invalid-fixture" not in listed, listed
     synced = run(BIN / "kanzo-sync", "--dry-run")
     assert "test#2: url -> https://example.invalid/own/repo/pull/2 (lane valid-fixture)" in synced, synced
+    assert "test#2: doing -> review: PR open" in synced, synced
     (stubs / "kanzo").write_text("#!/bin/sh\nexec /bin/sleep 30\n")
     hung_kanzo = subprocess.run([BIN / "kanzo-sync", "--dry-run"], env={**env, "LONCA_KANZO_SYNC_TIMEOUT": "0.2"},
                                  capture_output=True, text=True, timeout=10)
