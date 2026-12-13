@@ -558,8 +558,9 @@ def slot_classes(home):
         assert read_line(p.stdout) == "ready\n"
         return p
 
-    def attempt(project, *flags, wait="0", cmd=("true",)):
-        return subprocess.run([exe, "--max-wait", wait, *flags, "--", *cmd], env=dict(env, LONCA_PROJECT=project),
+    def attempt(project, *flags, wait="0", cmd=("true",), fresh="600"):
+        # fresh: how long a waiter's entry counts after its last refresh (default 15 s, too slow to wait out in a test)
+        return subprocess.run([exe, "--max-wait", wait, *flags, "--", *cmd], env=dict(env, LONCA_PROJECT=project, LONCA_WAIT_FRESH=fresh),
                               capture_output=True, text=True, timeout=60)
 
     def release(*procs):
@@ -603,9 +604,10 @@ def slot_classes(home):
         r = attempt("c"); assert r.returncode == 0, ("another project is not held back", r)
         assert attempt("c", "--class", "short").returncode == 75, "a long suite waits: the short suite keeps to its slot"
         # a stopped waiter stops counting once it has not refreshed its entry for a while
-        r = attempt("a", wait="40")
+        time.sleep(2)
+        r = attempt("a", wait="40", fresh="1")
         assert r.returncode == 0, r
-        assert attempt("c", "--class", "short").returncode == 0, "no fresh long waiter: the short suite takes a long slot"
+        assert attempt("c", "--class", "short", fresh="1").returncode == 0, "no fresh long waiter: the short suite takes a long slot"
     finally:
         waiter.send_signal(signal.SIGCONT)
         release(a, sh)
@@ -635,7 +637,10 @@ def slot_classes(home):
     try:
         read_line(c.stderr)
         a3 = subprocess.Popen([exe, "--", "sh", "-c", f"echo a3 >> {log}"], env=dict(env, LONCA_PROJECT="a"), stderr=subprocess.PIPE, text=True)
-        assert "(this project is at its share" in read_line(a3.stderr) or "(this project is at its share" in read_line(a3.stderr)
+        said, deadline = "", time.time() + 20
+        while "(this project is at its share" not in said and time.time() < deadline:
+            said += read_line(a3.stderr)
+        assert "(this project is at its share" in said, said
         release(b)
         assert c.wait(30) == 0 and a3.wait(30) == 0
     finally:
@@ -723,7 +728,9 @@ def probe_safety(home):
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             try:
                 assert read_line(short2.stdout) == "ready\n"
-                assert sorted(k[0] for k in L.held_slots(folder)[0]) == ["long", "short", "short-on-long"]
+                known, unknown = L.held_slots(folder)
+                assert sorted(k[0] for k in known) == ["long", "short", "short-on-long"], known
+                assert unknown == {"long": 0, "short": 0}, unknown   # the short-on-long holder fills one long slot, once
             finally:
                 short2.stdin.close(); short2.wait(30)
         finally:

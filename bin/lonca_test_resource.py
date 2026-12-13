@@ -37,7 +37,7 @@ def resource_held(name):
     return False
 
 
-WAIT_FRESH = 15   # seconds: a waiter refreshes its queue entry every poll (2 s); a stopped or hung one stops counting
+WAIT_FRESH = 15   # seconds: a waiter refreshes its queue entry every poll (2 s); a stopped or hung one stops counting. LONCA_WAIT_FRESH overrides it (tests)
 
 
 UNKNOWN = "unknown"   # probe could not tell (EMFILE, permission, ...): never treated as free
@@ -66,6 +66,9 @@ def probe(path):
         os.close(fd)
 
 
+SLOT_CLASS = {"short": "short", "long": "long", "short-on-long": "long"}   # holder tag -> the slot class it occupies
+
+
 def held_slots(folder=None):
     """Heavy slots held now, as (known, unknown): known is (tag, project, text), tag short, long or short-on-long. A holder registers a complete, locked entry under holders/
     (renamed into place, so it is never half written); a held slot with no entry yet counts as `unknown`, which
@@ -85,7 +88,7 @@ def held_slots(folder=None):
         cls, _, rest = info[0].partition("\n")   # "<class>\n<project>\n<since ... command>"
         project, _, text = rest.partition("\n")
         known.append((cls, project, text.strip()))
-    unknown = {c: max(0, locked[c] - sum(1 for k in known if k[0].split("-")[0] == c)) for c in locked}   # short-on-long is a long slot
+    unknown = {c: max(0, locked[c] - sum(1 for k in known if SLOT_CLASS[k[0]] == c)) for c in locked}   # short-on-long is a long slot
     return known, unknown
 
 
@@ -111,6 +114,6 @@ def waiting_projects(queue):
     now = time.time()
     for entry in entries:
         info = probe(entry)
-        if isinstance(info, tuple) and now - info[1] < WAIT_FRESH:
+        if isinstance(info, tuple) and now - info[1] < float(os.environ.get("LONCA_WAIT_FRESH") or WAIT_FRESH):
             found.append(info[0])
     return found

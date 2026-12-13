@@ -945,7 +945,8 @@ def global_status(folder):
         print(f"  GitHub API: {rate}")
     else:
         print("  GitHub API: not reachable")
-    from lonca_test_resource import held_slots
+    from lonca_test_resource import held_slots, sweep_holders
+    sweep_holders()
     for cls, _, text in held_slots()[0]:
         print(f"  test slot ({cls}): {text}")
     legacy = legacy_settings(folder)
