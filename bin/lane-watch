@@ -26,11 +26,13 @@ A session (outside the lanes) whose agent has background shells older than STALE
 It also delivers the messages `tell` queued for a blocked terminal, and refreshes every project's deja scope (deja-scope --refresh).
 """
 import copy, json, os, shlex, subprocess, sys, time
+from functools import lru_cache
 from pathlib import Path
 import lonca_done, lonca_stuck, lonca_secrets
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use,
-                            lane_work, identity, hc_call, HC_TIMEOUT, hc_term, hc_terminals, stale_shells, worktree_removal_reason)
+                            lane_work, identity, hc_call, hc_term, hc_terminals, stale_shells, worktree_removal_reason,
+                            lane_watch_path, legacy_lane_resources, timeout_from_env)
 
 DRY = "--dry-run" in sys.argv
 IDLE_MIN = 30
@@ -43,6 +45,7 @@ def _pause_min():
 PAUSE_MIN = _pause_min()
 STALE_HOURS = float(os.environ.get("LONCA_STALE_HOURS", 24))   # the variable is for tests
 LOG = os.path.expanduser("~/.cache/ai-runs/setup/lane-watch.log")
+GH_TIMEOUT = timeout_from_env("LONCA_GH_TIMEOUT", 20)
 for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.startswith(("CLAUDE_", "CODEX_COMPANION_"))]:
     del os.environ[k]                      # never start the hc core with an agent's variables
 
@@ -104,7 +107,8 @@ def close_dead_read(rec):
         unpushed = git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes")
         if unpushed.returncode == 0 and unpushed.stdout.strip() == "0":
             remove_read_copy(rec, term)
-    lines = [f"closed read lane {rec['name']}: its terminal ended without a report", *release_temp(rec)]
+    lines = [f"closed read lane {rec['name']}: its terminal ended without a report",
+             *release_temp(rec), *legacy_lane_resources({rec["name"]})]
     for line in lines:
         print(line)
     log(lines)
@@ -159,8 +163,11 @@ def lead_of(rec):
     here = os.path.dirname(os.path.realpath(__file__))
     p = subprocess.run([os.path.join(here, "lonca-project"), rec.get("repo") or rec.get("worktree") or "/"],
                        capture_output=True, text=True)
+    if p.returncode not in (0, 3):
+        print(f"lane-watch: cannot resolve the project of {rec['name']}: {p.stderr.strip() or p.returncode}", file=sys.stderr)
+        return None
     proj = p.stdout.split("\t")[0] if p.returncode == 0 else ""
-    if any(l["address"] == lead and (not proj or l.get("project") == proj) for l in _leads):
+    if any(l["address"] == lead and l.get("project") == (proj or "-") for l in _leads):
         return lead   # still a session of this project (a tab reused for another project does not count)
     now = [l["address"] for l in _leads if proj and l.get("project") == proj and l.get("role") == "lead"]
     if not now and any(l["address"] == lead and l.get("project") == "-" for l in _leads):
@@ -172,21 +179,38 @@ def lead_of(rec):
     return now[0]
 
 
+def gh_pr(repo, *args):
+    try:
+        r = subprocess.run(["gh", "pr", *args], cwd=repo, capture_output=True, text=True, timeout=GH_TIMEOUT)
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+@lru_cache(maxsize=None)
+def lane_prs(repo, branch, base):
+    """One snapshot per tick, shared by READY, STUCK and the CHECK backstop. None means the lookup failed."""
+    if not branch or base == "-" or not os.path.isdir(repo or ""):
+        return []
+    target = ["--base", base] if base else []
+    prs = gh_pr(repo, "list", "--head", branch, *target, "--state", "all",
+                "--json", "number,headRefOid,isCrossRepository,state,mergeable,statusCheckRollup")
+    if not isinstance(prs, list) or any(not isinstance(p, dict) for p in prs):
+        return None
+    return [p for p in prs if not p.get("isCrossRepository")]
+
+
+def open_prs(prs):
+    return [p for p in prs if p.get("state") == "OPEN"]
+
+
 def ready(rec):
     """Tell the lead once per head when the lane's PR passes merge-pr --dry-run (checkers write files, nobody else looks)."""
     repo, branch, lead = rec.get("repo"), rec.get("branch"), lead_of(rec)
     fields = (repo, branch, lead, rec.get("name", ""), rec.get("result", ""))
     if not (repo and branch and lead and os.path.isdir(repo)) or any(c < " " for f in fields for c in f):
         return  # a control character would put extra lines into the lead's input
-    def own_pr():
-        target = ["--base", rec["base"]] if rec.get("base") else []  # the PR into the branch the lane started from
-        r = subprocess.run(["gh", "pr", "list", "--head", branch, *target, "--state", "open",
-                            "--json", "number,headRefOid,isCrossRepository"], cwd=repo, capture_output=True, text=True)
-        try:  # the lane's own PR, not a fork's PR that happens to use the same branch name
-            return next((p for p in json.loads(r.stdout) if not p.get("isCrossRepository")), {})
-        except (ValueError, TypeError, AttributeError):
-            return {}
-    pr = own_pr()
+    pr = next(iter(open_prs(lane_prs(repo, branch, rec.get("base")) or [])), {})
     head = pr.get("headRefOid", "")
     told = f"{pr.get('number')}:{head}"  # PR number and head together: a replacement PR on the same commit is new
     if not head or rec.get("ready_head") == told:
@@ -204,9 +228,9 @@ def ready(rec):
     if subprocess.run([os.path.join(here, "merge-pr"), "--dry-run", repo, str(pr["number"]), run_dir, lane],
                       capture_output=True).returncode != 0:
         return
-    again = own_pr()
-    if (again.get("number"), again.get("headRefOid")) != (pr.get("number"), head):
-        return  # pushed, closed or replaced while checking: the dry run judged another PR or head; look again next run
+    again = gh_pr(repo, "view", str(pr["number"]), "--json", "state,headRefOid")
+    if not isinstance(again, dict) or again.get("state") != "OPEN" or again.get("headRefOid") != head:
+        return  # pushed or closed while checking: look again next run
     name = os.path.basename(repo)
     msg = (f"READY: {name}#{pr['number']} head {head[:9]} — checks complete for this head (lane {rec['name']}). "
            f"Run: {shlex.join(['merge-pr', repo, str(pr['number']), run_dir, lane])}")
@@ -214,9 +238,7 @@ def ready(rec):
     if not DRY:
         if hc("send", lead, framed("lane-watch", msg))[0] != 0:
             return  # not delivered: try again next run
-        os.makedirs(os.path.dirname(LOG), exist_ok=True)
-        with open(LOG, "a") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M ") + msg + "\n")
+        log([msg])
         rec["ready_head"] = told
 
 
@@ -225,21 +247,36 @@ def check_unrun(rec):
     Only a lane started by a lane-done-aware `lane` (start_head), still open, not working, whose report is newer than the
     last fix-round marker; the same report is checked once."""
     sig = os.stat(rec["result"]).st_mtime_ns
-    if (rec.get("paused") or not rec.get("start_head") or rec.get("checked") == sig or time.time() - sig / 1e9 < 600
+    if (rec.get("closed") or rec.get("paused") or not rec.get("start_head") or rec.get("checked") == sig or time.time() - sig / 1e9 < 600
             or sig / 1e9 <= rec.get("round_at", 0) or not os.path.isdir(rec.get("worktree", ""))):
         return   # no start_head: an older record, from before lane-done; a worktree that is gone: merged
     term, known = hc_term(rec["name"])
     status = (term or {}).get("status")
-    if not known or (status.get("state") if isinstance(status, dict) else status) == "working":
-        return   # still on a fix round, or cannot tell: look again next run
+    status = status.get("state") if isinstance(status, dict) else status
+    if not known or (term and term.get("state") != "finished" and status not in ("idle", "done")):
+        return   # the lane is active or its status is unknown
+    prs = lane_prs(rec.get("repo"), rec.get("branch"), rec.get("base"))
+    if prs is None:
+        return   # cannot establish whether its PR has already merged
+    merged = [p["headRefOid"] for p in prs if p.get("state") == "MERGED" and p.get("headRefOid")]
+    if merged and not open_prs(prs):
+        wt = rec["worktree"]
+        head = lonca_done._git(wt, "rev-parse", "HEAD")
+        if head and any(lonca_done._git(wt, "merge-base", "--is-ancestor", head, tip) is not None for tip in merged):
+            return   # merged but the worktree is still kept; a new commit or PR can reopen the lane
     lead = lead_of(rec)
     if not lead or any(c < " " for c in rec["name"] + rec["result"]):
         return
     msg = f"CHECK: {rec['name']} — {lonca_done.line(rec)} (backstop: the lane did not run lane-done). Report: {rec['result']}"
-    print(msg)
+    current = read_state(lane_watch_path(rec))
+    if current.get("closed") or current.get("checked") == sig or sig / 1e9 <= current.get("round_at", 0):
+        return   # the lead or lane updated the record during the check
     # tell queues it for a blocked lead (no wait here); a raw hc send would type into a dialog
-    if not DRY and subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "tell"), lead, msg],
-                                  env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
+    if DRY:
+        print(msg)
+    elif subprocess.run([os.path.join(HERE, "tell"), lead, msg],
+                        env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
+        print(msg)
         rec["checked"] = sig   # not delivered: try again next run
 
 
@@ -323,7 +360,7 @@ def repair_paused(rec):
     if not DRY:
         r = subprocess.run([os.path.join(HERE, "lane-pause"), "pause", rec["name"]], capture_output=True, text=True)
         log([f"{msg}: {(r.stdout or r.stderr).strip()[:200]}"])
-        if not read_state(STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")).get("paused"):
+        if not read_state(lane_watch_path(rec)).get("paused"):
             rec.pop("paused", None)
 
 
@@ -368,46 +405,36 @@ def stuck(rec):
     lane = os.path.basename(rec["result"])
     lane = lane[:-len(".result.md")] if lane.endswith(".result.md") else os.path.splitext(lane)[0]
     problems = []   # (key of the episode, text)
+    prs = None
     term, known = hc_term(rec["name"])
     if known and term and term.get("state") == "live" and (term.get("labels") or {}).get("lonca.run") == rec["temp"]:
         status = term.get("status")
         status = status.get("state") if isinstance(status, dict) else status
         told = rec.setdefault("screen_told", {})
-        warns = []
-        lits = lonca_secrets.declared(rec.get("project"), warns)   # the project's declared secret values, read now, never printed
-        if warns:
-            log([f"{rec['name']}: {w}" for w in warns])
+        lits = watch_literals(rec.get("project"))
         if status == "blocked":   # a permission prompt or another dialog: hc says so, the screen is only context
             code, screen, _ = hc_call("read", rec["name"])
             if code == 0:
-                problems.append(("blocked", "blocked", f"blocked on a prompt or dialog (first line of the screen end: {lonca_stuck.blocked_context(screen, literals=lits)})"))
+                episode = rec.get("resumed_at") or "blocked"
+                problems.append(("blocked", episode, f"blocked on a prompt or dialog (first line of the screen end: {lonca_stuck.blocked_context(screen, literals=lits)})"))
         else:
             told.pop("blocked", None)
         log_file = lonca_stuck.session_log(rec)   # the agent's own session log: structured quota/credit/limit errors
         message = lonca_stuck.limit_message(lonca_stuck.harness_of(rec.get("agent")), lonca_stuck.tail_entries(log_file)) if log_file else None
         message = lonca_stuck.safe(message, lits) if message else None
         if message:
-            problems.append(("limit", message, f"{lonca_stuck.harness_of(rec.get('agent'))} session log reports a quota/limit error: {message}"))
+            problems.append(("limit", message, f"{lonca_stuck.harness_of(rec.get('agent'))} session log reports a provider limit or overload: {message}"))
         else:
             told.pop("limit", None)
-        if rec.get("branch") and rec.get("base") != "-" and os.path.isdir(rec.get("repo", "")):
-            try:
-                r = subprocess.run(["gh", "pr", "list", "--head", rec["branch"], *(["--base", rec["base"]] if rec.get("base") else []), "--state", "open",
-                                    "--json", "number,mergeable,statusCheckRollup,headRefOid,isCrossRepository"],
-                                   cwd=rec["repo"], capture_output=True, text=True, timeout=HC_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                r = None   # gh did not answer: the PR state stays as it was
-            try:
-                bad = lonca_stuck.pr_issue(json.loads(r.stdout)) if r and r.returncode == 0 else None
-            except (ValueError, TypeError, AttributeError):
-                bad = None
-            if r and r.returncode == 0:
-                if not bad:
-                    rec.pop("pr_bad", None)
-                elif rec.get("pr_bad", {}).get("id") != bad[0]:
-                    rec["pr_bad"] = {"id": bad[0], "since": time.time()}
-                elif time.time() - rec["pr_bad"]["since"] >= PR_MIN:
-                    problems.append(("pr", bad[0], f"{bad[1]} for {int((time.time() - rec['pr_bad']['since']) // 60)}+ min while the lane waits"))
+        prs = lane_prs(rec.get("repo"), rec.get("branch"), rec.get("base"))
+        if prs is not None:
+            bad = lonca_stuck.pr_issue(open_prs(prs))
+            if not bad:
+                rec.pop("pr_bad", None)
+            elif rec.get("pr_bad", {}).get("id") != bad[0]:
+                rec["pr_bad"] = {"id": bad[0], "since": time.time()}
+            elif time.time() - rec["pr_bad"]["since"] >= PR_MIN:
+                problems.append(("pr", bad[0], f"{bad[1]} for {int((time.time() - rec['pr_bad']['since']) // 60)}+ min while the lane waits"))
         heads = set(rec.get("nw_seen", [])) | set(lonca_stuck.needs_work_heads(os.path.dirname(rec["result"]), lane))
         def full(h):   # a short sha and the whole one are one commit
             r = git(rec["worktree"], "rev-parse", "--verify", "-q", f"{h}^{{commit}}") if os.path.isdir(rec.get("worktree", "")) else None
@@ -415,10 +442,10 @@ def stuck(rec):
         heads = {full(h) for h in heads}
         if sorted(heads) != rec.get("nw_seen", []):
             rec["nw_seen"] = sorted(heads)   # history kept in case a file is overwritten
-        if lonca_stuck.rounds(heads) >= 3:
+        if len(heads) >= 3:
             problems.append(("nw", "nw", f"{len(heads)} rounds ended in NEEDS_WORK: repeated finding, change approach (name the root cause; a design choice goes to the owner)"))
     told = rec.setdefault("screen_told", {})
-    if not any(f == "pr" for f, _, _ in problems):
+    if prs is not None and not any(f == "pr" for f, _, _ in problems):
         told.pop("pr", None)
     fresh = [(f, sig, t) for f, sig, t in problems if told.get(f) != sig]
     lead = lead_of(rec) if fresh else None
@@ -437,6 +464,24 @@ def log(lines):
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     with open(LOG, "a") as f:
         f.write("".join(time.strftime("%Y-%m-%d %H:%M ") + line + "\n" for line in lines))
+
+
+@lru_cache(maxsize=None)
+def watch_literals(project):
+    """Read the redaction literals once per project per tick; log each unreadable version only once."""
+    unreadable = {}
+    lits = lonca_secrets.declared(project, unreadable=unreadable)
+    if project and not DRY:
+        path = STATE / "activity" / key(project) / "watch" / (key("declared-secrets") + ".json")
+        if unreadable or path.exists():
+            with state_lock(path):
+                previous = read_state(path)
+                fresh = [w for w, sig in unreadable.items() if w not in previous or previous[w] != sig]
+                if fresh:
+                    log(fresh)
+                if unreadable != previous:
+                    save(path, unreadable)
+    return lits
 
 
 def release_ended(rec, starting, announced):
@@ -469,6 +514,8 @@ def release_ended(rec, starting, announced):
         lines += [line] if line else []   # a kept one says why
     if removed or not os.path.exists(wt):
         lines += remove_lane_containers([rec], DRY)
+        if not DRY:
+            lines += legacy_lane_resources({rec["name"]})
     lines += release_temp(rec, DRY)
     for line in lines:
         print(line)
@@ -485,8 +532,8 @@ starting = {rec["name"] for _, rec in lanes if now - rec.get("started", 0) < 600
 for _, rec in lanes:
     # The receipt identifies an immutable launch record. Persist watch state
     # separately so a timer interruption cannot corrupt that launch record.
-    state_path = STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
-    previous = json.loads(state_path.read_bytes()) if state_path.exists() else {}
+    state_path = lane_watch_path(rec)
+    previous = read_state(state_path)
     rec.update(copy.deepcopy(previous))   # nested values (screen_told, nw_seen) must not be shared with `previous`, or a change never compares as one
     if rec.get("closed"):
         continue
@@ -502,6 +549,9 @@ for _, rec in lanes:
         elif close_if_empty(rec):
             if not DRY:   # closed_at is how `lane --close` tells this mark from its own
                 rec.update(closed=True, closed_by="lane-watch", closed_at=time.time())
+                if lines := legacy_lane_resources({rec["name"]}):
+                    print("\n".join(lines))
+                    log(lines)
         else:
             ready(rec)
             rec["paused"] = pause_if_idle(rec)   # release_ended below must not take a lane just paused for gone

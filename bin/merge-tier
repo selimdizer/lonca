@@ -72,6 +72,8 @@ def toml_values(text):
 
 def project_config(repo, base):
     r = subprocess.run([os.path.expanduser("~/lonca/bin/lonca-project"), repo], capture_output=True, text=True)
+    if r.returncode not in (0, 3):
+        sys.exit(f"merge-tier: {r.stderr.strip() or f'could not resolve the project of {repo}'}")
     root = r.stdout.strip().split("\t")[-1] if r.returncode == 0 else ""
     # a lane worktree counts as its main repo (lonca-project's root is the main repo's folder)
     c = subprocess.run(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"],

@@ -233,9 +233,20 @@ def main(home):
         ready, _, _ = select.select([watcher.stderr], [], [], left)
         assert ready, ("the guard message never came", seen)
         seen += watcher.stderr.readline()
-    watcher.kill()
-    watcher.communicate(timeout=20)
-    assert (fast / "api.log").read_text().count("comments ") <= 40, (fast / "api.log").read_text()
+    api_log = fast / "api.log"
+    start = time.monotonic()
+    before = api_log.read_text().count("comments ")
+    try:
+        watcher.wait(timeout=1)
+        raise AssertionError("watcher exited before the fallback was exercised")
+    except subprocess.TimeoutExpired:
+        elapsed = time.monotonic() - start
+    finally:
+        if watcher.poll() is None:
+            watcher.kill()
+        watcher.communicate(timeout=20)
+    reads = api_log.read_text().count("comments ") - before
+    assert 1 <= reads <= 1 + int(elapsed / 0.1), (reads, elapsed, api_log.read_text())
 
     # a --since walk that stops at the page cap says so instead of silently dropping the older comments
     deep = home / "l"
@@ -248,6 +259,18 @@ def main(home):
     put("reviews.json", [])
     r = run("--since", "2026-12-10T00:00:00Z", "--user", "nobody", "--timeout", "0.5", "--interval", "0.2")
     assert r.returncode == 8 and "older ones are not shown" in r.stderr, (r.stdout[:200], r.stderr)
+    # A re-armed watcher with no --since can hit the same cap after a burst of new comments.
+    burst = home / "m"
+    burst.mkdir()
+    _, put, run = fixture(burst)
+    put("comments.json", [comment(1, "alice", OLD)])
+    r = run("--timeout", "0.2")
+    assert r.returncode == 8 and not r.stdout, r.stderr
+    for f in deep.glob("comments*.json"):
+        items = json.loads(f.read_text())
+        put(f.name, [{**item, "id": item["id"] + 1} for item in items])
+    r = run("--user", "nobody", "--timeout", "0.2")
+    assert r.returncode == 8 and r.stderr.count("older ones are not shown") == 1, r.stderr
 
     # the default timeout: a wait ends on its own without --timeout (the help states the value)
     r = subprocess.run([SRC / "bin/gh-wait-comments", "--help"], capture_output=True, text=True)

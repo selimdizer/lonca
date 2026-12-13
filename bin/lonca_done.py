@@ -3,29 +3,42 @@
 import fnmatch, json, os, re, subprocess
 from pathlib import Path
 from lonca_secrets import declared, scan_diff, scan_text
-from lonca_registry import STATE, key, read_state, save, state_lock
-
-
-def state_path(rec):
-    return STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
+from lonca_registry import lane_watch_path, read_state, save, state_lock, timeout_from_env
 
 
 def update_state(rec, **fields):
-    path = state_path(rec)
+    path = lane_watch_path(rec)
     with state_lock(path):
         save(path, {**read_state(path), **fields})
 
 
-GIT_TIMEOUT = float(os.environ.get("LONCA_GIT_TIMEOUT", 20))   # seconds one git call may take
+GIT_TIMEOUT = timeout_from_env("LONCA_GIT_TIMEOUT", 20)   # seconds one git call may take
 
 
-def _git(wt, *a):
+def _git(wt, *a, ok=(0,)):
     """stdout of a git call; None when it failed or did not answer in GIT_TIMEOUT."""
     try:
         r = subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, errors="replace", timeout=GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return r.stdout.strip() if r.returncode == 0 else None
+    return r.stdout.strip() if r.returncode in ok else None
+
+
+def lane_span(wt, head, start, base):
+    """Compare with the lane's starting tree updated by the base changes already in HEAD."""
+    common = _git(wt, "merge-base", f"origin/{base}", head)
+    if not start or _git(wt, "merge-base", "--is-ancestor", start, head) is None:
+        return common, [common] if common else []
+    exclude = [start]
+    if not common or _git(wt, "merge-base", "--is-ancestor", common, start) is not None:
+        return start, exclude
+    exclude.append(common)
+    if _git(wt, "merge-base", "--is-ancestor", start, common) is not None:
+        return common, exclude
+    # An existing lane branch can already have work at launch. Join both baselines, so neither those changes nor
+    # the incoming base appear in the diff. A conflicted virtual merge still has a tree to compare the resolution to.
+    merged = _git(wt, "merge-tree", "--write-tree", "--no-messages", start, common, ok=(0, 1))
+    return merged.splitlines()[0] if merged else None, exclude
 
 
 def brief_paths(brief):
@@ -55,7 +68,7 @@ def check(rec):
         text = Path(rec["result"]).read_text(errors="replace")
     except OSError:
         return ["no result file"], []
-    state = read_state(state_path(rec))
+    state = read_state(lane_watch_path(rec))
     temp = rec.get("temp") or os.environ.get("TMPDIR", "")   # the lane's own TMPDIR is its record's temp folder
     if "\ufffd" in text:
         warns.append("the result is not valid UTF-8: scanned with replacement characters")
@@ -83,15 +96,14 @@ def check(rec):
         warns.append("uncommitted changes in the worktree")
     if state.get("round_head") == head:
         fails.append(f"fix round: no new commit since the round started ({len(state.get('round_items', []))} item(s))")
-    since = rec.get("start_head")   # the lane's own commits only; a missing or unusable one falls back to everything past the base
-    spans = ([f"{since}..HEAD"] if since else []) + [f"origin/{base}...HEAD"]
-    span, diff = next(((sp, d) for sp in spans if (d := _git(wt, "diff", "-U0", sp)) is not None), (spans[-1], None))   # once: the scan and the home-path check read it
+    before, exclude = lane_span(wt, head, rec.get("start_head"), base)
+    diff = _git(wt, "diff", "-U0", before, head, "--") if before else None
     if diff is None:   # fail closed: an unread diff is not a clean one
         fails.append("secret scan could not run: git diff failed")
     hits += scan_diff(diff or "", lits)
     if hits:   # rule and place only; `lonca redact <file> <rule>` cleans a file
         fails.append(f"secret scan: {len(hits)} hit(s): " + ", ".join(hits[:5]))
-    ahead = next((n for sp in spans if (n := _git(wt, "rev-list", "--count", sp.replace("...", ".."))) is not None), None)
+    ahead = _git(wt, "rev-list", "--count", head, "--not", *exclude) if exclude else None
     if ahead is None:
         fails.append("could not count the lane's commits")
     elif ahead == "0":
@@ -114,7 +126,10 @@ def check(rec):
         (warns if no_push(rec.get("brief", "")) else fails).append(f"{to} has {remote[0][:9]}, local HEAD is {head[:9]}")
     if not any(head.startswith(t) for t in re.findall(r"\b[0-9a-f]{7,40}\b", text.lower())):
         fails.append(f"the result does not name HEAD {head[:9]}")
-    files = (_git(wt, "diff", "--name-only", span) or "").splitlines()
+    paths = _git(wt, "diff", "--name-only", before, head, "--") if before else None
+    if paths is None:
+        fails.append("could not list the lane's changed files")
+    files = (paths or "").splitlines()
     scratch = [f for f in files if re.search(r"(^|/)\.tmp[^/]*$|\.(bak|orig)$", f)]
     if scratch:
         fails.append("scratch files committed: " + ", ".join(scratch[:3]))

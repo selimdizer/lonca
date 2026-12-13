@@ -790,6 +790,19 @@ elif sys.argv[1] == "get":
         return run(BIN / "lane-watch").count("STUCK: stuck-read")
     assert [tick("blocked"), tick("blocked"), tick("working"), tick("blocked")] == [1, 0, 0, 1]
     assert [tick("blocked"), tick("working"), tick("working")] == [0, 0, 0]
+    marker = root / ".lonca.toml"
+    original = marker.read_text()
+    marker.write_text(original.rstrip() + '\nsecrets = ["./unreadable-values.txt"]\n')
+    unreadable = root / "unreadable-values.txt"
+    log = home / ".cache/ai-runs/setup/lane-watch.log"
+    warning = "declared secrets file ./unreadable-values.txt was not scanned"
+    for count, data in enumerate((b"\xff", b"\xff\xfe"), 1):
+        unreadable.write_bytes(data)
+        tick("blocked")
+        tick("blocked")
+        assert log.read_text().count(warning) == count
+    unreadable.unlink()
+    marker.write_text(original)
     terms.write_text(json.dumps({"lead-cwd": str(root), LANE: working}))
     run(BIN / "lane-watch")   # the lane's terminal is gone: STALLED is another notice, the STUCK state is not needed any more
     dead = home / ".cache/ai-runs/test/dead/result"
@@ -1017,9 +1030,33 @@ finally:
         terms.write_text(json.dumps({"lead-cwd": str(root), LANE: {**live, "status": {"state": "working"}}}))
         silent("agent working")
         terms.write_text(json.dumps({"lead-cwd": str(root), LANE: live}))
-        lane_json(round_at=time.time() + 60)
+        round_file = demo.with_name("fix.md")
+        round_file.write_text("1. Fix this\n")
+        wl_state = (home / ".local/state/lonca/activity" / hashlib.sha256(os.fsencode(root)).hexdigest()
+                    / "watch" / (hashlib.sha256(os.fsencode(lane_temp)).hexdigest() + ".json"))
+        saved = wl_state.read_bytes()
+        run(BIN / "lane-done", "--round", demo, round_file)
         silent("report older than the fix round")
-        lane_json(round_at=0)
+        wl_state.write_text(json.dumps({**json.loads(saved), "closed": True}))
+        silent("lane closed")
+        wl_state.write_bytes(saved)
+        demo_commit = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+        gh_script = gh.read_text()
+        gh.write_text("#!/bin/sh\necho '" + json.dumps([{"number": 44, "headRefOid": demo_commit, "state": "MERGED"}]) + "'\n")
+        silent("merged lane whose worktree is kept")
+        gh.write_text(gh_script)
+        marker = root / ".lonca.toml"
+        contents = marker.read_bytes()
+        setup = home / "setup-folder"
+        setup.mkdir()
+        terms.write_text(json.dumps({"lead-cwd": str(setup), LANE: live}))
+        try:
+            marker.write_bytes(b"\xff")
+            inspected = subprocess.run([BIN / "lane-watch"], env=env, capture_output=True, text=True)
+            assert "cannot resolve the project of " + LANE in inspected.stderr and f"CHECK: {LANE}" not in inspected.stdout, inspected
+        finally:
+            marker.write_bytes(contents)
+            terms.write_text(json.dumps({"lead-cwd": str(root), LANE: live}))
         out = run(BIN / "lane-watch")
         assert f"closed {LANE}" not in out and wt.is_dir(), out
         assert f"CHECK: {LANE} — FAIL: branch feat/demo is not on origin" in out and "(backstop: the lane did not run lane-done)" in out, out

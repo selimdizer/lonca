@@ -204,6 +204,26 @@ def main():
     lane_json = Path(str(result) + ".lane.json")
     lane_json.write_text(json.dumps({**rec, "start_head": start}))
     assert "scratch" not in done(), done()
+    # Updating a reused branch from main brings in neither main's files nor commits predating the lane.
+    base_wt = home / "base"
+    run("git", "-C", wt, "worktree", "add", "-q", base_wt, "main")
+    (base_wt / "incoming.bak").write_text("base scratch")
+    fake = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    (base_wt / "incoming.txt").write_text(fake)
+    run("git", "-C", base_wt, "add", "-A")
+    run("git", "-C", base_wt, "commit", "-qm", "incoming base")
+    run("git", "-C", base_wt, "push", "-q", "origin", "main")
+    run("git", "-C", wt, "merge", "-q", "--no-edit", "origin/main")
+    run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
+    head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
+    result.write_text(f"pushed {head[:9]}")
+    brief.write_text("# Lane\nPaths: mine.txt\n")
+    assert done().strip() == "check: OK"
+    for value in ("bad", "nan", "inf", "0"):
+        invalid = subprocess.run([BIN / "lane-done", result], env={**env, "LONCA_GIT_TIMEOUT": value},
+                                 capture_output=True, text=True)
+        assert invalid.returncode == 0 and invalid.stdout.strip() == "check: OK", invalid
+        assert invalid.stderr.count("LONCA_GIT_TIMEOUT must be a positive finite number") == 1, invalid.stderr
     # item 3: a remote that cannot be reached (or hangs) is a warning; the DONE still goes out
     run("git", "-C", wt, "remote", "add", "slow", "ssh://nowhere.invalid/x.git")
     run("git", "-C", wt, "config", "branch.lane.pushRemote", "slow")

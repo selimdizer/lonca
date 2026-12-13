@@ -61,15 +61,15 @@ fi
 repo=$(realpath "$repo")
 # [lane.env] in the project marker, read first: a bad marker stops the lane with its own message, nothing created
 lane_env=$("$HOME/lonca/bin/lonca-project" --lane-env "$repo") || exit 1
+project_rc=0; project=$("$HOME/lonca/bin/lonca-project" "$repo") || project_rc=$?
+if [ "$project_rc" = 3 ]; then echo "lane: no Lonca project marker for $repo" >&2; exit 1; fi
+[ "$project_rc" = 0 ] || exit 1   # lonca-project already reported the lookup failure
+proot=${project#*	}
 # Read lanes only read files (also temp copies outside Git): no Git guards to check.
 if [ $ro = 0 ] && ! "$HOME/lonca/bin/lonca" status --lane --agent "${agent%%:*}" "$repo" >/dev/null; then
-  root=$("$HOME/lonca/bin/lonca-project" "$repo" || true)
-  root=${root#*	}
-  python3 -I -c 'import shlex,sys; print("lane: ask your lead to run lonca init " + shlex.quote(sys.argv[1]), file=sys.stderr)' "${root:-$repo}"
+  python3 -I -c 'import shlex,sys; print("lane: ask your lead to run lonca init " + shlex.quote(sys.argv[1]), file=sys.stderr)' "$proot"
   exit 1
 fi
-project=$("$HOME/lonca/bin/lonca-project" "$repo") || { echo "lane: no Lonca project marker for $repo" >&2; exit 1; }
-proot=${project#*	}
 # A project may cap its lanes lower (or higher) than 16G: a full web test run hit the shared cap and kept being killed.
 mmax=$("$HOME/lonca/bin/lonca-project" --memory-max "$repo") || exit 1
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
@@ -377,9 +377,9 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
     else msg="Your lead resumed you. Continue the lane; when you are done update your report at $result and send DONE as before."; fi
     "$HOME/lonca/bin/tell" "$name" "$msg" || echo "lane: could not type the fix request into $name; send it yourself" >&2
   fi
-  # The agent runs `lane-done --ack` once it has read the brief (its prompt says so): say when it did not, within what is left of 90 s
+  # The agent runs `lane-done --ack` once it has read the brief. Give it a full wait after readiness.
   if [ $ro = 0 ] && [ $resume = 0 ]; then
-    j=$i; while [ ! -e "$result.ack" ] && [ $j -le "${LONCA_ACK_WAIT:-90}" ]; do sleep 1; j=$((j+1)); done   # LONCA_ACK_WAIT is for tests
+    j=0; while [ ! -e "$result.ack" ] && [ $j -lt "${LONCA_ACK_WAIT:-90}" ]; do sleep 1; j=$((j+1)); done   # LONCA_ACK_WAIT is for tests
     [ -e "$result.ack" ] && echo "lane: $name read the brief" ||
       echo "lane: WARNING: $name has not confirmed reading the brief (no lane-done --ack in time); check: hc read $name --lines 40" >&2
   fi

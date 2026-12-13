@@ -28,6 +28,8 @@ BIN = os.path.dirname(os.path.realpath(__file__))
 
 def project_of(path):
     p = subprocess.run([os.path.join(BIN, "lonca-project"), path], capture_output=True, text=True)
+    if p.returncode not in (0, 3):
+        sys.exit(f"lane --close: {p.stderr.strip() or f'could not resolve the project of {path}'}")
     return p.stdout.split("\t")[0] if p.returncode == 0 else ""
 
 
@@ -92,7 +94,8 @@ found = [rec for _, rec in records(registered()) if rec["name"] == name]
 if len(found) != 1:
     sys.exit(f"lane --close: {'no' if not found else 'several'} registered lane named {name}")
 rec = found[0]
-if caller and caller != project_of(rec["repo"]):
+project = project_of(rec["repo"])
+if caller and caller != project:
     sys.exit(f"lane --close: {name} belongs to another project than {caller}")
 state_path = lane_watch_path(rec)
 MARKS = ("closed", "closed_by", "close_reason", "closed_at")

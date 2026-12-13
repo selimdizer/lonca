@@ -241,8 +241,12 @@ def position():
 def run(fd, i):
     project = os.environ.get("LONCA_PROJECT")
     if not project:
-        found = subprocess.run([BIN / "lonca-project"], capture_output=True, text=True).stdout
-        project = found.partition("\t")[0] or "no project"
+        found = subprocess.run([BIN / "lonca-project"], capture_output=True, text=True)
+        if found.returncode not in (0, 3):
+            print(f"test-slot: {found.stderr.strip() or 'could not resolve the current project'}", file=sys.stderr)
+            project = "unknown project"
+        else:
+            project = found.stdout.partition("\t")[0] or "no project"
     lane = os.environ.get("LONCA_LANE") or "no lane"
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     holder = printable(f"{project} / {lane}: {shlex.join(cmd)}")

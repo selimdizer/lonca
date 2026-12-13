@@ -2,7 +2,7 @@
 known token formats, a generic key/secret/token/password assignment with an entropy check, and the literal values of the
 project's declared secrets. A hit names the rule and the place, never the value. A line holding `lonca:allow-secret` is
 skipped (gitleaks' `gitleaks:allow`)."""
-import math, os, re
+import math, os, re, stat
 from pathlib import Path
 
 RULES = {
@@ -66,10 +66,10 @@ def _uri_password(m):
     return m.group(2) if _looks_secret(m.group(2)) and m.group(2) != m.group(1) else None
 
 
-def declared(project, warns=None):
+def declared(project, warns=None, *, unreadable=None):
     """[(rule, value)] for the project's `secrets = [...]` in .lonca.toml: an env name (value read now from the environment) or
     a file (every NAME=value line's value, else the line itself; a relative path is the project folder's). Values live in memory
-    only; those under 8 chars are skipped. A file that cannot be read as text adds a note to `warns`."""
+    only; those under 8 chars are skipped. An unreadable file adds a note to `warns` and its metadata to `unreadable`."""
     out = []
     for marker in (".lonca.toml", "lonca.toml"):
         try:
@@ -81,14 +81,20 @@ def declared(project, warns=None):
             if re.fullmatch(r"[A-Za-z_]\w*", item):
                 out.append((f"project-secret:{item}", os.environ.get(item, "")))
             else:
+                sig = None
                 try:
                     f = Path(project) / os.path.expanduser(item)
-                    if not f.is_file() or f.stat().st_size > MAX_SECRETS_FILE:
+                    st = f.stat()
+                    sig = [st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size]
+                    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_SECRETS_FILE:
                         raise ValueError("not a regular file, or over 1 MiB")
                     lines = f.read_text().splitlines()
                 except (OSError, ValueError) as e:
+                    warning = f"declared secrets file {item} was not scanned for: {type(e).__name__}"
                     if warns is not None:
-                        warns.append(f"declared secrets file {item} was not scanned for: {type(e).__name__}")
+                        warns.append(warning)
+                    if unreadable is not None:
+                        unreadable[warning] = sig
                     continue
                 for l in lines:
                     l = l.strip()
