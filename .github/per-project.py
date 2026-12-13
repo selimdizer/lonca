@@ -129,6 +129,9 @@ printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
         r = subprocess.run([SRC / "bin/lonca-project", broken], capture_output=True, text=True,
                            env={k: v for k, v in os.environ.items() if k != "LONCA_PROJECT"})
         assert r.returncode == 2 and "[lane.env]" not in r.stderr and str(broken / ".lonca.toml") in r.stderr, r.stderr
+        r = subprocess.run([SRC / "bin/lonca", "outside-session"], cwd=broken, capture_output=True, text=True,
+                           env={k: v for k, v in os.environ.items() if k != "LONCA_PROJECT"})
+        assert r.returncode == 0 and "broken project marker" in r.stdout and not r.stderr, r
         # a parse error names the table it stopped in, an error on a header line included; never a fixed one
         clean = {k: v for k, v in os.environ.items() if k != "LONCA_PROJECT"}
         for name, text, flag, want in (
@@ -999,7 +1002,7 @@ def migration(base):
     ack = home / ".cache/ai-runs/fixture/run/ack.result"
     quiet = subprocess.run([SRC / "bin/lane", repo, "feat/ack", "omp:example/small", brief, ack, main], capture_output=True, text=True)
     assert quiet.returncode == 0 and "has not confirmed reading the brief" in quiet.stderr, quiet
-    # The readiness check uses two waits. The next wait, independent of those two, sees the agent acknowledge.
+    # The fixture uses three waits: two for readiness, then a separate wait for acknowledgement.
     sleep = base / "bin/sleep"
     sleep.write_text('#!/bin/sh\n[ "$(cat "$HOME/readiness-checks")" -lt 3 ] || touch "$ACK_AFTER_READY"\n')
     sleep.chmod(0o755)

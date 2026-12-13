@@ -257,7 +257,7 @@ def resources(root, kind):
             continue
 
 
-def records(projects):
+def records(projects, *, unwatched=None):
     for root, project in projects.items():
         name = None
         for file in resources(root, "lane"):
@@ -273,8 +273,12 @@ def records(projects):
                 # A read lane on a temp copy whose marker carries this project's name counts as this project's.
                 name = names([root]) if name is None else name
                 copy = Path(rec["project"])
-                if name and copy.resolve() == copy and repo.resolve() == repo and repo.is_relative_to(copy) and names([copy]) == name:
-                    yield file, {**rec, "project": str(root)}
+                if name and copy.resolve() == copy and repo.resolve() == repo and repo.is_relative_to(copy):
+                    owned = {**rec, "project": str(root)}
+                    if names([copy]) == name:
+                        yield file, owned
+                    elif unwatched is not None:
+                        unwatched.append(owned)   # the receipt still identifies the owner, but the copy cannot be watched
                 continue
             entry = project["repos"].get(str(repo), {})
             if not (rec["project"] == str(root) and entry.get("ready") and

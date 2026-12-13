@@ -1249,9 +1249,14 @@ def main():
     commands.add_parser("outside-session", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.command == "outside-session":
-        if not legacy_settings(Path.cwd()) and subprocess.run(
-                [SRC / "bin/lonca-project", Path.cwd()], stdout=subprocess.DEVNULL).returncode == 3:
+        here = Path.cwd()
+        p = subprocess.run([SRC / "bin/lonca-project", here], capture_output=True, text=True)
+        if p.returncode == 3 and not legacy_settings(here):
             print("outside a Lonca project: no Lonca rules here; say 'set this up for Lonca' to add it")
+        elif p.returncode == 2:
+            print(f"lonca: broken project marker: {p.stderr.strip() or here}")
+        elif p.returncode not in (0, 3):
+            print(f"lonca: cannot resolve the project of {here}: {p.stderr.strip() or p.returncode}", file=sys.stderr)
         return
     if args.command in ("init", "remove", "migrate"):
         from lonca_registry import in_lane

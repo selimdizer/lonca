@@ -12,6 +12,7 @@ commits stay until their PR is merged (ai-cleanup closes those).
 A lane with a report that is idle (not working, nothing of its own running, nothing changed) for pause_idle_min (config.toml,
 default 15; 0 = off) is paused (`lane --pause`): its agent stops, its worktree stays, the lead resumes it with `lane --resume`.
 A paused lane is never STALLED and its worktree is not removed here.
+If a read lane's temporary copy no longer resolves to its registered project, the lead gets an UNWATCHED notice.
 A result file 10+ min old that `lane-done` did not check (the lane skipped it) is checked here (lonca_done), only for an open lane
 with a start_head record, not working, whose report is newer than its last fix round: the lead gets (via tell, once per report)
 one `CHECK: <lane> — OK` or the failures (branch not on origin, result not naming HEAD, scratch files, missing logs, ...).
@@ -146,7 +147,7 @@ def git(wt, *a):
 _leads = None
 
 
-def lead_of(rec):
+def lead_of(rec, project_root=None):
     """The lane's lead now: the recorded terminal while it still runs an agent session (a lead, or the owner's session
     that started the lane), else the one live lead of the lane's
     project (a lead restarted in a new terminal); the record is updated. None when there is no single answer: the line
@@ -161,11 +162,13 @@ def lead_of(rec):
             _leads = []
     lead = rec.get("lead") or ""
     here = os.path.dirname(os.path.realpath(__file__))
-    p = subprocess.run([os.path.join(here, "lonca-project"), rec.get("repo") or rec.get("worktree") or "/"],
+    p = subprocess.run([os.path.join(here, "lonca-project"), project_root or rec.get("repo") or rec.get("worktree") or "/"],
                        capture_output=True, text=True)
     if p.returncode not in (0, 3):
         print(f"lane-watch: cannot resolve the project of {rec['name']}: {p.stderr.strip() or p.returncode}", file=sys.stderr)
         return None
+    if project_root is not None and p.returncode != 0:
+        return None   # an UNWATCHED notice relies on the receipt's registered project
     proj = p.stdout.split("\t")[0] if p.returncode == 0 else ""
     if any(l["address"] == lead and (not proj or l.get("project") == proj) for l in _leads):
         return lead   # still a session of this project (a tab reused for another project does not count)
@@ -466,6 +469,28 @@ def log(lines):
         f.write("".join(time.strftime("%Y-%m-%d %H:%M ") + line + "\n" for line in lines))
 
 
+def report_unwatched(rec):
+    """Report an unresolved temporary copy without acting on its terminal or files."""
+    if rec.get("check_of") or any(c < " " for c in rec["name"]):
+        return
+    path = lane_watch_path(rec)
+    with state_lock(path):
+        state = read_state(path)
+        if state.get("closed") or state.get("unwatched"):
+            return
+        lead = lead_of(rec, project_root=rec["project"])
+        if not lead:
+            return
+        msg = f"UNWATCHED: {rec['name']} — its temporary copy no longer resolves to its registered project."
+        if DRY:
+            print(msg)
+        elif subprocess.run([os.path.join(HERE, "tell"), lead, msg],
+                            env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
+            save(path, {**state, "unwatched": True})
+            print(msg)
+            log([msg])
+
+
 @lru_cache(maxsize=None)
 def watch_literals(project):
     """Read the redaction literals once per project per tick; log each unreadable version only once."""
@@ -527,7 +552,11 @@ now = time.time()
 projects = registered()
 if not projects:
     sys.exit(0)
-lanes = [(f, r) for f, r in records(projects) if not r.get("check_of")]   # a checker's copy is no lane: it goes with its lane (remove_check_copies)
+unwatched = []
+# A checker's copy goes with its lane (remove_check_copies).
+lanes = [(f, r) for f, r in records(projects, unwatched=unwatched) if not r.get("check_of")]
+for rec in unwatched:
+    report_unwatched(rec)
 starting = {rec["name"] for _, rec in lanes if now - rec.get("started", 0) < 600}
 for _, rec in lanes:
     # The receipt identifies an immutable launch record. Persist watch state
@@ -608,7 +637,8 @@ for _, rec in lanes:
                 rec["notified_causes"] = sorted(notified)
                 delivery = msg
         state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "lead", "checked", "screen_told", "pr_bad", "nw_seen") if k in rec}
-        if not DRY and state != previous:
+        recovered = current.pop("unwatched", False)
+        if not DRY and (state != previous or recovered):
             save(state_path, {**current, **state})
         if delivery:
             log([delivery])

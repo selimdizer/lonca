@@ -768,6 +768,19 @@ elif sys.argv[1] == "get":
     out = run(BIN / "lane-watch")
     assert "STALLED: copy-ours" not in out and "STALLED: copy-stranger" not in out
     assert "copy-stranger" not in calls.read_text()
+    copy_marker = home / "copies/copy-ours/src/.lonca.toml"
+    saved_marker = copy_marker.read_bytes()
+    notice = "UNWATCHED: copy-ours"
+    for _ in range(2):  # a repaired copy rejoins the watcher and may report a later break
+        before = len(calls.read_text())
+        copy_marker.write_bytes(b"\xff")
+        assert run(BIN / "lane-watch").count(notice) == 1
+        assert notice not in run(BIN / "lane-watch")
+        sent = calls.read_text()[before:]
+        assert sum(line.startswith("send lead-1 -- ") and notice in line for line in sent.splitlines()) == 1, sent
+        assert "get copy-ours" not in sent, sent  # uncertain copy identity must not drive terminal or worktree actions
+        copy_marker.write_bytes(saved_marker)
+        assert notice not in run(BIN / "lane-watch")
     for result in lanes.values():
         result.write_text("report")
         os.utime(result, (time.time() - 700, time.time() - 700))
