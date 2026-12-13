@@ -501,6 +501,7 @@ def lane_containers(home):
     project = "lonca-run-" + closed["lane_id"]
     other_project = "lonca-run-" + other["lane_id"]
     volume = project + "_data"
+    named = project + "-mine"
     owners = home / "owners"   # someone's own stack whose project name equals the lane's name: never touched
     owners.mkdir()
     try:
@@ -512,34 +513,44 @@ def lane_containers(home):
         for lane in (closed, other):
             up = run(lane, "compose", "up", "-d")
             assert not up.returncode, up.stderr
+        # a lane that picks its own project name is still found by its run id
+        up = run(closed, "compose", "-p", "mine", "up", "-d")
+        assert not up.returncode, up.stderr
         (owners / "compose.yaml").write_text("services:\n  s:\n    image: busybox\n    command: sleep 300\n")
         assert not docker("compose", "-p", tag, "up", "-d", cwd=owners).returncode
         sys.path.insert(0, str(SRC / "bin"))
         from lonca_registry import lane_containers, legacy_lane_resources, remove_lane_containers, stop_lane_containers
-        assert set(lane_containers(closed)) == {f"container {names[0]}", f"container {project}-s-1"}
+        assert set(lane_containers(closed)) == {f"container {names[0]}", f"container {project}-s-1", f"container {named}-s-1"}
         legacy = {"name": tag}
         assert not lane_containers(legacy) and not stop_lane_containers(legacy) and not remove_lane_containers([legacy])
-        assert set(stop_lane_containers(closed)) == {f"stopped container {n} of lane {tag}" for n in (names[0], project + "-s-1")}
+        assert set(stop_lane_containers(closed)) == {f"stopped container {n} of lane {tag}" for n in (names[0], project + "-s-1", named + "-s-1")}
         assert docker("inspect", "-f", "{{.State.Running}}", names[2]).stdout.strip() == "true"
         assert not lane_containers(closed)
         assert set(lane_containers(other)) == {f"container {names[1]}", f"container {other_project}-s-1"}
         assert remove_lane_containers([closed], dry=True) and docker("inspect", names[0]).returncode == 0
         log = remove_lane_containers([closed])
-        assert len(log) == 4 and all("closed lane " + tag in line for line in log), log
+        assert len(log) == 7 and all("closed lane " + tag in line for line in log), log
         assert docker("inspect", "-f", "{{.State.Running}}", names[2]).stdout.strip() == "true"
         assert legacy_lane_resources({tag}) == [f"legacy resources of {tag} left for manual cleanup: container {names[2]}"]
         assert any("removed volume " + volume in line for line in log), log
         left = docker("ps", "-a", "--format", "{{.Names}}").stdout.split()
-        assert names[0] not in left and project + "-s-1" not in left, left
+        assert names[0] not in left and project + "-s-1" not in left and named + "-s-1" not in left, left
         assert {names[1], names[2], other_project + "-s-1", tag + "-s-1"}.issubset(left), left
         assert docker("volume", "inspect", volume).returncode, "the lane's compose volume removed"
         assert docker("network", "inspect", project + "_default").returncode, "the lane's compose network removed"
+        assert docker("network", "inspect", named + "_default").returncode, "the named project's network removed"
         assert docker("network", "inspect", tag + "_default", other_project + "_default").returncode == 0
         assert docker("volume", "inspect", other_project + "_data").returncode == 0
+        from lonca_registry import stale_networks
+        assert not docker("network", "create", "--label", "com.docker.compose.project=" + other_project, tag + "_net").returncode
+        assert not stale_networks({other["lane_id"]}, 0) or tag + "_net" not in stale_networks({other["lane_id"]}, 0)[0], "a live lane's"
+        assert tag + "_net" in stale_networks(set(), 0)[0] and not any(tag + "_net" in l for l in stale_networks(set(), 1))
+        assert docker("network", "inspect", tag + "_net").returncode == 0, "only reported"
     finally:
-        docker("rm", "-f", *names, project + "-s-1", other_project + "-s-1", tag + "-s-1")
+        docker("network", "rm", tag + "_net")
+        docker("rm", "-f", *names, named + "-s-1", project + "-s-1", other_project + "-s-1", tag + "-s-1")
         docker("volume", "rm", volume, other_project + "_data")
-        docker("network", "rm", project + "_default", other_project + "_default", tag + "_default")
+        docker("network", "rm", named + "_default", project + "_default", other_project + "_default", tag + "_default")
 
 
 if __name__ == "__main__":

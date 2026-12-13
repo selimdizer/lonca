@@ -622,7 +622,9 @@ def lane_id(rec):
 
 
 def compose_lane_id(project):
-    return project[len(COMPOSE_RUN_PREFIX):] if project.startswith(COMPOSE_RUN_PREFIX) else None
+    """The run id of a project named lonca-run-<id> or, where the lane picked its own name, lonca-run-<id>-<name>."""
+    m = re.fullmatch(re.escape(COMPOSE_RUN_PREFIX) + r"([0-9a-f]{32})(?:-.*)?", project)
+    return m.group(1) if m else None
 
 
 def container_rows(result):
@@ -680,7 +682,7 @@ def remove_lane_containers(closed, dry=False):
         inspect = subprocess.run(["docker", "inspect", "-f",
                                   '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', cid],
                                  capture_output=True, text=True)
-        own = project == COMPOSE_RUN_PREFIX + run_id   # its compose volumes go below, its anonymous ones with `rm -v`
+        own = compose_lane_id(project) == run_id   # its compose volumes go below, its anonymous ones with `rm -v`
         volumes = [] if own else inspect.stdout.split()
         kept = f"; kept volumes: {' '.join(volumes)}" if volumes else ""
         if dry:
@@ -706,20 +708,45 @@ def remove_lane_containers(closed, dry=False):
         else:
             out.append(f"could not remove volume {volume} of closed lane {lane}")
     # compose networks hold no data, but each takes one of docker's few address pools
-    for run_id, lane in sorted(closed.items(), key=lambda item: item[1]):
-        ls = subprocess.run(["docker", "network", "ls", "--format", "{{.Name}}",
-                             "--filter", "label=com.docker.compose.project=" + COMPOSE_RUN_PREFIX + run_id], capture_output=True, text=True)
-        if ls.returncode:
-            out.append(f"could not list networks of closed lane {lane}")
+    ls = subprocess.run(["docker", "network", "ls", "--format", '{{.Name}}\t{{.Label "com.docker.compose.project"}}'],
+                        capture_output=True, text=True)
+    if ls.returncode:
+        out.append(f"could not list networks of closed lane {', '.join(sorted(closed.values()))}")
+    for row in ls.stdout.splitlines():
+        net, _, project = row.partition("\t")
+        run_id = compose_lane_id(project)
+        if run_id not in closed:
             continue
-        for net in ls.stdout.split():
-            if dry:
-                out.append(f"would remove network {net} of closed lane {lane}")
-            elif subprocess.run(["docker", "network", "rm", net], capture_output=True).returncode == 0:
-                out.append(f"removed network {net} of closed lane {lane}")
-            else:
-                out.append(f"could not remove network {net} of closed lane {lane}")
+        lane = closed[run_id]
+        if dry:
+            out.append(f"would remove network {net} of closed lane {lane}")
+        elif subprocess.run(["docker", "network", "rm", net], capture_output=True).returncode == 0:
+            out.append(f"removed network {net} of closed lane {lane}")
+        else:
+            out.append(f"could not remove network {net} of closed lane {lane}")
     return out
+
+
+def stale_networks(live_ids, hours):
+    """Report (never remove) Docker networks with no container, older than `hours`, that no live lane owns: they take
+    docker's few address pools. Returns log lines."""
+    if docker_absent():
+        return []
+    try:
+        ls = subprocess.run(["docker", "network", "ls", "-q", "--filter", "type=custom"], capture_output=True, text=True)
+        if ls.returncode or not ls.stdout.split():
+            return []
+        info = subprocess.run(["docker", "network", "inspect", "-f",
+                               '{{.Name}}\t{{.Created.Unix}}\t{{len .Containers}}\t{{index .Labels "com.docker.compose.project"}}',
+                               *ls.stdout.split()], capture_output=True, text=True)
+    except FileNotFoundError:
+        return []
+    old = []
+    for row in info.stdout.splitlines():
+        name, created, used, project = (row.split("\t") + [""] * 4)[:4]
+        if used == "0" and created.isdigit() and time.time() - int(created) > hours * 3600 and compose_lane_id(project) not in live_ids:
+            old.append(name)
+    return [f"unused docker networks older than {hours:g} h, owned by no live lane (not removed): {', '.join(sorted(old))}"] if old else []
 
 
 def lane_work(rec, fg_pid, shell_tools=True):

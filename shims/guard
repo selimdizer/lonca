@@ -144,7 +144,7 @@ case $name in
       else
         lane_label="lonca.lane=$LONCA_LANE" lane_compose="lonca-lane-$LONCA_LANE"
       fi
-      sub= skip= done=
+      sub= skip= done= compose=
       for a do
         shift; set -- "$@" "$a"   # rotate: the argument list is rebuilt with the label inserted after run/create
         if [ -n "$done" ]; then continue; elif [ -n "$skip" ]; then skip=; continue; fi
@@ -153,10 +153,40 @@ case $name in
           :-*) ;;
           :container) sub=container ;;
           :run|:create|container:run|container:create) set -- "$@" --label "$lane_label"; done=1 ;;
-          :compose) export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-$lane_compose}"; done=1 ;;
+          :compose) compose=1; done=1 ;;
           *) done=1 ;;
         esac
-      done ;;
+      done
+      if [ -n "$compose" ]; then
+        # Every project of a lane lives under the lane's own prefix, even when the lane names it (-p, --project-name or
+        # COMPOSE_PROJECT_NAME), so closing the lane can find its containers, volumes and networks.
+        # shortcut: reads compose's global options up to the subcommand; the project name of a compose file's `name:` is
+        # overridden by the lane's COMPOSE_PROJECT_NAME.
+        after= skip= fin= named=
+        for a do
+          shift
+          if [ -n "$fin" ]; then :
+          elif [ -n "$skip" ]; then [ "$skip" != p ] || { a="$lane_compose-${a#"$lane_compose"-}"; named=1; }; skip=
+          elif [ -z "$after" ]; then [ "$a" != compose ] || after=1
+          else
+            case $a in
+              -p|--project-name) skip=p ;;
+              --project-name=*) a="--project-name=$lane_compose-${a#--project-name=}"; named=1 ;;
+              -f|--file|--profile|--project-directory|--env-file|--ansi|--parallel|--progress) skip=1 ;;
+              -*) ;;
+              *) fin=1 ;;
+            esac
+          fi
+          set -- "$@" "$a"
+        done
+        if [ -z "$named" ]; then
+          case ${COMPOSE_PROJECT_NAME:-} in
+            "") export COMPOSE_PROJECT_NAME=$lane_compose ;;
+            "$lane_compose"|"$lane_compose"-*) ;;
+            *) export COMPOSE_PROJECT_NAME="$lane_compose-$COMPOSE_PROJECT_NAME" ;;
+          esac
+        fi
+      fi ;;
     esac ;;
   lonca)
     case ${1:-} in init|remove|migrate) deny "manage project protections from the lead or owner shell" ;; esac
