@@ -52,7 +52,7 @@ REALPATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -v "lonca/shims" | paste -sd
 GIT=$(PATH=$REALPATH command -v git)   # the pre-merge checkout turns the repo's hooks off
 
 # A dry run is allowed in a lane. Real merges and changes to the hold belong in the lead's checkout.
-lane_wt=$(realpath "$HOME/.herdr/worktrees" 2>/dev/null || echo "$HOME/.herdr/worktrees")
+lane_wt=$(python3 -I "$L/lonca_registry.py" --path worktrees)
 case $(pwd -P):$repo in "$lane_wt"/*|*:"$lane_wt"/*) in_lane=1 ;; *) in_lane=${LONCA_LANE:+1} ;; esac
 if [ -n "$in_lane" ] && [ "$dry" = 0 ]; then
   main=$("$GIT" -C "$repo" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
@@ -222,13 +222,15 @@ removal_safe() {
       echo "$me: left $1 (local commits outside the merged head $short)"
       return 1
     }
-  reason=$(python3 "$L/lonca_registry.py" "$1") && return 0
+  reason=$(python3 -I "$L/lonca_registry.py" "$1") && return 0
   echo "$me: left $1 (${reason:-worktree safety check failed}); ai-cleanup takes it once clean"
   return 1
 }
 [ -z "$branch" ] || git -C "$repo" worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0=="branch "b{print w}' |
 while read -r wt; do
-  case $wt in "$HOME"/.herdr/worktrees/*) ;; *) continue ;; esac   # only Lonca's lane worktrees
+  [ ! -L "$wt" ] || continue
+  wt=$(realpath "$wt" 2>/dev/null) || continue
+  case $wt in "$lane_wt"/*) ;; *) continue ;; esac   # only Lonca's lane worktrees
   if ! remote=$(git -C "$repo" ls-remote --heads origin "refs/heads/$branch" 2>/dev/null); then
     echo "$me: left $wt (could not read remote branch $branch)"
     continue

@@ -8,21 +8,21 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from lonca_disk import btrfs_warning
 from lonca_legacy import Legacy
-from lonca_registry import STATE, registered, records, resources, identity, names, forget_resource
+from lonca_registry import DEFAULT_TMPDIR, RUN_ROOT, STATE, registered, records, resources, identity, names, forget_resource
 from lonca_registry import read_state, save, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
-from lonca_registry import remove_check_copies, path_busy, legacy_lane_resources, stale_networks, lane_id
+from lonca_registry import remove_check_copies, path_busy, legacy_lane_resources, stale_networks, lane_id, read_worktree
 
 DRY = "--dry-run" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
-HOME, UID = Path.home(), os.getuid()
+UID = os.getuid()
 # never hand an agent session's variables to hc (it could start the core with them)
 for k in [k for k in os.environ if k == "CLAUDECODE" or k.startswith(("CLAUDE_", "CODEX_COMPANION_", "IMPECCABLE_"))]:
     del os.environ[k]
 os.environ["GIT_TERMINAL_PROMPT"] = "0"
 os.environ["GH_PROMPT_DISABLED"] = "1"
 os.environ.pop("GH_REPO", None)   # each PR lookup belongs to the repository being scanned
-LOG = HOME / ".cache/ai-runs/setup/cleanup.log"
+LOG = RUN_ROOT / "setup/cleanup.log"
 if not DRY:
     # one run at a time (timer and a manual run); the kernel drops the lock when we exit
     LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -46,7 +46,7 @@ def log(messages):
         with open(LOG, "a") as f:
             f.write(f"# {time.strftime('%Y-%m-%d %H:%M')}\n" + "\n".join(messages) + "\n")
 
-raw = run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(HOME / ".cache/lonca/tmp")).stdout.strip()
+raw = run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(DEFAULT_TMPDIR)).stdout.strip()
 if warning := btrfs_warning(raw):
     say(f"warning: {warning}")
 
@@ -248,7 +248,7 @@ lanes = list(records(projects))
 runs, lanes_by_tree = {}, {}
 for file, rec in sorted(lanes, key=lambda pair: pair[1].get("started", 0)):
     runs.setdefault(file.parent, []).append(rec)
-    lanes_by_tree[rec["repo"], rec["worktree"]] = rec
+    lanes_by_tree[rec["repo"], os.path.realpath(rec["worktree"])] = rec
 
 bin_dir = Path(__file__).resolve().parent
 raw_age = run(str(bin_dir / "lonca-config"), "worktree_age_hours", "24")
@@ -303,9 +303,12 @@ for repo, entries in inventories.items():
         if not DRY and "prunable" in entry and entry["worktree"] in already_seen:
             continue
         wt = Path(entry["worktree"])
+        physical = Path(os.path.realpath(wt))
+        lane = lanes_by_tree.get((str(repo), str(physical)))
+        if wt != physical and not wt.is_symlink() and lane and read_worktree(lane) == physical:
+            wt = physical   # older read copies could be recorded through a symlinked home or Herdr directory
         owner = read_worktree_owner(wt)
         unowned = "" if owner else "; owner record missing"
-        lane = lanes_by_tree.get((str(repo), str(wt)))
         reason = None
         if lane and lane.get("check_of"):
             reason = "checker copy is cleaned up with its lane"
@@ -439,11 +442,10 @@ for entry in entries:
             and safe_to_sweep(entry, AGE_H)):
         remove(entry, f"unused for {AGE_H:g}h in the temp dir")
 
-base = HOME / ".cache/ai-runs"
 slugs = {str(root): names([root]) for root in projects}
 for folder, members in runs.items():
-    if (any(folder.parent.name not in slugs[rec["project"]] for rec in members) or folder.parent.parent != base or folder.parent.name == "setup"
-            or any(rec["run_id"] != identity(folder) or rec.get("base") != "-" and Path(rec["worktree"]).exists() for rec in members)
+    if (any(folder.parent.name not in slugs[rec["project"]] for rec in members) or folder.parent.parent != RUN_ROOT or folder.parent.name == "setup"
+            or any(rec.get("run_id") != identity(folder) or rec.get("base") != "-" and Path(rec["worktree"]).exists() for rec in members)
             or set(folder.glob("*.lane.json")) != {Path(rec["result"] + ".lane.json") for rec in members}):
         continue
     if safe_to_sweep(folder, 30 * 24):

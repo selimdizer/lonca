@@ -1,5 +1,5 @@
 """The one parser for a lane agent spec (`claude:<role>[:<model>]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, ...), used by `lane`
-and `lane-pause` (the handoff). `python3 lonca_agent.py <spec>` exits 2 with the reason when the spec is not valid."""
+and `lane-pause` (the handoff). `python3 lonca_agent.py <spec> [<project folder>]` exits 2 with the reason when the spec is not valid."""
 import re
 import sys
 from pathlib import Path
@@ -8,13 +8,15 @@ KINDS = ("claude", "codex", "omp", "opencode", "copilot", "agy", "pi", "grok")
 SAFE = re.compile(r"[A-Za-z0-9._:/@+=\[\]-]+")   # no space, quote, `$`, backtick or glob character `*?`: the spec goes into a launch command
 
 
-def roles():
-    """The lane roles: the agent files of the plugin (the lead is not a lane)."""
-    return sorted(p.stem for p in (Path(__file__).resolve().parent.parent / "agents").glob("*.md") if p.stem != "lead")
+def roles(repo=None):
+    """The roles `claude --agent` can start, as `lonca-project --claude-agent` names them: the plugin's agents (`lonca:<role>`) and, when the
+    plugin is off, the project's own `.claude/agents/<role>.md`."""
+    dirs = [Path(__file__).resolve().parent.parent / "agents"] + ([Path(repo) / ".claude/agents"] if repo else [])
+    return sorted({p.stem for d in dirs for p in d.glob("*.md")})
 
 
-def parse(spec):
-    """(kind, parts) for a valid spec; ValueError with the reason otherwise."""
+def parse(spec, repo=None):
+    """(kind, parts) for a valid spec; ValueError with the reason otherwise. `repo`: the project folder whose own agents count too."""
     kind, _, rest = str(spec).partition(":")
     if kind not in KINDS:
         raise ValueError(f"unknown agent '{spec}' (kinds: {' '.join(KINDS)})")
@@ -24,8 +26,8 @@ def parse(spec):
     if "" in parts:
         raise ValueError(f"bad agent spec '{spec}': empty part")
     if kind == "claude":
-        if len(parts) > 2 or parts[0] not in roles():
-            raise ValueError(f"unknown Claude role in '{spec}' (roles: {' '.join(roles())}; claude:<role>[:<model>])")
+        if len(parts) > 2 or parts[0] not in roles(repo):
+            raise ValueError(f"unknown Claude role in '{spec}' (roles: {' '.join(roles(repo))}; claude:<role>[:<model>])")
     elif kind == "codex" and len(parts) > 2:
         raise ValueError(f"bad agent spec '{spec}': codex:<model>[:<effort>]")
     return kind, parts
@@ -33,6 +35,6 @@ def parse(spec):
 
 if __name__ == "__main__":
     try:
-        parse(sys.argv[1] if len(sys.argv) == 2 else "")
+        parse(sys.argv[1] if len(sys.argv) in (2, 3) else "", sys.argv[2] if len(sys.argv) == 3 else None)
     except ValueError as e:
         sys.exit(f"lane: {e}")

@@ -971,16 +971,22 @@ with contextlib.ExitStack() as stack:
         path = rec["temp"] + "/lane.env"
         legacy = start(stack, ["sleep", "600"], dict(test_env, LONCA_LANE_ID="", LONCA_LANE_ENV=path))
         wait_for(legacy.pid, "LONCA_LANE_ENV=" + path, sleep=1)
+    lonca_registry.HELPER_GRACE_S = float(sys.argv[5]) if len(sys.argv) > 5 else 120
     print(json.dumps(lane_work(rec, agent.pid, shell_tools=sys.argv[3] != "direct")))
 """
     helper = "tail -f /dev/null & sleep 500 & "   # direct non-shell children
     tool = "sh -c 'tail -f /dev/null; true' mcp-server & "     # a tool shell's command, mentioning mcp-server
-    def probed(script, mode="shell", **expected):
-        return json.loads(run("python3", "-c", probe, str(BIN), script + "wait", mode, json.dumps(expected)))
+    def probed(script, mode="shell", grace="120", **expected):
+        return json.loads(run("python3", "-c", probe, str(BIN), script + "wait", mode, json.dumps(expected), grace))
     assert probed(helper, tail=1, sleep=1) == [], "a helper counted as work"
     assert probed(helper + tool, tail=2, sleep=1) == ["tail"], "tool command missed or helper counted"
     # an agent that runs its tool commands as direct children (no shell) is judged by start-up time instead
     assert probed("sleep 500 & ", "direct", sleep=1) == [], "start-up child counted"
+    # omp's own `omp __omp_worker_daemon_broker` child (started long after the agent) is not work; any other late direct child is
+    broker = home / "omp"; broker.write_text("#!/bin/sh\nsleep 500\n"); broker.chmod(0o755)
+    assert probed(f"sh {broker} __omp_worker_daemon_broker & ", "direct", "0", sleep=1) == [], "omp's broker daemon counted as work"
+    assert probed("sleep 500 & ", "direct", "0", sleep=1) == ["sleep"], "a late direct child is not a helper"
+    assert probed(f"sh {broker} --other-flag & ", "direct", "0", sleep=1) == ["sh", "sleep"], "only the broker is excluded"
     assert probed(helper, "detached") == ["sleep"], "a detached job missed"
     assert probed(helper, "legacy") == ["sleep"], "the legacy lane's private env path was missed"
     # stale_shells: a tool shell of the agent older than min_age (and what runs in it) is reported; helpers and young shells are not
@@ -2135,6 +2141,15 @@ assert f.read_bytes() == before and mine(), "the old record and its registration
 assert not [p for p in f.parent.iterdir() if p.name.startswith(f.name + ".")], "no temp file left"
 r.rewrite_record(rec, lambda o: {**o, "x": 1})
 assert json.loads(f.read_bytes())["x"] == 1 and mine(), "rewritten and still registered"
+real_save = r.save
+def flaky(path, data):   # a crash after the rename, before the receipt names only the new file
+    if "alt" not in data and "identity" in data and "path" in data:
+        raise OSError("crash")
+    return real_save(path, data)
+r.save = flaky
+r.rewrite_record(rec, lambda o: {**o, "y": 2})
+r.save = real_save
+assert json.loads(f.read_bytes())["y"] == 2 and mine(), "between the rename and the second receipt write the lane is still registered"
 print("record ok")
 """
     r = subprocess.run(["python3", "-c", probe, str(BIN)], env=env, text=True, capture_output=True)
@@ -2145,9 +2160,23 @@ print("record ok")
     sq_line = re.search(r"^sq\(\) .*$", (BIN / "lane").read_text(), re.M).group(0)
     sq = subprocess.run(["sh", "-c", sq_line + "\n" + 'eval "printf %s $(sq "g/m[ab] it")"'], cwd=home, text=True, capture_output=True)
     assert sq.stdout == "g/m[ab] it", (sq.stdout, sq.stderr)
+    # roles come from the plugin's agents and the project's own `.claude/agents/<role>.md`: a spec that started before still starts
+    spec = lambda *a: subprocess.run(["python3", "-I", str(BIN / "lonca_agent.py"), *a], text=True, capture_output=True)
+    assert spec("claude:implementer:sonnet", str(root)).returncode == 0 and spec("claude:myrole", str(root)).returncode != 0
+    (root / ".claude/agents").mkdir(parents=True, exist_ok=True); (root / ".claude/agents/myrole.md").write_text("---\nname: myrole\n---\n")
+    assert spec("claude:myrole:opus", str(root)).returncode == 0 and spec("claude:myrole").returncode != 0
+    # no /proc (macOS): "cannot tell" is not "nothing runs": a gone terminal's lane is not handed over
+    cwt, ctemp, res = paused_lane("hon")
+    put()
+    noproc = ("import sys, runpy; sys.path.insert(0, %r); import lonca_registry; lonca_registry.lane_work = lambda *a, **k: None; "
+              "sys.argv = ['lane-pause', 'prepare', 'close-hon']; runpy.run_path(%r, run_name='__main__')" % (str(BIN), str(BIN / "lane-pause")))
+    r = subprocess.run(["python3", "-c", noproc], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode != 0 and "cannot tell whether" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stdout + r.stderr
+    r = subprocess.run([BIN / "lane-pause", "prepare", "close-hon"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and stat(state_of(ctemp))["paused"], r.stdout + r.stderr   # with /proc and nothing running it goes on
     # an unknown agent is refused before anything is touched
     r = handing("how", "nope:x")
-    assert r.returncode == 2 and "unknown agent" in r.stderr, r.stderr
+    assert r.returncode != 0 and "unknown agent" in r.stderr, r.stderr
     # round 2. ai-cleanup removing a merged paused lane's worktree takes the paused state with it
     cwt, ctemp, _ = paused_lane("mrg")
     put(**{"close-mrg": at("mrg", cwt, ctemp)})
@@ -2179,14 +2208,59 @@ print("record ok")
     # Receipts of files that are not lane records are skipped, not fatal, for every record reader.
     bad = home / ".cache/ai-runs/test/bad"
     bad.mkdir(parents=True)
-    for n, data in enumerate(({"repo": str(root), "base": "-", "project": str(home / "copies")}, ["not", "a", "record"])):
-        (bad / f"{n}.lane.json").write_text(json.dumps(data))
-        run("python3", "-c", "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
-            "from lonca_registry import remember; remember(Path(sys.argv[2]), 'lane', Path(sys.argv[3]))",
-            str(BIN), str(root), str(bad / f"{n}.lane.json"))
+    lane = {"name": "invalid-fixture", "repo": str(root), "worktree": str(root), "project": str(root),
+            "temp": str(temp), "base": "main", "branch": "main", "card": "test#2", "lead": ""}
+    for n, raw in enumerate(("{", "[]", json.dumps({"repo": str(root), "base": "-"}))):
+        (bad / f"{n}.lane.json").write_text(raw)
+    for field, value in (("branch", ["main"]), ("card", {}), ("started", "yesterday"), ("repo", "bad\u0000path")):
+        result = str(bad / field)
+        Path(result + ".lane.json").write_text(json.dumps({**lane, field: value, "result": result}))
+    for field in ("base", "temp"):
+        result = str(bad / ("missing-" + field))
+        incomplete = {**lane, "result": result, "name": "incomplete-fixture"}
+        del incomplete[field]
+        Path(result + ".lane.json").write_text(json.dumps(incomplete))
+    run("python3", "-c", "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+        "from lonca_registry import remember, STATE, key; root, folder = map(Path, sys.argv[2:]); "
+        "[remember(root, 'lane', p) for p in folder.glob('*.lane.json')]; "
+        "(STATE / 'activity' / key(root) / 'lane' / 'bad.json').write_text('[]')",
+        BIN, root, bad)
+    good_temp = temp / "lane-valid-record"
+    good_temp.mkdir()
+    run(BIN / "lane-record", "valid-fixture", root, "", "fixture", "main",
+        bad / "valid", "test#2", "main", root, root, good_temp)
+    # Older records may lack both the lead and the run folder identity needed for cleanup.
+    good_record = bad / "valid.lane.json"
+    good_data = json.loads(good_record.read_bytes())
+    del good_data["run_id"]
+    del good_data["lead"]
+    good_record.write_text(json.dumps(good_data))
+    board["projects"][0]["tasks"].append({"key": "test#2", "status": "doing"})
+    (stubs / "kanzo").write_text("#!/bin/sh\necho '" + json.dumps(board) + "'\n")
+    gh.write_text("""#!/bin/sh
+case "$*" in
+  "auth status") echo "Logged in to example.invalid account fixture" ;;
+  *" user") echo '{"login":"fixture"}' ;;
+  "pr list --head main "*) echo "https://example.invalid/own/repo/pull/2" ;;
+  *"/issues/1") echo '{"state":"closed"}' ;;
+  *"/issues/2") echo '{"state":"open","pull_request":{}}' ;;
+  *) echo '[]' ;;
+esac
+""")
     run(BIN / "lane-watch", "--dry-run")
-    run(BIN / "ai-cleanup", "--dry-run")   # the other record readers accept the mapped record
-    run(BIN / "kanzo-sync", "--dry-run")
+    run(BIN / "ai-cleanup", "--dry-run")
+    listed = run(BIN / "lanes", "--all")
+    assert "valid-fixture" in listed and "invalid-fixture" not in listed, listed
+    synced = run(BIN / "kanzo-sync", "--dry-run")
+    assert "test#2: url -> https://example.invalid/own/repo/pull/2 (lane valid-fixture)" in synced, synced
+    assert "test#2: doing -> review: PR open" in synced, synced
+    scanned = subprocess.run(["python3", "-c",
+                              "import sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import records, registered; "
+                              "projects = registered(); list(records(projects)); list(records(projects))", BIN],
+                             cwd=home, env=env, capture_output=True, text=True, check=True)
+    for field in ("base", "temp"):
+        expected = f"skipped lane record {bad / ('missing-' + field + '.lane.json')}: missing {field}"
+        assert scanned.stderr.splitlines().count(expected) == 1, scanned.stderr
     (stubs / "kanzo").write_text("#!/bin/sh\nexec /bin/sleep 30\n")
     hung_kanzo = subprocess.run([BIN / "kanzo-sync", "--dry-run"], env={**env, "LONCA_KANZO_SYNC_TIMEOUT": "0.2"},
                                  capture_output=True, text=True, timeout=10)

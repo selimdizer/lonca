@@ -8,8 +8,9 @@ agent (a process, container or terminal of its own: stopping would kill it) and 
 --auto (lane-watch): only agents with exactly one session found (claude, codex, omp), and only where /proc shows what the lane runs.
 Session ids: Claude gets one at start (`claude --session-id`, in the record); Codex and omp are asked at pause time
 for the newest session whose working folder is the lane's worktree.
-info [--handoff]: the lane's record as shell assignments for `lane --resume`; --handoff (`--resume --agent`) also takes a lane that is not
+info [--handoff <agent>]: the lane's record as shell assignments for `lane --resume`; --handoff (`--resume --agent`) also takes a lane that is not
 paused: an idle live agent is paused first, a working one is refused, a gone one is marked paused; no session is handed on.
+prepare <name>: `lane --resume --agent`'s one stop (an idle live agent is paused, a gone one is marked paused; refused while the old one still runs anything).
 handoff <name> <fix-file|-> <new-agent>: writes the handoff file for the new agent (commits, diff stat, redacted transcript tail) and prints its path.
  resumed/abort/held: lane's own calls (clear the paused mark once the
 resumed agent runs; keep it paused; refuse a second lane on a paused lane's branch). The agent's status is looked at twice (before
@@ -104,10 +105,9 @@ def entry_text(kind, e):
 
 def clean(text, literals, limit):
     """A line from a log or Git for another agent's prompt: withheld whole when it looks like a secret (checked before it is cut)."""
-    text = lonca_stuck._CTRL.sub(" ", str(text))
-    if lonca_secrets.scan_text(text, "", literals):
+    if lonca_secrets.scan_text(str(text), "", literals):
         return "(withheld: looks like a secret)"
-    return " ".join(text.split())[:limit]
+    return lonca_stuck.safe(text, literals)[:limit]
 
 
 def transcript_tail(rec, literals):
@@ -277,9 +277,10 @@ def pause(name, auto):
 def handoff_checks(name, rec, agent):
     """Everything that can refuse `lane --resume --agent` and is known from the record, with no side effect: the lane stops nothing before it passes."""
     try:
-        kind, _ = lonca_agent.parse(agent)
+        kind, _ = lonca_agent.parse(agent, rec["repo"])
     except ValueError as e:
-        sys.exit(f"lane --resume: {e}")
+        print(f"lane --resume: {e}", file=sys.stderr)
+        sys.exit(2)
     if rec.get("browser") and kind != "claude":
         sys.exit(f"lane --resume: {name} is a browser lane: only Claude agents have the browser")
     if rec.get("browser") and not os.path.isfile(os.path.expanduser("~/lonca-local/mcp/chrome-devtools.json")):
@@ -303,11 +304,15 @@ def handoff_prepare(name):
     if not known:
         sys.exit(f"lane --resume: hc did not answer about terminal {name}: cannot tell whether it runs")
     if alive(term):
+        if lane_work(rec, None, shell_tools=str(rec.get("agent", "")).split(":")[0] == "claude") is None:   # pause() alone would go on unchecked
+            sys.exit(f"lane --resume: cannot tell whether {name} runs a job of its own (no /proc here): not handing over")
         with contextlib.redirect_stdout(sys.stderr):
             pause(name, False)
         return
     kind = str(rec.get("agent", "")).split(":")[0]
-    work = lane_work(rec, None, shell_tools=kind == "claude") or []
+    work = lane_work(rec, None, shell_tools=kind == "claude")
+    if work is None:   # no /proc (macOS): "cannot tell" is not "nothing runs"
+        sys.exit(f"lane --resume: cannot tell whether {name}'s old agent still runs something (no /proc here): not handing over")
     if work:
         sys.exit(f"lane --resume: {name} has no terminal but still runs {', '.join(work[:5])}: no second agent next to it")
     with state_lock(path):

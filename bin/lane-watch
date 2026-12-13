@@ -35,8 +35,8 @@ from pathlib import Path
 import lonca_done, lonca_stuck, lonca_secrets
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use,
-                            lane_work, identity, hc_call, hc_term, hc_terminals, stale_shells, worktree_removal_reason,
-                            lane_watch_path, legacy_lane_resources, timeout_from_env)
+                            lane_work, hc_call, hc_term, hc_terminals, stale_shells, worktree_removal_reason,
+                            lane_watch_path, legacy_lane_resources, timeout_from_env, read_worktree, RUN_ROOT, WORKTREE_ROOT)
 
 DRY = "--dry-run" in sys.argv
 IDLE_MIN = 30
@@ -48,7 +48,7 @@ def _pause_min():
         return 15.0
 PAUSE_MIN = _pause_min()
 STALE_HOURS = float(os.environ.get("LONCA_STALE_HOURS", 24))   # the variable is for tests
-LOG = os.path.expanduser("~/.cache/ai-runs/setup/lane-watch.log")
+LOG = str(RUN_ROOT / "setup/lane-watch.log")
 GH_TIMEOUT = timeout_from_env("LONCA_GH_TIMEOUT", 20)
 for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.startswith(("CLAUDE_", "CODEX_COMPANION_"))]:
     del os.environ[k]                      # never start the hc core with an agent's variables
@@ -77,31 +77,29 @@ def work_of(term, rec):
 def remove_read_copy(rec, term):
     """Remove a read lane's detached copy of origin's head: only the exact folder `lane` recorded, and only when clean
     (no --force: git keeps a changed one)."""
-    repo, wt = rec.get("repo", ""), Path(rec.get("worktree", "/"))
-    if DRY or not repo or str(wt) == repo or not wt.is_dir():
+    if DRY or (wt := read_worktree(rec)) is None:
         return
-    home = wt.parent == Path.home() / ".herdr/worktrees" / f"{Path(repo).parent.name}-{Path(repo).name}"
-    if wt.resolve() == wt and home and wt.name.startswith("read-") and identity(wt) == rec.get("worktree_id"):
-        running, used = work_of(term, rec), in_use_paths()
-        if running is None or used is None:
-            reason = "process scan unavailable"
-        elif running or path_in_use(wt, used):
-            reason = "a process or terminal uses it"
-        else:
-            reason = worktree_removal_reason(wt)
-        if not reason:
-            result = git(repo, "worktree", "remove", "--", str(wt))
-            if result.returncode:
-                reason = result.stderr.strip() or "Git refused removal"
-        if reason:
-            line = f"kept worktree {wt}: {reason}"
-            print(line)
-            log([line])
+    running, used = work_of(term, rec), in_use_paths()
+    if running is None or used is None:
+        reason = "process scan unavailable"
+    elif running or path_in_use(wt, used):
+        reason = "a process or terminal uses it"
+    else:
+        reason = worktree_removal_reason(wt)
+    if not reason:
+        result = git(rec["repo"], "worktree", "remove", "--", str(wt))
+        if result.returncode:
+            reason = result.stderr.strip() or "Git refused removal"
+    if reason:
+        line = f"kept worktree {wt}: {reason}"
+        print(line)
+        log([line])
 
 
 def close_dead_read(rec):
     term, known = hc_term(rec["name"])
-    if not known or term and (term.get("state") != "finished" or term.get("cwd") != rec["worktree"]
+    if not known or term and (term.get("state") != "finished" or not term.get("cwd")
+                              or os.path.realpath(term["cwd"]) != os.path.realpath(rec["worktree"])
                               or term.get("labels", {}).get("lonca.run") != rec["temp"] or not term.get("address")):
         return False
     if term and hc("rm", term["address"])[0]:
@@ -697,9 +695,10 @@ def tell_stale_shells():
     terminals, known = hc_terminals()
     if not known:
         return
-    lanes_dir, sessions = str(Path.home() / ".herdr/worktrees") + "/", {}
+    lanes_dir, sessions = str(WORKTREE_ROOT) + "/", {}
     for t in terminals:
-        if t.get("state") != "live" or (t.get("agent") or "") in ("", "sh", "bash", "zsh", "fish") or str(t.get("cwd") or "").startswith(lanes_dir):
+        cwd = t.get("cwd")
+        if t.get("state") != "live" or (t.get("agent") or "") in ("", "sh", "bash", "zsh", "fish") or (cwd and os.path.realpath(cwd).startswith(lanes_dir)):
             continue
         term, ok = hc_term(t["address"])
         pid = (term.get("foreground") or {}).get("pid")
