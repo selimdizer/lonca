@@ -247,9 +247,11 @@ def share_blocked():
     Counts are read from the held locks, so a SIGKILLed wrapper whose command still runs keeps counting."""
     if resource is not None or cls != "long" or n < 2:
         return False
+    if all(p == project_name() for p in waiting_projects(queue)):
+        return False   # nobody else waits: do not probe the slot locks, which would make a starting job miss a free slot
     known, unknown = held_slots(folder)
     mine = unknown["long"] + sum(1 for c, p, _ in known if c == "long" and p == project_name())
-    return mine >= n - 1 and any(p != project_name() for p in waiting_projects(queue))
+    return mine >= n - 1
 
 
 queue = folder / ("queue-short" if cls == "short" else "queue")
