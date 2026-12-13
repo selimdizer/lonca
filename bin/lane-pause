@@ -86,7 +86,11 @@ def find(name):
 
 def project_of(path):
     p = subprocess.run([os.path.join(BIN, "lonca-project"), path], capture_output=True, text=True)
-    return p.stdout.split("\t")[0] if p.returncode == 0 else ""
+    if p.returncode == 3:   # outside every project; any other failure (2: a broken marker) is never "no project"
+        return ""
+    if p.returncode != 0:
+        sys.exit(f"lane --pause/--resume: cannot tell the project of {path}: {p.stderr.strip() or f'lonca-project exit {p.returncode}'}")
+    return p.stdout.split("\t")[0]
 
 
 def status_of(term):

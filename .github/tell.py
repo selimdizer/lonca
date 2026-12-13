@@ -22,7 +22,7 @@ if a[0] == "get":
     if (home / "absent").exists() and a[1] == "t1":
         print(json.dumps({"error": {"kind": "not_found", "message": "no terminal"}}), file=sys.stderr)
         sys.exit(3)
-    term = {"address": a[1], "pid": 7, "created_ms": int(ident), "labels": {"lonca.role": "machine"}, "foreground": {"cwd": "/", "pid": 100}}
+    term = {"address": a[1], "status": (home / "status").read_text().strip() if (home / "status").exists() else "idle", "pid": 7, "created_ms": int(ident), "labels": {"lonca.role": "machine"}, "foreground": {"cwd": "/", "pid": 100}}
     if (home / "nofields").exists() and a[1] == "t1":
         del term["created_ms"]
     print(json.dumps(term))
@@ -187,6 +187,17 @@ def main():
             assert len([f for f in queued() if "DONE: k" in f.read_text()]) <= 1 and slow.returncode in (0, 1) and (slow.returncode or "queued" in slow.stdout)
             for f in queued():
                 f.unlink()
+        # a lead that is merely working is waited for: the message is typed once it is idle, not into the running turn (lonca#1557)
+        state("ok"); (home / "status").write_text("working"); (home / "typed").unlink(missing_ok=True)
+        waiter = subprocess.Popen([BIN / "tell", "t1", "DONE: w"], env=dict(env, LONCA_TELL_WAIT="5", LONCA_TELL_WORKING_WAIT="5"), text=True, stdout=subprocess.PIPE)
+        time.sleep(0.5); assert typed() == [], typed()
+        (home / "status").write_text("idle")
+        assert waiter.wait(timeout=3) == 0 and typed() == ["DONE: w"], typed()
+        # ... but only for LONCA_TELL_WORKING_WAIT: after that it is sent as before
+        (home / "status").write_text("working"); (home / "typed").unlink()
+        late = subprocess.run([BIN / "tell", "t1", "DONE: x"], env=dict(env, LONCA_TELL_WORKING_WAIT="0.3"), text=True, capture_output=True)
+        assert late.returncode == 0 and typed() == ["DONE: x"], (late, typed())
+        (home / "status").unlink()
         # one notice per item: a "cannot be matched" item that gives up is not announced a second time
         old = queue / "1-2.json"
         queue.mkdir(parents=True, exist_ok=True)
