@@ -743,6 +743,7 @@ exec {real} "$@"
             docker("network", "rm", f"{project}_default")
         docker("network", "rm", tag + "_net")
 
+
 def slot_classes(home):
     """--class short beside the long slots, and the per-project share of the long slots."""
     env = fixture_env(home)
