@@ -1993,6 +1993,83 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     r = subprocess.run([BIN / "lane", "--resume", "close-nr", str(fix)], cwd=home, env={**env, "LONCA_READY_WAIT": "3"}, text=True, capture_output=True)
     assert r.returncode == 1 and "has not reported ready" in r.stderr and stat(state_of(ctemp))["paused"], r.stdout + r.stderr
     assert "send close-nr" not in calls.read_text()
+    # `lane --resume --agent`: another agent takes the lane over in the same worktree and branch (lonca#1555)
+    fake_secret = "AKIA" + "IOSFODNN7EXAMPLE"   # built at run time: a fake AWS key id in the old agent's transcript
+    def handing(tag, agent, *a):
+        return subprocess.run([BIN / "lane", "--resume", f"close-{tag}", "--agent", agent, *a], cwd=home, env=env, text=True, capture_output=True)
+    def handoff_run(tag, cwt, ctemp):
+        arrive(tag, cwt, ctemp); calls.write_text("")
+    def run_line_of():
+        return calls.read_text()[calls.read_text().index("run --bg"):]
+    # claude -> codex: a paused lane; the transcript holds a secret and the quota error
+    cwt, ctemp, res = paused_lane("hoc")
+    tlog = home / f".claude/projects/p/{sid}.jsonl"; tlog.parent.mkdir(parents=True, exist_ok=True)
+    tlog.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "user", "message": {"role": "user", "content": "please build the thing"}},
+        {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": f"I set aws_access_key_id={fake_secret} for the test"}]}},
+        {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "half way through the parser"}]}},
+        {"type": "assistant", "isApiErrorMessage": True, "apiError": "usage_limit_reached",
+         "message": {"role": "assistant", "content": [{"type": "text", "text": "You've hit your 5-hour limit"}]}}]) + "\n")
+    run("git", "-C", cwt, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "first slice of work")
+    (cwt / "half-done.txt").write_text("x")
+    put(**{"close-hoc": at("hoc", cwt, ctemp)})
+    assert pausing("hoc").returncode == 0
+    handoff_run("hoc", cwt, ctemp)
+    r = handing("hoc", "codex:gpt-5", str(fix))
+    assert r.returncode == 0 and "resumed close-hoc" in r.stdout and "NEW session" in r.stdout, r.stdout + r.stderr
+    rl = run_line_of()
+    assert "codex --no-daemon" in rl and "--resume" not in rl and "--session-id" not in rl and "handoff.md" in rl, rl
+    h = (ctemp / "handoff.md").read_text()
+    assert "first slice of work" in h and "half-done.txt" in h and "half way through the parser" in h and "5-hour limit" in h and "please build the thing" in h, h
+    assert fake_secret not in h and "withheld" in h and str(fix) in h and "Original brief" in h, h
+    assert (ctemp / "handoff.md").stat().st_mode & 0o777 == 0o600
+    rec = json.loads(close_record("hoc").read_text()); st = stat(state_of(ctemp))
+    assert rec["agent"] == "codex:gpt-5" and rec["session"] == "" and rec["handoffs"][0]["from"] == "claude:implementer" and rec["handoffs"][0]["to"] == "codex:gpt-5", rec
+    assert "paused" not in st and st.get("session") is None and st["round_items"] == ["1. fix it"], st
+    # a handed-over lane has no stale claude session: the next watch reads the codex log, not the old transcript
+    # codex -> omp, the lane's terminal is gone and it was never paused (a stuck or dead agent)
+    cwt, ctemp, res = paused_lane("hoo", agent="codex:gpt", session="")
+    rollout = home / ".codex/sessions/2026/12/12/rollout-x.jsonl"; rollout.parent.mkdir(parents=True, exist_ok=True)
+    rollout.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "session_meta", "payload": {"id": "c-1", "cwd": str(cwt), "timestamp": "2026-12-12T00:00:00Z"}},
+        {"type": "event_msg", "payload": {"type": "agent_message", "message": "codex says: wiring the parser"}},
+        {"type": "event_msg", "payload": {"type": "task_complete", "error": {"message": "You've hit your usage limit"}}}]) + "\n")
+    put()
+    handoff_run("hoo", cwt, ctemp)
+    r = handing("hoo", "omp:provider/model")
+    assert r.returncode == 0 and "omp --model provider/model" in run_line_of(), r.stdout + r.stderr
+    h = (ctemp / "handoff.md").read_text()
+    assert "codex says: wiring the parser" in h and "No fix request" in h, h
+    assert json.loads(close_record("hoo").read_text())["agent"] == "omp:provider/model" and "paused" not in stat(state_of(ctemp))
+    # omp -> claude, the agent is live and idle (a limit message and a prompt): it is stopped first
+    cwt, ctemp, res = paused_lane("hol", agent="omp:provider/model", session="")
+    oplog = home / ".omp/agent/sessions/x/o.jsonl"; oplog.parent.mkdir(parents=True, exist_ok=True)
+    oplog.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "session", "id": "o-1", "cwd": str(cwt), "timestamp": "2026-12-12T00:00:00Z"},
+        {"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "omp says: parser tests next"}]}},
+        {"type": "message", "message": {"role": "assistant", "stopReason": "error", "errorStatus": 402, "errorMessage": "402 monthly quota exceeded"}}]) + "\n")
+    put(**{"close-hol": at("hol", cwt, ctemp)})
+    calls.write_text("")
+    (home / "run.py").write_text("(home / 'terms.json').write_text(json.dumps(%r))" % {"lead-cwd": str(root), "close-hol": at("hol", cwt, ctemp), "extra": [at("hol", cwt, ctemp)]})
+    (home / "killhook.py").write_text("(home / 'terms.json').write_text(json.dumps({'lead-cwd': %r})); (home / 'killed.json').unlink()" % str(root))   # the kill lands at once; the new terminal is not "killed"
+    r = handing("hol", "claude:implementer")
+    (home / "killhook.py").unlink()
+    assert r.returncode == 0 and "kill close-hol" in calls.read_text().splitlines(), r.stdout + r.stderr
+    rl = run_line_of()
+    assert "claude --agent" in rl and "--session-id" in rl and "--resume" not in rl, rl
+    h = (ctemp / "handoff.md").read_text()
+    assert "omp says: parser tests next" in h and "402 monthly quota exceeded" in h, h
+    new_sid = json.loads(close_record("hol").read_text())["session"]
+    assert re.fullmatch(r"[0-9a-f-]{36}", new_sid) and stat(state_of(ctemp))["session"] == new_sid
+    # a lane whose agent is still working is refused, nothing changes
+    cwt, ctemp, res = paused_lane("how")
+    put(**{"close-how": at("how", cwt, ctemp, status="working")})
+    r = handing("how", "codex:gpt-5")
+    assert r.returncode == 1 and "not idle" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stdout + r.stderr
+    assert json.loads(close_record("how").read_text())["agent"] == "claude:implementer"
+    # an unknown agent is refused before anything is touched
+    r = handing("how", "nope:x")
+    assert r.returncode == 2 and "unknown agent" in r.stderr, r.stderr
     # round 2. ai-cleanup removing a merged paused lane's worktree takes the paused state with it
     cwt, ctemp, _ = paused_lane("mrg")
     put(**{"close-mrg": at("mrg", cwt, ctemp)})

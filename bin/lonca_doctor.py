@@ -3,7 +3,8 @@
 Checks the required tools and versions, the command links install.sh makes, the plugin hooks and each
 registered project's Codex hooks, the timer manager's jobs (lane-watch, ai-cleanup, kanzo-sync), the state of
 the ~/lonca checkout (clean, on main, equal to origin/main) and each project folder's installed plugin
-version against ~/lonca/.claude-plugin/plugin.json. Exit 0 when healthy, 1 when anything is wrong.
+version against ~/lonca/.claude-plugin/plugin.json. It also lists which agent providers are logged in and the last quota notice
+lane-watch recorded per provider (information only, asked of the CLIs' own status commands: no quota is spent). Exit 0 when healthy, 1 when anything is wrong.
 
 Never changes anything: no fetch, no plugin command that writes, no timer command that is not a read.
 """
@@ -373,8 +374,36 @@ def plugin_check():
         info(f"plugin {want}: no registered project uses it")
 
 
+def providers_check():
+    """Provider availability for routing a lane (lane --resume --agent): login status and the last limit notice; never a FAIL."""
+    print("providers")
+    try:
+        seen = json.loads((REGISTRY.parent / "provider-limits.json").read_text())
+    except (OSError, ValueError):
+        seen = {}
+    omp_home = Path(os.environ.get("PI_CODING_AGENT_DIR") or HOME / ".omp/agent")
+    for name, cmd in (("claude", ("claude", "auth", "status")), ("codex", ("codex", "login", "status"))):
+        if not tool(name):
+            status = "not installed"
+        else:
+            p = run(*cmd)
+            if name == "claude" and p and p.returncode == 0:
+                try:
+                    status = "logged in" if json.loads(p.stdout).get("loggedIn") else "NOT logged in"
+                except ValueError:
+                    status = "status unreadable"
+            else:
+                status = (p.stdout or p.stderr).strip().splitlines()[0][:80] if p and p.returncode == 0 and (p.stdout or p.stderr).strip() else "NOT logged in or status unavailable"
+        info(f"{name}: {status}")
+    info(f"omp: {'provider config found' if tool('omp') and (omp_home / 'agent.db').exists() else 'not configured or not installed'}")
+    for name, d in sorted(seen.items()):
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(d.get("at", 0)))
+        info(f"last limit notice for {name}: {when} (lane {d.get('lane', '?')}): {d.get('message', '')[:120]}")
+
+
 def doctor():
     tools_check()
+    providers_check()
     links_check()
     hooks_check()
     timers_check()

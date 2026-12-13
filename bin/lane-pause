@@ -8,13 +8,17 @@ agent (a process, container or terminal of its own: stopping would kill it) and 
 --auto (lane-watch): only agents with exactly one session found (claude, codex, omp), and only where /proc shows what the lane runs.
 Session ids: Claude gets one at start (`claude --session-id`, in the record); Codex and omp are asked at pause time
 for the newest session whose working folder is the lane's worktree.
-info: the lane's record as shell assignments for `lane --resume`. resumed/abort/held: lane's own calls (clear the paused mark once the
+info [--handoff]: the lane's record as shell assignments for `lane --resume`; --handoff (`--resume --agent`) also takes a lane that is not
+paused: an idle live agent is paused first, a working one is refused, a gone one is marked paused; no session is handed on.
+handoff <name> <fix-file|->: writes the handoff file for the new agent (commits, diff stat, redacted transcript tail) and prints its path.
+ resumed/abort/held: lane's own calls (clear the paused mark once the
 resumed agent runs; keep it paused; refuse a second lane on a paused lane's branch). The agent's status is looked at twice (before
 and after the mark), and only an idle agent is stopped, by the pid and terminal that second look saw (the residual is the few
 tens of milliseconds between that look and `hc kill`; `tell` queues what is sent to a blocked lane, a message to a paused one fails: `lane --resume`); a paused mark with a live agent (a crashed pause) is finished or taken back.
 """
-import datetime, json, os, secrets, shlex, subprocess, sys, time
+import contextlib, datetime, json, os, secrets, shlex, subprocess, sys, time
 from pathlib import Path
+import lonca_secrets, lonca_stuck
 from lonca_registry import (save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
                             hc_terminals, lane_worktree, stop_lane_terminal, lane_watch_path as state_path)
 
@@ -72,6 +76,79 @@ def discover(rec, st):
                     return l["id"], l.get("timestamp")
         return sessions(Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".omp/agent") / "sessions", "*/*.jsonl", omp, since)
     return []
+
+
+TAIL_CHARS = 8000   # the transcript tail in a handoff file
+ENTRY_CHARS = 600
+
+
+def entry_text(kind, e):
+    """('role', text) of one session-log entry, or None: what was said, not tool plumbing."""
+    def joined(content):
+        if isinstance(content, str):
+            return content
+        return " ".join(c.get("text", "") for c in content or [] if isinstance(c, dict) and c.get("type") in ("text", "input_text", "output_text"))
+    if kind == "claude" and e.get("type") in ("user", "assistant"):
+        m = e.get("message") or {}
+        return e["type"], joined(m.get("content"))
+    if kind == "codex" and e.get("type") == "event_msg":
+        p = e.get("payload") or {}
+        if p.get("type") in ("user_message", "agent_message"):
+            return p["type"].split("_")[0], str(p.get("message") or "")
+    if kind == "omp" and e.get("type") == "message":
+        m = e.get("message") or {}
+        if m.get("role") in ("user", "assistant"):
+            return m["role"], joined(m.get("content")) or str(m.get("errorMessage") or "")
+    return None
+
+
+def clean(text, literals, limit):
+    """A line from a log or Git for another agent's prompt: withheld whole when it looks like a secret (checked before it is cut)."""
+    text = lonca_stuck._CTRL.sub(" ", str(text))
+    if lonca_secrets.scan_text(text, "", literals):
+        return "(withheld: looks like a secret)"
+    return " ".join(text.split())[:limit]
+
+
+def transcript_tail(rec, literals):
+    log_file = lonca_stuck.session_log(rec)
+    kind = lonca_stuck.harness_of(rec.get("agent"))
+    rows = []
+    for e in lonca_stuck.tail_entries(log_file) if log_file else []:
+        got = entry_text(kind, e)
+        if got and got[1].strip():
+            rows.append(f"{got[0]}: {clean(got[1], literals, ENTRY_CHARS)}")
+    out, size = [], 0
+    for r in reversed(rows):   # the newest lines that fit
+        size += len(r) + 1
+        if size > TAIL_CHARS:
+            break
+        out.append(r)
+    return out[::-1]
+
+
+def handoff(name, fix):
+    """Write the handoff file for the agent that takes the lane over; print its path."""
+    rec = find(name)
+    wt, base = rec["worktree"], rec.get("base") or "main"
+    literals = lonca_secrets.declared(rec.get("project", ""))
+    def git(*a):
+        p = subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True)
+        return [clean(l, literals, 200) for l in p.stdout.splitlines()[:40]] if p.returncode == 0 else ["(git failed)"]
+    state = read_state(state_path(rec))
+    lines = [f"# Handoff of lane {name}", "",
+             f"Your predecessor ({rec.get('agent')}) could not go on: {clean(lonca_stuck.safe((state.get('screen_told') or {}).get('limit') or 'the lead moved the lane'), literals, 300)}",
+             f"Original brief: {rec.get('brief')} (read it first). Last report: {rec['result']}" + ("" if os.path.exists(rec["result"]) else " (none written yet)"),
+             f"Fix request: {fix}" if fix else "No fix request: continue the brief from where the work stands.",
+             "", f"## Commits on this branch since {base}", *git("log", "--oneline", f"origin/{base}..HEAD"),
+             "", "## Diff stat against base", *git("diff", "--stat", f"origin/{base}...HEAD"),
+             "", "## Uncommitted changes", *git("status", "--short"),
+             "", f"## Tail of the {rec.get('agent')} session (redacted, newest last)", *(transcript_tail(rec, literals) or ["(no session log found)"])]
+    out = Path(rec["temp"]) / "handoff.md"
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print(out)
 
 
 def find(name):
@@ -184,9 +261,26 @@ def pause(name, auto):
     print(f"paused {name}: worktree {rec['worktree']} kept; {how}{note}")
 
 
-def info(name):
+def handoff_prepare(name, rec, path):
+    """`lane --resume --agent`: the lane's agent must not be working. An idle live one is paused (its own refusals apply), a gone one is marked paused."""
+    term, known = hc_term(name)
+    if not known:
+        sys.exit(f"lane --resume: hc did not answer about terminal {name}: cannot tell whether it runs")
+    if alive(term):
+        with contextlib.redirect_stdout(sys.stderr):
+            pause(name, False)
+    else:
+        with state_lock(path):
+            st = read_state(path)
+            if not st.get("paused") and not st.get("closed"):
+                save(path, {**st, "paused": True, "paused_at": time.time()})
+
+
+def info(name, handoff=False):
     rec = find(name)
     path = state_path(rec)
+    if handoff:
+        handoff_prepare(name, rec, path)
     term, known = hc_term(name)
     with state_lock(path):   # lane-watch leaves a lane being resumed alone for a while
         st = read_state(path)
@@ -202,17 +296,24 @@ def info(name):
         save(path, {**st, "resuming_at": time.time()})
     fields = {"r_repo": rec["repo"], "r_branch": rec.get("branch", ""), "r_agent": rec.get("agent", ""), "r_brief": rec.get("brief", ""),
               "r_result": rec["result"], "r_base": rec.get("base", ""), "r_name": name, "r_temp": rec["temp"], "r_lane_id": run_id,
-              "r_session": st.get("session") or "", "r_card": rec.get("card", ""), "r_worktree": rec["worktree"], "r_browser": "1" if rec.get("browser") else "0"}
+              "r_session": "" if handoff else st.get("session") or "", "r_card": rec.get("card", ""), "r_worktree": rec["worktree"], "r_browser": "1" if rec.get("browser") else "0"}
     for k, v in fields.items():
         print(f"{k}={shlex.quote(str(v))}")
 
 
-def resumed(name, sid=None, new=False):
-    """The resumed agent runs: not paused any more. `new`: a fresh session replaced the old one (its id is sid, or found at the next pause)."""
+def resumed(name, sid=None, new=False, agent=None):
+    """The resumed agent runs: not paused any more. `new`: a fresh session replaced the old one (its id is sid, or found at the next pause).
+    `agent`: another agent took the lane over: the record names it and keeps the history."""
     rec = find(name)
     path = state_path(rec)
     with state_lock(path):
         cur = read_state(path)
+        if agent:
+            file = Path(rec["result"] + ".lane.json")
+            old = read_state(file)
+            why = (cur.get("screen_told") or {}).get("limit") or "moved by the lead"
+            save(file, {**old, "agent": agent, "session": sid or "",
+                        "handoffs": [*old.get("handoffs", []), {"from": old.get("agent"), "to": agent, "at": time.time(), "why": why}]})
         for k in ("paused", "paused_at", "resuming_at"):
             cur.pop(k, None)
         if new:
@@ -250,15 +351,17 @@ if len(args) == 3 and args[:2] == ["pause", "--auto"]:
     pause(args[2], True)
 elif len(args) == 2 and args[0] == "pause":
     pause(args[1], False)
-elif len(args) == 2 and args[0] == "info":
-    info(args[1])
+elif len(args) in (2, 3) and args[0] == "info" and args[2:] in ([], ["--handoff"]):
+    info(args[1], len(args) == 3)
+elif len(args) == 3 and args[0] == "handoff":
+    handoff(args[1], args[2] if args[2] != "-" else "")
 elif len(args) == 2 and args[0] == "forget":
     forget(args[1])
 elif len(args) == 2 and args[0] == "abort":
     abort(args[1])
 elif len(args) == 3 and args[0] == "held":
     held(args[1], args[2])
-elif len(args) in (2, 3, 4) and args[0] == "resumed":
-    resumed(args[1], (args[2] or None) if len(args) > 2 else None, len(args) > 3)
+elif len(args) in (2, 3, 4, 5) and args[0] == "resumed":
+    resumed(args[1], (args[2] or None) if len(args) > 2 else None, len(args) > 3, args[4] if len(args) > 4 else None)
 else:
     sys.exit(__doc__)
