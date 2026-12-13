@@ -349,10 +349,11 @@ work under pressure. An unreadable measurement holds a heavy suite in the queue 
 Two classes share the machine. `--class long` (the default) takes one of the `test_slots`.
 `--class short` takes the one short slot beside them, so a short suite never queues behind a long one. Use
 short for a suite that ends in a few minutes (a unit-test run, lint, typecheck, one package's tests) and
-long for full integration or end-to-end suites. Short suites wait only for other short suites. The load and
-memory limits apply to both. While another project waits for a long slot, one project holds at most
-`test_slots` - 1 long slots, so no project fills the machine (with `test_slots = 1` there is nothing to
-share). The wait message shows the class, the queue position, this rule and the holders; `lonca status`
+long for full integration or end-to-end suites. A short suite waits for the short slot; when that is busy and
+no long suite waits, it may take a free long slot. The class is self-declared and does not apply to
+`--resource` locks. The load and memory limits apply to both. While another project waits for a long slot, one project holds at most
+`test_slots` - 1 long slots (the short slot is extra), so no project fills the machine (with `test_slots = 1` there is nothing to
+share). A waiter that stops refreshing its queue entry (stopped or hung) stops counting after 15 seconds. The wait message shows the class, the queue position, this rule and the holders; `lonca status`
 lists the held slots per class.
 
 Use `~/lonca/bin/test-slot --resource <name> -- <command>` for exclusive use of a shared resource.

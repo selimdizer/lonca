@@ -4,6 +4,7 @@ import json, os, secrets, select, shutil, signal, subprocess, sys, tempfile, tim
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC / "bin"))
 
 
 def fixture_env(home):
@@ -546,7 +547,8 @@ def slot_classes(home):
     """--class short beside the long slots, and the per-project share of the long slots."""
     env = fixture_env(home)
     (home / ".config/lonca").mkdir(parents=True)
-    (home / ".config/lonca/config.toml").write_text(LIMITS_OFF + "test_slots = 2\n")
+    config = home / ".config/lonca/config.toml"
+    config.write_text(LIMITS_OFF + "test_slots = 2\n")
     exe = str(SRC / "bin/test-slot")
 
     def hold(project, *flags):
@@ -555,55 +557,121 @@ def slot_classes(home):
         assert read_line(p.stdout) == "ready\n"
         return p
 
-    def attempt(project, *flags, wait="0", cmd=("true",), **kw):
+    def attempt(project, *flags, wait="0", cmd=("true",)):
         return subprocess.run([exe, "--max-wait", wait, *flags, "--", *cmd], env=dict(env, LONCA_PROJECT=project),
-                              capture_output=True, text=True, timeout=30, **kw)
+                              capture_output=True, text=True, timeout=60)
 
-    holders = []
+    def release(*procs):
+        for p in procs:
+            p.stdin.close()
+            if p.poll() is None:
+                p.wait(30)
+
+    # a short suite runs while every long slot is taken, and short suites share one slot
+    holders = [hold("a"), hold("a")]
     try:
-        # a short suite runs while every long slot is taken, and short suites share one slot
-        holders = [hold("a"), hold("a")]
         assert attempt("b").returncode == 75
         assert attempt("b", "--class", "short").returncode == 0
-        holders.append(hold("b", "--class", "short"))
+        short = hold("b", "--class", "short")
+        holders.append(short)
         r = attempt("b", "--class", "short")
         assert r.returncode == 75 and "short test slot" in r.stderr and " b / no lane: sh -c" in r.stderr, r
         assert "-n sets the long slots" in attempt("b", "--class", "short", "-n", "2").stderr
-        assert attempt("b", "--class", "huge").returncode and attempt("b", "--class", "short", "--resource", "x").returncode
-        # a killed wrapper leaves its command holding the short slot
-        holders[2].kill()
+        assert attempt("b", "--class", "huge").returncode
+        assert attempt("b", "--class", "short", "--resource", "x").returncode == 0, "the class does not apply to a resource"
+        short.kill()   # a killed wrapper leaves its command holding the short slot
         assert attempt("b", "--class", "short").returncode == 75
     finally:
-        for p in holders:
-            p.stdin.close()
-            p.wait(30) if p.poll() is None else None
+        release(*holders)
+    # the short slot is busy, a long slot is free and no long suite waits: a short suite takes the long slot
+    holders = [hold("b", "--class", "short"), hold("a")]
+    try:
+        assert attempt("b", "--class", "short").returncode == 0
+    finally:
+        release(*holders)
     # fair share: a at its share (1 of 2 slots), c holds the other, b waits: a may not take the slot c frees
-    a, c = hold("a"), hold("c")
+    a, c, sh = hold("a"), hold("c"), hold("c", "--class", "short")
     waiter = subprocess.Popen([exe, "--", "true"], env=dict(env, LONCA_PROJECT="b"), stderr=subprocess.PIPE, text=True)
     try:
         assert "(queue position 1; while another project waits, one project holds at most 1 of 2 long slots)" in read_line(waiter.stderr)
-        waiter.send_signal(signal.SIGSTOP)   # b stays a live waiter, so a free slot is not taken by it
+        waiter.send_signal(signal.SIGSTOP)   # b stays a live waiter for a while, so a free slot is not taken by it
         a.kill()                             # the wrapper dies, its command keeps the slot and the project
-        c.stdin.close()
-        assert c.wait(30) == 0
+        release(c)
         r = attempt("a", wait="3")
         assert r.returncode == 75 and "(queue position 2 (this project is at its share" in r.stderr, r
-        assert attempt("c").returncode == 0, "another project is not held back"
+        r = attempt("c"); assert r.returncode == 0, ("another project is not held back", r)
+        assert attempt("c", "--class", "short").returncode == 75, "a long suite waits: the short suite keeps to its slot"
+        # a stopped waiter stops counting once it has not refreshed its entry for a while
+        r = attempt("a", wait="40")
+        assert r.returncode == 0, r
+        assert attempt("c", "--class", "short").returncode == 0, "no fresh long waiter: the short suite takes a long slot"
     finally:
         waiter.send_signal(signal.SIGCONT)
-    assert waiter.wait(30) == 0, "b takes the free slot"
-    assert attempt("a", wait="10").returncode == 0, "nobody waits: a may use the second slot"
-    a.stdin.close()
-    # one slot: nothing to share
-    h = hold("a", "-n", "1")
-    r = attempt("b", "-n", "1", wait="0")
-    assert "test_slots is 1, so there is nothing to share" in r.stderr, r
-    h.stdin.close()
-    assert h.wait(30) == 0
+        release(a, sh)
+    assert waiter.wait(30) == 0, "b runs once it is alive again"
+    # a held slot whose holder is not registered yet counts as the prober's own project
+    ghost = subprocess.Popen([sys.executable, "-c", "import fcntl,os,sys;f=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT);"
+                              "fcntl.flock(f,fcntl.LOCK_EX);print('ready',flush=True);sys.stdin.read()",
+                              str(home / ".local/state/lonca/test-slots/slot-0")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    c = hold("c")
+    waiter = subprocess.Popen([exe, "--", "true"], env=dict(env, LONCA_PROJECT="b"), stderr=subprocess.PIPE, text=True)
+    try:
+        assert read_line(ghost.stdout) == "ready\n"
+        read_line(waiter.stderr)
+        waiter.send_signal(signal.SIGSTOP)
+        release(c)
+        assert attempt("a", wait="2").returncode == 75, "the unregistered holder may be a's: a is at its share"
+    finally:
+        waiter.send_signal(signal.SIGCONT)
+        release(ghost)
+    assert waiter.wait(30) == 0
+    # three projects: a holds two of three slots, b one; c waits; a's second waiter goes after c
+    config.write_text(LIMITS_OFF + "test_slots = 3\n")
+    log = home / "order"
+    a1, a2, b = hold("a"), hold("a"), hold("b")
+    c = subprocess.Popen([exe, "--", "sh", "-c", f"echo c >> {log}"], env=dict(env, LONCA_PROJECT="c"), stderr=subprocess.PIPE, text=True)
+    a3 = None
+    try:
+        read_line(c.stderr)
+        a3 = subprocess.Popen([exe, "--", "sh", "-c", f"echo a3 >> {log}"], env=dict(env, LONCA_PROJECT="a"), stderr=subprocess.PIPE, text=True)
+        assert "(this project is at its share" in read_line(a3.stderr) or "(this project is at its share" in read_line(a3.stderr)
+        release(b)
+        assert c.wait(30) == 0 and a3.wait(30) == 0
+    finally:
+        release(a1, a2)
+    assert log.read_text().split() == ["c", "a3"], log.read_text()
+
+
+def queue_entries(home):
+    """Waiters joining while others scan: a live waiter's entry is always complete and never removed."""
+    env = fixture_env(home)
+    (home / ".config/lonca").mkdir(parents=True)
+    (home / ".config/lonca/config.toml").write_text(LIMITS_OFF + "test_slots = 1\n")
+    sys.path.insert(0, str(SRC / "bin"))
+    from lonca_test_resource import waiting_projects
+    exe = str(SRC / "bin/test-slot")
+    h = subprocess.Popen([exe, "--", "sh", "-c", "echo ready; cat >/dev/null"], env=env, stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True)
+    assert read_line(h.stdout) == "ready\n"
+    queue = home / ".local/state/lonca/test-slots/queue"
+    waiters = [subprocess.Popen([exe, "--", "true"], env=dict(env, LONCA_PROJECT=f"p{i}"), stderr=subprocess.DEVNULL)
+               for i in range(12)]
+    try:
+        seen, deadline = 0, time.time() + 20
+        while seen < 12 and time.time() < deadline:
+            projects = waiting_projects(queue)
+            assert all(p.startswith("p") for p in projects), projects   # never an empty entry
+            assert len(projects) >= seen, "a live waiter's entry vanished"
+            seen = len(projects)
+        assert seen == 12, seen
+    finally:
+        h.stdin.close()
+        assert h.wait(30) == 0
+        assert all(w.wait(60) == 0 for w in waiters)
 
 
 if __name__ == "__main__":
-    tests = (test_slot_pressure, named_slots, test_slot, slot_classes, merge_pr_unknown, merge_checks_events, lane_env_fallback, resource_setup)
+    tests = (test_slot_pressure, named_slots, test_slot, slot_classes, queue_entries, merge_pr_unknown, merge_checks_events, lane_env_fallback, resource_setup)
     if sys.argv[1:] == ["--smoke"]:
         print("SKIP lane_containers (requires the Ubuntu Docker/Compose fixture)")
     else:

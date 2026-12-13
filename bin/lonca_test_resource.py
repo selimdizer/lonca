@@ -2,6 +2,7 @@
 import fcntl
 import os
 import re
+import time
 from pathlib import Path
 
 RESOURCE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -35,8 +36,11 @@ def resource_held(name):
     return False
 
 
-def busy(path):
-    """The holder text of a lock held right now, else None (free, missing or unreadable). Probing creates nothing."""
+WAIT_FRESH = 15   # seconds: a waiter refreshes its queue entry every poll (2 s); a stopped or hung one stops counting
+
+
+def probe(path):
+    """(holder text, mtime) of a lock held right now, else None (free, missing or unreadable). Probing creates nothing."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except OSError:
@@ -45,33 +49,45 @@ def busy(path):
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return None
     except BlockingIOError:
-        return os.read(fd, 4096).decode(errors="replace")
+        return os.read(fd, 4096).decode(errors="replace"), os.fstat(fd).st_mtime
     finally:
         os.close(fd)
 
 
-def slot_holders(folder=None):
-    """(class, project, text) of every heavy slot held now. A holder file is "<project>\n<since ... command>"."""
+def held_slots(folder=None):
+    """Heavy slots held now, as (known, unknown): known is (class, project, text). A holder registers a complete, locked entry under holders/
+    (renamed into place, so it is never half written); a held slot with no entry yet counts as `unknown`, which
+    callers charge to their own project."""
     folder = folder or slots_dir()
-    found = []
+    known, locked = [], {"long": 0, "short": 0}
     for cls, pattern in (("long", "slot-*"), ("short", "short-*")):
-        for path in sorted(folder.glob(pattern)):
-            info = busy(path)
-            if info is not None:
-                project, _, text = info.partition("\n")
-                found.append((cls, project, text.strip()))
-    return found
+        locked[cls] = sum(1 for path in folder.glob(pattern) if probe(path))
+    try:
+        entries = sorted(p for p in (folder / "holders").iterdir() if not p.name.startswith("."))
+    except OSError:
+        entries = []
+    for entry in entries:
+        info = probe(entry)
+        if info is None:
+            entry.unlink(missing_ok=True)   # its holder and every descendant are gone
+            continue
+        cls, _, rest = info[0].partition("\n")   # "<class>\n<project>\n<since ... command>"
+        project, _, text = rest.partition("\n")
+        known.append((cls, project, text.strip()))
+    unknown = {c: max(0, locked[c] - sum(1 for k in known if k[0] == c)) for c in locked}
+    return known, unknown
 
 
 def waiting_projects(queue):
-    """The projects of the live waiters in a queue folder (an entry is live while its waiter holds its lock)."""
+    """The projects of the live waiters in a queue folder: entry locked by its waiter and refreshed recently."""
     found = []
     try:
         entries = sorted(queue.iterdir())
     except OSError:
         return found
+    now = time.time()
     for entry in entries:
-        info = busy(entry)
-        if info is not None:
-            found.append(info)
+        info = probe(entry)
+        if info is not None and now - info[1] < WAIT_FRESH:
+            found.append(info[0])
     return found
