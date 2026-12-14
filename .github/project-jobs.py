@@ -732,7 +732,7 @@ with patch("shutil.rmtree", remove):
     board = {"projects": [{"slug": "renamed", "repos": ["own/repo", "other/no"], "tasks": tasks},
                           {"slug": "test", "repos": [], "tasks": [{"key": "test#9", "title": "by name", "status": "doing",
                                                                     "url": "https://example.invalid/own/repo/issues/1"}]},
-                          {"slug": "orphan", "repos": ["else/where"], "tasks": [{"key": "orphan#1", "title": "x", "status": "doing",
+                          {"slug": "orphan", "repos": ["else/where"], "tasks": [{"key": "orphan#1", "title": "x", "status": "doing",  # lonca:allow-secret (a Kanzo card key, not a credential)
                                                                                   "url": "https://example.invalid/own/repo/issues/1"}]}]}
     (stubs / "kanzo").write_text("#!/bin/sh\n"
         'test "$*" = "export --format json" || exit 1\n'
