@@ -41,16 +41,16 @@ if not DRY:
 now = time.time()
 SUMMARY_LINES = 500
 out = deque(maxlen=SUMMARY_LINES - 1)
-removed = warnings = errors = 0
+removed_count = warning_count = error_count = 0
 error_examples = []
 
 def say(msg):
-    global removed, warnings, errors
+    global removed_count, warning_count, error_count
     out.append(msg)
-    removed += msg.startswith(("removed ", "deleted "))
-    warnings += msg.startswith("warning")
+    removed_count += msg.startswith(("removed ", "deleted "))
+    warning_count += msg.startswith("warning")
     if msg.startswith(("could not", "Git is unavailable", "skipped ", "temp dir ")) or "not trimmed" in msg:
-        errors += 1
+        error_count += 1
         if len(error_examples) < 3:
             error_examples.append(msg.replace("\n", " ")[:160])
     print(msg)
@@ -83,7 +83,7 @@ def log(go="n/a", summary=True):
     if not summary:   # outside any Lonca project the timer leaves no state behind
         return
     # One line per run, kept short, so a later look can tell what the timer did (lonca#1173).
-    line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} removed {removed}, go cache {go}, warnings {warnings}, errors {errors}"
+    line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} removed {removed_count}, go cache {go}, warnings {warning_count}, errors {error_count}"
             + "".join("; " + error for error in error_examples))
     try:
         SUMMARY.parent.mkdir(parents=True, exist_ok=True)
