@@ -48,7 +48,7 @@ def check_skill(path, folder):
     descs = [line.strip()[len("description:"):].strip() for line in fm if line.startswith("description:")]
     if len(descs) != 1 or not descs[0]:
         errors.append(f"{folder}: description missing")
-    elif descs[0] in ("|", ">", "|-", ">-"):
+    elif descs[0].startswith(("|", ">")):
         errors.append(f"{folder}: description must be one line, not a block")
     else:
         di = next(i for i, line in enumerate(fm) if line.startswith("description:"))
@@ -103,6 +103,8 @@ def self_test():
             "name": good.replace("name: own", "name: other"),
             "desc-empty": good.replace("description: Demo skill for one task.", "description:"),
             "desc-block": good.replace("description: Demo skill for one task.", "description: |"),
+            "desc-block-plus": good.replace("description: Demo skill for one task.", "description: |+"),
+            "desc-fold-plus": good.replace("description: Demo skill for one task.", "description: >+"),
             "desc-two": good.replace("description: Demo skill for one task.\n", "description: Demo skill for one task.\n  continues here\n"),
             "no-done": good.replace("Done when it works.\n", "Then stop.\n"),
             "done-not-last": good.replace("Done when it works.\n", "Done when it works.\nThen more.\n"),
