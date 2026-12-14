@@ -6,6 +6,7 @@ The broken home loses a link and a timer, has a dirty checkout ahead of origin/m
 older than the checkout and whose Codex hooks are missing; doctor must exit 1 and name each one with a fix.
 Linux and macOS: the timer manager is stubbed (systemctl or launchctl).
 """
+import itertools
 import json
 import os
 import shutil
@@ -231,8 +232,8 @@ def ahead(base):
         out = result.stdout.splitlines()
         at = next(i for i, line in enumerate(out) if line.startswith("FAIL") and "ahead of origin/main" in line)
         fixes = [l.split("fix: ", 1)[1] for l in out[at + 1:at + 4]]
-        assert "switch -c local-install-" in fixes[0] and "branch -f main" in fixes[1] and not any("push" in f for f in fixes), fixes
-        branches.append(fixes[0].split("switch -c ", 1)[1].split(" ", 1)[0])
+        assert "switch -C local-install-" in fixes[0] and "branch -f main" in fixes[1] and not any("push" in f for f in fixes), fixes
+        branches.append(fixes[0].split("switch -C ", 1)[1].split(" ", 1)[0])
         for fix in fixes:
             run("sh", "-c", fix, env=env)
         result = doctor(home, env)
@@ -295,6 +296,17 @@ def old_installer(base):
     assert "pull --ff-only" in fix and "clone" not in fix, fix
 
 
+def mixed_unknown():
+    """A count that is half unknown is unknown: never 0, never fine, never a merge or a reset."""
+    sys.path.insert(0, str(SRC / "bin"))
+    from lonca_doctor import checkout_finding
+    for ahead, behind in ((None, 0), (None, 2), (0, None), (2, None)):
+        for where in ("main", "detached"):
+            found = checkout_finding("L", where, "x", ahead, behind, "o" * 40, 0, "2026-01-01", "h" * 40, "m" * 40)
+            assert found and "cannot compare with origin/main" in found[0] and "ahead" not in found[0] and "behind" not in found[0], found
+            assert not any("merge" in f or "branch -f main" in f or " switch main" in f for f in found[1]), found
+
+
 def checkout_states(base):
     """Every state of ~/lonca (where x ahead x behind x origin/main x dirty): exactly one finding, and following the
     printed remedies (and the by-hand steps they name) loses no commit and ends green."""
@@ -320,7 +332,7 @@ def checkout_states(base):
     for where in ("main", "other", "detached"):
         for origin in (True, False):
             for ahead, behind in ((0, 0), (2, 0), (0, 2), (2, 2), (None, None)) if origin else ((None, None),):
-                for dirty in (False, True):
+                for dirty, has_main in itertools.product((False, True), (True,) if where == "main" else (True, False)):
                     n += 1
                     live = home / "lonca"
                     shutil.rmtree(live, ignore_errors=True)
@@ -336,11 +348,13 @@ def checkout_states(base):
                     if where == "other":
                         g("checkout", "-q", "-b", "feature")
                     if where == "detached":
-                        if ahead:
+                        if ahead and has_main:
                             commit("m1")   # local main holds a commit origin lacks
-                        g("checkout", "-q", "--detach", "main" if not ahead else "main~1")
+                        g("checkout", "-q", "--detach", "main" if not (ahead and has_main) else "main~1")
                     if ahead:
                         commit("a1"), commit("a2")
+                    if not has_main:
+                        g("branch", "-q", "-D", "main")   # a checkout that never had (or lost) a local main
                     if dirty:
                         (live / "AGENTS.md").open("a").write("\nlocal edit\n")
                     if not origin:
@@ -350,10 +364,23 @@ def checkout_states(base):
                         (home / "stubs/git").write_text(f'#!/bin/sh\ncase "$*" in *rev-list*) exit 128 ;; esac\nexec {real_git} "$@"\n')
                         (home / "stubs/git").chmod(0o755)
                     before = set(g("log", "--all", "--format=%H").split())
-                    label = (where, ahead, behind, origin, dirty)
+                    label = (where, ahead, behind, origin, dirty, has_main)
+                    # the expectation comes from the state just built, not from doctor
+                    clean = where == "main" and origin and ahead == 0 and behind == 0 and not dirty
+                    expect = [word for word, wanted in (("detached HEAD", where == "detached"), ("not main", where == "other"),
+                                                        ("uncommitted", dirty), ("no origin/main", not origin),
+                                                        ("cannot compare", origin and ahead is None),
+                                                        ("ahead of origin/main", origin and bool(ahead)),
+                                                        ("behind origin/main", origin and bool(behind) and not ahead)) if wanted]
+                    first = True
                     for _ in range(6):
                         out = run(str(live / "bin/lonca"), "doctor", env=env, ok=False).stdout
                         found = section(out)
+                        if first:
+                            first = False
+                            fails = [l for l in found if l.startswith("FAIL")]
+                            assert bool(fails) == (not clean), (label, found)
+                            assert all(word in fails[0] for word in expect) if fails else not expect, (label, expect, found)
                         if len([l for l in found if l.startswith("FAIL")]) == 0:
                             assert any("is clean, on main and equal to origin/main" in l for l in found), (label, found)
                             break
@@ -383,6 +410,7 @@ if __name__ == "__main__":
         healthy(base)
         broken(base)
         ahead(base)
+        mixed_unknown()
         checkout_states(base)
         kanzo_less(base)
         spaced(base)

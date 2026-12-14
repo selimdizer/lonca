@@ -327,12 +327,14 @@ def checkout_finding(live, where, branch, ahead, behind, origin, dirty, stamp, h
         parts.append("is on a detached HEAD")
     elif where == "other":
         parts.append(f"is on branch {branch} (not main)")
-    save_head = f"{git} switch -c local-install-{stamp}-{head[:7]}"
+    # -C: a rerun after a partial failure finds the branch again (the name holds 12 hex digits of the commit it saves)
+    save_head = f"{git} switch -C local-install-{stamp}-{head[:12]}"
+    to_main = f"{git} switch main" if main else f"{git} switch -c main origin/main"   # no local main yet: make it
     if origin is None:
         parts.append("has no origin/main")
         if where == "detached":
             fixes.append(save_head)
-        fixes.append(f"{git} remote add origin https://github.com/selimdizer/lonca && {git} fetch origin")
+        fixes.append(f"{git} remote set-url origin https://github.com/selimdizer/lonca 2>/dev/null || {git} remote add origin https://github.com/selimdizer/lonca; {git} fetch origin")
     elif not known:
         parts.append("cannot compare with origin/main")
         if where == "detached":
@@ -343,18 +345,18 @@ def checkout_finding(live, where, branch, ahead, behind, origin, dirty, stamp, h
             parts.append(f"is {f'{behind} behind and ' if behind else ''}{ahead} ahead of origin/main")
         elif behind:
             parts.append(f"is {behind} behind origin/main")
-        keep_main = (f"{git} branch local-main-{stamp}-{main[:7]} main" if where != "main" and ahead and main and main not in (head, origin) else None)
+        keep_main = (f"{git} branch -f local-main-{stamp}-{main[:12]} main" if where != "main" and ahead and main and main not in (head, origin) else None)
         if where == "main" and ahead:
-            fixes += [f"{git} switch -c local-install-{stamp}-{head[:7]}", f"{git} branch -f main origin/main", f"{git} switch main"]
+            fixes += [save_head, f"{git} branch -f main origin/main", to_main]
         elif where == "main" and behind:
             fixes.append(f"{git} merge --ff-only origin/main")
         elif where == "other":
-            fixes.append(f"{git} switch main")   # the branch keeps its commits; the next run looks at main
+            fixes.append(to_main)   # the branch keeps its commits; the next run looks at main
         elif where == "detached":
             if ahead:
                 fixes += [save_head] + ([keep_main] if keep_main else []) + [f"{git} branch -f main origin/main", f"{git} switch main"]
             else:
-                fixes.append(f"{git} switch main")   # HEAD is already inside origin/main
+                fixes.append(to_main)   # HEAD is already inside origin/main
     if not parts:
         return None
     if dirty:   # committing changes what the other remedies would do: they are worked out again on the next run
