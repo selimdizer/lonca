@@ -174,13 +174,13 @@ def main(home):
     (home / "changed_1").unlink()
 
     # A6: mobile/Firebase config and whole-word risky words in a path are high; a lookalike word is not
+    from importlib.machinery import SourceFileLoader   # in process: each merge-pr dry run costs seconds on the macOS runner
+    tier_of = SourceFileLoader("merge_tier", str(SRC / "bin/merge-tier")).load_module().tier_of
     for name, high in (("firestore.rules", 1), ("android/app/build.gradle.kts", 1), ("ios/Runner/Info.plist", 1),
                        ("fastlane/Fastfile", 1), ("lib/admin/page.dart", 1), ("src/user_roles.ts", 1),
                        ("src/urban.ts", 0), ("src/roleplay.ts", 0)):
-        (home / "files_1").write_text(DOC + json.dumps(dict(filename=name, additions=1, deletions=0, status="modified")) + "\n")
-        r = merge(1, "--dry-run")
-        assert r.returncode == 0 and ("tier high" in r.stdout) == bool(high), (name, r.stdout + r.stderr)
-    (home / "files_1").write_text(DOC)
+        got = tier_of([dict(path=name, additions=1, deletions=0)], {})[0]
+        assert (got == "high") == bool(high), (name, got)
 
     # A3: a CHANGES_REQUESTED decision or an unresolved review thread refuses, and lists the thread
     (home / "reviews_1").write_text(json.dumps(dict(reviewDecision="CHANGES_REQUESTED", reviewThreads=dict(nodes=[
