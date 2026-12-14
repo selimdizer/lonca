@@ -601,9 +601,9 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
   # those ready in time are told here too (a card left alone because its board has no linked repos must not pass unseen). Its exit status never ends the lane.
   if [ -n "$card" ]; then
     mkdir -p "$HOME/.cache/ai-runs/setup"; ksl="$HOME/.cache/ai-runs/setup/kanzo-sync.log"; kso="$ksl.$$"
-    ( "$HOME/lonca/bin/kanzo-sync" set-all doing "$repo" $card </dev/null >"$kso" 2>&1; cat "$kso" >>"$ksl"; [ ! -e "$kso.late" ] || rm -f "$kso" "$kso.late" ) >/dev/null 2>&1 </dev/null &
+    ( "$HOME/lonca/bin/kanzo-sync" set-all doing "$repo" $card </dev/null >"$kso" 2>&1 || :; cat "$kso" >>"$ksl"; [ ! -e "$kso.late" ] || rm -f "$kso" "$kso.late" ) >/dev/null 2>&1 </dev/null &
     ksp=$!; j=0
-    while kill -0 "$ksp" 2>/dev/null && [ $j -lt "${LONCA_KANZO_WAIT:-5}" ]; do sleep 1; j=$((j+1)); done
+    while kill -0 "$ksp" 2>/dev/null && [ $j -lt $(( ${LONCA_KANZO_WAIT:-5} * 10 )) ]; do sleep 0.1; j=$((j+1)); done
     if kill -0 "$ksp" 2>/dev/null; then
       : >"$kso.late"; echo "lane: kanzo-sync is still running after ${LONCA_KANZO_WAIT:-5} s: the cards may move later (log: $ksl)" >&2
     else

@@ -1441,7 +1441,7 @@ path.write_text(json.dumps(data))
         kanzo.unlink()
     assert told.returncode == 0 and "lane: kanzo-sync: board bare has no linked repos" in told.stderr, told
     # the pr92 review: a failing kanzo-sync never ends the lane start; a hung kanzo is waited for LONCA_KANZO_WAIT seconds, then the lane goes on
-    for body, wait, want, limit in (('exit 1\n', "5", "cannot read the board", 20), ('exec sleep 30\n', "2", "kanzo-sync is still running after 2 s", 15)):
+    for body, wait, want, limit in (('exit 1\n', "5", "cannot read the board", 20), ('sleep 4; echo late-failure-text >&2; exit 1\n', "2", "kanzo-sync is still running after 2 s", 15)):
         kanzo.write_text('#!/bin/sh\n' + body)
         kanzo.chmod(0o755)
         started = time.time()
@@ -1451,6 +1451,16 @@ path.write_text(json.dumps(data))
         finally:
             kanzo.unlink()
         assert r.returncode == 0 and want in r.stderr and "(hc terminal" in r.stdout and time.time() - started < limit, (body, r)
+    # the late failure (after the wait) still reaches the log, and no temp file stays behind
+    klog = home / ".cache/ai-runs/setup/kanzo-sync.log"
+    for _ in range(100):
+        if "late-failure-text" in (klog.read_text() if klog.exists() else ""):
+            break
+        time.sleep(0.2)
+    else:
+        raise AssertionError("late kanzo-sync text never reached the log")
+    time.sleep(0.5)
+    assert not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")], list(klog.parent.iterdir())
     git(repo, "branch", "feat/left", main)
     left = Path(first["worktree"]).parent / "feat-left"
     git(repo, "worktree", "add", "-q", left, "feat/left")
