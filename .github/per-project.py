@@ -358,19 +358,32 @@ def lane_routing(home, base, repo, brief, main):
     pushed = subprocess.run(["sh", "-c", '. "$1"; git -C "$2" push "$3" HEAD:refs/heads/x', "sh", str(lane_env_file), wt, str(target)], capture_output=True, text=True)
     assert pushed.returncode != 0 and "never pushes" in pushed.stderr and not run("git", "-C", target, "branch", "--list"), (pushed.stdout, pushed.stderr)
     assert subprocess.run(["git", "-C", str(repo), "config", "--get", "core.hooksPath"], capture_output=True).returncode, "hooksPath leaked into the main checkout"
-    # gh in a review lane reads only; reads pass through to the real gh, writes (also through api) are refused
+    # gh in a review lane reads only; reads pass through to the real gh, every write spelling is refused
     fake = run_dir / "fakegh"; fake.mkdir()
     (fake / "gh").write_text('#!/bin/sh\necho real-gh "$@"\n'); (fake / "gh").chmod(0o755)
     review_gh = SRC / "config/review-lane/gh"
-    def gh(*a):
-        return subprocess.run([str(review_gh), *a], capture_output=True, text=True, env={**os.environ, "PATH": f"{review_gh.parent}:{fake}:{os.environ['PATH']}"})
-    for a in (("pr", "view", "1"), ("pr", "diff", "1"), ("api", "repos/o/r/pulls/1"), ("--version",)):
+    def gh(*a, shim=review_gh):
+        return subprocess.run([str(shim), *a], capture_output=True, text=True, timeout=20,
+                              env={**os.environ, "PATH": f"{shim.parent}:{fake}:{os.environ['PATH']}"})
+    for a in (("pr", "view", "1"), ("pr", "diff", "1"), ("api", "repos/o/r/pulls/1"), ("api", "--paginate", "--jq", ".[]", "repos/o/r/pulls"),
+              ("api", "graphql", "-f", "query={viewer{login}}"), ("auth", "status"), ("--version",)):
         assert gh(*a).stdout.startswith("real-gh"), (a, gh(*a))
     for a in (("pr", "comment", "1", "-b", "x"), ("pr", "merge", "1"), ("pr", "review", "1", "--approve"), ("api", "repos/o/r/issues/1/comments", "-f", "body=x"),
-              ("api", "-XPOST", "repos/o/r/issues/1/comments"), ("api", "graphql"), ("issue", "create"), ("repo", "delete", "o/r"), ()):
+              ("api", "-XPOST", "repos/o/r/issues/1/comments"), ("api", "-iXPOST", "repos/o/r/issues/1/comments"), ("api", "-ifbody=x", "repos/o/r"),
+              ("api", "-pX", "DELETE", "repos/o/r"), ("api", "-X", "DELETE", "repos/o/r"), ("api", "--method=POST", "repos/o/r"), ("api", "--input", "x", "repos/o/r"),
+              ("api", "-H", "X-HTTP-Method-Override:POST", "repos/o/r"), ("api", "graphql", "-f", "query=mutation{x}"), ("api", "graphql", "-F", "query=@q.graphql"),
+              ("api", "repos/o/r", "-f", "a=b"), ("api", "repos/o/r", "extra"), ("auth", "status", "-t"), ("auth", "status", "--show-token"), ("auth", "token"),
+              ("issue", "create"), ("repo", "delete", "o/r"), ()):
         r = gh(*a)
         assert r.returncode == 126 and not r.stdout and "review only reads" in r.stderr, (a, r)
-    assert f"{SRC}/config/review-lane" in lane_env_file.read_text() or "config/review-lane" in lane_env_file.read_text()
+    # a symlinked folder must not make the shim run itself: it finds the real gh, or says so and ends
+    link = run_dir / "lonca-link"; link.symlink_to(review_gh.parent, target_is_directory=True)
+    assert gh("pr", "view", "1", shim=link / "gh").stdout.startswith("real-gh")
+    alone = subprocess.run([str(link / "gh"), "pr", "view", "1"], capture_output=True, text=True, timeout=20, env={**os.environ, "PATH": f"{link}:/usr/bin:/bin"})
+    assert alone.returncode == 127 and "real gh is not on PATH" in alone.stderr, alone
+    # the lane env puts the read-only gh first in PATH, exactly once however often it is sourced
+    path_line = f"""export PATH='{home}/lonca/config/review-lane':"$PATH\""""
+    assert path_line in lane_env_file.read_text(), lane_env_file.read_text()
     assert "PI_SHELL_PREFIX" in argv[-1], argv[-1]   # a review lane's later shell calls see what it exported (lane env)
     assert not any(arg in ("--auto-approve", "--no-tools") for arg in argv), argv
     run(SRC / "bin/lane", "--read", repo, "read-plain", "omp:github-copilot/test", brief, run_dir / "read.result", main)

@@ -873,8 +873,8 @@ esac
     assert out.count("kanzo board orphan: linked to no registered checkout; skipped") == 1, out
     # the brief's cards: "Card:" mid-line, a "Cards:" list, duplicates once, other `x#1` text ignored
     brief = home / "cards.brief.md"
-    brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006; lonca#1555 / foo#9 (any separator)\nDiscard: bar#3\nCard: lonca#1554\nCard: baz#4 is NOT used\nCard: lonca#1554, then prose qux#5\n")
-    assert run(BIN / "kanzo-sync", "cards", brief).split() == ["lonca#1554", "lonca#1006", "lonca#1555", "foo#9"], run(BIN / "kanzo-sync", "cards", brief)
+    brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006; lonca#1555 / foo#9 (any separator)\nDiscard: bar#3\nCard: lonca#1554\nCard: baz#4 is NOT used\nCard: lonca#1554, then prose qux#5\nCard: ex#6 and ex#7\n")
+    assert run(BIN / "kanzo-sync", "cards", brief).split() == ["lonca#1554", "lonca#1006", "lonca#1555", "foo#9", "ex#6", "ex#7"], run(BIN / "kanzo-sync", "cards", brief)
     brief.write_text("no card here\n")
     assert run(BIN / "kanzo-sync", "cards", brief).strip() == ""
 

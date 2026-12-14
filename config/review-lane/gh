@@ -1,16 +1,45 @@
 #!/bin/sh
-# gh for a review lane (lane --review puts this folder first in PATH): read subcommands only. A guard, not a boundary:
-# an absolute path to the real gh still works. Everything not listed is refused (fail closed).
+# gh for a review lane (lane --review puts this folder first in PATH): reads only, everything else refused (fail closed).
+# A guard, not a boundary: the real gh by its full path still works.
 here=$(cd "$(dirname "$0")" && pwd -P)
 deny() { echo "gh (review lane): '$*' is not allowed: a review only reads. Put the finding in your report." >&2; exit 126; }
-case "${1:-} ${2:-}" in
-  "pr view"|"pr list"|"pr diff"|"pr checks"|"pr status"|"issue view"|"issue list"|"issue status"|"repo view"|"run view"|"run list"|"release view"|"release list"|"auth status") ;;
-  "api "*)
-    # api is GET unless a method, field or body is given (those turn it into a write); graphql is always POST
+case "${1:-}" in
+  api)
+    # Only these flags, each in exactly this spelling: a cluster (-iXPOST), -X/--method, --input, -H (method override) are refused.
+    # -f/-F/--field/--raw-field only to send a GraphQL query (a mutation, or a value read from a file, is refused).
+    shift; skip= endpoint= fields=
     for a do
-      case $a in graphql|-X*|--method*|-f*|-F*|--field*|--raw-field*|--input*) deny "$@" ;; esac
-    done ;;
-  *) case ${1:-} in --version|-h|--help) ;; *) deny "$@" ;; esac ;;
+      if [ -n "$skip" ]; then
+        case $skip:$a in field:*[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]*|field:*=@*) deny api "$a" ;; esac
+        skip=; continue
+      fi
+      case $a in
+        --paginate|--slurp|--silent) ;;
+        --jq=*|--cache=*|--template=*) ;;
+        --jq|-q|--cache|-t|--template) skip=value ;;
+        -f|-F|--field|--raw-field) skip=field fields=1 ;;
+        -*) deny api "$a" ;;
+        *) [ -z "$endpoint" ] || deny api "$a"; endpoint=$a ;;
+      esac
+    done
+    [ -z "$skip" ] || deny api
+    [ -z "$fields" ] || [ "$endpoint" = graphql ] || deny api fields ;;
+  auth)   # `auth status` only, with no flag: -t/--show-token would print the token
+    [ "${2:-}" = status ] && [ $# -eq 2 ] || deny "$@" ;;
+  pr)    case ${2:-} in view|list|diff|checks|status) ;; *) deny "$@" ;; esac ;;
+  issue) case ${2:-} in view|list|status) ;; *) deny "$@" ;; esac ;;
+  repo)  case ${2:-} in view) ;; *) deny "$@" ;; esac ;;
+  run|release) case ${2:-} in view|list) ;; *) deny "$@" ;; esac ;;
+  --version|-h|--help) ;;
+  *) deny "$@" ;;
 esac
-real_path=$(printf '%s' "$PATH" | tr ':' '\n' | grep -Fvx "$here" | paste -sd: -)
-exec env PATH="$real_path" gh "$@"
+# the real gh: the first PATH entry that is not this folder (compared by physical path, so a symlinked folder is found) and is not this file
+IFS=:
+for d in $PATH; do
+  [ -n "$d" ] || continue
+  r=$(cd "$d" 2>/dev/null && pwd -P) || continue
+  [ "$r" != "$here" ] || continue
+  if [ -x "$d/gh" ] && ! [ "$d/gh" -ef "$0" ]; then exec "$d/gh" "$@"; fi
+done
+echo "gh (review lane): the real gh is not on PATH" >&2
+exit 127

@@ -68,8 +68,8 @@ if sys.argv[1:2] == ["cards"]:
         text = open(sys.argv[2], encoding="utf-8", errors="replace").read()
     except (IndexError, OSError) as error:
         sys.exit(f"usage: kanzo-sync cards <brief-file> ({error})")
-    # refs only directly after the label ("Card: x#1, y#2"); a sentence ("Card: x#1 is NOT used") never counts
-    found = [c for m in re.finditer(rf"(?<![A-Za-z])Cards?:((?:[ \t,;/]*{TOKEN})+)(?![ \t]+[A-Za-z]|[\w#-])", text) for c in re.findall(TOKEN, m[1])]
+    # refs only directly after the label ("Card: x#1, y#2"); a sentence ("Card: x#1 is NOT used") never counts; refs are separated by space, comma, ; / or "and"
+    found = [c for m in re.finditer(rf"(?<![A-Za-z])Cards?:((?:(?:[ \t,;/]|[ \t]and[ \t])*{TOKEN})+)(?![ \t]+[A-Za-z]|[\w#-])", text) for c in re.findall(TOKEN, m[1])]
     print(" ".join(dict.fromkeys(found)))
     sys.exit(0)
 
@@ -125,6 +125,16 @@ if not slugs:
     sys.exit(0)
 if not GH:
     sys.exit("kanzo-sync: gh (GitHub CLI) is not on PATH")
+
+def comment(key, body):
+    """The comment is the marker that a card was closed for a PR: retry once, and say so when it still fails."""
+    for attempt in (1, 2):
+        try:
+            return k.call("add_comment", id=key, body=body)
+        except (OSError, RuntimeError) as error:
+            if attempt == 2:
+                log(f"{key}: comment not added ({error}); the next run may close the card again")
+
 
 def link_lane_prs():
     """A lane's PR -> its card's URL (the lane record names the card and branch); cards that already have a URL are kept."""
@@ -236,12 +246,12 @@ for proj in board["projects"]:
             if note not in {c.get("body") for c in t.get("comments", [])}:
                 log(f"{t['key']}: {note}")
                 if k:
-                    k.call("add_comment", id=t["key"], body=note)
+                    comment(t["key"], note)
         elif new:
             log(f"{t['key']}: {t['status']} -> {new}: {why}")
             if k:
                 k.call("update_task", id=t["key"], status=new)
-                k.call("add_comment", id=t["key"], body=why)
+                comment(t["key"], why)
     for repo in proj.get("repos") or []:
         host = next((h for h in me if (h.lower(), repo.lower()) in allowed), None)
         if not host:
