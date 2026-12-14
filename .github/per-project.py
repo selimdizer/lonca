@@ -540,7 +540,7 @@ p.write_text(json.dumps(data))
     assert "@~/lonca/AGENTS.md" in (root / AGENTS[0]).read_text().splitlines()
     assert Path(root_settings["env"]["DEJA_POLICY_FILE"]).is_file()
     report = lonca("status", root)
-    assert "Codex lead guards are unavailable" in report
+    assert "Herdr can pass Lonca instructions to a Codex lead" in report
     assert f"{root}: Claude lead guards on" in report
     assert "Claude plugin enabled, settings on, Codex on" in report and "hooksPath" not in report
     assert str(root) in lonca("status")
@@ -650,6 +650,70 @@ p.write_text(json.dumps(data))
     assert not (home / ".gitconfig").exists()
 
 
+def codex_lead(base):
+    root = base / "lead workspace"
+    repo = root / "repo"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q")
+    (root / ".lonca.toml").write_text('name = "lead-fixture"\n')
+    nested = root / "notes"
+    nested.mkdir()
+    legacy = base / "legacy lead workspace"
+    legacy.mkdir()
+    (legacy / "lonca.toml").write_text('name = "legacy-lead-fixture"\n')
+    home = base / "lead home $HOME 'quoted' <test>"
+    home.mkdir()
+    (home / "lonca").symlink_to(SRC, target_is_directory=True)
+    tools = base / "lead-stubs"
+    tools.mkdir()
+    herdr = tools / "herdr"
+    herdr.write_text('''#!/usr/bin/env python3
+import json, os, sys
+if sys.argv[1:3] == ["tab", "create"]:
+    assert sys.argv[3:5] == ["--cwd", json.loads(os.environ["HERDR_PLUGIN_CONTEXT_JSON"])["focused_pane_cwd"]]
+    print(json.dumps({"result": {"root_pane": {"pane_id": "lead-pane"}}}))
+else:
+    assert sys.argv[1:4] == ["pane", "run", "lead-pane"]
+    line = " ".join(sys.argv[4:])
+    print(len(line.encode()), flush=True)
+    os.execvp("sh", ["sh", "-c", line])
+''')
+    codex = tools / "codex"
+    codex.write_text('''#!/usr/bin/env python3
+import json, os, sys
+print(json.dumps([sys.argv[1:], os.environ.get("DEJA_POLICY_FILE")]))
+''')
+    herdr.chmod(0o755)
+    codex.chmod(0o755)
+    env = dict(os.environ, **fixture_home(home), HERDR_BIN_PATH=str(herdr), LONCA_LEAD_CMD=f"{codex} --disable apps")
+    env.pop("DEJA_POLICY_FILE", None)
+    lengths = []
+    for folder, marker in ((root, ".lonca.toml"), (nested, ".lonca.toml"), (legacy, "lonca.toml"), (repo, None), (base, None)):
+        env["HERDR_PLUGIN_CONTEXT_JSON"] = json.dumps({"focused_pane_cwd": str(folder)})
+        length, output = run("sh", SRC / "herdr/lead.sh", env=env).splitlines()
+        lengths.append(int(length))
+        args, policy = json.loads(output)
+        assert args[:2] == ["--disable", "apps"]
+        if marker:
+            assert args[2] == "-c" and len(args) == 4
+            assert tomllib.loads(args[3])["project_root_markers"] == [marker]
+        else:
+            assert args == ["--disable", "apps"]
+        assert policy == (run(SRC / "bin/deja-scope", folder, env=env) if folder != base else None)
+    (tools / "claude").symlink_to(codex)
+    env.pop("LONCA_LEAD_CMD")
+    env["PATH"] = str(tools) + os.pathsep + env["PATH"]
+    length, output = run("sh", SRC / "herdr/lead.sh", env=env).splitlines()
+    lengths.append(int(length))
+    args, policy = json.loads(output)
+    assert args[0::2] == ["--settings", "--append-system-prompt"] and policy is None
+    hook = json.loads(args[1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    assert hook == '"$HOME/lonca/bin/lonca" outside-session'
+    assert str(home / "lonca/skills/lonca/SKILL.md") in args[3]
+    assert max(lengths) < 512, lengths
+    print(f"Herdr lead command: at most {max(lengths)} bytes in fixtures")
+
+
 def other_clis(base):
     # The other CLIs' project files: written per opted-in agent, kept out of Git, reported, repaired and undone.
     lonca = runpy.run_path(str(SRC / "bin/lonca"))
@@ -684,12 +748,20 @@ def other_clis(base):
     for name in (".github/instructions/lonca.instructions.md", ".pi/APPEND_SYSTEM.md", ".grok/rules/lonca.md", ".agents/rules/lonca.md"):
         assert lonca["RULES"] in (repo / name).read_text().splitlines(), name
     assert (repo / ".github/instructions/lonca.instructions.md").read_text().startswith('---\napplyTo: "**"\n---\n')
+    agy_rules = repo / ".agents/rules/lonca.md"
+    assert agy_rules.read_bytes().startswith(lonca["ALWAYS_ON"])
     # Codex started in the folder (no Git root) reads only that folder's AGENTS.md.
     assert (root / "AGENTS.md").read_text() == "Folder notes\n" + lonca["RULES"] + "\n"
     for name in names:
         assert git(repo, "check-ignore", "--", name) == name
     assert not git(repo, "status", "--porcelain")
     installed = snapshot(repo, files)
+    # Upgrade an earlier headerless rule without losing the owner's edit.
+    agy_rules.write_text(lonca["RULES"] + "\nPersonal guidance\n")
+    assert "agy off" in run(script, "status", root)
+    run(script, "init", root)
+    assert agy_rules.read_bytes() == lonca["ALWAYS_ON"] + (lonca["RULES"] + "\nPersonal guidance\n").encode()
+    installed[".agents/rules/lonca.md"] = agy_rules.read_bytes()
     run(script, "init", root)
     assert snapshot(repo, files) == installed
     assert "opencode on, copilot on, pi on, grok on, agy on" in run(script, "status", root)
@@ -744,8 +816,12 @@ def other_clis(base):
     instructions.unlink()
     instructions.parent.rmdir()
     (repo / ".github").rmdir()
+    assert agy_rules.read_bytes() == lonca["ALWAYS_ON"] + b"Personal guidance\n"
+    agy_rules.unlink()
+    agy_rules.parent.rmdir()
+    agy_rules.parent.parent.rmdir()
     assert snapshot(repo, files) == baseline and (root / "AGENTS.md").read_text() == "Folder notes\n"
-    assert not any((repo / folder).exists() for folder in (".opencode", ".github", ".grok", ".agents"))
+    assert not any((repo / folder).exists() for folder in (".opencode", ".github", ".grok"))
     # A folder inside a repository is refused, so init never edits an AGENTS.md that repository tracks.
     enclosing = base / "enclosing"
     (enclosing / "space/app").mkdir(parents=True)
@@ -1041,10 +1117,52 @@ def migration(base):
     opencode = home / ".config/opencode/opencode.json"
     opencode.parent.mkdir(parents=True)
     mine = {"type": "local", "command": ["mine"]}
-    opencode.write_text(json.dumps({"mcp": {"servers": {"kanzo": {"type": "local", "command": ["kanzo", "mcp"]}, "mine": mine}}}))
-    state.write_text("omp kanzo\nclaude kanzo\nclaude deja\npi deja\nopencode kanzo\n")
+    opencode_entry = {"type": "local", "command": ["kanzo", "mcp"]}
+    opencode.write_text(json.dumps({"mcp": {"deja": {"type": "local", "command": ["deja", "mcp"]},
+                                            "servers": {"kanzo": opencode_entry, "deja": mine}}}))
+    user_mcp = {"copilot": (".copilot/mcp-config.json", {"type": "local", "tools": ["*"], **standard}),
+                "agy": (".gemini/config/mcp_config.json", {"disabled": False, **standard})}
+    for agent, (name, entry) in user_mcp.items():
+        path = home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"mcpServers": {"kanzo": entry, "personal": {}}}))
+        stub = base / "bin" / agent
+        stub.write_text(f'''#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+assert sys.argv[1:] == ["mcp", "remove", "kanzo"]
+path = Path.home() / {name!r}
+data = json.loads(path.read_bytes())
+del data["mcpServers"]["kanzo"]
+path.write_text(json.dumps(data))
+''')
+        stub.chmod(0o755)
+    state.write_text("omp kanzo\nclaude kanzo\nclaude deja\npi deja\nopencode kanzo\nopencode deja\ncopilot kanzo\nagy kanzo\n")
     script = SRC / "bin/lonca"
-    originals = {p: p.read_bytes() for p in (catalog, settings, doc, mcp, state, home / ".gitconfig")}
+    opencode_original = opencode.read_bytes()
+    ambiguous = json.loads(opencode_original)
+    ambiguous["mcp"]["kanzo"] = opencode_entry
+    opencode.write_text(json.dumps(ambiguous))
+    blocked = subprocess.run([script, "migrate", "--dry-run", explicit], capture_output=True, text=True)
+    assert blocked.returncode and "has two kanzo registrations" in blocked.stderr, blocked.stderr
+    assert json.loads(opencode.read_bytes()) == ambiguous
+    opencode.write_bytes(opencode_original)
+    originals = {p: p.read_bytes() for p in (catalog, settings, doc, mcp, state, home / ".gitconfig",
+                                            *(home / name for name, _ in user_mcp.values()))}
+    # Errors in a later project or global CLI must leave earlier settings and projects untouched.
+    invalid_hooks = repo / ".codex/hooks.json"
+    invalid_hooks.parent.mkdir()
+    for path, bad, expected in ((opencode, b"// personal note\n" + opencode_original, str(opencode)),
+                                (invalid_hooks, b"// personal note\n{}", str(invalid_hooks))):
+        path.write_bytes(bad)
+        blocked = subprocess.run([script, "migrate", explicit], capture_output=True, text=True)
+        assert blocked.returncode and expected in blocked.stderr and "not plain JSON" in blocked.stderr, blocked.stderr
+        assert path.read_bytes() == bad and all(p.read_bytes() == data for p, data in originals.items())
+        assert not (explicit / ".lonca.toml").exists() and codex.is_symlink()
+        assert not list((home / ".local/state/lonca/projects").glob("*.json"))
+        assert not (home / ".local/state/lonca/migration-backups").exists()
+    opencode.write_bytes(opencode_original)
+    invalid_hooks.unlink()
     preview = run(script, "migrate", "--dry-run", explicit)
     assert all(str(p) in preview for p in (settings, codex, doc, explicit, repo, catalog))
     assert all(p.read_bytes() == data for p, data in originals.items())
@@ -1070,7 +1188,9 @@ def migration(base):
     assert not mcp.with_name("mcp.json.lonca-bak").exists()
     # Every CLI now gets Kanzo and deja per project: the recorded global entries go, personal ones stay.
     assert not state.exists() and json.loads(deferred.read_bytes())["mcpServers"] == {"personal": {}}
-    assert json.loads(opencode.read_bytes()) == {"mcp": {"servers": {"mine": mine}}}
+    assert json.loads(opencode.read_bytes()) == {"mcp": {"servers": {"deja": mine}}}
+    for name, _ in user_mcp.values():
+        assert json.loads((home / name).read_bytes()) == {"mcpServers": {"personal": {}}}
     status = run(script, "status", repo)
     assert "still global" not in status and "global install still present" not in status
     assert "outside a Lonca project" in run(script, "outside-session", cwd=base)
@@ -1168,6 +1288,8 @@ def migration(base):
             run(sys.executable, "-c", check, SRC / "bin", wt)
         policy = next(arg.split("=", 1)[1] for arg in argv if arg.startswith("DEJA_POLICY_FILE="))
         assert ("--additional-mcp-config" in argv[-1] and policy in argv[-1]) == (kind == "copilot")
+        if kind == "copilot":
+            assert "Read ~/lonca/AGENTS.md for the project rules." in argv[-1]
         assert ("--approve" in argv[-1]) == (kind == "pi")
         assert any(arg.startswith("OPENCODE_CONFIG_DIR=") for arg in argv) == (kind == "opencode")
     assert unavailable_gitdir.is_dir(), "starting a lane pruned another checkout's metadata"
@@ -1360,6 +1482,9 @@ user.write_text(re.sub(rf"(?m)^\\[mcp_servers\\.{name}(\\.env)?\\]\\n(?:(?!\\[).
     assert backups
     records = [json.loads(line) for directory in backups for line in (directory / "changes.jsonl").read_text().splitlines()]
     assert any(r["path"] == str(claude_mcp) and r["removed"] == {"mcpServers": {"kanzo": standard}} for r in records)
+    assert {"path": str(opencode), "removed": {"mcp": {"servers": {"kanzo": opencode_entry}}}} in records
+    for name, entry in user_mcp.values():
+        assert {"path": str(home / name), "removed": {"mcpServers": {"kanzo": entry}}} in records
     recorded_deny = [rule for record in records if record["path"] == str(settings)
                      for rule in record["removed"].get("permissions", {}).get("deny", [])]
     assert recorded_deny == owned
@@ -1433,6 +1558,7 @@ if __name__ == "__main__":
         overlapping_hooks(base)
         off_switch(base)
         test(base)
+        codex_lead(base)
         other_clis(base)
         migration(base)
         direct_uninstall(base)

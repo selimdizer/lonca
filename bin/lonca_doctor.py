@@ -194,6 +194,38 @@ def hooks_check():
                 break
 
 
+def global_cli_check():
+    from lonca_legacy import HARNESS_LINKS, MCP, Legacy, lonca_mcp_command
+
+    print("global CLI configuration")
+    migrate = "preview the removal with lonca migrate --dry-run"
+    state = HOME / ".local/state/lonca/mcp-added"
+    try:
+        recorded = set(state.read_text().splitlines()) if state.is_file() else set()
+    except (OSError, UnicodeError):
+        info(f"could not read {state}; check the migration record by hand")
+        recorded = set()
+    for harness, name in MCP.items():
+        path = HOME / name
+        try:
+            entries = Legacy.mcp_entries(harness, inspect_only=True)
+        except (OSError, ValueError):
+            info(f"could not inspect {harness} user MCP in {path}; check this file by hand")
+            continue
+        for server in ("kanzo", "deja"):
+            if not lonca_mcp_command(entries.get(server), server):
+                continue
+            message = f"{harness} still has global {server} MCP in {path}"
+            if f"{harness} {server}" in recorded:
+                fail(message, migrate)
+            else:
+                info(f"{message} (unrecorded user entry)")
+    for name, target in HARNESS_LINKS.items():
+        path = HOME / name
+        if path.is_symlink() and path.resolve() == (LIVE / target).resolve():
+            fail(f"global Lonca link still installed at {path}", migrate)
+
+
 def timers_check():
     print("timers")
     names = listed("--list-timers", "timer")
@@ -518,6 +550,7 @@ def doctor():
     providers_check()
     links_check()
     hooks_check()
+    global_cli_check()
     timers_check()
     checkout_check()
     plugin_check()
