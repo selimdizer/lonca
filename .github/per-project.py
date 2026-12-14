@@ -244,6 +244,76 @@ commands = ["/usr/bin/gh workflow run deploy.yml", "deploy-cli create 'test env'
         marker.write_bytes(original)
 
 
+def lane_routing(home, base, repo, brief, main):
+    """lonca#1011/#357: `allowed_providers` refuses a lane and its helpers outside the list, `[routing]` reads back per role,
+    `lane --review` is a read-only review that can run commands, and `--slow/--smol` name an omp lane's helpers."""
+    marker = repo / ".lonca.toml"
+    original = marker.read_bytes()
+    run_dir = home / ".cache/ai-runs/fixture/run"
+
+    def lane(*args):
+        return subprocess.run([str(SRC / "bin/lane"), *map(str, args)], capture_output=True, text=True)
+
+    def probe(script, *args):
+        return subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import lonca_agent; " + script,
+                               str(SRC / "bin"), *map(str, args)], capture_output=True, text=True)
+
+    try:
+        # every spec (and helper) must spend its quota on an allowed provider; the message names the list
+        marker.write_bytes(b'allowed_providers = ["github-copilot"]\n' + original)
+        r = lane(repo, "feat/allowed-claude", "claude:implementer", brief, run_dir / "allowed-claude.result", main)
+        assert r.returncode == 2 and "provider anthropic is not allowed in this project (allowed_providers: github-copilot)" in r.stderr, r.stderr
+        r = lane(repo, "feat/allowed-codex", "codex:gpt-5", brief, run_dir / "allowed-codex.result", main)
+        assert r.returncode == 2 and "provider openai is not allowed" in r.stderr, r.stderr
+        result = run_dir / "allowed-copilot.result"
+        run(SRC / "bin/lane", repo, "feat/allowed-copilot", "omp:github-copilot/test", brief, result, main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert "--slow 'github-copilot/claude-opus-5.5'" in argv[-1] and "--smol 'github-copilot/claude-sonnet-5.5'" in argv[-1], argv[-1]
+        r = lane("--slow", "anthropic/claude-opus", repo, "feat/allowed-helper", "omp:github-copilot/test", brief,
+                 run_dir / "allowed-helper.result", main)
+        assert r.returncode == 2 and "provider anthropic is not allowed in this project" in r.stderr, r.stderr
+        r = lane("--smol", "bare-model", repo, "feat/allowed-helper", "omp:github-copilot/test", brief,
+                 run_dir / "allowed-helper.result", main)
+        assert r.returncode == 2 and "use <provider>/<model>" in r.stderr, r.stderr
+        r = lane("--slow", "github-copilot/gpt-5.2", repo, "feat/helper-codex", "codex:gpt-5", brief, run_dir / "helper-codex.result", main)
+        assert r.returncode == 2 and "omp lanes only" in r.stderr, r.stderr
+        assert not (run_dir / "allowed-claude.result").exists()
+        # `[routing]`: one list per lane role; a spec must start a lane, a role must be a lane role
+        marker.write_bytes(original + b'\n[routing]\nimplementer = ["claude:implementer:sonnet", "omp:github-copilot/claude-opus-5.5"]\n')
+        out = probe("print(lonca_agent.routing(sys.argv[2]))", repo)
+        assert out.returncode == 0 and "implementer" in out.stdout and "github-copilot/claude-opus-5.5" in out.stdout, (out.stdout, out.stderr)
+        marker.write_bytes(original + b'\n[routing]\nimplementerr = ["claude:implementer"]\n')
+        out = probe("print(lonca_agent.routing(sys.argv[2]))", repo)
+        assert out.returncode != 0 and "[routing] implementerr is not a lane role" in out.stderr, out.stderr
+        marker.write_bytes(original + b'\n[routing]\nimplementer = ["nope:x"]\n')
+        out = probe("print(lonca_agent.routing(sys.argv[2]))", repo)
+        assert out.returncode != 0 and "unknown agent 'nope:x'" in out.stderr, out.stderr
+        marker.write_bytes(b'allowed_providers = []\n' + original)   # an empty list is a mistake, never "everything allowed"
+        out = probe("lonca_agent.parse('claude:implementer', sys.argv[2])", repo)
+        assert out.returncode != 0 and "allowed_providers must be a nonempty list" in out.stderr, out.stderr
+        # the provider each spec spends: harness kinds and omp/opencode/pi's own provider part
+        assert [(s, probe("print(lonca_agent.provider(sys.argv[2]))", s).stdout.strip())
+                for s in ("claude:implementer", "codex:gpt-5:xhigh", "copilot:claude-sonnet", "agy:gemini-3", "grok:grok-4",
+                          "omp:github-copilot/x", "opencode:zai/glm", "pi:openrouter/m", "omp:x")] == [
+                ("claude:implementer", "anthropic"), ("codex:gpt-5:xhigh", "openai"), ("copilot:claude-sonnet", "github-copilot"),
+                ("agy:gemini-3", "google"), ("grok:grok-4", "x-ai"), ("omp:github-copilot/x", "github-copilot"),
+                ("opencode:zai/glm", "zai"), ("pi:openrouter/m", "openrouter"), ("omp:x", "None")]
+    finally:
+        marker.write_bytes(original)
+    # `lane --review`: read-only like --read, but with a shell so it can judge what it finds; every finding in its final message
+    result = run_dir / "review.result"
+    run(SRC / "bin/lane", "--review", repo, "review-fixture", "omp:github-copilot/test", brief, result, main)
+    argv = json.loads((home / "terminal.json").read_bytes())
+    assert "--tools read,grep,glob,bash,lsp,task" in argv[-1], argv[-1]
+    assert "every finding in your final message" in argv[-1] and "you cannot edit files" in argv[-1], argv[-1]
+    assert not any(arg in ("--auto-approve", "--no-tools") for arg in argv), argv
+    run(SRC / "bin/lane", "--read", repo, "read-plain", "omp:github-copilot/test", brief, run_dir / "read.result", main)
+    argv = json.loads((home / "terminal.json").read_bytes())
+    assert "--tools read,grep,glob " in argv[-1] + " " and "bash" not in argv[-1].split("--tools")[1].split("'")[0], argv[-1]
+    r = lane("--read", "--review", repo, "both", "omp:github-copilot/test", brief, run_dir / "both.result", main)
+    assert r.returncode == 2 and "one or the other" in r.stderr, r.stderr
+
+
 def test(base):
     home = base / "home"
     home.mkdir()
@@ -912,9 +982,9 @@ def migration(base):
         run(SRC / "bin/lane", *flags, repo, branch, "omp:" + model, brief, result, main)
         argv = json.loads((home / "terminal.json").read_bytes())
         assert '--extension "$HOME/lonca/config/omp-lane"' in argv[-1]
-        # Copilot lanes keep their helpers on Copilot, read lanes too; the brief may set its own report length
-        assert ("--smol github-copilot/" in argv[-1]) == model.startswith("github-copilot/")
-        assert ("--slow github-copilot/" in argv[-1]) == model.startswith("github-copilot/")
+        # Copilot lanes keep their helpers on Copilot, read lanes too, and both helpers are quoted as one model word
+        assert ("--smol 'github-copilot/" in argv[-1]) == model.startswith("github-copilot/")
+        assert ("--slow 'github-copilot/" in argv[-1]) == model.startswith("github-copilot/")
         assert "at most 30 lines unless the brief sets another length" in argv[-1]
         assert any(arg.startswith("DEJA_POLICY_FILE=") for arg in argv)
         assert not any(arg.startswith("GIT_CONFIG_") for arg in argv)   # lanes no longer carry a hooks path
@@ -1000,6 +1070,7 @@ def migration(base):
     assert "pi --model 'x/y'" in argv[-1] and "--approve" not in argv[-1], argv[-1]
     lane_env(home, base, repo, brief, main)
     lane_resources(home, base, repo, brief, main)
+    lane_routing(home, base, repo, brief, main)
     # a nearly full disk: no lane starts, and nothing is created for it
     config = home / ".config/lonca/config.toml"
     saved_config = config.read_text() if config.exists() else None

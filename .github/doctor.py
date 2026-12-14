@@ -91,8 +91,8 @@ def checkout(home, env):
     return live
 
 
-def doctor(home, env):
-    return run(str(home / "lonca/bin/lonca"), "doctor", env=env, ok=False)
+def doctor(home, env, cwd=None):
+    return run(str(home / "lonca/bin/lonca"), "doctor", env=env, cwd=cwd, ok=False)
 
 
 def snapshot(home, live):
@@ -141,6 +141,23 @@ def healthy(base):
         (state / "provider-limits.json").write_text(text)
         result = doctor(home, env)
         assert result.returncode == 0 and "Traceback" not in result.stdout + result.stderr and expect in result.stdout, (text, result.stdout, result.stderr)
+    # the project around the caller: its allowed providers and each [routing] role's fallbacks, each spec marked with what the
+    # report already knows (login, last limit notice) and never probed; a spec the project does not allow is listed and marked
+    project = home / "work/routed"
+    project.mkdir(parents=True)
+    run("git", "init", "-q", str(project), env=env)
+    marker = project / ".lonca.toml"
+    marker.write_text('name = "routed"\nallowed_providers = ["github-copilot", "anthropic"]\n\n[routing]\n'
+                      'implementer = ["claude:implementer:sonnet", "codex:gpt-5.2:high"]\nreviewer = ["omp:github-copilot/claude-opus-5.5"]\n')
+    result = doctor(home, env, cwd=project)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "allowed providers here: github-copilot anthropic" in result.stdout, result.stdout
+    routing = [line for line in result.stdout.splitlines() if "routing " in line]
+    assert routing == ["info   routing implementer: claude:implementer:sonnet (no known blocker), then codex:gpt-5.2:high (provider openai not allowed here)",
+                       "info   routing reviewer: omp:github-copilot/claude-opus-5.5 (not configured)"], "\n".join(routing)
+    marker.write_text('name = "routed"\n\n[routing]\nimplementerr = ["claude:implementer"]\n')
+    result = doctor(home, env, cwd=project)
+    assert result.returncode == 0 and "[routing] implementerr is not a lane role" in result.stdout and "Traceback" not in result.stdout + result.stderr, result.stdout
 
 
 def broken(base):

@@ -5,6 +5,13 @@
 #     read-only lane: runs with read/grep/glob (omp still loads its MCP servers); its answer is the report.
 #     In a Git repo it reads a fresh detached worktree at origin's head of <branch-or-sha> (default: the remote's default
 #     branch), never your checkout; a folder outside Git is read in place
+#   lane --review <repo-dir> <name> omp:<provider/model> <brief-file> <result-file> [branch-or-sha]
+#     read-only review lane next to --read: same fresh copy of origin's head, but with bash, lsp and task too, so it can run
+#     git and the tests it needs; the prompt asks for every finding in its final message. Its answer is the report
+#   lane [--read|--review] [--slow <provider/model>] [--smol <provider/model>] ...
+#     --slow/--smol are an omp lane's helper models (its /review and small tasks): always <provider/model>, so a client project's
+#     allowed_providers covers them too. On an `omp:github-copilot/*` lane they default to Copilot's claude-sonnet-5.5/claude-opus-5.5
+#     (omp's own defaults are DeepSeek/GLM); name the family that did not write the code so omp's /review is independent
 #   lane --close <name> [reason]
 #     the lead ends a lane on purpose: lane-watch will not report it STALLED; stops its terminal and work, removes its
 #     worktree (a read copy too) unless that has uncommitted changes or unpushed commits (then it is kept and says so),
@@ -47,8 +54,19 @@ set -eu
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*)$'); do unset "$v"; done
 # Agents run with full permissions; ~/lonca/shims (docker, pkill, killall, pgrep, lonca guards) go first in PATH.
 export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"   # Lonca's guards, then your own shims
-ro=0 browser=0 from= branch_created=0 resume=0 fix= sid=; case ${1:-} in --read) ro=1; shift ;; --browser) browser=1; shift ;; esac
+ro=0 read=0 review=0 browser=0 from= branch_created=0 resume=0 fix= sid= slow= smol=
+while :; do
+  case ${1:-} in
+    --read) read=1; ro=1; shift ;;
+    --review) review=1; ro=1; shift ;;
+    --browser) browser=1; shift ;;
+    --slow) [ $# -ge 2 ] || { echo "lane --slow: no model" >&2; exit 2; }; slow=$2; shift 2 ;;
+    --smol) [ $# -ge 2 ] || { echo "lane --smol: no model" >&2; exit 2; }; smol=$2; shift 2 ;;
+    *) break ;;
+  esac
+done
 case ${1:-} in -h|--help|"") sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; esac
+[ $read = 0 ] || [ $review = 0 ] || { echo "lane: --read and --review are one or the other" >&2; exit 2; }
 if [ "${1:-}" = --resume ]; then
   shift; newagent=; usage="usage: lane --resume <name> [--agent <agent>] [<fix-file>]   (lane --help)"
   [ $# -ge 1 ] || { echo "$usage" >&2; exit 2; }
@@ -58,6 +76,7 @@ if [ "${1:-}" = --resume ]; then
     newagent=$2; shift 2
   fi
   [ $# -le 1 ] || { echo "$usage" >&2; exit 2; }
+  [ -z "$slow$smol" ] || { echo "lane --resume: --slow/--smol are a new lane's options; they are not in the lane record" >&2; exit 2; }
   [ -z "${1:-}" ] || [ -f "$1" ] || { echo "lane --resume: no fix file $1" >&2; exit 1; }
   [ -z "${1:-}" ] || fix=$(realpath "$1")
   info=$(python3 "$(dirname "$(realpath "$0")")/lane-pause" info "$rname" ${newagent:+--handoff "$newagent"}) || exit 1
@@ -71,8 +90,15 @@ if [ "${1:-}" = --resume ]; then
   else msg="Your lead resumed you. Continue the lane; when you are done update your report at $result and send DONE as before."; fi
 else
 newagent=
-[ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--browser] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }
+[ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--review] [--browser] [--slow <provider/model>] [--smol <provider/model>] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }
 repo=$1 branch=$2 agent=$3 brief=$(realpath "$4") result=$5 base=${6:-}
+# A helper model is an omp lane's, <provider/model>, and passes the project's allowed_providers (a client project's helpers stay
+# where its code may go). Checked before the spec so a non-omp lane hears why its flag does not apply.
+if [ -n "$slow$smol" ]; then
+  case $agent in omp:*) ;; *) echo "lane --slow/--smol: omp lanes only (their helper models)" >&2; exit 2 ;; esac
+  [ -z "$slow" ] || python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" --helper "$slow" "$repo" >/dev/null || exit 2
+  [ -z "$smol" ] || python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" --helper "$smol" "$repo" >/dev/null || exit 2
+fi
 python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" "$agent" "$repo" || exit 2   # one parser for every spec (the resume's is checked by lane-pause, which knows the repo)
 fi
 if [ $browser = 1 ]; then
@@ -153,8 +179,14 @@ case $agent in
             grep -qF "[projects.\"$main\"]" ~/.codex/config.toml 2>/dev/null ||
               printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$main" >> ~/.codex/config.toml ;;
   # Copilot lanes (client work limited to Copilot): helpers stay on Copilot too, so no code goes to DeepSeek/GLM
-  omp:github-copilot/*) cmd="omp --model $(sq "${agent#omp:}") --smol github-copilot/claude-sonnet-5.5 --slow github-copilot/claude-opus-5.5" ;;
-  omp:*)    cmd="omp --model $(sq "${agent#omp:}")" ;;
+  omp:*)
+            cmd="omp --model $(sq "${agent#omp:}")"
+            case $agent in omp:github-copilot/*)   # the Copilot defaults; a lane may name other allowed helpers with --slow/--smol
+              [ -n "$smol" ] || smol=github-copilot/claude-sonnet-5.5
+              [ -n "$slow" ] || slow=github-copilot/claude-opus-5.5 ;;
+            esac
+            [ -z "$slow" ] || cmd="$cmd --slow $(sq "$slow")"
+            [ -z "$smol" ] || cmd="$cmd --smol $(sq "$smol")" ;;
   # Copilot: Kanzo and deja for this run only (-i: runs the prompt, stays interactive)
   copilot:*) mcp=$(python3 -I -c 'import json,shlex,sys; print(shlex.quote(json.dumps({"mcpServers": {s: {"type": "local", "command": s, "args": ["mcp"], **({"env": {"DEJA_POLICY_FILE": sys.argv[1]}} if s == "deja" else {})} for s in ("kanzo", "deja")}})))' "$DEJA_POLICY_FILE")
              cmd="copilot --model $(sq "${agent#copilot:}") --yolo --additional-mcp-config $mcp -i" ;;
@@ -193,21 +225,29 @@ if [ $resume = 1 ] && [ -z "$r_session" ]; then   # no session to pick up: a new
   quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
 fi
 if [ $ro = 1 ]; then
-  case $agent in omp:*) ;; *) echo "lane --read: omp agents only (Claude read-only roles are subagents)" >&2; exit 2 ;; esac
+  mode=read; [ $review = 1 ] && mode=review
+  case $agent in omp:*) ;; *) echo "lane --$mode: omp agents only (Claude read-only roles are subagents)" >&2; exit 2 ;; esac
   wt=$(realpath "$repo") ref=$base base=-
   if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then   # a fresh detached copy of origin's state: never the owner's (maybe stale) checkout
-    git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin || echo "lane --read: WARNING: could not fetch origin; reading what this clone already has" >&2
+    git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin || echo "lane --$mode: WARNING: could not fetch origin; reading what this clone already has" >&2
     [ -n "$ref" ] || ref=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD || true)
-    [ -n "$ref" ] || { ref=HEAD; echo "lane --read: WARNING: $repo has no origin/HEAD; reading its local HEAD ($(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo none))" >&2; }
+    [ -n "$ref" ] || { ref=HEAD; echo "lane --$mode: WARNING: $repo has no origin/HEAD; reading its local HEAD ($(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo none))" >&2; }
     sha=$(git -C "$repo" rev-parse -q --verify "origin/${ref#origin/}^{commit}" || git -C "$repo" rev-parse -q --verify "$ref^{commit}") ||
-      { echo "lane --read: no branch or commit '$ref' in $repo" >&2; exit 1; }
+      { echo "lane --$mode: no branch or commit '$ref' in $repo" >&2; exit 1; }
     # its own copy per run: a finished lane's cleanup must never remove the copy of a later lane
     folder=$(python3 -I "$registry" --path worktrees -- "$repo")
     wt="$folder/read-$(printf '%s' "$branch" | tr '/' '-')-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     check_worktree_path "$wt"
     rcopy=$sha   # created below, once nothing can stop the lane any more
   fi
-  prompt="Read the brief at $brief and answer it from the code in this folder. Your final answer is saved as the report: at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section (facts a future session in this project would need, or none)."
+  ro_tools=read,grep,glob   # reading only: no shell, so nothing can be run or written
+  if [ $review = 1 ]; then
+    # a review must be able to run git and the tests it judges: bash, lsp and task come along; it still does not edit files
+    ro_tools=read,grep,glob,bash,lsp,task
+    prompt="Read the brief at $brief and review what it names in the code in this folder; you cannot edit files. Run what you need to judge it (git, the project's tests) and put every finding in your final message, each with file:line, why it is wrong and how to fix it. Your final answer is saved as the report: at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section (facts a future session in this project would need, or none)."
+  else
+    prompt="Read the brief at $brief and answer it from the code in this folder. Your final answer is saved as the report: at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section (facts a future session in this project would need, or none)."
+  fi
   quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
 else
 # Worktrees live under ~/.herdr/worktrees: Claude already trusts that folder (no trust prompt in lanes).
@@ -327,9 +367,9 @@ esac
     ok=: failed="exit 1"
     # The report path is data: it reaches the lane's shell only as the single-quoted value of $R, never as code.
     rq=$(printf '%s' "$result" | sed "s/'/'\\\\''/g")
-    [ -n "${HC_TERMINAL_ID:-}" ] && ok="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [read lane $name] \$(grep -m1 . \"\$R\" | cut -c1-120) — \$R\"" &&
-      failed="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [read lane $name] read lane failed (exit \$rc), no report; its output — \$R.part\"; exit 1"
-    run="R='$rq'; echo 'lane $name: omp ${agent#omp:}, read-only, no screen while it works: the report appears here when it finishes.'; { $cmd -p --no-session --tools read,grep,glob '$quoted'; echo \$? > \"\$R.rc\"; } | tee \"\$R.part\"; rc=\$(cat \"\$R.rc\"); rm -f \"\$R.rc\"; if [ \"\$rc\" = 0 ] && mv \"\$R.part\" \"\$R\"; then $ok; else $failed; fi"
+    [ -n "${HC_TERMINAL_ID:-}" ] && ok="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [$mode lane $name] \$(grep -m1 . \"\$R\" | cut -c1-120) — \$R\"" &&
+      failed="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [$mode lane $name] $mode lane failed (exit \$rc), no report; its output — \$R.part\"; exit 1"
+    run="R='$rq'; echo 'lane $name: omp ${agent#omp:}, $mode-only, no screen while it works: the report appears here when it finishes.'; { $cmd -p --no-session --tools $ro_tools '$quoted'; echo \$? > \"\$R.rc\"; } | tee \"\$R.part\"; rc=\$(cat \"\$R.rc\"); rm -f \"\$R.rc\"; if [ \"\$rc\" = 0 ] && mv \"\$R.part\" \"\$R\"; then $ok; else $failed; fi"
   elif [ -n "${HC_TERMINAL_ID:-}" ]; then
     prompt="$prompt Talk to your lead (hc terminal $HC_TERMINAL_ID; hc adds your name itself) only in two cases: a question the brief does not answer -> $HOME/lonca/bin/tell $HC_TERMINAL_ID 'QUESTION: <question>' and wait, the answer is typed into your input; after writing the report -> run ~/lonca/bin/lane-done '$result' '<one plain line for the owner: the outcome, e.g. PR #N opened, tests pass / 3 findings, 1 high / blocked on X>' (it checks your branch is pushed and named in the report, the files you changed, scratch files and the logs you cite, then sends DONE to the lead with that result; fix what it reports FAIL first, and a fix round is checked for a new commit). Never use hc send with --force: it types into a dialog. No progress or status messages: those go in the report."
     quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")

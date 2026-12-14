@@ -12,6 +12,8 @@ rc=0; agent=$("$(dirname "$(realpath "$0")")/lonca-project" --claude-agent "$rol
 [ "$rc" != 3 ] || agent=
 [ "$rc" = 0 ] || [ "$rc" = 3 ] || { echo "lonca-role: could not tell which project $PWD belongs to (lonca-project exit $rc)" >&2; exit 1; }
 [ -n "$agent" ] || { echo "lonca-role: agent not found: the roles are only visible from a Lonca project folder; run from the project's repo or a \`lane --check\` copy, not from $PWD" >&2; exit 1; }
+# A client project may send code only to the providers it lists: `allowed_providers` must allow Claude for a checker role too
+python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" --provider "claude:$role" "$PWD" >/dev/null || exit 2
 # nobody can answer a prompt in a headless run (dispatch skill); the deny rules still apply. Your own --permission-mode wins.
 case " $* " in *" --permission-mode"*) ;; *) set -- --permission-mode bypassPermissions "$@" ;; esac
 exec claude -p --agent "$agent" "$@" "Read the brief at $(realpath "$brief") and do it. Your final answer is the report."
