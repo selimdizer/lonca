@@ -47,6 +47,19 @@ def gh(path, host="github.com"):
     return json.loads(r.stdout)
 
 
+def origin_of(path):
+    """(host, owner/name) of a checkout's origin remote, lowercased; None when it has none or an odd one."""
+    url = command("git", "-C", path, "remote", "get-url", "origin").stdout.strip()
+    if "://" not in url:
+        match = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(.+)", url)
+        if not match:
+            return None
+        url = f"ssh://{match[1]}/{match[2]}"
+    parsed = urlsplit(url)
+    full_name = parsed.path.strip("/").removesuffix(".git").lower()
+    return (parsed.hostname.lower(), full_name) if parsed.hostname and full_name.count("/") == 1 else None
+
+
 if sys.argv[1:2] == ["cards"]:
     TOKEN = r"[A-Za-z0-9_-]+#\d+"
     try:
@@ -60,8 +73,15 @@ if sys.argv[1:2] == ["cards"]:
 if sys.argv[1:2] == ["set"]:
     # The card's slug is a Kanzo project (one board may group several Lonca projects), so never check it against
     # registered()'s names; the board decides whether the id exists.
-    if len(sys.argv) != 4 or not re.fullmatch(r"[^#\s]+#\d+", sys.argv[2]):
-        sys.exit("usage: kanzo-sync set <project#card> <status>")
+    if len(sys.argv) not in (4, 5) or not re.fullmatch(r"[^#\s]+#\d+", sys.argv[2]):
+        sys.exit("usage: kanzo-sync set <project#card> <status> [repo-dir]")
+    # The lane's repo must belong to the card's board, or a brief naming another project's card would move it.
+    origin = origin_of(sys.argv[4] if len(sys.argv) == 5 else ".")
+    exported = command("kanzo", "export", "--format", "json")
+    boards = {p["slug"]: {r.lower() for r in p.get("repos") or []} for p in json.loads(exported.stdout)["projects"]} if exported.returncode == 0 else {}
+    if not origin or origin[1] not in boards.get(sys.argv[2].split("#")[0], set()):
+        print(f"kanzo-sync: {sys.argv[2]} left alone: the lane's repo is not one of board {sys.argv[2].split('#')[0]}'s")
+        sys.exit(0)
     try:
         Kanzo().call("update_task", id=sys.argv[2], status=sys.argv[3])
     except (OSError, RuntimeError) as error:
@@ -113,19 +133,13 @@ for root, project in projects.items():
         common = Path(path) / ".git"
         if not entry.get("ready") or not common.is_dir() or common.resolve() != common or identity(common) != entry["identity"]:
             continue
-        remote = command("git", "-C", path, "remote", "get-url", "origin")
-        url = remote.stdout.strip()
-        if "://" not in url:
-            match = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(.+)", url)
-            if not match:
-                continue
-            url = f"ssh://{match[1]}/{match[2]}"
-        parsed = urlsplit(url)
-        full_name = parsed.path.strip("/").removesuffix(".git").lower()
-        if parsed.hostname and full_name.count("/") == 1:
-            repo_pair[path] = (parsed.hostname.lower(), full_name)
-            for slug in names([root]):
-                origins.setdefault(slug, set()).add((parsed.hostname.lower(), full_name))
+        origin = origin_of(path)
+        if not origin:
+            continue
+        parsed_host, full_name = origin
+        repo_pair[path] = (parsed_host, full_name)
+        for slug in names([root]):
+            origins.setdefault(slug, set()).add((parsed_host, full_name))
 
 # A board belongs to the registered checkouts whose origin is one of its linked repos; its name is only the fallback
 # (a registered project and its Kanzo board need not share a name, and one board may group several projects).

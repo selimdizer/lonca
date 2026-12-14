@@ -600,6 +600,10 @@ with patch("shutil.rmtree", remove):
     cleanup_config = home / ".config/lonca/config.toml"
     dry = run(BIN / "ai-cleanup", "--dry-run")
     assert f"kept worktree {wt}:" in dry and "24h" in dry, dry
+    # `lonca cleanup-merged` reuses these checks but does not wait out the activity age, and sweeps nothing else.
+    dry = run(BIN / "lonca", "cleanup-merged", "--dry-run", root)
+    assert f"would remove worktree {wt}" in dry and f"kept worktree {personal}: its PR is not merged" in dry, dry
+    assert "temp dir" not in dry and "recorded run" not in dry and wt.exists(), dry
     cleanup_config.write_text("worktree_age_hours = 0\n")
     dry = run(BIN / "ai-cleanup", "--dry-run")
     assert f"would remove worktree {wt}" in dry and f"kept worktree {personal}" in dry, dry
@@ -1468,6 +1472,17 @@ print(r.lane_containers(rec), r.remove_lane_containers([rec]))
     r = subprocess.run([BIN / "lane", "--close", "close-stuck"], cwd=home, env={**env, "LONCA_CLOSE_WAIT": "1"}, text=True, capture_output=True)
     assert r.returncode == 1 and "still run" in r.stderr and cwt.is_dir() and "closed" not in stat(state_of(ctemp)), r.stdout + r.stderr
     (home / "kill.delay").unlink()
+    # a plain host process the lane started (a `sleep` from its shell, no container, no terminal) is running work: the close
+    # kills nothing, keeps worktree and temp, says what runs, and takes its mark back (lonca#1672)
+    cwt, ctemp = new_lane("hostjob")
+    job = subprocess.Popen(["sleep", "600"], cwd=cwt, env={**env, "LONCA_LANE_ID": close_id("hostjob")})
+    try:
+        r = closing("hostjob", ctemp=ctemp, LONCA_CLOSE_WAIT="1")
+        assert r.returncode == 1 and "worktree kept" in r.stderr and "still running for close-hostjob: sleep" in r.stderr, r.stdout + r.stderr
+        assert job.poll() is None and cwt.is_dir() and ctemp.is_dir() and "closed" not in stat(state_of(ctemp)), r.stdout + r.stderr
+    finally:
+        job.kill()
+        job.wait()
     # the undo takes back only this run's mark: a close lane-watch wrote meanwhile stays
     cwt, ctemp = new_lane(f"mark{LANE_N}")
     job = subprocess.Popen(["sleep", "600"], env={**env, "LONCA_LANE_ID": close_id(f"mark{LANE_N}")})
@@ -2359,7 +2374,13 @@ esac
     gone_result.parent.mkdir()
     Path(str(gone_result) + ".lane.json").write_text(json.dumps({
         "name": "gone-fixture", "lead": "lead-1", "result": str(gone_result), "worktree": str(home / "gone-worktree")}))
+    kept_result = home / ".cache/ai-runs/test/gone-kept/result"
+    kept_result.parent.mkdir()
+    Path(str(kept_result) + ".lane.json").write_text(json.dumps({   # gone, but its checkout is still there
+        "name": "gone-kept-fixture", "lead": "lead-1", "result": str(kept_result), "worktree": str(home)}))
     terms.write_text(json.dumps({"lead-cwd": str(root)}))
+    assert "gone-kept-fixture" not in run("env", "HC_TERMINAL_ID=lead-1", BIN / "lanes", "--mine")
+    assert "gone-kept-fixture" in run("env", "HC_TERMINAL_ID=lead-1", BIN / "lanes", "--mine", "--all")
     assert "gone-fixture" not in run("env", "HC_TERMINAL_ID=lead-1", BIN / "lanes", "--mine")
     assert "gone-fixture" in run("env", "HC_TERMINAL_ID=lead-1", BIN / "lanes", "--mine", "--all")
 

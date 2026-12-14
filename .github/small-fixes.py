@@ -29,6 +29,9 @@ def run(*args, cwd=None, env=None, ok=True, input=None):
 
 KANZO = r'''#!/usr/bin/env python3
 import json, os, sys
+if sys.argv[1:2] == ["export"]:
+    print(json.dumps({"projects": [{"slug": "dhl", "repos": ["DHL/Form"]}, {"slug": "other", "repos": ["o/o"]}]}))
+    sys.exit(0)
 if sys.argv[1:2] != ["mcp"]:
     sys.exit(2)
 for line in sys.stdin:
@@ -78,14 +81,23 @@ def kanzo_set(home):
     env = fixture_env(home)
     env["PATH"] = f"{folder}{os.pathsep}{env['PATH']}"
     script = SRC / "bin/kanzo-sync"
-    r = run(script, "set", "dhl#12", "doing", env=env, ok=False)
+    repo = home / "lane-repo"
+    run("git", "init", "-q", str(repo), env=env)
+    run("git", "-C", str(repo), "remote", "add", "origin", "git@github.com:dhl/form.git", env=env)   # the board links DHL/Form
+    calls = home / "kanzo-calls"
+    r = run(script, "set", "dhl#12", "doing", str(repo), env=env, ok=False)
     assert r.returncode == 0, r.stderr
-    assert [json.loads(line) for line in (home / "kanzo-calls").read_text().splitlines()] == [
-        {"id": "dhl#12", "status": "doing"}]
-    r = run(script, "set", "dhl#99", "doing", env=env, ok=False)
+    assert [json.loads(line) for line in calls.read_text().splitlines()] == [{"id": "dhl#12", "status": "doing"}]
+    r = run(script, "set", "dhl#99", "doing", str(repo), env=env, ok=False)
     assert r.returncode and "could not set dhl#99" in r.stderr and "Traceback" not in r.stderr, r.stderr
     r = run(script, "set", "dhl#12", env=env, ok=False)
     assert r.returncode and "usage: kanzo-sync set" in r.stderr, r.stderr
+    # another project's card, and a checkout with no origin, stay untouched with one line
+    before = calls.read_text()
+    for card, where in (("other#1", repo), ("dhl#12", home)):
+        r = run(script, "set", card, "doing", str(where), env=env, ok=False)
+        assert r.returncode == 0 and f"{card} left alone" in r.stdout, (r.stdout, r.stderr)
+    assert calls.read_text() == before
 
 
 def memory_group(home):

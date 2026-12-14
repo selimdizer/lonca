@@ -2,6 +2,8 @@
 """Remove idle temporary directories, backed-up linked worktrees of registered projects and old recorded runs,
 and trims Go's build cache (`go env GOCACHE`) to `go_cache_max_gb`.
 Use --dry-run to preview, or --tmp-age-hours N to change the default 48-hour temp age.
+--merged-only [--project ROOT] (`lonca cleanup-merged`): only the linked worktrees whose PR is merged, now (no activity-age
+wait), with every other check; no temp, run or Go cache sweep.
 """
 import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 from pathlib import Path
@@ -15,6 +17,8 @@ from lonca_registry import remove_check_copies, path_busy, legacy_lane_resources
 
 DRY = "--dry-run" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
+MERGED_ONLY = "--merged-only" in sys.argv
+ONLY_PROJECT = sys.argv[sys.argv.index("--project") + 1] if "--project" in sys.argv else None
 UID = os.getuid()
 # never hand an agent session's variables to hc (it could start the core with them)
 for k in [k for k in os.environ if k == "CLAUDECODE" or k.startswith(("CLAUDE_", "CODEX_COMPANION_", "IMPECCABLE_"))]:
@@ -84,14 +88,15 @@ raw = run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(D
 if warning := btrfs_warning(raw):
     say(f"warning: {warning}")
 
-Legacy(DRY).prune()
-projects = registered()
+if not MERGED_ONLY:
+    Legacy(DRY).prune()
+projects = {r: p for r, p in registered().items() if ONLY_PROJECT in (None, str(r))}
 prunable_state = STATE / "cleanup-prunable.json"
 previous_prunable = read_state(prunable_state)
 if not isinstance(previous_prunable, dict):
     previous_prunable = {}
 if not projects:
-    if not DRY and previous_prunable:
+    if not DRY and previous_prunable and not MERGED_ONLY:
         save(prunable_state, {})
     log(out, summary=False)
     sys.exit(0)
@@ -287,7 +292,7 @@ for file, rec in sorted(lanes, key=lambda pair: pair[1].get("started", 0)):
 bin_dir = Path(__file__).resolve().parent
 raw_age = run(str(bin_dir / "lonca-config"), "worktree_age_hours", "24")
 try:
-    worktree_age = float(raw_age.stdout)
+    worktree_age = 0.0 if MERGED_ONLY else float(raw_age.stdout)   # a merge is the signal; busy, terminal and clean checks still apply
     if raw_age.returncode or not 0 <= worktree_age < float("inf"):
         raise ValueError
 except ValueError:
@@ -374,7 +379,9 @@ for repo, entries in inventories.items():
             if remotes is None:
                 remotes = list(remote_branches(repo))
             backup, merged = backed_up(repo, entry, lane, prs, remotes)
-            if not backup:
+            if MERGED_ONLY and not merged:
+                reason = "its PR is not merged"
+            elif not backup:
                 reason = "no merged PR, remote base containing the commit, or matching remote branch"
             elif lane and lane_paused(lane) and not merged:
                 reason = "paused lane: kept until its PR is merged (lane --resume or lane --close it)"
@@ -430,6 +437,10 @@ live = {(rec["name"], rec["project"]) for _, rec in lanes if rec["temp"] not in 
 for lane, project in sorted({(rec["name"], rec["project"]) for rec in closed} - live):
     for msg in remove_check_copies(lane, project, DRY):
         say(msg)
+
+if MERGED_ONLY:
+    log(out)
+    sys.exit(0)
 
 paused_temps = {os.path.realpath(rec["temp"]) for _, rec in lanes if lane_paused(rec)}   # a paused lane's env file is what its resume needs
 for root in projects:
