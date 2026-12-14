@@ -262,6 +262,7 @@ case $agent in
             [ -z "$slow" ] || cmd="$cmd --slow $(sq "$slow")"
             [ -z "$smol" ] || cmd="$cmd --smol $(sq "$smol")" ;;
   # Copilot: Kanzo and deja for this run only (-i: runs the prompt, stays interactive)
+  # https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference#mcp-server-loading-priority
   copilot:*) mcp=$(python3 -I -c 'import json,shlex,sys; print(shlex.quote(json.dumps({"mcpServers": {s: {"type": "local", "command": s, "args": ["mcp"], **({"env": {"DEJA_POLICY_FILE": sys.argv[1]}} if s == "deja" else {})} for s in ("kanzo", "deja")}})))' "$DEJA_POLICY_FILE")
              cmd="copilot --model $(sq "${agent#copilot:}") --yolo --additional-mcp-config $mcp -i" ;;
   pi:*)      cmd="pi --model $(sq "${agent#pi:}")" ;;                                # pi has no approvals to bypass; --approve below

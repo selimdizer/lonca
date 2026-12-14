@@ -22,6 +22,7 @@ DEFAULT_TMPDIR = (HOME / ".cache/lonca/tmp").resolve()
 RUN_ROOT = (HOME / ".cache/ai-runs").resolve()
 STATE = HOME / ".local/state/lonca"
 REGISTRY = STATE / "projects"
+PROJECT_MARKERS = (".lonca.toml", "lonca.toml")
 BIN = Path(__file__).resolve().parent
 CGROUP = Path("/sys/fs/cgroup")
 WORKTREE_OWNER = ".lonca-lane-owner.json"
@@ -165,7 +166,7 @@ def registered():
         data = json.loads(record.read_bytes())
         root = Path(data["root"])
         if root.resolve() == root and record.stem == key(root) and any(
-            (root / marker).is_file() for marker in (".lonca.toml", "lonca.toml")
+            (root / marker).is_file() for marker in PROJECT_MARKERS
         ):
             result[root] = data
     return result

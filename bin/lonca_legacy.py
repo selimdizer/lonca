@@ -32,6 +32,16 @@ def json_bytes(data):
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
 
 
+def lonca_mcp_command(entry, server):
+    if not isinstance(entry, dict):
+        return False
+    command = entry.get("command")
+    if isinstance(command, list):
+        return (len(command) == 2 and isinstance(command[0], str) and
+                Path(command[0]).name == server and command[1] == "mcp")
+    return isinstance(command, str) and Path(command).name == server and entry.get("args") == ["mcp"]
+
+
 # Rules earlier releases shipped that the current list no longer has.
 # `gh api *merge*` denied any gh api call whose text said "merge" (a reply "merge rows by id"); the narrow
 # endpoint and mutation rules replaced it. Those, the other merge denials, the night-folder rule and the git denials
@@ -399,28 +409,79 @@ class Legacy:
                 break
 
     @staticmethod
-    def mcp_entry(harness, server):
+    def mcp_entries(harness, inspect_only=False):
         path = HOME / MCP[harness]
-        if not path.exists():
-            return None
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return {}
         if path.resolve() != path:
             raise ValueError(f"refusing symlink: {path}")
         if path.suffix == ".toml":
             try:
                 import tomllib
             except ImportError:
-                raise ValueError(f"Python 3.11+ is needed to inspect the recorded MCP entry in {path}")
+                if not inspect_only:
+                    raise ValueError(f"Python 3.11+ is needed to inspect the recorded MCP entry in {path}")
+                # Recognize the plain tables written by the old installer. Only the full
+                # parser can establish ownership for a migration or interpret richer TOML.
+                text = path.read_text()
+                if '"""' in text or "'''" in text:
+                    raise ValueError(f"Python 3.11+ is needed to inspect multiline TOML in {path}")
+                entries = {}
+                for section in re.split(r"(?m)(?=^[ \t]*\[)", text):
+                    header, _, body = section.partition("\n")
+                    match = re.fullmatch(r"[ \t]*\[mcp_servers\.(kanzo|deja)\][ \t]*(?:#.*)?", header)
+                    if match:
+                        fields = re.findall(
+                            r'(?m)^[ \t]*(command|args)[ \t]*=[ \t]*("(?:[^"\\]|\\.)*"|\[[^\n]*?\])[ \t]*(?:#.*)?$',
+                            body)
+                        entries[match[1]] = {key: json.loads(value) for key, value in fields}
+                return entries
             servers = tomllib.loads(path.read_text()).get("mcp_servers", {})
         else:
             try:
-                data = json.loads("".join(line for line in path.read_text().splitlines(True)
-                                          if not line.lstrip().startswith("//")))
+                source = path.read_text()
+                if inspect_only:
+                    source = "".join(line for line in source.splitlines(True) if not line.lstrip().startswith("//"))
+                data = json.loads(source)
             except ValueError:
                 raise ValueError(f"{path} has comments or is not plain JSON; edit it by hand or remove the comments") from None
+            if not isinstance(data, dict):
+                raise ValueError(f"expected a JSON object in {path}")
             servers = data.get("mcp" if harness == "opencode" else "mcpServers", {})
-            if harness == "opencode" and server not in servers:
-                servers = servers.get("servers", {})  # the layout OpenCode 2 writes
-        return servers.get(server)
+        if isinstance(servers, dict):
+            if harness == "opencode" and isinstance(servers.get("servers"), dict):
+                # OpenCode 2 uses mcp.servers; older Lonca releases registered under mcp.
+                return {**servers["servers"], **servers}
+            return servers
+        raise ValueError(f"expected an MCP server table in {path}")
+
+    @staticmethod
+    def mcp_entry(harness, server):
+        return Legacy.mcp_entries(harness).get(server)
+
+    def remove_opencode_mcp(self, path, server, entry):
+        # Use the same table that mcp_entries matched. A server with the same name
+        # in the other layout is a different entry and has no ownership record.
+        try:
+            data = json.loads(path.read_bytes())
+        except ValueError:
+            raise ValueError(f"{path} has comments or is not plain JSON; edit it by hand or remove the comments") from None
+        mcp = data.get("mcp", {})
+        nested = mcp.get("servers", {})
+        if server in mcp:
+            if isinstance(nested, dict) and lonca_mcp_command(nested.get(server), server):
+                raise ValueError(f"{path} has two {server} registrations; resolve the duplicate before migration")
+            servers = mcp
+            removed = {"mcp": {server: entry}}
+        else:
+            servers = nested
+            removed = {"mcp": {"servers": {server: entry}}}
+        if servers.get(server) != entry:
+            raise ValueError(f"{path} changed during migration; rerun lonca migrate")
+        del servers[server]
+        self.change(path, json_bytes(data), f"remove recorded user MCP opencode {server}", removed)
 
     def remove_mcp(self):
         state = STATE / "mcp-added"
@@ -431,8 +492,6 @@ class Legacy:
             if harness not in MCP or server not in ("kanzo", "deja"):
                 continue
             entry = self.mcp_entry(harness, server)
-            command = (entry or {}).get("command", "")
-            argv = command if isinstance(command, list) else [command, *(entry or {}).get("args", [])]
             # Only remove the plain stdio registration installed by lonca-mcp.
             # A customized environment, URL or credential belongs to its owner.
             # Copilot adds "tools": ["*"], Antigravity "disabled": false.
@@ -440,16 +499,22 @@ class Legacy:
                       and entry.get("type", "stdio") in ("stdio", "local") and not entry.get("env")
                       and entry.get("enabled", True) is True and entry.get("disabled", False) is False
                       and entry.get("tools", ["*"]) == ["*"])
-            if not simple or not argv or Path(argv[0]).name != server or argv[1:] != ["mcp"]:
+            if not simple or not lonca_mcp_command(entry, server):
                 print(f"keep current {harness} MCP settings; release old record for {server}")
                 remaining = state.read_text().splitlines()
                 remaining.remove(line)
                 self.change(state, "".join(row + "\n" for row in remaining).encode(), "release stale MCP record", {"line": line})
                 continue
+            if harness == "opencode":
+                self.remove_opencode_mcp(HOME / MCP[harness], server, entry)
+                remaining = state.read_text().splitlines()
+                remaining.remove(line)
+                self.change(state, "".join(row + "\n" for row in remaining).encode(), "release migrated MCP record", {"line": line})
+                continue
             print(f"remove recorded user MCP {harness} {server}")
             if not self.dry:
                 path = HOME / MCP[harness]
-                key = "mcp_servers" if path.suffix == ".toml" else "mcp" if harness == "opencode" else "mcpServers"
+                key = "mcp_servers" if path.suffix == ".toml" else "mcpServers"
                 removed = {key: {server: entry}}
                 self.backup(state, {"line": line})
                 self.backup(path, removed)

@@ -197,6 +197,36 @@ Both interactive and read-only omp lanes load Kanzo and deja through the lane ex
 the project's policy. Migration also removes the user-level Kanzo and deja entries the legacy installer
 recorded for OpenCode, Copilot, Antigravity, Grok and pi: these CLIs get them per project now (see
 [Per-project setup](#per-project-setup)). Opt them in with `lonca init --agents` before you migrate.
+`lonca doctor` reports global Lonca rules links and user-level Kanzo or deja commands it finds. Review any
+unrecorded entries in the named configuration files by hand. On Python 3.9 and 3.10 it recognizes the plain MCP
+tables older installers wrote for Codex and Grok. Use Python 3.11 or newer for full TOML inspection and migration.
+Migration checks the project and recorded global configuration files before writing changes. Resolve invalid or
+unreadable files reported by the preview before applying it.
+
+## Use only the skills
+
+The skills stand alone: no `lonca init`, hooks, agents or MCP server are needed to use them. They fall back when a Lonca command is absent:
+
+- no `lane` → a subagent in its own git worktree and branch;
+- no `merge-pr` → never merge; report the PR ready and ask the owner;
+- no `test-slot` → run the suite directly;
+- no `deja`, `lonca questions` or Kanzo → read memory and the project's decision files, and put open questions in the report;
+- non-code work (writing, research) → no worktree, branch, PR or CI unless the owner asks.
+
+`verify`, `security-check`, `perf-check` and `deploy` need no Lonca command. `orchestrate` and `dispatch` work through the fallbacks above. `lonca` needs the Lonca runtime (`lonca status`, `lonca init`, `lonca remove`). Vendored skills (`grilling`, `pr`, `differential-review`, `fp-check`, `supply-chain-risk-auditor`) stand alone too; `pr` needs `git` and `gh`, not Lonca.
+
+Install only the skills you want as personal Claude Code skills:
+
+```sh
+git clone https://github.com/selimdizer/lonca ~/lonca
+mkdir -p ~/.claude/skills
+for s in orchestrate dispatch verify security-check perf-check deploy \
+         differential-review fp-check supply-chain-risk-auditor pr grilling; do
+  ln -s ~/lonca/skills/$s ~/.claude/skills/$s
+done
+```
+
+Keep the checkout at `~/lonca`: briefs and roles read two standards by path, [standards/engineering.md](standards/engineering.md) and [standards/signal.md](standards/signal.md), adapted from [ozstack](https://github.com/selimozten/ozstack) (MIT).
 
 ## Quick start
 
@@ -266,19 +296,21 @@ name, kept out of Git like the rest:
 
 | Agent | MCP servers | Rules |
 |-------|-------------|-------|
-| `opencode` | `.opencode/opencode.json` | the same file (`instructions`) |
-| `copilot` | `.github/mcp.json` | `.github/instructions/lonca.instructions.md` |
-| `pi` | `.pi/mcp.json` | `.pi/APPEND_SYSTEM.md` (replaces a personal `~/.pi/agent/APPEND_SYSTEM.md`) |
-| `grok` | `.grok/config.toml` | `.grok/rules/lonca.md` |
-| `agy` (Antigravity) | `.agents/mcp_config.json` | `.agents/rules/lonca.md` |
+| `opencode` | `.opencode/opencode.json` | the same file (`instructions`). [Config](https://opencode.ai/docs/config), [MCP](https://opencode.ai/docs/mcp-servers), [instructions](https://opencode.ai/docs/instructions) |
+| `copilot` | `.github/mcp.json` | `.github/instructions/lonca.instructions.md`. [MCP](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers#adding-per-repository-mcp-servers), [instructions](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference#custom-instructions-locations) |
+| `pi` | `.pi/mcp.json` | `.pi/APPEND_SYSTEM.md` (replaces a personal `~/.pi/agent/APPEND_SYSTEM.md`). [Project configuration](https://docs.pi.dev/latest/configuration) |
+| `grok` | `.grok/config.toml` | `.grok/rules/lonca.md`. [MCP config](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/26-config-reference.md), [project rules directories](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/12-project-rules.md#rules-directories) |
+| `agy` (Antigravity) | `.agents/mcp_config.json` | `.agents/rules/lonca.md` with `trigger: always_on`. [MCP](https://antigravity.google/docs/mcp/#global-and-workspace-server-configs), [rules](https://antigravity.google/docs/rules/) |
 
 Init stops at a file that already has a different `kanzo` or `deja` entry, or at JSON with comments (these CLIs accept
 it, Lonca does not rewrite it): edit that file by hand. Remove keeps your own lines, and Copilot's `applyTo` header with
-them. Copilot, pi and Grok read these files only in a folder you trust. Lane worktrees don't have them: Copilot lanes get
-Kanzo and deja per run, and `lane` copies the OpenCode, pi, Grok and Antigravity files into the worktree, so those
+them. Copilot, pi and Grok read these files only in a folder you trust. Copilot lanes get Kanzo and deja via
+`--additional-mcp-config` and the rules pointer in their start prompt. [Copilot MCP launch option](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference#mcp-server-loading-priority)
+`lane` copies the OpenCode, pi, Grok and Antigravity files into the worktree, so those
 lanes need the agent opted in. pi lanes start with `--approve` only when the branch tracks nothing under `.pi/` or
-`.agents/skills/`; otherwise pi asks before it loads project files. A Codex lead started in a project folder that is not a repository reads only
-that folder's `AGENTS.md` (Codex finds no project root there), so init adds the pointer line to it.
+`.agents/skills/`; otherwise pi asks before it loads project files. For a Codex lead in a marked project outside a Git
+checkout, Herdr passes the project's marker name as Codex's `project_root_markers`. Codex then discovers the root
+`AGENTS.md` pointer to the installed Lonca rules that `lonca init` adds. [Codex project root detection](https://learn.chatgpt.com/docs/config-file/config-advanced#project-root-detection)
 Status lists linked worktrees inside the project next to their main checkout.
 `LONCA=0` silences memory, deja-scope and temporary-directory automation for that process and its children. The owner can remove the project integration with `lonca remove`.
 Older versions pointed each repository's `core.hooksPath` at Lonca's git hooks (now removed): `lonca init` unsets it again, and never touches a hooks path the repository set itself.
@@ -362,7 +394,7 @@ skills go in `<project root>/.claude/skills/`, next to the repos rather than ins
 | Variable | What it does |
 |---|---|
 | `LONCA_PROJECT` | overrides the project name |
-| `LONCA_LEAD_CMD` | the command the Herdr plugin's "start a lead" runs (uses `claude --agent lonca:lead` in plugin-enabled repos) |
+| `LONCA_LEAD_CMD` | the command Herdr's "start a lead" runs (uses `claude --agent lonca:lead` in plugin-enabled repos). Set to `codex` plus any options for a Codex lead. |
 
 **Git config.**
 
@@ -546,4 +578,4 @@ CI runs the full suite on Ubuntu and a parallel macOS smoke suite on Python 3.9 
 
 ## License
 
-MIT © 2026 Ahmet Selim Dizer. Vendored skills keep their own licences (MIT, CC-BY-SA-4.0): see [`skills/VENDOR.md`](skills/VENDOR.md).
+MIT © 2026 Ahmet Selim Dizer. Vendored skills keep their own licences (MIT, CC-BY-SA-4.0): see [`skills/VENDOR.md`](skills/VENDOR.md). The standards and workflow ideas adapted from [ozstack](https://github.com/selimozten/ozstack) are MIT (copyright Selim Özten).
