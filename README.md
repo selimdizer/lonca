@@ -364,6 +364,7 @@ can set its merge policy. For a marker inside a repository, merge checks use the
 ```toml
 name = "shop"              # memory group ~/ai-memory/shop/ and Kanzo project slug; default: the folder's name
 auto_merge = "low"         # optional: merge PRs up to this tier without asking: off | low | medium | all
+lane_approve = false       # optional: the lead may not answer this project's lane prompts (`lane --approve`, on by default)
 wait_for_ci = false        # optional: CI checks still running don't block a merge (a failed one always does)
 required_checks = ["build"] # optional: checks that must be green even with wait_for_ci = false
 pre_merge_check = "make migrations-check"  # optional: runs on the PR merged onto the base, right before merging
@@ -511,6 +512,26 @@ gh workflow run deploy-test.yml --ref "$1"
 Use the run URL when `gh workflow run` returns one, or correlate the run using a unique input such as a
 request ID, then wait with `gh run watch --exit-status <run-id>`.
 [GitHub CLI workflow dispatch](https://cli.github.com/manual/gh_workflow_run)
+
+## Lane permission prompts
+
+A lane runs with full permissions, but Claude Code still asks about some calls. The lead can answer such a prompt:
+
+```bash
+lane --approve <lane>      # "Yes, this once" (--once says the same; it never picks "always allow")
+```
+
+It answers only when every part of the pending call is one of:
+
+- **Read or edit** a file whose real path is inside the lane's worktree (`cat`, `ls`, `head`, `grep` without `-r`, `rm`, `cp`, `mv`, `mkdir`, redirects, the Read/Edit/Write tools, ...). Secret-looking and declared secrets files, `.git`, and the guard and agent settings (`.claude/`, `.codex/`, `.lonca.toml`, ...) are refused.
+- **The project's test, build and lint commands**: `make test|check|lint`, `npm test`, `npm run test|lint|build` (pnpm too), `go test|vet|build`, `pytest`, `cargo test|build`. `approve_commands = ["just test", "./run-tests --fast"]` in `.lonca.toml` replaces this list with exact commands.
+- **Git on the lane's own branch**: status, diff, log, show, add, commit, fetch, `merge origin/<base>`, `push origin <branch>`. No force, no other branch, no remote or config change.
+
+Compound commands (`;`, `&&`, `||`, pipes, quoted heredocs, `$(cat <<'EOF' …)` as a commit message) pass only when every part does. Variables, other substitutions, globs, `~`, subshells and `&` are refused, as is anything not listed, anything a hook blocked, and any call whose screen, `hc` status and recorded input do not agree. A refusal says why: ask the owner.
+
+Every answer and refusal is a line in `<result>.approvals.log` (time, command with secrets withheld, rule, who) and in the project's notices. Lanes cannot run it. `lane_approve = false` turns it off; `lonca doctor` shows the setting.
+
+The pending call comes from a `PermissionRequest` hook that `lane` gives Claude lanes (Claude Code writes it to its session log only after the answer), so a lane started before this existed needs `lane --resume`. It guards against mistakes, not against a hostile lane: a lane with full permissions can write its own record, and a test or build command runs whatever the worktree says it does. Codex and omp lanes are refused: their dialogs are not read (Codex asks `Would you like to run the following command?` with `› 1. Yes, proceed (y)`; omp's has not been captured).
 
 ## Lane environment
 

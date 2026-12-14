@@ -23,6 +23,8 @@ echo "${COMPOSE_PROJECT_NAME:--}" "$@"
 STUB
 chmod +x "$stubs/docker"
 t() { want=$1; shift; PATH="$S:$stubs:$PATH" "$@" >/dev/null 2>&1; rc=$?; got=ok; [ $rc -eq 126 ] && got=blocked; [ "$got" = "$want" ] || { echo "FAIL: $* -> $got (want $want)"; fail=1; }; }
+t blocked env LONCA_LANE=ml-x lane --approve other
+t ok env LONCA_LANE=ml-x lane --help
 t blocked lonca migrate
 t blocked lonca init fixture
 t blocked lonca remove fixture
