@@ -1101,8 +1101,8 @@ def state(block):
 
 def questions(argv):
     """lonca questions [dir] [--all] | add [dir] --by WHO --title Q [--context T] --option A ... [--recommend A]
-    | answer [dir] Q-N WORDS | drop [dir] Q-N WHY"""
-    action = argv.pop(0) if argv and argv[0] in ("add", "answer", "drop") else "list"
+    | answer [dir] Q-N WORDS | amend [dir] Q-N WORDS (adds to an answered question) | drop [dir] Q-N WHY"""
+    action = argv.pop(0) if argv and argv[0] in ("add", "answer", "amend", "drop") else "list"
     parser = argparse.ArgumentParser(prog=f"lonca questions{'' if action == 'list' else ' ' + action}",
                                      description="The project's ledger of questions for the owner.")
     if action == "list":
@@ -1124,7 +1124,7 @@ def questions(argv):
         parser.add_argument("--option", action="append", default=[])
         parser.add_argument("--recommend")
     args = parser.parse_args(argv)
-    if action in ("answer", "drop"):
+    if action in ("answer", "amend", "drop"):
         from lonca_registry import in_lane
         if in_lane():
             parser.error("only the lead records the owner's answers")
@@ -1183,10 +1183,18 @@ def questions(argv):
             if len(hit) != 1:
                 parser.error(f"{args.id} appears {len(hit)} times in {ledger}")
             start, n, block = hit[0]
-            if state(block) != "open":
-                parser.error(f"Q-{n} is not open: {state(block)}")
+            if state(block) != ("answered" if action == "amend" else "open"):
+                parser.error(f"Q-{n} is not {'answered' if action == 'amend' else 'open'}: {state(block)}")
             end = start + len(block)
             block = list(block)
+            if action == "amend":   # the answer and earlier amendments stay; this one is added below them
+                while not block[-1].strip():
+                    block.pop()
+                block.append(f"Amended: {now} · {indented(' '.join(args.words))}")
+                lines[start:end] = block + ([""] if end < len(lines) else [])
+                atomic(ledger, ("\n".join(lines) + "\n").encode())
+                print(f"Q-{n}")
+                return
             new = "answered" if action == "answer" else "dropped"
             i = asked(block)
             if i is None:
@@ -1255,8 +1263,20 @@ def main():
     status_cmd.add_argument("--agent", help=argparse.SUPPRESS)
     status_cmd.add_argument("--lane", action="store_true", help=argparse.SUPPRESS)
     status_cmd.add_argument("dir", type=Path, nargs="?")
+    merged = commands.add_parser("cleanup-merged", help="remove the lanes' worktrees whose PR is merged now (ai-cleanup's checks)")
+    merged.add_argument("--dry-run", action="store_true")
+    merged.add_argument("dir", type=Path, nargs="?", default=Path.cwd(), help="default: the project containing the current folder")
     commands.add_parser("outside-session", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.command == "cleanup-merged":
+        p = subprocess.run([SRC / "bin/lonca-project", args.dir], capture_output=True, text=True)
+        if p.returncode:
+            sys.exit(p.stderr.strip() or f"lonca: not in a Lonca project: {args.dir.resolve()}")
+        root = p.stdout.rstrip("\n").split("\t")[1]
+        from lonca_registry import registered
+        if Path(root).resolve() not in registered():
+            sys.exit(f"lonca cleanup-merged: {root} is not a registered Lonca project (run lonca init there); nothing was checked")
+        os.execv(SRC / "bin/ai-cleanup", [str(SRC / "bin/ai-cleanup"), "--merged-only", "--project", root, *(["--dry-run"] * args.dry_run)])
     if args.command == "doctor":
         from lonca_doctor import doctor as report
         return sys.exit(report())
