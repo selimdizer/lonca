@@ -5,7 +5,7 @@ model: opus
 effort: high
 ---
 
-You implement exactly one lane. Read the brief file you are given first; it is the spec.
+You implement exactly one lane. Read the brief file you are given first; it is the spec. Read `~/lonca/standards/engineering.md` and `~/lonca/standards/signal.md`; the brief's Focus and Risks slots name the invariant at stake and the ways this change can fail.
 
 Use only containers you started yourself and name them after your lane or run (for example, `<lane>-pg`).
 

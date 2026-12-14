@@ -198,6 +198,31 @@ the project's policy. Migration also removes the user-level Kanzo and deja entri
 recorded for OpenCode, Copilot, Antigravity, Grok and pi: these CLIs get them per project now (see
 [Per-project setup](#per-project-setup)). Opt them in with `lonca init --agents` before you migrate.
 
+## Use only the skills
+
+The skills stand alone: no `lonca init`, hooks, agents or MCP server are needed to use them. They fall back when a Lonca command is absent:
+
+- no `lane` → a subagent in its own git worktree and branch;
+- no `merge-pr` → never merge; report the PR ready and ask the owner;
+- no `test-slot` → run the suite directly;
+- no `deja`, `lonca questions` or Kanzo → read memory and the project's decision files, and put open questions in the report;
+- non-code work (writing, research) → no worktree, branch, PR or CI unless the owner asks.
+
+`verify`, `security-check`, `perf-check` and `deploy` need no Lonca command. `orchestrate` and `dispatch` work through the fallbacks above. `lonca` needs the Lonca runtime (`lonca status`, `lonca init`, `lonca remove`). Vendored skills (`grilling`, `pr`, `differential-review`, `fp-check`, `supply-chain-risk-auditor`) stand alone too; `pr` needs `git` and `gh`, not Lonca.
+
+Install only the skills you want as personal Claude Code skills:
+
+```sh
+git clone https://github.com/selimdizer/lonca ~/lonca
+mkdir -p ~/.claude/skills
+for s in orchestrate dispatch verify security-check perf-check deploy \
+         differential-review fp-check supply-chain-risk-auditor pr grilling; do
+  ln -s ~/lonca/skills/$s ~/.claude/skills/$s
+done
+```
+
+Keep the checkout at `~/lonca`: briefs and roles read two standards by path, [standards/engineering.md](standards/engineering.md) and [standards/signal.md](standards/signal.md), adapted from [ozstack](https://github.com/selimozten/ozstack) (MIT).
+
 ## Quick start
 
 ```sh
@@ -546,4 +571,4 @@ CI runs the full suite on Ubuntu and a parallel macOS smoke suite on Python 3.9 
 
 ## License
 
-MIT © 2026 Ahmet Selim Dizer. Vendored skills keep their own licences (MIT, CC-BY-SA-4.0): see [`skills/VENDOR.md`](skills/VENDOR.md).
+MIT © 2026 Ahmet Selim Dizer. Vendored skills keep their own licences (MIT, CC-BY-SA-4.0): see [`skills/VENDOR.md`](skills/VENDOR.md). The standards and workflow ideas adapted from [ozstack](https://github.com/selimozten/ozstack) are MIT (copyright Selim Özten).
