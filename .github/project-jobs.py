@@ -1937,7 +1937,11 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     resumed_state = stat(state_of(ctemp_ot))
     upgraded_id = resumed_state["resumed_lane_id"]
     assert re.fullmatch(r"[0-9a-f]{32}", upgraded_id) and f"LONCA_LANE_ID={upgraded_id}" in run_line
-    assert "paused" not in resumed_state and json.loads(close_record("ot").read_text()) == old_record
+    # the record keeps every field the older run had; the resume adds the launch plan (written before the start, then confirmed)
+    after = json.loads(close_record("ot").read_text())
+    assert "paused" not in resumed_state and {k: after[k] for k in old_record} == old_record
+    assert after["agent"] == old_record["agent"] and after["slow"] == "" and after["tools"] == "", after
+    assert after["plan"]["state"] == "confirmed" and after["agent"] == old_record["agent"], after
     assert run("python3", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); "
                "from lonca_registry import lane_id; print(lane_id(json.load(open(sys.argv[2]))))",
                BIN, close_record("ot")).strip() == upgraded_id
@@ -2152,16 +2156,20 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     assert r.returncode == 0, (r.stdout, r.stderr)
     rl = run_line_of()
     assert "omp --model 'opencode-go/deepseek-v4.1-flash'" in rl and "--slow 'opencode-go/deepseek-v4.1-flash'" in rl and "--smol 'opencode-go/deepseek-v4.1-flash'" in rl, rl
-    # ... and a restricted project refuses a resume whose record has no helpers (an old record): no silent omp default
+    # a restricted project fills an old record's unnamed helpers with the lane's own model when the resume plans the start
     cwt, ctemp, res = paused_lane("on", agent="omp:opencode-go/deepseek-v4.1-flash", session="")
     put(**{"close-on": at("on", cwt, ctemp)})
     assert pausing("on").returncode == 0
     marker = root / ".lonca.toml"; saved = marker.read_text()
     marker.write_text('allowed_providers = ["opencode-go"]\n' + saved)
     try:
-        calls.write_text("")
+        calls.write_text(""); arrive("on", cwt, ctemp)
         r = resuming("on")
-        assert r.returncode == 2 and "must name --slow and --smol" in r.stderr and "run --bg" not in calls.read_text(), (r.returncode, r.stderr, calls.read_text())
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        rl = run_line_of()
+        assert "--slow 'opencode-go/deepseek-v4.1-flash'" in rl and "--smol 'opencode-go/deepseek-v4.1-flash'" in rl, rl
+        rec_on = json.loads(close_record("on").read_text())
+        assert rec_on["plan"]["state"] == "confirmed" and rec_on["slow"] == "opencode-go/deepseek-v4.1-flash", rec_on
     finally:
         marker.write_text(saved)
     # a handoff to another omp provider rewrites the record's helpers, so the next plain resume starts the NEW ones
@@ -2198,6 +2206,47 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
             and "Hand it over with: lane --resume close-orc --agent" in r.stderr and "run --bg" not in calls.read_text(), (r.returncode, r.stderr)
     finally:
         marker.write_text(saved)
+    # a handoff to the same provider inherits the recorded helpers when none are named
+    cwt, ctemp, res = paused_lane("sp", agent="omp:opencode-go/deepseek-v4.1-flash", session="")
+    edit("sp", slow="opencode-go/deepseek-v4.1-flash", smol="opencode-go/deepseek-v4.1-flash")
+    put(**{"close-sp": at("sp", cwt, ctemp)})
+    arrive("sp", cwt, ctemp)
+    r = handing("sp", "omp:opencode-go/other-model")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    rl = run_line_of()
+    assert "omp --model 'opencode-go/other-model'" in rl and "--slow 'opencode-go/deepseek-v4.1-flash'" in rl \
+        and "--smol 'opencode-go/deepseek-v4.1-flash'" in rl, rl
+    # a handoff across providers decides anew: in a restricted project both helpers become the new lane's model
+    cwt, ctemp, res = paused_lane("xp", agent="omp:github-copilot/test", session="")
+    edit("xp", slow="github-copilot/claude-opus-5.5", smol="github-copilot/claude-sonnet-5.5")
+    put(**{"close-xp": at("xp", cwt, ctemp)})
+    arrive("xp", cwt, ctemp)
+    marker = root / ".lonca.toml"; saved = marker.read_text()
+    marker.write_text('allowed_providers = ["github-copilot", "opencode-go"]\n' + saved)
+    try:
+        r = handing("xp", "omp:opencode-go/other-model")
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        rl = run_line_of()
+        assert "--slow 'opencode-go/other-model'" in rl and "--smol 'opencode-go/other-model'" in rl and "github-copilot" not in rl, rl
+    finally:
+        marker.write_text(saved)
+    # a stale-session retry reads the stored plan: the helpers named on this resume survive the re-exec
+    cwt, ctemp, _ = paused_lane("stale2", agent="omp:opencode-go/deepseek-v4.1-flash", session="")
+    oplog = home / ".omp/agent/sessions/y/s2.jsonl"; oplog.parent.mkdir(parents=True, exist_ok=True)
+    oplog.write_text(json.dumps({"type": "session", "id": "o-2", "cwd": str(cwt),
+                                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n")
+    put(**{"close-stale2": at("stale2", cwt, ctemp)})
+    assert pausing("stale2").returncode == 0
+    live_now = at("stale2", cwt, ctemp); dead = dict(live_now, state="finished")
+    # both the first start and the retry end at once: the point is what the retry launches, not that it becomes ready
+    (home / "run.py").write_text("(home / 'terms.json').write_text(json.dumps(%r))" % {"lead-cwd": str(root), "close-stale2": dead, "extra": [dead]})
+    calls.write_text("")
+    r = resuming("stale2", "--slow", "opencode-go/deepseek-v4.1-flash", "--smol", "opencode-go/deepseek-v4.1-flash")
+    assert "session o-2 could not be resumed" in r.stderr and "no session id" in r.stderr, (r.returncode, r.stderr)
+    retried = calls.read_text().rsplit("run --bg", 1)[1] if "run --bg" in calls.read_text() else ""
+    assert "--slow 'opencode-go/deepseek-v4.1-flash'" in retried and "--smol 'opencode-go/deepseek-v4.1-flash'" in retried, retried
+    rec_stale = json.loads(close_record("stale2").read_text())
+    assert rec_stale["plan"]["state"] == "pending" and rec_stale["plan"]["slow"] == "opencode-go/deepseek-v4.1-flash", rec_stale
     # a lane whose agent is still working is refused, nothing changes
     cwt, ctemp, res = paused_lane("how")
     put(**{"close-how": at("how", cwt, ctemp, status="working")})

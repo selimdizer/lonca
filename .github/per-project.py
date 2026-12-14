@@ -268,12 +268,13 @@ def lane_routing(home, base, repo, brief, main):
         result = run_dir / "allowed-copilot.result"
         run(SRC / "bin/lane", repo, "feat/allowed-copilot", "omp:github-copilot/test", brief, result, main)
         argv = json.loads((home / "terminal.json").read_bytes())
-        assert "--slow 'github-copilot/claude-opus-5.5'" in argv[-1] and "--smol 'github-copilot/claude-sonnet-5.5'" in argv[-1], argv[-1]
-        # a helper the lane names wins over the Copilot default, and only it changes
+        # restricted: unnamed helpers are the lane's own model, never the Copilot Claude defaults
+        assert "--slow 'github-copilot/test'" in argv[-1] and "--smol 'github-copilot/test'" in argv[-1], argv[-1]
+        # a named helper is used as given; the other one still gets the lane's model
         run(SRC / "bin/lane", "--slow", "github-copilot/gpt-5.2", repo, "feat/helper-named", "omp:github-copilot/test", brief,
             run_dir / "helper-named.result", main)
         argv = json.loads((home / "terminal.json").read_bytes())
-        assert "--slow 'github-copilot/gpt-5.2'" in argv[-1] and "--smol 'github-copilot/claude-sonnet-5.5'" in argv[-1], argv[-1]
+        assert "--slow 'github-copilot/gpt-5.2'" in argv[-1] and "--smol 'github-copilot/test'" in argv[-1], argv[-1]
         r = lane("--slow", "anthropic/claude-opus", repo, "feat/allowed-helper", "omp:github-copilot/test", brief,
                  run_dir / "allowed-helper.result", main)
         assert r.returncode == 2 and "provider anthropic is not allowed in this project" in r.stderr, r.stderr
@@ -301,20 +302,23 @@ def lane_routing(home, base, repo, brief, main):
                 ("claude:implementer", "anthropic"), ("codex:gpt-5:xhigh", "openai"), ("copilot:claude-sonnet", "github-copilot"),
                 ("agy:gemini-3", "google"), ("grok:grok-4", "x-ai"), ("omp:github-copilot/x", "github-copilot"),
                 ("opencode:zai/glm", "zai"), ("pi:openrouter/m", "openrouter"), ("omp:x", "None")]
-        # an omp lane outside Copilot has no named helpers of its own: a restricted project needs both, or omp's default (DeepSeek/GLM) leaves it
+        # an omp lane outside Copilot: each unnamed helper becomes the lane's own model in a restricting project, never omp's default
         marker.write_bytes(b'allowed_providers = ["github-copilot", "opencode-go"]\n' + original)
-        r = lane(repo, "feat/omp-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "omp-other.result", main)
-        assert r.returncode == 2 and "must name --slow and --smol" in r.stderr and "opencode-go" in r.stderr, r.stderr
-        run(SRC / "bin/lane", "--slow", "opencode-go/deepseek-v4.1-flash", "--smol", "opencode-go/deepseek-v4.1-flash", repo,
-            "feat/omp-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "omp-other.result", main)
+        run(SRC / "bin/lane", repo, "feat/omp-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "omp-other.result", main)
         argv = json.loads((home / "terminal.json").read_bytes())
         assert "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1] and "--smol 'opencode-go/deepseek-v4.1-flash'" in argv[-1], argv[-1]
-        # a --read lane needs no named helpers: in a restricting project it gets its own model as both, never omp's default
+        # per helper: a named one is used, the unnamed one still gets the lane's model
+        run(SRC / "bin/lane", "--slow", "opencode-go/deepseek-v4.1-flash", repo, "feat/omp-half", "omp:opencode-go/other-model",
+            brief, run_dir / "omp-half.result", main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1] and "--smol 'opencode-go/other-model'" in argv[-1], argv[-1]
+        # a --read lane gets the same fill, and a review lane too (its plan carries bash/lsp/task)
         run(SRC / "bin/lane", "--read", repo, "read-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "read-other.result", main)
         argv = json.loads((home / "terminal.json").read_bytes())
         assert "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1] and "--smol 'opencode-go/deepseek-v4.1-flash'" in argv[-1], argv[-1]
-        r = lane("--review", repo, "review-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "review-other.result", main)
-        assert r.returncode == 2 and "must name --slow and --smol" in r.stderr, r.stderr
+        run(SRC / "bin/lane", "--review", repo, "review-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "review-other.result", main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert "--tools read,grep,glob,bash,lsp,task" in argv[-1] and "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1], argv[-1]
         # the checkers are Claude-only: a list without anthropic leaves no checker, and lonca-role says so and why
         r = subprocess.run([str(SRC / "bin/lonca-role"), "verifier", str(brief)], cwd=repo, capture_output=True, text=True,
                            env={**os.environ, "PWD": str(repo)})
