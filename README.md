@@ -127,7 +127,9 @@ open the folder from Herdr to see the setup hint when the session starts.
 - `--sui` installs the Sui version selector and Move LSP launcher. In an initialized project, run
   `claude plugin install move-lsp@lonca --scope local` to use the language server from the same marketplace.
 
-`lonca cleanup-merged [--dry-run] [dir]` runs the same checks for the worktrees of merged PRs now, without waiting for the idle age and without any temp or cache sweep.
+`lonca cleanup-merged [--dry-run] [dir]` runs the same checks for the worktrees of merged PRs now (merged, clean including untracked files, nothing running, no live terminal), without waiting for the idle age. Of the lanes it removes it also clears their containers, lane branch, temp folder and check copies; it touches nothing of a lane it keeps and does no network, temp, run or Go cache sweep. A folder that is not a registered project is an error.
+
+`lane` sets a brief's cards to doing in the background with one board read (`kanzo-sync set-all`); a card is left alone when its board lists repos and none is the lane's repo (matched by origin, or by resolved path for a local origin). This guards against a mistake, not against a lane that fakes its origin; failures go to `~/.cache/ai-runs/setup/kanzo-sync.log`.
 
 Run `ai-cleanup --dry-run` to preview linked worktree cleanup for registered repositories, including
 worktrees created outside `lane`. Worktree discovery requires Git 2.36 or newer. It keeps primary,

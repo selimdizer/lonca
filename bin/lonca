@@ -1273,6 +1273,9 @@ def main():
         if p.returncode:
             sys.exit(p.stderr.strip() or f"lonca: not in a Lonca project: {args.dir.resolve()}")
         root = p.stdout.rstrip("\n").split("\t")[1]
+        from lonca_registry import registered
+        if Path(root).resolve() not in registered():
+            sys.exit(f"lonca cleanup-merged: {root} is not a registered Lonca project (run lonca init there); nothing was checked")
         os.execv(SRC / "bin/ai-cleanup", [str(SRC / "bin/ai-cleanup"), "--merged-only", "--project", root, *(["--dry-run"] * args.dry_run)])
     if args.command == "doctor":
         from lonca_doctor import doctor as report

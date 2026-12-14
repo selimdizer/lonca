@@ -30,7 +30,11 @@ def run(*args, cwd=None, env=None, ok=True, input=None):
 KANZO = r'''#!/usr/bin/env python3
 import json, os, sys
 if sys.argv[1:2] == ["export"]:
-    print(json.dumps({"projects": [{"slug": "dhl", "repos": ["DHL/Form"]}, {"slug": "other", "repos": ["o/o"]}]}))
+    override = os.path.join(os.environ["HOME"], "export-override")
+    if os.path.exists(override):
+        sys.stdout.write(open(override).read())
+        sys.exit(int(os.environ.get("EXPORT_EXIT", "0")))
+    print(json.dumps({"projects": [{"slug": "dhl", "repos": ["DHL/Form"]}, {"slug": "other", "repos": ["o/o"]}, {"slug": "bare", "repos": []}]}))
     sys.exit(0)
 if sys.argv[1:2] != ["mcp"]:
     sys.exit(2)
@@ -45,7 +49,7 @@ for line in sys.stdin:
         args = message["params"]["arguments"]
         with open(os.path.join(os.environ["HOME"], "kanzo-calls"), "a") as calls:
             calls.write(json.dumps(args) + "\n")
-        if args.get("id") == "dhl#12":
+        if args.get("id") in ("dhl#12", "bare#1", "dhl#13", "loc#1"):
             result = {"result": {"content": [{"type": "text", "text": "ok"}]}}
         else:
             result = {"result": {"content": [{"type": "text", "text": "no such task"}], "isError": True}}
@@ -98,6 +102,23 @@ def kanzo_set(home):
         r = run(script, "set", card, "doing", str(where), env=env, ok=False)
         assert r.returncode == 0 and f"{card} left alone" in r.stdout, (r.stdout, r.stderr)
     assert calls.read_text() == before
+    # a board with no linked repos keeps the name-only behaviour; several cards share one board read; each is judged alone
+    r = run(script, "set-all", "doing", str(repo), "dhl#12", "bare#1", "other#1", "dhl#13", env=env, ok=False)
+    assert r.returncode == 0 and "other#1 left alone" in r.stdout, (r.stdout, r.stderr)
+    assert [json.loads(l)["id"] for l in calls.read_text().splitlines()[len(before.splitlines()):]] == ["dhl#12", "bare#1", "dhl#13"]
+    # a path origin matches the board's path entry by resolved path
+    local = home / "local-origin"
+    run("git", "init", "-q", str(local), env=env)
+    run("git", "-C", str(local), "remote", "add", "origin", str(home / "src/../src-repo"), env=env)
+    (home / "export-override").write_text(json.dumps({"projects": [{"slug": "loc", "repos": [str(home / "src-repo")]}]}))
+    r = run(script, "set", "loc#1", "doing", str(local), env=env, ok=False)
+    assert r.returncode == 0 and "left alone" not in r.stdout, (r.stdout, r.stderr)
+    # an unreadable board is one line on stderr and a non-zero exit, never a traceback
+    for text, code in (("", "0"), ("not json", "0"), ('{"projects": 3}', "0"), ("", "1")):
+        (home / "export-override").write_text(text)
+        r = run(script, "set", "dhl#12", "doing", str(repo), env={**env, "EXPORT_EXIT": code}, ok=False)
+        assert r.returncode and "cannot read the board" in r.stderr and "Traceback" not in r.stderr, (text, r.stderr)
+    (home / "export-override").unlink()
 
 
 def memory_group(home):

@@ -604,6 +604,16 @@ with patch("shutil.rmtree", remove):
     dry = run(BIN / "lonca", "cleanup-merged", "--dry-run", root)
     assert f"would remove worktree {wt}" in dry and f"kept worktree {personal}: its PR is not merged" in dry, dry
     assert "temp dir" not in dry and "recorded run" not in dry and wt.exists(), dry
+    assert [l.split()[3] for l in dry.splitlines() if l.startswith("would remove container")] == ["c-lane", "c-compose"], dry
+    assert "legacy resources" not in dry and "network" not in dry, dry   # only what belongs to the lane it removes
+    (wt / "untracked").write_text("x")   # the dry run says what a real run does: an unsaved file keeps the worktree
+    dry = run(BIN / "lonca", "cleanup-merged", "--dry-run", root)
+    assert f"kept worktree {wt}: dirty worktree" in dry and "would remove container" not in dry, dry
+    (wt / "untracked").unlink()
+    (home / "unreg").mkdir()
+    (home / "unreg/.lonca.toml").write_text('name = "unreg"')   # a marker, but never `lonca init`ed
+    nope = subprocess.run([BIN / "lonca", "cleanup-merged", "--dry-run", str(home / "unreg")], capture_output=True, text=True, env=env)
+    assert nope.returncode and "not a registered Lonca project" in nope.stderr + nope.stdout, nope
     cleanup_config.write_text("worktree_age_hours = 0\n")
     dry = run(BIN / "ai-cleanup", "--dry-run")
     assert f"would remove worktree {wt}" in dry and f"kept worktree {personal}" in dry, dry

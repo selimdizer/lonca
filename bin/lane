@@ -457,7 +457,8 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
     [ -e "$result.ack" ] && echo "lane: $name read the brief" ||
       echo "lane: WARNING: $name has not confirmed reading the brief (no lane-done --ack in time); check: hc read $name --lines 40" >&2
   fi
-  for c in $card; do "$HOME/lonca/bin/kanzo-sync" set "$c" doing "$repo" >/dev/null 2>&1 || echo "lane: could not set $c to doing" >&2; done
+  # one board read for all cards, in the background (its failures go to the kanzo-sync log): the lane start does not wait for it
+  [ -z "$card" ] || { mkdir -p "$HOME/.cache/ai-runs/setup"; "$HOME/lonca/bin/kanzo-sync" set-all doing "$repo" $card </dev/null >>"$HOME/.cache/ai-runs/setup/kanzo-sync.log" 2>&1 & }
   [ $ro = 1 ] && { echo "lane: read-only $name in $wt (hc terminal $name) -> $result"; exit 0; }
   [ $resume = 0 ] || { echo "lane: resumed $name in $wt (hc terminal $name, $( [ -n "$r_session" ] && echo "session $r_session" || echo "NEW session")) -> $result"; exit 0; }
   echo "lane: $branch in $wt from ${from:-origin/$base} (hc terminal $name) -> $result"

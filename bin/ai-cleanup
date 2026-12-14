@@ -3,7 +3,8 @@
 and trims Go's build cache (`go env GOCACHE`) to `go_cache_max_gb`.
 Use --dry-run to preview, or --tmp-age-hours N to change the default 48-hour temp age.
 --merged-only [--project ROOT] (`lonca cleanup-merged`): only the linked worktrees whose PR is merged, now (no activity-age
-wait), with every other check; no temp, run or Go cache sweep.
+wait), with every other check. Of the lanes it removes it also clears containers, lane branch, temp folder and check copies;
+nothing of lanes it keeps, and no network, temp, run or Go cache sweep.
 """
 import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 from pathlib import Path
@@ -321,6 +322,7 @@ def safe_to_sweep(path, hours):
 
 seen_prunable = {repo: paths for repo, paths in previous_prunable.items() if repo in registered_paths}
 ended = set()   # dry run: lanes this run would close
+removed_now = set()   # --merged-only: temps of the lanes whose worktree this run removes (the only ones it follows up)
 for repo, entries in inventories.items():
     if not entries:
         say(f"could not list worktrees of {repo}")
@@ -399,6 +401,8 @@ for repo, entries in inventories.items():
             say(f"kept worktree {wt}: {reason}{unowned}")
             continue
         say(f"{'would remove' if DRY else 'removed'} worktree {wt} ({backup}{unowned})")
+        if lane:
+            removed_now.add(lane["temp"])
         ref = entry.get("branch")
         same_lane = lane and lane.get("worktree_id") == worktree_id
         own_branch = (same_lane and lane.get("branch_created") is True
@@ -427,10 +431,11 @@ for repo, entries in inventories.items():
                 say(line)
 
 # A run's containers go once its worktree is gone (or would be removed in this dry run).
-closed = [rec for _, rec in lanes if rec["temp"] in ended or rec.get("base") != "-" and not Path(rec["worktree"]).exists()]
-for msg in remove_lane_containers(closed, DRY) + legacy_lane_resources({rec["name"] for rec in closed}):
+closed = [rec for _, rec in lanes if (rec["temp"] in removed_now if MERGED_ONLY else
+                                      rec["temp"] in ended or rec.get("base") != "-" and not Path(rec["worktree"]).exists())]
+for msg in remove_lane_containers(closed, DRY) + ([] if MERGED_ONLY else legacy_lane_resources({rec["name"] for rec in closed})):
     say(msg)
-for msg in stale_networks({i for _, rec in lanes if rec["temp"] not in ended and (i := lane_id(rec))}, AGE_H):
+for msg in [] if MERGED_ONLY else stale_networks({i for _, rec in lanes if rec["temp"] not in ended and (i := lane_id(rec))}, AGE_H):
     say(msg)
 # Checker receipts still refer to their parent by project and name. Keep them if that name has a current worktree.
 live = {(rec["name"], rec["project"]) for _, rec in lanes if rec["temp"] not in ended and Path(rec["worktree"]).exists()}
