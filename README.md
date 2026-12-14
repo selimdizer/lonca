@@ -386,12 +386,13 @@ Crush and Amp take no starting prompt, so they get the rules and skills but don'
 `lane --read` runs an omp agent on a fresh detached copy of origin's head with `read`, `grep` and `glob` only (no shell);
 `lane --review` is the same copy and one-shot report with `bash`, `lsp` and `task` too, for a review that has to run git or
 the tests, and its prompt asks for every finding in its final message. Both accept an optional branch or sha.
-`--review` needs a Git repository (there is no copy to review in place, so a plain folder is refused) and its copy's push URL is
-disabled so it cannot push into real branches, but `bash` is a shell: it can run commands and write inside its own copy, not a
-sandbox. On an omp lane,
+`--review` needs a Git repository (there is no copy to review in place, so a plain folder is refused). Its lane environment blocks
+pushes to `origin` (`GIT_CONFIG_*` gives `remote.origin.pushurl` a value that fails, without touching the project's own config),
+but a shell can still push to an explicit URL and write inside its copy: this is a guard, not a boundary. On an omp lane,
 `--slow <provider/model>` and `--smol <provider/model>` set omp's helper models (its `/review` runs on them; `omp:github-copilot/*`
 defaults to `github-copilot/claude-sonnet-5.5`/`claude-opus-5.5` so nothing leaves Copilot): name the family that did not write
-the code there, and the provider must be in the project's `allowed_providers`.
+the code there, and the provider must be in the project's `allowed_providers`. The chosen helpers are stored in the lane record,
+so `lane --resume` starts the same ones; `lane --resume --agent` decides them anew for the new agent and checks them the same way.
 
 ## Test slots and shared resources
 

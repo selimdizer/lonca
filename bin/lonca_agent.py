@@ -66,11 +66,14 @@ def marker(start):
 
 def table(path):
     """The marker's TOML. A marker is a whole project file, so Python < 3.11 skips every key and table Lonca does not read
-    here and reads only `allowed_providers = [...]` and one-line `[routing] <role> = [...]` entries; one of those in a form
-    this reader cannot see is refused, never read as absent."""
+    here and reads only `allowed_providers = [...]` and one-line `[routing] <role> = [...]` entries. Fail closed: a line that
+    mentions either key in any form this reader cannot parse stops the read instead of being skipped as absent."""
     try:
         import tomllib
     except ImportError:
+        def simple(what):
+            raise ValueError(f"{path}: {what}: use Python 3.11+ or the simple form allowed_providers = [\"...\"] / "
+                             f"[routing] role = [\"...\"]")
         data, section = {}, None
         try:
             with open(path, encoding="utf-8") as f:
@@ -82,10 +85,28 @@ def table(path):
             if not s:
                 continue
             if s.startswith("["):
-                section = "routing" if re.fullmatch(r"\[routing\]", s) else None
+                if s == "[routing]":
+                    section = "routing"
+                elif "routing" in s:
+                    simple(f"this Python (< 3.11) reads no header but the exact [routing], not {s}")
+                else:
+                    section = "other"   # any table: a key in it is not a top-level setting
                 continue
             m = re.fullmatch(r"([A-Za-z_][\w-]*)\s*=\s*(.*)", s)
-            if section == "routing":
+            key = m[1] if m else s.split("=", 1)[0].strip()
+            if "routing" in key:
+                simple(f"this Python (< 3.11) reads no {key!r} routing form")
+            if "allowed_providers" in key:
+                if key != "allowed_providers" or section is not None or m is None:
+                    simple(f"this Python (< 3.11) reads only a top-level allowed_providers = [\"...\"] line, not {key!r}")
+                try:
+                    value = ast.literal_eval(m[2])
+                except (SyntaxError, ValueError):
+                    value = None
+                if not isinstance(value, list):
+                    simple("allowed_providers must be one one-line [\"provider\", ...] list on this Python (< 3.11)")
+                data[key] = value
+            elif section == "routing":
                 value = None
                 if m and m[2].startswith("["):
                     try:
@@ -93,16 +114,8 @@ def table(path):
                     except (SyntaxError, ValueError):
                         value = None
                 if not isinstance(value, list):
-                    raise ValueError(f"{path}: this Python (< 3.11) reads only one-line [routing] <role> = [\"spec\", ...] entries, not: {s}")
-                data.setdefault("routing", {})[m[1]] = value
-            elif m and m[1] == "allowed_providers":
-                try:
-                    value = ast.literal_eval(m[2])
-                except (SyntaxError, ValueError):
-                    value = None
-                if not isinstance(value, list):
-                    raise ValueError(f"{path}: allowed_providers must be one one-line [\"provider\", ...] list on this Python (< 3.11)")
-                data[m[1]] = value
+                    simple(f"[routing] {key} must be one one-line [\"spec\", ...] entry on this Python (< 3.11)")
+                data.setdefault("routing", {})[key] = value
         return data
     try:
         with open(path, "rb") as f:

@@ -280,8 +280,6 @@ def lane_routing(home, base, repo, brief, main):
         r = lane("--smol", "bare-model", repo, "feat/allowed-helper", "omp:github-copilot/test", brief,
                  run_dir / "allowed-helper.result", main)
         assert r.returncode == 2 and "use <provider>/<model>" in r.stderr, r.stderr
-        r = lane("--slow", "github-copilot/gpt-5.2", repo, "feat/helper-codex", "codex:gpt-5", brief, run_dir / "helper-codex.result", main)
-        assert r.returncode == 2 and "omp lanes only" in r.stderr, r.stderr
         assert not (run_dir / "allowed-claude.result").exists()
         # `[routing]`: one list per lane role; a spec must start a lane, a role must be a lane role
         marker.write_bytes(original + b'\n[routing]\nimplementer = ["claude:implementer:sonnet", "omp:github-copilot/claude-opus-5.5"]\n')
@@ -326,15 +324,23 @@ def lane_routing(home, base, repo, brief, main):
     # the review paragraph is appended: the lane's own rules (secrets, project scope) still reach it
     assert "Never print secret files" in argv[-1] and "Stay inside this project" in argv[-1], argv[-1]
     rec = json.loads(Path(str(result) + ".lane.json").read_bytes())
-    assert run("git", "-C", rec["worktree"], "config", "--get", "remote.origin.pushurl") == "DISABLED", rec
+    # pushes to origin are blocked through the lane env every git the agent starts reads, never through the project's config
+    lane_env_file = Path(rec["temp"]) / "lane.env"
+    assert "GIT_CONFIG_KEY_0=remote.origin.pushurl" in lane_env_file.read_text(), lane_env_file.read_text()
+    pushed = run("sh", "-c", '. "$1"; git -C "$2" config --get remote.origin.pushurl', "sh", str(lane_env_file), rec["worktree"])
+    assert pushed == "DISABLED", pushed
     assert subprocess.run(["git", "-C", str(repo), "config", "--get", "remote.origin.pushurl"], capture_output=True).returncode, \
         "the review copy's push URL leaked into the main checkout"
+    assert "PI_SHELL_PREFIX" in argv[-1], argv[-1]   # a review lane's later shell calls see what it exported (lane env)
     assert not any(arg in ("--auto-approve", "--no-tools") for arg in argv), argv
     run(SRC / "bin/lane", "--read", repo, "read-plain", "omp:github-copilot/test", brief, run_dir / "read.result", main)
     argv = json.loads((home / "terminal.json").read_bytes())
     assert "--tools read,grep,glob " in argv[-1] + " " and "bash" not in argv[-1].split("--tools")[1].split("'")[0], argv[-1]
     r = lane("--read", "--review", repo, "both", "omp:github-copilot/test", brief, run_dir / "both.result", main)
     assert r.returncode == 2 and "one or the other" in r.stderr, r.stderr
+    # --slow/--smol are omp's: a codex lane (whose spec the restored marker allows) says so
+    r = lane("--slow", "github-copilot/gpt-5.2", repo, "feat/helper-codex", "codex:gpt-5", brief, run_dir / "helper-codex.result", main)
+    assert r.returncode == 2 and "omp lanes only" in r.stderr, r.stderr
     # a review has no copy to run in outside Git: a plain folder in a project is refused, never reviewed in place
     plain = base / "plain-project"
     (plain / "inbox").mkdir(parents=True)
@@ -816,6 +822,22 @@ def marker_reader(base):
         assert out.returncode != 0 and "[routing]" in out.stderr, out.stderr
     else:
         assert out.returncode == 0 and "claude:implementer" in out.stdout, out.stdout
+    # fail closed: every other form of the two keys is refused on 3.9 (legal TOML, read on 3.11+), never skipped as absent
+    odd = ('[ routing ]\nimplementer = ["claude:implementer"]\n',
+           'name = "m"\nrouting.implementer = ["claude:implementer"]\n',
+           'name = "m"\n"allowed_providers" = ["github-copilot"]\n',
+           'name = "m"\n[ lane.env ]\nallowed_providers = ["github-copilot"]\n',
+           '[routing.implementer]\nx = []\n')
+    if sys.version_info < (3, 11):
+        for text in odd:
+            marker.write_text(text)
+            out = read(project / "sub")
+            assert out.returncode != 0 and 'use Python 3.11+ or the simple form' in out.stderr, (text, out.stdout, out.stderr)
+    else:
+        for text in odd[:4]:   # legal TOML on 3.11+: read, not refused
+            marker.write_text(text)
+            out = read(project / "sub")
+            assert out.returncode == 0, (text, out.stdout, out.stderr)
 
 
 def smoke(base):

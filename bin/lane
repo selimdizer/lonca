@@ -8,12 +8,14 @@
 #   lane --review <repo-dir> <name> omp:<provider/model> <brief-file> <result-file> [branch-or-sha]
 #     review lane next to --read: same fresh copy of origin's head (a Git repository is required), but with bash, lsp and task
 #     too, so it can run git and the tests it needs; the prompt asks for every finding in its final message. Its answer is the
-#     report; the copy's push URL is disabled, but bash is a shell (it can run commands and write inside its own copy)
+#     report. Its lane env blocks pushes to origin (GIT_CONFIG_*), without changing the project's git config; a shell can still
+#     push to an explicit URL and write inside its copy (a guard, not a boundary)
 #   lane [--read|--review] [--slow <provider/model>] [--smol <provider/model>] ...
 #     --slow/--smol are an omp lane's helper models (its /review and small tasks): always <provider/model>, so a client project's
 #     allowed_providers covers them too. On an `omp:github-copilot/*` lane they default to Copilot's claude-sonnet-5.5/claude-opus-5.5
 #     (omp's own defaults are DeepSeek/GLM); name the family that did not write the code so omp's /review is independent. A
-#     project that lists allowed_providers needs both named on any other omp lane
+#     project that lists allowed_providers needs both named on any other omp lane. They are stored in the lane record: a resume
+#     starts the same ones, a resume --agent decides them anew for the new agent and checks them the same way
 #   lane --close <name> [reason]
 #     the lead ends a lane on purpose: lane-watch will not report it STALLED; stops its terminal and work, removes its
 #     worktree (a read copy too) unless that has uncommitted changes or unpushed commits (then it is kept and says so),
@@ -56,6 +58,7 @@ set -eu
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*)$'); do unset "$v"; done
 # Agents run with full permissions; ~/lonca/shims (docker, pkill, killall, pgrep, lonca guards) go first in PATH.
 export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"   # Lonca's guards, then your own shims
+self=$(dirname "$(realpath "$0")")
 ro=0 read=0 review=0 browser=0 from= branch_created=0 resume=0 fix= sid= slow= smol=
 while :; do
   case ${1:-} in
@@ -78,7 +81,6 @@ if [ "${1:-}" = --resume ]; then
     newagent=$2; shift 2
   fi
   [ $# -le 1 ] || { echo "$usage" >&2; exit 2; }
-  [ -z "$slow$smol" ] || { echo "lane --resume: --slow/--smol are a new lane's options; they are not in the lane record" >&2; exit 2; }
   [ -z "${1:-}" ] || [ -f "$1" ] || { echo "lane --resume: no fix file $1" >&2; exit 1; }
   [ -z "${1:-}" ] || fix=$(realpath "$1")
   info=$(python3 "$(dirname "$(realpath "$0")")/lane-pause" info "$rname" ${newagent:+--handoff "$newagent"}) || exit 1
@@ -87,6 +89,12 @@ if [ "${1:-}" = --resume ]; then
   trap '[ $? = 0 ] || python3 "$(dirname "$(realpath "$0")")/lane-pause" abort "$r_name" 2>/dev/null' EXIT
   [ -z "$newagent" ] || r_agent=$newagent   # the handoff: the lane runs on the new agent from here
   resume=1 browser=$r_browser repo=$r_repo branch=$r_branch agent=$r_agent brief=$r_brief result=$r_result base=$r_base name=$r_name
+  # An omp lane's helpers are lane state: a resume without new ones keeps the record's; a handoff to another agent keeps only
+  # the ones named now (the old helpers are the old agent's provider), and the single block below decides and checks the rest.
+  if [ -z "$newagent" ]; then
+    [ -n "$slow" ] || slow=${r_slow:-}
+    [ -n "$smol" ] || smol=${r_smol:-}
+  fi
   # The message is the agent's first prompt, never typed into a box that may not take text yet (lonca#1557).
   if [ -n "$fix" ]; then msg="Your lead resumed you for a fix round. Read $fix and fix what it lists in this worktree. Then update your report at $result and send DONE as before."
   else msg="Your lead resumed you. Continue the lane; when you are done update your report at $result and send DONE as before."; fi
@@ -94,26 +102,7 @@ else
 newagent=
 [ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--review] [--browser] [--slow <provider/model>] [--smol <provider/model>] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }
 repo=$1 branch=$2 agent=$3 brief=$(realpath "$4") result=$5 base=${6:-}
-self=$(dirname "$(realpath "$0")")
-# A helper model is an omp lane's, <provider/model>, and passes the project's allowed_providers (a client project's helpers stay
-# where its code may go). Checked before the spec so a non-omp lane hears why its flag does not apply.
-if [ -n "$slow$smol" ]; then
-  case $agent in omp:*) ;; *) echo "lane --slow/--smol: omp lanes only (their helper models)" >&2; exit 2 ;; esac
-  [ -z "$slow" ] || python3 -I "$self/lonca_agent.py" --helper "$slow" "$repo" >/dev/null || exit 2
-  [ -z "$smol" ] || python3 -I "$self/lonca_agent.py" --helper "$smol" "$repo" >/dev/null || exit 2
-fi
 python3 -I "$self/lonca_agent.py" "$agent" "$repo" || exit 2   # one parser for every spec (the resume's is checked by lane-pause, which knows the repo)
-# omp's own helper default is DeepSeek/GLM, which a project's allowed_providers must cover too: a Copilot lane's defaults are on
-# the lane's own provider (the parse above checked it), any other omp lane in a restricted project has to name both
-case $agent in omp:*)
-  allowed_list=$(python3 -I "$self/lonca_agent.py" --allowed "$repo") || exit 2
-  case $agent in omp:github-copilot/*) ;; *)
-    if [ -n "$allowed_list" ]; then
-      [ -n "$slow" ] && [ -n "$smol" ] ||
-        { echo "lane: $agent must name --slow and --smol: this project lists allowed_providers ($(printf '%s' "$allowed_list" | tr '\n' ' ')) and omp's own helper default (DeepSeek/GLM) is outside it" >&2; exit 2; }
-    fi ;;
-  esac ;;
-esac
 fi
 if [ $browser = 1 ]; then
   case $agent in claude:*) ;; *) echo "lane --browser: Claude lanes only (Codex/omp: not needed now)" >&2; exit 2 ;; esac
@@ -131,6 +120,26 @@ if [ $ro = 0 ] && ! "$HOME/lonca/bin/lonca" status --lane --agent "${agent%%:*}"
   python3 -I -c 'import shlex,sys; print("lane: ask your lead to run lonca init " + shlex.quote(sys.argv[1]), file=sys.stderr)' "$proot"
   exit 1
 fi
+# The one place an omp lane's helper models are decided, for every shape (new, resumed, read/review): named ones (lane flags,
+# or the record on a resume), the Copilot defaults on an `omp:github-copilot/*` lane (the lane's own provider, checked by the
+# spec parse), or none. An omp lane whose helpers stay unnamed runs omp's own default (DeepSeek/GLM), so a project that lists
+# allowed_providers needs both named there. Every chosen helper is checked against the list before the lane starts.
+case $agent in omp:*)
+  case $agent in omp:github-copilot/*)   # Copilot-only client work: its helpers stay on Copilot too
+    [ -n "$slow" ] || slow=github-copilot/claude-opus-5.5
+    [ -n "$smol" ] || smol=github-copilot/claude-sonnet-5.5 ;;
+  esac
+  [ -z "$slow" ] || python3 -I "$self/lonca_agent.py" --helper "$slow" "$repo" >/dev/null || exit 2
+  [ -z "$smol" ] || python3 -I "$self/lonca_agent.py" --helper "$smol" "$repo" >/dev/null || exit 2
+  case $agent in omp:github-copilot/*) ;; *)
+    allowed_list=$(python3 -I "$self/lonca_agent.py" --allowed "$repo") || exit 2
+    if [ -n "$allowed_list" ]; then
+      [ -n "$slow" ] && [ -n "$smol" ] ||
+        { echo "lane: $agent must name --slow and --smol: this project lists allowed_providers ($(printf '%s' "$allowed_list" | tr '\n' ' ')) and omp's own helper default (DeepSeek/GLM) is outside it" >&2; exit 2; }
+    fi ;;
+  esac ;;
+*) [ -z "$slow$smol" ] || { echo "lane --slow/--smol: omp lanes only (their helper models)" >&2; exit 2; } ;;
+esac
 # A project may cap its lanes lower (or higher) than 16G: a full web test run hit the shared cap and kept being killed.
 mmax=$("$HOME/lonca/bin/lonca-project" --memory-max "$repo") || exit 1
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
@@ -195,10 +204,6 @@ case $agent in
   # Copilot lanes (client work limited to Copilot): helpers stay on Copilot too, so no code goes to DeepSeek/GLM
   omp:*)
             cmd="omp --model $(sq "${agent#omp:}")"
-            case $agent in omp:github-copilot/*)   # the Copilot defaults; a lane may name other allowed helpers with --slow/--smol
-              [ -n "$smol" ] || smol=github-copilot/claude-sonnet-5.5
-              [ -n "$slow" ] || slow=github-copilot/claude-opus-5.5 ;;
-            esac
             [ -z "$slow" ] || cmd="$cmd --slow $(sq "$slow")"
             [ -z "$smol" ] || cmd="$cmd --smol $(sq "$smol")" ;;
   # Copilot: Kanzo and deja for this run only (-i: runs the prompt, stays interactive)
@@ -365,6 +370,12 @@ else ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX")
 lenv="$ltmp/lane.env" benv="$ltmp/bash_env"
 if [ $resume = 0 ]; then
 printf '%s\n' "$lane_env" > "$lenv"
+# A review lane has a shell, so it can run git: block pushes through the environment every git it starts reads (GIT_CONFIG_*),
+# never through the project's own config. A direct push to an explicit URL is outside this; it is not a sandbox.
+if [ $review = 1 ]; then
+  printf '%s\n' 'export GIT_CONFIG_COUNT=2' 'export GIT_CONFIG_KEY_0=remote.origin.pushurl' 'export GIT_CONFIG_VALUE_0=DISABLED' \
+    'export GIT_CONFIG_KEY_1=remote.pushDefault' 'export GIT_CONFIG_VALUE_1=DISABLED' >> "$lenv"
+fi
 printf '%s\n' 'if [ -n "${BASH_EXECUTION_STRING+x}" ]; then unset BASH_ENV; [ ! -f "$LONCA_LANE_ENV" ] || . "$LONCA_LANE_ENV"; fi' > "$benv"
 printf '%s\n' '[ -z "${LONCA_USER_BASH_ENV:-}" ] || . "$LONCA_USER_BASH_ENV"' >> "$benv"
 fi   # your own BASH_ENV, by value: never re-expanded
@@ -396,7 +407,7 @@ esac
   if [ $ro = 1 ]; then :
   elif [ $resume = 1 ] && [ -n "$r_session" ]; then qmsg=$(printf '%s' "$msg" | sed "s/'/'\\\\''/g"); run="exec $cmd$rarg '$qmsg'"   # a resumed session: the message is its first prompt
   else run="exec $cmd '$quoted'"; fi
-  case $ro$agent in 0omp:*) run="export PI_SHELL_PREFIX=\"[ ! -f \\\"\\\$LONCA_LANE_ENV\\\" ] || . \\\"\\\$LONCA_LANE_ENV\\\"; \${PI_SHELL_PREFIX:-}\"; $run" ;; esac
+  case $agent in omp:*) run="export PI_SHELL_PREFIX=\"[ ! -f \\\"\\\$LONCA_LANE_ENV\\\" ] || . \\\"\\\$LONCA_LANE_ENV\\\"; \${PI_SHELL_PREFIX:-}\"; $run" ;; esac   # read and review lanes too: their shell calls see what they exported
   set -- --label "repo=$(basename "$(realpath "$repo")")"
   [ -n "$space" ] && set -- "$@" --label "herdr.space=$space" --label "herdr.tab=lane-$name"
   [ $ro = 1 ] && set -- "$@" --no-notify   # it sends DONE itself and exits right after: no second "exited" note
@@ -435,19 +446,14 @@ PY
   if [ -n "${rcopy:-}" ]; then
     mkdir -p "$(dirname "$wt")"
     [ -d "$wt" ] || add_worktree -q --detach "$wt" "$rcopy"
-    # A review copy has a shell, so it could push into the real branches: give that copy its own push URL, a name that resolves
-    # to nothing. Git reads per-worktree config only once the repository enables it; the main checkout's own pushes stay as they are.
-    if [ $review = 1 ]; then
-      git -C "$repo" config extensions.worktreeConfig true
-      git -C "$wt" config --worktree remote.origin.pushurl DISABLED
-    fi
   fi
   # Record ownership before the terminal starts (a failed launch is still recoverable).
   if [ $resume = 1 ]; then
     lane_id=$r_lane_id
   else
     lane_id=$(python3 "$HOME/lonca/bin/lane-record" "$name" "$wt" "${HC_TERMINAL_ID:-}" "$agent" "$base" "$result" "$card" \
-      "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief" "$sid" "$browser") || exit 1
+      "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief" "$sid" "$browser" \
+      "$slow" "$smol") || exit 1
   fi
   [ $resume = 1 ] || rm -f "$result.ack"   # an earlier run's confirmation must not count
   set -- "$@" --label "lonca.run=$ltmp"

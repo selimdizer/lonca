@@ -2116,6 +2116,29 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     assert "omp says: parser tests next" in h and "402 monthly quota exceeded" in h, h
     new_sid = json.loads(close_record("hol").read_text())["session"]
     assert re.fullmatch(r"[0-9a-f-]{36}", new_sid) and stat(state_of(ctemp))["session"] == new_sid
+    # a lane's omp helpers are lane state: a same-agent resume starts them again, not omp's own DeepSeek/GLM default
+    cwt, ctemp, res = paused_lane("oh", agent="omp:opencode-go/deepseek-v4.1-flash", session="")
+    edit("oh", slow="opencode-go/deepseek-v4.1-flash", smol="opencode-go/deepseek-v4.1-flash")
+    put(**{"close-oh": at("oh", cwt, ctemp)})
+    assert pausing("oh").returncode == 0
+    calls.write_text("")
+    arrive("oh", cwt, ctemp)
+    r = resuming("oh")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    rl = run_line_of()
+    assert "omp --model 'opencode-go/deepseek-v4.1-flash'" in rl and "--slow 'opencode-go/deepseek-v4.1-flash'" in rl and "--smol 'opencode-go/deepseek-v4.1-flash'" in rl, rl
+    # ... and a restricted project refuses a resume whose record has no helpers (an old record): no silent omp default
+    cwt, ctemp, res = paused_lane("on", agent="omp:opencode-go/deepseek-v4.1-flash", session="")
+    put(**{"close-on": at("on", cwt, ctemp)})
+    assert pausing("on").returncode == 0
+    marker = root / ".lonca.toml"; saved = marker.read_text()
+    marker.write_text('allowed_providers = ["opencode-go"]\n' + saved)
+    try:
+        calls.write_text("")
+        r = resuming("on")
+        assert r.returncode == 2 and "must name --slow and --smol" in r.stderr and "run --bg" not in calls.read_text(), (r.returncode, r.stderr, calls.read_text())
+    finally:
+        marker.write_text(saved)
     # a lane whose agent is still working is refused, nothing changes
     cwt, ctemp, res = paused_lane("how")
     put(**{"close-how": at("how", cwt, ctemp, status="working")})
