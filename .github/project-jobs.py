@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import select
+import shlex
 import shutil
 from pathlib import Path
 import subprocess
@@ -463,11 +464,14 @@ with patch("shutil.rmtree", remove):
     # one summary line per run in the state folder: what was removed, the Go cache before -> after, errors; last 500 lines kept
     summary = home / ".local/state/lonca/cleanup.log"
     last = summary.read_text().splitlines()[-1]
-    assert re.search(r"removed \d+, go cache [\d.]+ -> [\d.]+ GB, errors 0$", last), last
+    assert re.search(r"removed \d+, go cache [\d.]+ -> [\d.]+ GB, warnings \d+, errors 0$", last), last
     summary.write_text("old\n" * 600)
     run(BIN / "ai-cleanup")
     lines = summary.read_text().splitlines()
     assert len(lines) == 500 and lines[0] == "old" and "go cache" in lines[-1], (len(lines), lines[-1])
+    cleanup_log.write_text("# old\n" * 600)
+    run(BIN / "ai-cleanup")
+    assert len(cleanup_log.read_text().splitlines()) <= 500   # the verbose log is bounded the same way
     run(BIN / "ai-cleanup", "--dry-run")
     assert len(summary.read_text().splitlines()) == 500   # a dry run writes nothing
     # nothing older than 24 h and under twice the cap: left alone (Go's "do not trim what was used in the last day")
@@ -492,7 +496,7 @@ with patch("shutil.rmtree", remove):
     cfg.write_text('go_cache_max_gb = "50GB"\n')
     out = run(BIN / "ai-cleanup")
     assert "go_cache_max_gb" in out and "not a number" in out and len(names()) == 3 and "not a number" in cleanup_log.read_text(), out
-    assert "go cache error, errors 1; Go build cache not trimmed" in summary.read_text().splitlines()[-1], summary.read_text()[-300:]
+    assert "go cache error, warnings 0, errors 1; Go build cache not trimmed" in summary.read_text().splitlines()[-1], summary.read_text()[-300:]
     cfg.write_text("go_cache_max_gb = 0.001\n")
     nogo = dict(env, PATH=os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if not (Path(p) / "go").exists()))
     done = subprocess.run([str(BIN / "ai-cleanup")], env=nogo, capture_output=True, text=True)
@@ -1602,7 +1606,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         assert checks[-1].is_dir() and checks[-1].parent == wt_base and checks[-1].name.startswith("read-check-") and checks[-1] != cwt, r.stdout
         assert run("git", "-C", path, "rev-parse", "HEAD").strip() == run("git", "-C", cwt, "rev-parse", "HEAD").strip()
         assert not run("git", "-C", path, "branch", "--show-current").strip(), "not detached"
-        assert r.stdout.split("\n")[2].startswith(f"cd {path} && ") and f"lonca-role {role} <brief-file>" in r.stdout, r.stdout
+        assert r.stdout.split("\n")[2].startswith(f"cd {shlex.quote(path)} && ") and f"{shlex.quote(str(BIN / 'lonca-role'))} {role} <brief-file>" in r.stdout, r.stdout
     # lonca-role refuses from a scratch folder (no project: the plugin's roles are invisible there); from a copy it passes that check
     scratch = home / "scratch-dir"; scratch.mkdir()
     (home / "brief.md").write_text("x")

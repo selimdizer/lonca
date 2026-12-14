@@ -45,18 +45,31 @@ GO = "n/a"   # the Go cache line of the summary: go_cache_trim sets it
 SUMMARY = STATE / "cleanup.log"
 SUMMARY_LINES = 500
 
+def keep_last(path):
+    """Cut a log to its last SUMMARY_LINES lines."""
+    try:
+        lines = path.read_text().splitlines()
+        if len(lines) > SUMMARY_LINES:
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text("\n".join(lines[-SUMMARY_LINES:]) + "\n")
+            os.replace(tmp, path)
+    except OSError as e:
+        print(f"ai-cleanup: cannot trim {path}: {e}", file=sys.stderr)
+
 def log(messages, summary=True):
     if DRY:
         return
     if messages:
         with open(LOG, "a") as f:
             f.write(f"# {time.strftime('%Y-%m-%d %H:%M')}\n" + "\n".join(messages) + "\n")
+        keep_last(LOG)
     if not summary:   # outside any Lonca project the timer leaves no state behind
         return
     # One line per run, kept short, so a later look can tell what the timer did (lonca#1173).
     removed = sum(m.startswith(("removed ", "deleted ")) for m in messages)
-    errors = [m for m in messages if m.startswith(("could not", "warning", "Git is unavailable", "skipped ", "temp dir ")) or "not trimmed" in m]
-    line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} removed {removed}, go cache {GO}, errors {len(errors)}"
+    warnings = sum(m.startswith("warning") for m in messages)
+    errors = [m for m in messages if m.startswith(("could not", "Git is unavailable", "skipped ", "temp dir ")) or "not trimmed" in m]
+    line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} removed {removed}, go cache {GO}, warnings {warnings}, errors {len(errors)}"
             + "".join("; " + e.replace("\n", " ")[:160] for e in errors[:3]))
     try:
         SUMMARY.parent.mkdir(parents=True, exist_ok=True)

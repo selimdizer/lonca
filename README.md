@@ -130,7 +130,7 @@ open the folder from Herdr to see the setup hint when the session starts.
 Run `ai-cleanup --dry-run` to preview linked worktree cleanup for registered repositories, including
 worktrees created outside `lane`. Worktree discovery requires Git 2.36 or newer. It keeps primary,
 dirty, locked, recently changed and in-use worktrees, and skips repositories whose primary checkout
-cannot be verified. Each real run adds one line to `~/.local/state/lonca/cleanup.log` (time, items removed, Go build cache size before and after, errors; the last 500 lines are kept).
+cannot be verified. A real run over a registered project (not `--dry-run`, and not one that loses the lock to another run) adds one line to `~/.local/state/lonca/cleanup.log`: time, items removed, the Go build cache size (before -> after when it trimmed, else why not or an estimate), warnings and errors. The longer log in `~/.cache/ai-runs/setup/cleanup.log` lists each item; both keep their last 500 lines.
 `worktree_age_hours` in the Lonca config sets the minimum idle age (24 hours by default). A clean
 checkout is eligible when its commit is included in a merged PR confirmed by `gh`, is merged into
 the remote base by ancestry when there is no PR state, matches its remote branch tip, or is detached

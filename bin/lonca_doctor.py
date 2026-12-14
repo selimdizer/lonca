@@ -296,10 +296,11 @@ def checkout_check():
         fail(f"~/lonca has {count} uncommitted change(s): agents load its rules from here",
              "commit or discard them in ~/lonca so every agent reads the same rules")
     counts = stdout("git", "-C", LIVE, "rev-list", "--left-right", "--count", "origin/main...HEAD") if origin else None
-    behind, ahead = (counts or "0\t0").split()
+    behind, ahead = counts.split() if counts and len(counts.split()) == 2 else (None, None)   # None: unknown, never "0"
+    saved = f"local-install-{time.strftime('%Y-%m-%d')}-{head[:7]}"
     if branch == "HEAD" and ahead == "0":
         fail("~/lonca is on a detached HEAD, not main", f"git -C {q(LIVE)} switch main")
-    # a detached HEAD that is ahead of origin/main is reported below: its remedy saves the commits before it switches
+    # a detached HEAD that may be ahead of origin/main (or whose count is unknown) is reported below: its remedy saves the commits first
     elif branch not in ("main", "HEAD"):
         fail(f"~/lonca is on branch {branch}, not main", f"git -C {q(LIVE)} switch main")
     gitdir = stdout("git", "-C", LIVE, "rev-parse", "--absolute-git-dir")
@@ -310,14 +311,17 @@ def checkout_check():
     else:
         info("no fetch recorded; run git fetch to compare with origin/main")
     if origin is None:
-        fail("~/lonca has no origin/main", f"git -C {q(LIVE)} remote add origin https://github.com/selimdizer/lonca && git -C {q(LIVE)} fetch origin")
+        add = f"git -C {q(LIVE)} remote add origin https://github.com/selimdizer/lonca && git -C {q(LIVE)} fetch origin"
+        fail(f"~/lonca {'is on a detached HEAD and ' if branch == 'HEAD' else ''}has no origin/main",
+             f"git -C {q(LIVE)} switch -c {saved} && {add}" if branch == "HEAD" else add)
     elif head != origin:
-        state = ", ".join(part for part in (f"{behind} behind" if behind != "0" else "",
-                                            f"{ahead} ahead of" if ahead != "0" else "") if part) or "differs from"
+        state = ", ".join(part for part in (f"{behind} behind" if behind not in (None, "0") else "",
+                                            f"{ahead} ahead of" if ahead not in (None, "0") else "") if part) or "differs from"
         if ahead == "0":
             fix = f"git -C {q(LIVE)} pull --ff-only"
+        elif ahead is None and branch != "HEAD":
+            fix = f"git -C {q(LIVE)} fetch origin"
         else:
-            saved = f"local-install-{time.strftime('%Y-%m-%d')}-{head[:7]}"
             fix = (f"git -C {q(LIVE)} switch -c {saved} && git -C {q(LIVE)} branch -f main origin/main "
                    f"&& git -C {q(LIVE)} switch main")
         fail(f"~/lonca is {'on a detached HEAD, ' if branch == 'HEAD' else ''}{state} origin/main", fix)

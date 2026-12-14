@@ -207,6 +207,12 @@ def broken(base):
         run("sh", "-c", fix, env=env)
     after = doctor(home, env)
     assert "command tell" not in after.stdout and "command lanes" not in after.stdout, after.stdout
+    # no origin/main: the count is unknown, not "0 0"; a detached checkout still gets the save-first remedy
+    run("git", "-C", str(live), "update-ref", "-d", "refs/remotes/origin/main", env=env)
+    lines = doctor(home, env).stdout.splitlines()
+    i = next(n for n, l in enumerate(lines) if "detached HEAD and has no origin/main" in l)
+    assert "switch -c local-install-" in lines[i + 1] and "remote add origin" in lines[i + 1], lines[i:i + 2]
+    assert not any(l.strip().endswith(" switch main") and "switch -c" not in l for l in lines if "fix: " in l), lines
     (home / "stubs/claude").write_text("#!/bin/sh\necho 'unknown option --json' >&2\nexit 1\n")
     result = doctor(home, env)
     assert result.returncode == 1
