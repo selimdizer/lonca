@@ -365,6 +365,15 @@ def resumed(name, sid=None, new=False, agent=None):
         save(path, {**cur, "resumed_at": time.time()})
 
 
+def helpers(name, slow, smol):
+    """The helper models the resume or handoff just decided, for the lane's next resume to start the same ones. An unchanged
+    record is left alone (an older run's registered launch record stays as it is)."""
+    rec = find(name)
+    if rec.get("slow", "") == slow and rec.get("smol", "") == smol:
+        return
+    rewrite_record(rec, lambda old: {**old, "slow": slow, "smol": smol})
+
+
 def forget(name):
     """The stored session could not be resumed: the next start is a new one."""
     path = state_path(find(name))
@@ -412,5 +421,7 @@ elif len(args) == 3 and args[0] == "held":
     held(args[1], args[2])
 elif len(args) in (2, 3, 4, 5) and args[0] == "resumed":
     resumed(args[1], (args[2] or None) if len(args) > 2 else None, len(args) > 3, args[4] if len(args) > 4 else None)
+elif len(args) == 4 and args[0] == "helpers":
+    helpers(args[1], args[2], args[3])
 else:
     sys.exit(__doc__)

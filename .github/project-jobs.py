@@ -2139,6 +2139,40 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         assert r.returncode == 2 and "must name --slow and --smol" in r.stderr and "run --bg" not in calls.read_text(), (r.returncode, r.stderr, calls.read_text())
     finally:
         marker.write_text(saved)
+    # a handoff to another omp provider rewrites the record's helpers, so the next plain resume starts the NEW ones
+    cwt, ctemp, res = paused_lane("oh2", agent="omp:github-copilot/test", session="")
+    edit("oh2", slow="github-copilot/claude-opus-5.5", smol="github-copilot/claude-sonnet-5.5")
+    put(**{"close-oh2": at("oh2", cwt, ctemp)})
+    arrive("oh2", cwt, ctemp)
+    r = handing("oh2", "omp:opencode-go/deepseek-v4.1-flash", "--slow", "opencode-go/deepseek-v4.1-flash",
+                "--smol", "opencode-go/deepseek-v4.1-flash")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    rec = json.loads(close_record("oh2").read_text())
+    assert rec["agent"] == "omp:opencode-go/deepseek-v4.1-flash" and rec["slow"] == "opencode-go/deepseek-v4.1-flash" \
+        and rec["smol"] == "opencode-go/deepseek-v4.1-flash", rec
+    rl = run_line_of()
+    assert "--slow 'opencode-go/deepseek-v4.1-flash'" in rl and "--smol 'opencode-go/deepseek-v4.1-flash'" in rl, rl
+    put(**{"close-oh2": at("oh2", cwt, ctemp)})
+    assert pausing("oh2").returncode == 0
+    arrive("oh2", cwt, ctemp)
+    r = resuming("oh2")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    rl = run_line_of()
+    assert "omp --model 'opencode-go/deepseek-v4.1-flash'" in rl and "--slow 'opencode-go/deepseek-v4.1-flash'" in rl \
+        and "github-copilot" not in rl, rl
+    # a plain resume re-checks the recorded agent too, and names the handoff command instead of starting outside the list
+    cwt, ctemp, res = paused_lane("orc", agent="claude:implementer", session=sid)
+    put(**{"close-orc": at("orc", cwt, ctemp)})
+    assert pausing("orc").returncode == 0
+    marker = root / ".lonca.toml"; saved = marker.read_text()
+    marker.write_text('allowed_providers = ["github-copilot"]\n' + saved)
+    try:
+        calls.write_text("")
+        r = resuming("orc")
+        assert r.returncode == 2 and "provider anthropic is not allowed" in r.stderr \
+            and "Hand it over with: lane --resume close-orc --agent" in r.stderr and "run --bg" not in calls.read_text(), (r.returncode, r.stderr)
+    finally:
+        marker.write_text(saved)
     # a lane whose agent is still working is refused, nothing changes
     cwt, ctemp, res = paused_lane("how")
     put(**{"close-how": at("how", cwt, ctemp, status="working")})

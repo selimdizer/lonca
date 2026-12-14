@@ -309,6 +309,12 @@ def lane_routing(home, base, repo, brief, main):
             "feat/omp-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "omp-other.result", main)
         argv = json.loads((home / "terminal.json").read_bytes())
         assert "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1] and "--smol 'opencode-go/deepseek-v4.1-flash'" in argv[-1], argv[-1]
+        # a --read lane needs no named helpers: in a restricting project it gets its own model as both, never omp's default
+        run(SRC / "bin/lane", "--read", repo, "read-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "read-other.result", main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1] and "--smol 'opencode-go/deepseek-v4.1-flash'" in argv[-1], argv[-1]
+        r = lane("--review", repo, "review-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "review-other.result", main)
+        assert r.returncode == 2 and "must name --slow and --smol" in r.stderr, r.stderr
         # the checkers are Claude-only: a list without anthropic leaves no checker, and lonca-role says so and why
         r = subprocess.run([str(SRC / "bin/lonca-role"), "verifier", str(brief)], cwd=repo, capture_output=True, text=True,
                            env={**os.environ, "PWD": str(repo)})
@@ -341,10 +347,18 @@ def lane_routing(home, base, repo, brief, main):
     # --slow/--smol are omp's: a codex lane (whose spec the restored marker allows) says so
     r = lane("--slow", "github-copilot/gpt-5.2", repo, "feat/helper-codex", "codex:gpt-5", brief, run_dir / "helper-codex.result", main)
     assert r.returncode == 2 and "omp lanes only" in r.stderr, r.stderr
-    # a review has no copy to run in outside Git: a plain folder in a project is refused, never reviewed in place
+    # a review lane has a shell inside the project: an uninitialised project refuses it like a writer lane
+    uninit = base / "uninit-project"
+    uninit.mkdir()
+    (uninit / ".lonca.toml").write_text('name = "uninit"')
+    run("git", "init", "-q", str(uninit))
+    r = lane("--review", uninit, "uninit-review", "omp:github-copilot/test", brief, run_dir / "uninit.result", main)
+    assert r.returncode == 1 and "lonca init" in r.stderr, (r.returncode, r.stderr)
+    # ... while a --read lane (no shell) needs neither `lonca init` nor a Git repo, and a reviewed folder outside Git is refused
     plain = base / "plain-project"
     (plain / "inbox").mkdir(parents=True)
     (plain / ".lonca.toml").write_text('name = "plain"')
+    run(SRC / "bin/lane", "--read", plain / "inbox", "plain-read", "omp:github-copilot/test", brief, run_dir / "plain-read.result", main)
     r = lane("--review", plain / "inbox", "plain-review", "omp:github-copilot/test", brief, run_dir / "plain.result", main)
     assert r.returncode == 2 and "is not a Git repository" in r.stderr, (r.returncode, r.stderr)
     assert not list((home / ".herdr/worktrees").glob(f"*/read-plain-review-*"))
