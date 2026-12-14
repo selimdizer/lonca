@@ -322,7 +322,7 @@ required_checks = ["build"] # optional: checks that must be green even with wait
 pre_merge_check = "make migrations-check"  # optional: runs on the PR merged onto the base, right before merging
 min_tier = "medium"        # optional: nothing in this project counts as low
 high_paths = ["src/pay/*"] # optional: more paths that make a PR high tier
-protected_branches = ["release"] # optional: a PR whose base is one of these is high tier
+protected_branches = ["release"] # optional: EXTRA base branches whose PRs are high tier; main/master/default are not implied (a PR to main is tiered as usual unless listed)
 lane_memory_max = "8G"     # optional: this project's lanes get their own systemd memory scope (lower or higher); default 16G
 ```
 

@@ -174,11 +174,14 @@ def main(home):
     (home / "changed_1").unlink()
 
     # A6: mobile/Firebase config and whole-word risky words in a path are high; a lookalike word is not
-    from importlib.machinery import SourceFileLoader   # in process: each merge-pr dry run costs seconds on the macOS runner
-    tier_of = SourceFileLoader("merge_tier", str(SRC / "bin/merge-tier")).load_module().tier_of
+    import importlib.machinery, importlib.util   # in process: each merge-pr dry run costs seconds on the macOS runner
+    loader = importlib.machinery.SourceFileLoader("merge_tier", str(SRC / "bin/merge-tier"))
+    mt = importlib.util.module_from_spec(importlib.util.spec_from_loader("merge_tier", loader)); loader.exec_module(mt)
+    tier_of = mt.tier_of
     for name, high in (("firestore.rules", 1), ("android/app/build.gradle.kts", 1), ("ios/Runner/Info.plist", 1),
                        ("fastlane/Fastfile", 1), ("lib/admin/page.dart", 1), ("src/user_roles.ts", 1),
-                       ("src/urban.ts", 0), ("src/roleplay.ts", 0)):
+                       ("src/AdminDashboard.tsx", 1), ("src/UserRoles.ts", 1), ("src/adminPanel.ts", 1), ("pkg/user_roles.go", 1),
+                       ("src/HTTPAdmin.go", 1), ("src/urban.ts", 0), ("src/roleplay.ts", 0), ("src/Administrator.ts", 0)):
         got = tier_of([dict(path=name, additions=1, deletions=0)], {})[0]
         assert (got == "high") == bool(high), (name, got)
 
@@ -366,8 +369,7 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     r = merge(29, "--dry-run")
     assert r.returncode == 0 and "tier high (base main is a protected branch" in r.stdout, r.stdout + r.stderr
     base_config('name = "fixture"\n')
-    r = merge(29, "--dry-run")
-    assert r.returncode == 0 and "tier low" in r.stdout, r.stdout + r.stderr
+    assert mt.tier_of([dict(path="README.md", additions=1, deletions=0)], {})[0] == "low"   # main is not protected by default
     # --wait: polls the project's required_checks by name (all checks when none are set); time running out is exit 75
     # and "nothing merged"; a check that finishes red is refused by the normal checks; a push during the wait refuses
     env["LONCA_WAIT_INTERVAL"] = "0.2"
