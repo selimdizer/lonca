@@ -14,6 +14,7 @@ from typing import NamedTuple, Optional
 
 from lonca_disk import GIB, _btrfs_mount, disk_space
 from lonca_registry import DEFAULT_TMPDIR, STATE, WORKTREE_ROOT, read_state, save, state_lock
+from lonca_settings import read_settings
 
 BIN = Path(__file__).resolve().parent
 
@@ -65,16 +66,22 @@ def command(*args, timeout=5):
 def config():
     limits = {}
     invalid = []
+    try:
+        values = read_settings([*LIMITS, "tmpdir"])
+    except (OSError, SyntaxError, ValueError):
+        values = {}
+        invalid.append("config.toml")
     for key, default in LIMITS.items():
         try:
-            value = float(command(BIN / "lonca-config", key, str(default)) or "")
+            value = float(str(values.get(key, default)))
             if not math.isfinite(value) or value < 0 or key.endswith("_pct") and value > 100:
                 raise ValueError
             limits[key] = value
         except ValueError:
             limits[key] = default
             invalid.append(key)
-    return limits, invalid
+    tmpdir = os.path.expanduser(str(values.get("tmpdir", DEFAULT_TMPDIR)))
+    return limits, invalid, tmpdir
 
 
 def read_text(path):
@@ -122,12 +129,11 @@ def mac_io(text):
     return max(map(float, rows[-1][2::3]))
 
 
-def disks():
-    raw = command(BIN / "lonca-config", "tmpdir", str(DEFAULT_TMPDIR))
+def disks(tmpdir):
     btrfs_cache, devices, mounts = {}, set(), set()
     paths = [("root", Path("/")), ("home", Path.home()), ("worktrees", WORKTREE_ROOT)]
-    if raw and os.path.isabs(raw.strip()):
-        paths.append(("tmp", Path(raw.strip())))
+    if os.path.isabs(tmpdir):
+        paths.append(("tmp", Path(tmpdir)))
     else:
         yield Metric("disk tmp", None, "%", "health_disk_pct")
     for label, path in paths:
@@ -144,7 +150,7 @@ def disks():
             mount = _btrfs_mount(path)
             if mount is not None and mount not in mounts:
                 mounts.add(mount)
-                _, space = disk_space(path, btrfs_cache=btrfs_cache)
+                _, space = disk_space(path, btrfs_cache=btrfs_cache, timeout=5)
                 yield Metric(name + " btrfs unallocated", space.unallocated / GIB if space else None,
                              " GiB", "min_unallocated_gb", low=True)
                 yield Metric(name + " btrfs metadata", percent(space.metadata_used, space.metadata_total) if space else None,
@@ -191,7 +197,7 @@ def orphans(text, uid):
     return browsers, mcps
 
 
-def sample():
+def sample(tmpdir):
     if sys.platform == "darwin":
         memory, swap = mac_memory(command("vm_stat") or "", command("sysctl", "-n", "hw.memsize"),
                                   command("sysctl", "-n", "vm.swapusage"))
@@ -212,7 +218,7 @@ def sample():
         Metric("memory", memory, "%", "health_memory_pct"),
         Metric("swap", swap, "%", "health_swap_pct"),
         Metric(f"load/core (1m, {cores} CPUs)", load / cores if load is not None else None, "", "health_load_per_core"),
-        io, *disks(),
+        io, *disks(tmpdir),
         Metric("containers", count, "", "health_container_count"),
         Metric("oldest container", age, " h", "health_container_age_hours"),
         Metric("orphan browsers", browsers, "", "health_orphan_browsers"),
@@ -221,8 +227,8 @@ def sample():
 
 
 def report():
-    limits, invalid = config()
-    metrics = sample()
+    limits, invalid, tmpdir = config()
+    metrics = sample(tmpdir)
     summary = " | ".join(metric.display() for metric in metrics)
     if invalid:
         summary += " | invalid config (defaults used): " + ", ".join(invalid)

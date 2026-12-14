@@ -29,29 +29,19 @@ Host health alert thresholds (0 disables an alert, readings are still shown):
   health_orphan_browsers    = 3       reparented browser roots with automation flags, owned by this user
   health_orphan_mcps        = 3       reparented MCP processes identified by command, owned by this user
 """
-import ast, os, re, sys
+import os
+import sys
+from lonca_settings import config_path, read_settings
 
 if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
     print(__doc__.strip()); sys.exit(0)
-path = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "lonca", "config.toml")
-val = None
+key = sys.argv[1]
 try:
-    try:
-        import tomllib
-        with open(path, "rb") as f:
-            val = tomllib.load(f).get(sys.argv[1])
-    except ImportError:  # Python < 3.11: simple `key = value` lines (strings, lists of strings, true/false)
-        for line in open(path):
-            m = re.match(r"\s*" + re.escape(sys.argv[1]) + r"\s*=\s*(.+?)\s*(#.*)?$", line)
-            if m:
-                v = m.group(1).replace("true", "True").replace("false", "False")
-                val = ast.literal_eval(v)
-except FileNotFoundError:
-    pass
+    val = read_settings([key]).get(key)
 except (SyntaxError, ValueError):
-    sys.exit(f"lonca-config: invalid TOML in {path}")
+    sys.exit(f"lonca-config: invalid TOML in {config_path()}")
 except OSError as e:
-    sys.exit(f"lonca-config: cannot read {path}: {e.strerror}")
+    sys.exit(f"lonca-config: cannot read {config_path()}: {e.strerror}")
 if val is None:
     val = sys.argv[2] if len(sys.argv) > 2 else None
 if val is None:

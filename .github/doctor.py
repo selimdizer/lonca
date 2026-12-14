@@ -68,6 +68,8 @@ sys.exit(1)
     if sys.platform == "darwin":
         (bin / "launchctl").write_text('#!/bin/sh\nexit 0\n')
         (bin / "launchctl").chmod(0o755)
+        (bin / "iostat").write_text('#!/bin/sh\nprintf "disk0\nsps tps msps\n10 2 30\n8 4 8.0\n"\n')
+        (bin / "iostat").chmod(0o755)
     else:
         (bin / "systemctl").write_text('#!/bin/sh\n'
             'case "$*" in\n'
@@ -126,6 +128,13 @@ def health(base):
                          "100 1 S node /tmp/chrome-devtools-mcp/build/src/index.js\n"
                          "100 1 S /bin/deja mcp\n"
                          "100 1 S node /tmp/example/index.js\n", 100) == (1, 2)
+    cfg = base / "health-settings" / "lonca"
+    cfg.mkdir(parents=True)
+    (cfg / "config.toml").write_text('health_swap_pct = 82\nhealth_memory_pct = true\ntmpdir = "/fixture/tmp"\n')
+    with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg.parent)}):
+        configured, invalid, tmpdir = check.config()
+    assert configured["health_swap_pct"] == 82 and configured["health_memory_pct"] == 90
+    assert invalid == ["health_memory_pct"] and tmpdir == "/fixture/tmp"
     state = base / "health"
     limits = check.LIMITS
     with patch.object(check, "STATE", state), patch.object(check, "send_notice", side_effect=[False, True, True, True]) as notify:
@@ -178,6 +187,8 @@ def healthy(base):
             job = plistlib.loads((home / f"Library/LaunchAgents/dev.lonca.{name}.plist").read_bytes())
             assert job["StartInterval"] == 900, job
     assert "load/core (1m" in result.stdout and "disk root" in result.stdout and "orphan MCP servers" in result.stdout
+    if sys.platform == "darwin":
+        assert "I/O latency (max disk) 8 ms" in result.stdout, result.stdout
     assert "plugin " in result.stdout and str(repo) in result.stdout
     assert snapshot(home, live) == before, "doctor changed the checkout, the registry or the state folder"
     # a corrupt or wrong-shape provider-limits.json is information, never a traceback or a failure
