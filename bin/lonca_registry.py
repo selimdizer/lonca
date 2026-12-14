@@ -305,28 +305,40 @@ def rewrite_record(rec, change):
                 os.unlink(tmp)
 
 
+_reported_rejected_records = set()
+
+
+def _skipped(file, why):
+    """Say once per file per process why a lane record is left out; always None."""
+    if file not in _reported_rejected_records:
+        _reported_rejected_records.add(file)
+        print(f"skipped lane record {file}: {why}", file=sys.stderr)
+
+
 def read_lane_record(file):
-    """Read one lane record, including older ones that lack optional fields."""
+    """Read one lane record, including older ones that lack optional fields; a rejected one is reported once."""
     strings = ("name", "worktree", "result", "repo", "project", "temp", "base", "branch",
                "card", "agent", "lead", "brief", "check_of", "session", "start_head")
     try:
         rec = json.loads(file.read_bytes())
         if not isinstance(rec, dict):
-            return None
+            return _skipped(file, "not a JSON object")
         for field in strings:
             if field in rec:
                 value = rec[field]
-                if not isinstance(value, str) or b"\0" in os.fsencode(value):
-                    return None
+                if not isinstance(value, str):
+                    return _skipped(file, f"{field} is not a string")
+                if b"\0" in os.fsencode(value):
+                    return _skipped(file, f"{field} holds a NUL byte")
         started = rec.get("started", 0)
-        if isinstance(started, (int, float)) and math.isfinite(started):
-            return rec
-    except (OSError, ValueError, OverflowError, RecursionError):
+        if not isinstance(started, (int, float)) or not math.isfinite(started):
+            return _skipped(file, "started is not a finite number")
+        return rec
+    except FileNotFoundError:
         pass
+    except (OSError, ValueError, OverflowError, RecursionError) as e:
+        _skipped(file, f"unreadable ({type(e).__name__}: {e})"[:200])
     return None
-
-
-_reported_incomplete_records = set()
 
 
 def records(projects, *, unwatched=None):
@@ -339,9 +351,7 @@ def records(projects, *, unwatched=None):
                 continue
             missing = required - rec.keys()
             if missing:
-                if file not in _reported_incomplete_records:
-                    print(f"skipped lane record {file}: missing {', '.join(sorted(missing))}", file=sys.stderr)
-                    _reported_incomplete_records.add(file)
+                _skipped(file, f"missing {', '.join(sorted(missing))}")
                 continue
             try:
                 repo = Path(rec["repo"])

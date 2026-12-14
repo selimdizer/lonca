@@ -460,6 +460,16 @@ with patch("shutil.rmtree", remove):
     assert names() == sorted([old[3], new, "keep.txt", "abcd-d"]), names()
     assert (outside / f"{99:064x}-d").exists() and (gocache / "trim.txt").read_text() == "1"
     assert "Go build cache" in cleanup_log.read_text()
+    # one summary line per run in the state folder: what was removed, the Go cache before -> after, errors; last 500 lines kept
+    summary = home / ".local/state/lonca/cleanup.log"
+    last = summary.read_text().splitlines()[-1]
+    assert re.search(r"removed \d+, go cache [\d.]+ -> [\d.]+ GB, errors 0$", last), last
+    summary.write_text("old\n" * 600)
+    run(BIN / "ai-cleanup")
+    lines = summary.read_text().splitlines()
+    assert len(lines) == 500 and lines[0] == "old" and "go cache" in lines[-1], (len(lines), lines[-1])
+    run(BIN / "ai-cleanup", "--dry-run")
+    assert len(summary.read_text().splitlines()) == 500   # a dry run writes nothing
     # nothing older than 24 h and under twice the cap: left alone (Go's "do not trim what was used in the last day")
     fresh_cache()
     kept = [entry(i, "d", 12, "dir") for i in range(3)]
@@ -482,6 +492,7 @@ with patch("shutil.rmtree", remove):
     cfg.write_text('go_cache_max_gb = "50GB"\n')
     out = run(BIN / "ai-cleanup")
     assert "go_cache_max_gb" in out and "not a number" in out and len(names()) == 3 and "not a number" in cleanup_log.read_text(), out
+    assert "go cache error, errors 1; Go build cache not trimmed" in summary.read_text().splitlines()[-1], summary.read_text()[-300:]
     cfg.write_text("go_cache_max_gb = 0.001\n")
     nogo = dict(env, PATH=os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if not (Path(p) / "go").exists()))
     done = subprocess.run([str(BIN / "ai-cleanup")], env=nogo, capture_output=True, text=True)
@@ -2246,6 +2257,8 @@ print("record ok")
     for field, value in (("branch", ["main"]), ("card", {}), ("started", "yesterday"), ("repo", "bad\u0000path")):
         result = str(bad / field)
         Path(result + ".lane.json").write_text(json.dumps({**lane, field: value, "result": result}))
+    result = str(bad / "nan")
+    Path(result + ".lane.json").write_text(json.dumps({**lane, "started": float("nan"), "result": result}))
     for field in ("base", "temp"):
         result = str(bad / ("missing-" + field))
         incomplete = {**lane, "result": result, "name": "incomplete-fixture"}
@@ -2292,6 +2305,11 @@ esac
     for field in ("base", "temp"):
         expected = f"skipped lane record {bad / ('missing-' + field + '.lane.json')}: missing {field}"
         assert scanned.stderr.splitlines().count(expected) == 1, scanned.stderr
+    for name, why in (("1", "not a JSON object"), ("branch", "branch is not a string"), ("card", "card is not a string"),
+                      ("started", "started is not a finite number"), ("nan", "started is not a finite number"),
+                      ("repo", "repo holds a NUL byte"), ("0", "unreadable (JSONDecodeError")):
+        line = [l for l in scanned.stderr.splitlines() if l.startswith(f"skipped lane record {bad / (name + '.lane.json')}: ")]
+        assert len(line) == 1 and why in line[0], (name, scanned.stderr)
     (stubs / "kanzo").write_text("#!/bin/sh\nexec /bin/sleep 30\n")
     hung_kanzo = subprocess.run([BIN / "kanzo-sync", "--dry-run"], env={**env, "LONCA_KANZO_SYNC_TIMEOUT": "0.2"},
                                  capture_output=True, text=True, timeout=10)

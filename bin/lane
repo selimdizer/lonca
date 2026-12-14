@@ -385,10 +385,6 @@ PY
       "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief" "$sid" "$browser") || exit 1
   fi
   [ $resume = 1 ] || rm -f "$result.ack"   # an earlier run's confirmation must not count
-  if [ $resume = 1 ] && [ -n "$fix" ]; then   # the round starts here: the old report no longer counts; a prose fix file is sent without a round
-    if grep -qE '^[[:space:]]*[0-9]+[.)][[:space:]]' "$fix"; then python3 "$(dirname "$(realpath "$0")")/lane-done" --round "$result" "$fix" >/dev/null || exit 1
-    else echo "lane --resume: $fix has no numbered items (1. ...): resuming without marking a fix round" >&2; fi
-  fi
   set -- "$@" --label "lonca.run=$ltmp"
   # --outlive-parent: a lane keeps running if the lead's session ends; its exit is noted in the lead's input
   # Expand the child shell's PATH and positional argument inside hc.
@@ -409,6 +405,10 @@ PY
         git -C "$repo" worktree remove -- "$wt" 2>/dev/null || true
       fi
       echo "lane: hc could not start terminal $name; left for cleanup: $ltmp and $result.lane.json" >&2; exit 1; }
+  if [ $resume = 1 ] && [ -n "$fix" ]; then   # marked once the terminal is up (a failed launch leaves no round): the old report no longer counts; a prose fix file is sent without a round
+    if grep -qE '^[[:space:]]*[0-9]+[.)][[:space:]]' "$fix"; then python3 "$(dirname "$(realpath "$0")")/lane-done" --round "$result" "$fix" >/dev/null || echo "lane --resume: the fix round could not be marked" >&2
+    else echo "lane --resume: $fix has no numbered items (1. ...): resuming without marking a fix round" >&2; fi
+  fi
   # An agent reads what hc types into it only once it runs: wait for its first status report (a lead's first send was lost).
   # An agent hc does not recognise never reports one: after 15 s it is not waited for (ready=2).
   ready=0

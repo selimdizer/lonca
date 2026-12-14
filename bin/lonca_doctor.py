@@ -295,9 +295,12 @@ def checkout_check():
     if count:
         fail(f"~/lonca has {count} uncommitted change(s): agents load its rules from here",
              "commit or discard them in ~/lonca so every agent reads the same rules")
-    if branch == "HEAD":
+    counts = stdout("git", "-C", LIVE, "rev-list", "--left-right", "--count", "origin/main...HEAD") if origin else None
+    behind, ahead = (counts or "0\t0").split()
+    if branch == "HEAD" and ahead == "0":
         fail("~/lonca is on a detached HEAD, not main", f"git -C {q(LIVE)} switch main")
-    elif branch != "main":
+    # a detached HEAD that is ahead of origin/main is reported below: its remedy saves the commits before it switches
+    elif branch not in ("main", "HEAD"):
         fail(f"~/lonca is on branch {branch}, not main", f"git -C {q(LIVE)} switch main")
     gitdir = stdout("git", "-C", LIVE, "rev-parse", "--absolute-git-dir")
     fetched = Path(gitdir) / "FETCH_HEAD" if gitdir else None
@@ -309,8 +312,6 @@ def checkout_check():
     if origin is None:
         fail("~/lonca has no origin/main", f"git -C {q(LIVE)} remote add origin https://github.com/selimdizer/lonca && git -C {q(LIVE)} fetch origin")
     elif head != origin:
-        counts = stdout("git", "-C", LIVE, "rev-list", "--left-right", "--count", "origin/main...HEAD")
-        behind, ahead = (counts or "0\t0").split()
         state = ", ".join(part for part in (f"{behind} behind" if behind != "0" else "",
                                             f"{ahead} ahead of" if ahead != "0" else "") if part) or "differs from"
         if ahead == "0":
@@ -319,7 +320,7 @@ def checkout_check():
             saved = f"local-install-{time.strftime('%Y-%m-%d')}-{head[:7]}"
             fix = (f"git -C {q(LIVE)} switch -c {saved} && git -C {q(LIVE)} branch -f main origin/main "
                    f"&& git -C {q(LIVE)} switch main")
-        fail(f"~/lonca is {state} origin/main", fix)
+        fail(f"~/lonca is {'on a detached HEAD, ' if branch == 'HEAD' else ''}{state} origin/main", fix)
     if not count and branch == "main" and head == origin:
         ok("~/lonca is clean, on main and equal to origin/main")
 

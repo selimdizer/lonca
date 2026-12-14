@@ -190,6 +190,9 @@ def broken(base):
                      "command lanes at ", "is a folder, not Lonca's link"):
         assert expected in out, (expected, out)
     assert "last fetch" in out or "no fetch recorded" in out
+    # detached and ahead: one failure whose remedy saves the commits first, never a bare `switch main` before it
+    assert "detached HEAD, " in out and "not main" not in out.split("detached HEAD")[1].split("\n")[0], out
+    assert not any(l.strip().endswith(" switch main") and "switch -c" not in l for l in out.splitlines() if "fix: " in l), out
     assert "--yes --timers" in out and "rm " in out and "rm -r " in out
     if sys.platform != "darwin":
         assert "unit ai-cleanup.service points to /etc/hostname" in out, out

@@ -41,10 +41,31 @@ def say(msg):
 def run(*a, cwd=None):
     return subprocess.run(a, cwd=cwd, capture_output=True, text=True)
 
-def log(messages):
-    if not DRY and messages:
+GO = "n/a"   # the Go cache line of the summary: go_cache_trim sets it
+SUMMARY = STATE / "cleanup.log"
+SUMMARY_LINES = 500
+
+def log(messages, summary=True):
+    if DRY:
+        return
+    if messages:
         with open(LOG, "a") as f:
             f.write(f"# {time.strftime('%Y-%m-%d %H:%M')}\n" + "\n".join(messages) + "\n")
+    if not summary:   # outside any Lonca project the timer leaves no state behind
+        return
+    # One line per run, kept short, so a later look can tell what the timer did (lonca#1173).
+    removed = sum(m.startswith(("removed ", "deleted ")) for m in messages)
+    errors = [m for m in messages if m.startswith(("could not", "warning", "Git is unavailable", "skipped ", "temp dir ")) or "not trimmed" in m]
+    line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} removed {removed}, go cache {GO}, errors {len(errors)}"
+            + "".join("; " + e.replace("\n", " ")[:160] for e in errors[:3]))
+    try:
+        SUMMARY.parent.mkdir(parents=True, exist_ok=True)
+        old = SUMMARY.read_text().splitlines() if SUMMARY.exists() else []
+        tmp = SUMMARY.with_name(SUMMARY.name + ".tmp")
+        tmp.write_text("\n".join((old + [line])[-SUMMARY_LINES:]) + "\n")
+        os.replace(tmp, SUMMARY)
+    except OSError as e:
+        print(f"ai-cleanup: cannot write {SUMMARY}: {e}", file=sys.stderr)
 
 raw = run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(DEFAULT_TMPDIR)).stdout.strip()
 if warning := btrfs_warning(raw):
@@ -59,7 +80,7 @@ if not isinstance(previous_prunable, dict):
 if not projects:
     if not DRY and previous_prunable:
         save(prunable_state, {})
-    log(out)
+    log(out, summary=False)
     sys.exit(0)
 UNREAD = object()
 USED = UNREAD
@@ -464,13 +485,16 @@ for folder, members in runs.items():
 ENTRY = re.compile(r"[0-9a-f]{64}-[ad]")   # exactly Go's entry names
 
 def go_cache_trim():
+    global GO
     started, hour = time.time(), 3600
+    GO = "off"
     bin_dir = Path(__file__).resolve().parent
     raw_cap = run(str(bin_dir / "lonca-config"), "go_cache_max_gb", "50").stdout.strip()
     try:
         cap_gb = float(raw_cap or 0)
         assert 0 <= cap_gb < float("inf")
     except (ValueError, AssertionError):
+        GO = "error"
         say(f"Go build cache not trimmed: go_cache_max_gb in ~/.config/lonca/config.toml is not a number: {raw_cap!r}")
         return
     if cap_gb == 0 or not shutil.which("go"):
@@ -479,6 +503,7 @@ def go_cache_trim():
     configured = run(str(bin_dir / "lonca-config"), "gocache").stdout.strip()
     raw = configured or run("go", "env", "GOCACHE").stdout.strip()
     if not os.path.isabs(raw) or not os.path.isfile(os.path.join(raw, "README")):   # "off", unset or not a Go cache
+        GO = "none"
         say(f"Go build cache not trimmed: {raw!r} ({'gocache config key' if configured else 'go env GOCACHE'}) is not an existing Go cache")
         return
     cache = Path(os.path.realpath(raw))
@@ -519,6 +544,7 @@ def go_cache_trim():
         st = lst(e)
         probe += size(e, st) if st else 0
     if probe * 32 < cap / 2:
+        GO = f"~{probe * 32 / 2**30:.1f} GB (estimate, under cap)"
         return
     # one stat per entry: allocated bytes per hour of last use, no per-file memory
     by_hour, total = {}, 0
@@ -529,6 +555,7 @@ def go_cache_trim():
             h = int(st.st_mtime // hour)
             by_hour[h] = by_hour.get(h, 0) + n
             total += n
+    GO = f"{total / 2**30:.1f} -> {total / 2**30:.1f} GB"
     if total <= cap:
         return
     nowh = int(started // hour)
@@ -563,6 +590,7 @@ def go_cache_trim():
                 except OSError:
                     continue
             freed, files = freed + n, files + 1
+    GO = f"{total / 2**30:.1f} -> {(total - freed) / 2**30:.1f} GB"
     say(f"{'would trim' if DRY else 'trimmed'} Go build cache {cache}: {total / 2**30:.1f} GB over the {cap_gb:g} GB cap, "
         f"{'would remove' if DRY else 'removed'} {files} least recently used entries, {freed / 2**30:.1f} GB"
         + ("; EMERGENCY trim: the cache stayed above twice the cap, so entries used in the last 24 h went too (floor 2 h)" if emergency else ""))

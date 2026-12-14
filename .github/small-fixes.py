@@ -239,6 +239,12 @@ def lane_memory_max(home):
         marker.write_text(f"name = {quoted}  # x\n")
         r = old_python()
         assert r.returncode == 0 and r.stdout.strip() == f"a#b\t{root}", r
+    marker.write_text('name = "a\\"b"\n')   # an escaped quote is read, not dropped
+    r = old_python()
+    assert r.returncode == 0 and r.stdout.strip() == f'a"b\t{root}', r
+    marker.write_text('name = """a\nb"""\n')   # a multi-line string is refused, not read as the folder name
+    r = old_python()
+    assert r.returncode and "name" in r.stderr and "single-line" in r.stderr and "Traceback" not in r.stderr, r
 
 
 def claude_settings(home):
