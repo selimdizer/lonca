@@ -2244,6 +2244,16 @@ print("record ok")
     # an unknown agent is refused before anything is touched
     r = handing("how", "nope:x")
     assert r.returncode != 0 and "unknown agent" in r.stderr, r.stderr
+    # a provider the project does not allow is refused by the same parser `lane` uses, and names the list
+    marker = root / ".lonca.toml"
+    saved = marker.read_text()
+    marker.write_text('allowed_providers = ["github-copilot"]\n' + saved)
+    try:
+        refused("prov", "omp:openrouter/x", "provider openrouter is not allowed in this project (allowed_providers: github-copilot)")
+        r = handing("prov", "claude:implementer")
+        assert r.returncode != 0 and "provider anthropic is not allowed" in r.stderr, r.stderr
+    finally:
+        marker.write_text(saved)
     # round 2. ai-cleanup removing a merged paused lane's worktree takes the paused state with it
     cwt, ctemp, _ = paused_lane("mrg")
     put(**{"close-mrg": at("mrg", cwt, ctemp)})

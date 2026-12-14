@@ -269,6 +269,11 @@ def lane_routing(home, base, repo, brief, main):
         run(SRC / "bin/lane", repo, "feat/allowed-copilot", "omp:github-copilot/test", brief, result, main)
         argv = json.loads((home / "terminal.json").read_bytes())
         assert "--slow 'github-copilot/claude-opus-5.5'" in argv[-1] and "--smol 'github-copilot/claude-sonnet-5.5'" in argv[-1], argv[-1]
+        # a helper the lane names wins over the Copilot default, and only it changes
+        run(SRC / "bin/lane", "--slow", "github-copilot/gpt-5.2", repo, "feat/helper-named", "omp:github-copilot/test", brief,
+            run_dir / "helper-named.result", main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert "--slow 'github-copilot/gpt-5.2'" in argv[-1] and "--smol 'github-copilot/claude-sonnet-5.5'" in argv[-1], argv[-1]
         r = lane("--slow", "anthropic/claude-opus", repo, "feat/allowed-helper", "omp:github-copilot/test", brief,
                  run_dir / "allowed-helper.result", main)
         assert r.returncode == 2 and "provider anthropic is not allowed in this project" in r.stderr, r.stderr
