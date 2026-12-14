@@ -30,6 +30,7 @@ Routing table: `~/lonca-local/routing.md` if it exists, else `~/lonca/routing.md
 
 ## 3. Split into lanes
 - Lanes must be independent and touch disjoint files; otherwise run them in sequence.
+- One PR per card or feature: group related small changes into one lane and one PR instead of a PR each (fewer reviews, no rebase cascade between PRs that touch the same files).
 - Every lane gets its own branch (`<type>/<lane>`); `lane` makes its worktree under `~/.herdr/worktrees`.
 - A project whose tests fall back to a shared local service (a database or cache on localhost) should list those variables under `[lane.env]` in its `.lonca.toml` with an unroutable value (README, "Lane environment"): a lane that forgets its override then fails instead of writing there. Propose it to the owner.
 - Check `[resources.NAME]` in the project's `.lonca.toml` when the work uses a shared resource. Name it in the brief and include `~/lonca/bin/test-slot --resource NAME -- <command>` around the whole operation, including any checks against a shared deployment.
