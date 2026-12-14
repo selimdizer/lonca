@@ -152,6 +152,7 @@ def check(home):
     (home / "lonca").symlink_to(BIN.parent)
     for name in ("lane-watch", "ai-cleanup", "memory-review", "kanzo-sync", "monthly-card"):
         run(BIN / name)
+    run(BIN / "ai-cleanup", "--go-cache-only")
     run(BIN / "project-job", "kanzo-backup")
     memory = home / "ai-memory"
     memory.mkdir()
@@ -457,7 +458,7 @@ with patch("shutil.rmtree", remove):
     dry = run(BIN / "ai-cleanup", "--dry-run")
     assert "would trim Go build cache" in dry and len(names()) == 7, dry
     out = run(BIN / "ai-cleanup")
-    assert "trimmed Go build cache" in out and "EMERGENCY" not in out, out
+    assert "trimmed Go build cache" in out and "1 h floor" not in out, out
     assert names() == sorted([old[3], new, "keep.txt", "abcd-d"]), names()
     assert (outside / f"{99:064x}-d").exists() and (gocache / "trim.txt").read_text() == "1"
     assert "Go build cache" in cleanup_log.read_text()
@@ -465,6 +466,65 @@ with patch("shutil.rmtree", remove):
     summary = home / ".local/state/lonca/cleanup.log"
     last = summary.read_text().splitlines()[-1]
     assert re.search(r"removed \d+, go cache [\d.]+ -> [\d.]+ GB, warnings \d+, errors 0$", last), last
+    # Large entries can land outside the old 8-shard sample. A cache-only tick sees them and
+    # does not sweep temp files, query Docker, or touch the registry's cleanup state.
+    fresh_cache()
+    skewed = [entry((1 << 248) + i, "d", 48 + i, "file") for i in range(4)]
+    assert not logs.exists()
+    assert "would trim Go build cache" in run(BIN / "ai-cleanup", "--go-cache-only", "--dry-run")
+    assert names() == sorted(skewed) and last == summary.read_text().splitlines()[-1]
+    out = run(BIN / "ai-cleanup", "--go-cache-only")
+    assert "trimmed Go build cache" in out and "temp dir" not in out and "worktree" not in out, out
+    assert names() == sorted(skewed[:2]) and not logs.exists(), (names(), out)
+    assert "go cache " in summary.read_text().splitlines()[-1]
+    dry = run(BIN / "ai-cleanup", "--go-cache-only", "--dry-run")
+    assert not dry and names() == sorted(skewed[:2]), dry
+    before = summary.read_bytes(), cleanup_log.read_bytes()
+    assert not run(BIN / "ai-cleanup", "--go-cache-only")
+    cfg.write_text("go_cache_max_gb = 0\n")
+    assert not run(BIN / "ai-cleanup", "--go-cache-only")
+    assert before == (summary.read_bytes(), cleanup_log.read_bytes())
+
+    fresh_cache()
+    old_names = [entry(i, "d", 48 + i, "file") for i in range(4)]
+    with open(home / ".cache/ai-runs/setup/cleanup.flock", "a") as sweep_lock:
+        fcntl.flock(sweep_lock, fcntl.LOCK_EX)
+        assert "trimmed Go build cache" in run(BIN / "ai-cleanup", "--go-cache-only")
+    assert len(names()) < len(old_names)
+    fresh_cache()
+    old_names = [entry(i, "d", 48 + i, "file") for i in range(4)]
+    with open(home / ".local/state/lonca/go-cache.lock", "a") as cache_lock:
+        fcntl.flock(cache_lock, fcntl.LOCK_EX)
+        before = summary.read_bytes()
+        assert not run(BIN / "ai-cleanup", "--go-cache-only") and summary.read_bytes() == before
+        out = run(BIN / "ai-cleanup")
+        assert "kept worktree" in out and "skipped (cache check already running)" in summary.read_text().splitlines()[-1]
+    assert names() == sorted(old_names)
+
+    fresh_cache()
+    unreadable = entry(10, "d", 96, "dir")
+    mounted = entry(11, "d", 96, "dir")
+    [entry(i, "d", 48 + i, "file") for i in range(4)]
+    faults = """import sys, runpy
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import lonca_go_cache as cache
+walk = cache.tree_entries
+unreadable, mounted = sys.argv[2:]
+def fixture(path, st):
+    if path.endswith(unreadable):
+        raise PermissionError("cache scan fixture")
+    yield from walk(path, st)
+    if path.endswith(mounted):
+        yield None, SimpleNamespace(st_dev=st.st_dev + 1)
+cache.tree_entries = fixture
+sys.argv = ["ai-cleanup", "--go-cache-only"]
+runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
+"""
+    out = run("python3", "-c", faults, BIN, unreadable, mounted)
+    assert "trimmed Go build cache" in out and len(names()) < 6 and {unreadable, mounted} <= set(names()), out
+    assert "skipped 1 cross-device children, 1 entries" in summary.read_text().splitlines()[-1]
+    fresh_cache()
     # a warning (btrfs pressure here) counts as a warning, not as an error
     run("python3", "-c", "import sys, runpy; bin_dir = sys.argv[1]; sys.path.insert(0, bin_dir); import lonca_disk; "
         "lonca_disk.btrfs_warning = lambda raw: 'btrfs pressure'; sys.argv = ['ai-cleanup']; "
@@ -480,15 +540,48 @@ with patch("shutil.rmtree", remove):
     assert len(cleanup_log.read_text().splitlines()) <= 500   # the verbose log is bounded the same way
     run(BIN / "ai-cleanup", "--dry-run")
     assert len(summary.read_text().splitlines()) == 500   # a dry run writes nothing
-    # nothing older than 24 h and under twice the cap: left alone (Go's "do not trim what was used in the last day")
+    # A cache consisting entirely of fresh outputs can still be blocked by the one-hour floor.
     fresh_cache()
-    kept = [entry(i, "d", 12, "dir") for i in range(3)]
+    kept = [entry(i, "d", 0.1, "dir") for i in range(3)]
     assert "left alone" in run(BIN / "ai-cleanup") and len(names()) == 3
-    # still above twice the cap after the 24 h floor: emergency trim with a 2 h floor, the newest stay
+    # The timer explains an unenforceable cap once an hour without removing entries.
+    fake_cache_clock = """import sys, runpy, time
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import lonca_go_cache as cache
+now = float(sys.argv[2])
+cache.time = SimpleNamespace(time=lambda: now, monotonic=time.monotonic)
+sys.argv = ["ai-cleanup", "--go-cache-only"]
+runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
+"""
+    check_at = time.time()
+    before = summary.read_bytes()
+    assert "left alone" in run("python3", "-c", fake_cache_clock, BIN, str(check_at))
+    first = summary.read_bytes()
+    assert first != before and b"(age floor)" in first.splitlines()[-1] and len(names()) == 3
+    # Go can refresh the entries during the elapsed hour.
+    for name in kept:
+        os.utime(gocache / name[:2] / name, (check_at + 3599,) * 2)
+    assert not run("python3", "-c", fake_cache_clock, BIN, str(check_at + 3599))
+    assert summary.read_bytes() == first
+    assert "left alone" in run("python3", "-c", fake_cache_clock, BIN, str(check_at + 3600))
+    assert summary.read_bytes() != first and len(names()) == 3
+    # Entries in a single hour window still go in precise LRU order, including subsecond ages.
+    # All are newer than 24 h, and the newest output is less than an hour old.
     fresh_cache()
-    ents = [entry(i, "d", 3 + i, "file") for i in range(8)] + [entry(20, "d", 0.5, "file")]
-    out = run(BIN / "ai-cleanup")
-    assert "EMERGENCY" in out and ents[-1] in names() and ents[0] in names() and len(names()) < 9, (out, names())   # newest stay
+    now_ns = time.time_ns()
+    recent = [entry(i, "d", 3, "file") for i in range(15)]
+    for i, name in enumerate(recent):
+        ts = now_ns - (3 * 3600 * 10**9 + i * 10**6 if i else 1800 * 10**9)
+        os.utime(gocache / name[:2] / name, ns=(ts, ts))
+    sizes = [(gocache / name[:2] / name).stat().st_blocks * 512 for name in recent]
+    cap = sum(sizes) * 0.75
+    cfg.write_text(f"go_cache_max_gb = {cap / 2**30}\n")
+    out = run(BIN / "ai-cleanup", "--go-cache-only")
+    remaining = names()
+    assert "1 h floor" in out and remaining and remaining == recent[:len(remaining)], (out, remaining)
+    kept_bytes = sum(sizes[:len(remaining)])
+    assert kept_bytes <= cap * 0.8 < kept_bytes + sizes[len(remaining)], (out, kept_bytes)
     # not trimmed, and why: GOCACHE off, no README, a malformed cap; no go at all says nothing
     fresh_cache()
     entry(0, "d", 100, "file"), entry(1, "d", 100, "file"), entry(2, "d", 100, "file")
@@ -609,6 +702,10 @@ with patch("shutil.rmtree", remove):
     (wt / "untracked").write_text("x")   # the dry run says what a real run does: an unsaved file keeps the worktree
     dry = run(BIN / "lonca", "cleanup-merged", "--dry-run", root)
     assert f"kept worktree {wt}: dirty worktree" in dry and "would remove container" not in dry, dry
+    kept = run(BIN / "lonca", "cleanup-merged", root)
+    assert f"kept worktree {wt}: dirty worktree" in kept and wt.exists(), kept
+    last_cleanup = (home / ".local/state/lonca/cleanup.log").read_text().splitlines()[-1]
+    assert "removed 0, go cache n/a," in last_cleanup, last_cleanup
     (wt / "untracked").unlink()
     (home / "unreg").mkdir()
     (home / "unreg/.lonca.toml").write_text('name = "unreg"')   # a marker, but never `lonca init`ed

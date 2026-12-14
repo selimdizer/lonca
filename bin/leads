@@ -29,6 +29,12 @@ WEEK = 7 * 86400
 NOTICE_MAX = 500   # characters of one notice shown at a time
 BLOCK_MAX = 2000   # characters of all notices one hook prints
 cli = sys.argv[1:]
+health_sender = "--from-health" in cli
+if health_sender:
+    cli.remove("--from-health")
+    if ("--notice" not in cli or "--act" in cli or "--done" in cli or "--affects" not in cli
+            or cli[cli.index("--affects") + 1:cli.index("--affects") + 2] != ["machine"]):
+        sys.exit("leads: --from-health requires a machine health FYI notice")
 
 
 def notice_file(project):
@@ -178,7 +184,7 @@ try:
 except FileNotFoundError:
     sys.exit("leads: herdr-core (hc) is not installed")
 terms = json.loads(ls.stdout).get("terminals", []) if ls.returncode == 0 and ls.stdout.strip() else []
-me = os.environ.get("HC_TERMINAL_ID", "")
+me = "" if health_sender else os.environ.get("HC_TERMINAL_ID", "")
 rows, roots, unresolved = [], {}, set()
 for t in terms:
     agent = t.get("agent") or ""
@@ -247,12 +253,16 @@ if "--notice" in args or "--done" in args:
         sys.exit(f"leads: unknown option {(args + wanted)[0]}" if args else f"leads: unknown option {next(w for w in wanted if w.startswith('-'))}")
     if text is not None and not text.strip():
         sys.exit("leads: the notice is empty")
-    if not me:
+    if not me and not health_sender:
         sys.exit("leads: HC_TERMINAL_ID is not set; a notice must say who sent it")
     if me in unresolved:
         sys.exit("leads: cannot send notices from a terminal whose project lookup failed")
     me_row = next((r for r in rows if r[1] == me + " (you)"), None)
     who = "the owner's setup session" if not me_row or me_row[0] == "-" else f"the {me_row[0]} " + ("lead" if me_row[3] == "lead" else "session")
+    if health_sender:
+        if wanted != ["machine"]:
+            sys.exit("leads: --from-health requires a machine health FYI notice")
+        who = "Lonca health timer"
     if done is not None:   # the end of an operation: the same entry, not a second message
         mine = []   # read only: the logs of the notice's own projects are the only ones rewritten below
         for f in os.listdir(NOTICES) if os.path.isdir(NOTICES) else []:
@@ -303,7 +313,7 @@ if "--notice" in args or "--done" in args:
     for w in dict.fromkeys(wanted):
         if w not in known:
             print(f"no project or resource {w}")
-    sender = me
+    sender = "lonca-health" if health_sender else me
     for proj in hit:
         entry = {"id": nid, "at": time.time(), "from": who, "sender": sender, "text": text.strip(), "state": "open",
                  "act": act, "projects": hit, "seen": []}
