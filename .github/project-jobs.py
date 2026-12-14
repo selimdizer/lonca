@@ -704,7 +704,8 @@ runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
     assert f"kept worktree {wt}: dirty worktree" in dry and "would remove container" not in dry, dry
     kept = run(BIN / "lonca", "cleanup-merged", root)
     assert f"kept worktree {wt}: dirty worktree" in kept and wt.exists(), kept
-    assert "removed 0, go cache n/a," in summary.read_text().splitlines()[-1]
+    last_cleanup = (home / ".local/state/lonca/cleanup.log").read_text().splitlines()[-1]
+    assert "removed 0, go cache n/a," in last_cleanup, last_cleanup
     (wt / "untracked").unlink()
     (home / "unreg").mkdir()
     (home / "unreg/.lonca.toml").write_text('name = "unreg"')   # a marker, but never `lonca init`ed
