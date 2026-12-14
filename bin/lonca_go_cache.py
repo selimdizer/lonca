@@ -15,12 +15,14 @@ from lonca_walk import tree_entries
 BIN = Path(__file__).resolve().parent
 GIB = 2**30
 HOUR = 3600
+SECOND_NS = 10**9
+HOUR_NS = HOUR * SECOND_NS
 
 # Go's build cache has no size limit (it drops only entries unused for 5 days), so parallel lanes can fill the disk.
 # Trim it to a cap: remove only cache entries (<hex>-a / <hex>-d in the 256 two-hex subdirs, the files Go's own trim
 # removes), least recently used first; mtime is the recency signal (Go refreshes it when it uses an entry older than 1 h).
-# Go's contract is "do not trim what was used in the last day", so entries newer than 24 h stay, unless the cache is
-# still above twice the cap: then this run drops to a 2 h floor (an emergency trim; disk safety beats a rebuild).
+# Prefer entries unused for 24 h. If those cannot bring the cache under its cap, also evict entries unused for at
+# least an hour. The one-hour floor protects fresh build outputs even when the cap cannot be met.
 # A running build copes: a missing entry is a cache miss and is rebuilt, an opened file survives unlink, and writes are
 # temp file + rename. Go's trim.txt is left alone.
 ENTRY = re.compile(r"[0-9a-f]{64}-[ad]")   # exactly Go's entry names
@@ -31,7 +33,7 @@ def command(*args):
     return subprocess.run(args, capture_output=True, text=True)
 
 
-def cache_entries(cache, device, skipped):
+def cache_entries(cache, device, skipped, window=None):
     for i in range(256):
         prefix = f"{i:02x}"
         sub = cache / prefix
@@ -57,8 +59,9 @@ def cache_entries(cache, device, skipped):
                         if st.st_dev != device:
                             skipped["entries"] += 1
                         elif stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode):
-                            size, can_remove = allocated(entry, st, skipped)
-                            yield entry, st, size, can_remove
+                            if window is None or window[0] <= st.st_mtime_ns <= window[1]:
+                                size, can_remove = allocated(entry, st, skipped)
+                                yield entry, st, size, can_remove
                     except (OSError, RecursionError):
                         skipped["entries"] += 1
         except OSError:
@@ -123,6 +126,27 @@ def age_floor_log_due(now):
     return True
 
 
+def lru_cutoff(cache, device, lower, upper, remaining):
+    """Find the last timestamp needed in the boundary hour, without sorting entries in memory."""
+    # Each scan narrows the time window by up to 1024, with a fixed-size histogram.
+    while lower < upper:
+        bins = [0] * 1024
+        width = (upper - lower) // len(bins) + 1
+        for _, st, size, can_remove in cache_entries(cache, device, Counter(), (lower, upper)):
+            if can_remove:
+                bins[(st.st_mtime_ns - lower) // width] += size
+        for index, size in enumerate(bins):
+            if size >= remaining:
+                lower += index * width
+                upper = min(upper, lower + width - 1)
+                break
+            remaining -= size
+        else:
+            # Go trimmed or refreshed part of this window while we were measuring.
+            return upper
+    return upper
+
+
 def measure_and_trim(cache, cap_gb, say, dry, cache_only):
     try:
         device = cache.stat().st_dev
@@ -136,73 +160,80 @@ def measure_and_trim(cache, cap_gb, say, dry, cache_only):
 
     cap = cap_gb * GIB
     now = time.time()
-    # Keep the whole recent age range, with one bucket for anything more than 30 days old.
-    # This is independent of cache size and measures all shards, including a cache with skewed entry sizes.
-    newest = int(now // HOUR)
-    oldest = newest - 30 * 24
-    by_hour, total = {}, 0
+    now_ns = int(now * SECOND_NS)
+    regular_floor, short_floor = now_ns - 24 * HOUR_NS, now_ns - HOUR_NS
+    # Keep 30 days of hour buckets, with one bucket for the older tail.
+    first_bucket = now_ns // HOUR_NS - 30 * 24
+    oldest = short_floor
+    by_hour, total, regular_bytes = {}, 0, 0
     skipped = Counter()
     for _, st, size, can_remove in cache_entries(cache, device, skipped):
         total += size
-        if can_remove:
-            bucket = min(newest, max(oldest, int(st.st_mtime // HOUR)))
+        if can_remove and st.st_mtime_ns <= short_floor:
+            oldest = min(oldest, st.st_mtime_ns)
+            bucket = max(first_bucket, st.st_mtime_ns // HOUR_NS)
             by_hour[bucket] = by_hour.get(bucket, 0) + size
+            if st.st_mtime_ns <= regular_floor:
+                regular_bytes += size
     log_skips(say, "measurement", skipped)
 
     before = f"{total / GIB:.1f}"
     if total <= cap:
         return f"{before} -> {before} GB"
-    target = cap * 0.8
 
-    def cutoff_for(floor):
-        remaining, cutoff = total, None
-        # Only remove whole hours that end at or before the age floor.
-        latest = int((now - floor * HOUR) // HOUR) - 1
+    use_short_floor = total - regular_bytes > cap
+    floor = short_floor if use_short_floor else regular_floor
+    available = sum(by_hour.values()) if use_short_floor else regular_bytes
+    if not available:
+        if not cache_only or dry or age_floor_log_due(now):
+            say(f"Go build cache {cache}: {before} GB is over the {cap_gb:g} GB cap but no removable entries are older than 1 h; left alone")
+        return f"{before} -> {before} GB (age floor)"
+
+    goal = total - cap * 0.8
+    windows = [(oldest, floor)]
+    if available > goal:
+        remaining = goal
         for bucket in sorted(by_hour):
-            if remaining <= target or bucket > latest:
+            if by_hour[bucket] >= remaining:
+                lower = oldest if bucket == first_bucket else bucket * HOUR_NS
+                upper = min(floor, (bucket + 1) * HOUR_NS - 1)
+                cutoff = lru_cutoff(cache, device, lower, upper, remaining)
+                # Always exhaust older entries before any ties at the cutoff timestamp.
+                windows = [(oldest, cutoff - 1), (cutoff, cutoff)]
                 break
             remaining -= by_hour[bucket]
-            cutoff = (bucket + 1) * HOUR
-        return cutoff, remaining
-
-    cutoff, remaining = cutoff_for(24)
-    emergency = remaining > cap * 2
-    if emergency:
-        cutoff, _ = cutoff_for(2)
-    if cutoff is None:
-        floor = 2 if emergency else 24
-        if not cache_only or dry or age_floor_log_due(now):
-            say(f"Go build cache {cache}: {before} GB is over the {cap_gb:g} GB cap but no removable entries are older than {floor} h; left alone")
-        return f"{before} -> {before} GB (age floor)"
 
     freed, files = 0, 0
     deadline = time.monotonic() + 600    # existing per-run deletion budget
     skipped = Counter()
-    for entry, st, size, can_remove in cache_entries(cache, device, skipped):
-        if time.monotonic() > deadline:
-            break
-        if not can_remove or st.st_mtime >= cutoff:
+    for window in windows:
+        if window[0] > window[1] or freed >= goal or time.monotonic() > deadline:
             continue
-        if not dry:
-            try:
-                again = os.lstat(entry.path)  # a fresh stat: Go could have refreshed or replaced the entry
-                if (again.st_mtime >= cutoff or again.st_ino != st.st_ino or again.st_dev != st.st_dev
-                        or again.st_mode != st.st_mode):
+        for entry, st, size, can_remove in cache_entries(cache, device, skipped, window):
+            if freed >= goal or time.monotonic() > deadline:
+                break
+            if not can_remove:
+                continue
+            if not dry:
+                try:
+                    again = os.lstat(entry.path)  # Go could have refreshed or replaced the entry
+                    if (again.st_mtime_ns != st.st_mtime_ns or again.st_ino != st.st_ino or again.st_dev != st.st_dev
+                            or again.st_mode != st.st_mode):
+                        continue
+                    if stat.S_ISDIR(st.st_mode):
+                        shutil.rmtree(entry.path)
+                    else:
+                        os.unlink(entry.path)
+                except FileNotFoundError:
                     continue
-                if stat.S_ISDIR(st.st_mode):
-                    shutil.rmtree(entry.path)
-                else:
-                    os.unlink(entry.path)
-            except FileNotFoundError:
-                continue
-            except OSError as error:
-                say(f"could not remove Go build cache entry {entry.path}: {error}")
-                continue
-        freed, files = freed + size, files + 1
+                except OSError as error:
+                    say(f"could not remove Go build cache entry {entry.path}: {error}")
+                    continue
+            freed, files = freed + size, files + 1
     log_skips(say, "trim", skipped)
 
     if files or not cache_only or dry:
         say(f"{'would trim' if dry else 'trimmed'} Go build cache {cache}: {before} GB over the {cap_gb:g} GB cap, "
             f"{'would remove' if dry else 'removed'} {files} least recently used entries, {freed / GIB:.1f} GB"
-            + ("; EMERGENCY trim: the cache stayed above twice the cap (floor 2 h)" if emergency else ""))
+            + ("; 1 h floor because the 24 h pass could not meet the cap" if use_short_floor else ""))
     return f"{before} -> {(total - freed) / GIB:.1f} GB"
