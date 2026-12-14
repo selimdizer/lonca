@@ -13,7 +13,7 @@ Human cards are left alone. Writes go through `kanzo mcp`; reads use `kanzo expo
 from pathlib import Path
 from urllib.parse import urlsplit
 from kanzo_mcp import Kanzo
-from lonca_registry import names, registered, records, identity, timeout_from_env, STATE, read_state, save
+from lonca_registry import names, registered, records, identity, timeout_from_env, STATE, read_state, save, state_lock
 import datetime, json, os, re, subprocess, sys, time
 
 DRY = "--dry-run" in sys.argv
@@ -51,21 +51,41 @@ def gh(path, host="github.com"):
     return json.loads(r.stdout)
 
 
+def clean_closed(raw):
+    return {k: [w for w in v if isinstance(w, str)] for k, v in raw.items() if isinstance(v, list)} if isinstance(raw, dict) else {}
+
+
 def load_closed(board):
     """Cards this script closed (key -> marker list). Existing marker comments are read once as the initial record."""
-    exists = CLOSED_STATE.exists()
-    raw = read_state(CLOSED_STATE) if exists else {}
-    closed = {k: [w for w in v if isinstance(w, str)] for k, v in raw.items() if isinstance(v, list)} if isinstance(raw, dict) else {}
-    if not exists:
-        for proj in board["projects"]:
-            for t in proj.get("tasks", []):
-                for c in t.get("comments", []):
-                    m = MARKER.match(c.get("body") or "") if c.get("author") == "kanzo-sync" else None
-                    if m:
-                        closed.setdefault(t["key"], [])
-                        if m[1] not in closed[t["key"]]:
-                            closed[t["key"]].append(m[1])
-    return closed
+    if CLOSED_STATE.exists():
+        return clean_closed(read_state(CLOSED_STATE))
+    closed = {}
+    for proj in board["projects"]:
+        for t in proj.get("tasks", []):
+            for c in t.get("comments", []):
+                m = MARKER.match(c.get("body") or "") if c.get("author") == "kanzo-sync" else None
+                if m:
+                    closed.setdefault(t["key"], [])
+                    if m[1] not in closed[t["key"]]:
+                        closed[t["key"]].append(m[1])
+    if DRY:
+        return closed
+    with state_lock(CLOSED_STATE):
+        if CLOSED_STATE.exists():
+            return clean_closed(read_state(CLOSED_STATE))
+        save(CLOSED_STATE, closed)
+        return closed
+
+
+def record_closed(key, why):
+    """Merge one closed card into the state file under the lock, reloading it so an overlapping run keeps its records."""
+    with state_lock(CLOSED_STATE):
+        closed = clean_closed(read_state(CLOSED_STATE))
+        closed.setdefault(key, [])
+        if why not in closed[key]:
+            closed[key].append(why)
+        save(CLOSED_STATE, closed)
+        return closed
 
 
 def origin_of(path):
@@ -233,8 +253,6 @@ for host in HOSTS:
 
 link_lane_prs()
 closed = load_closed(board)
-if k and not CLOSED_STATE.exists():
-    save(CLOSED_STATE, closed)
 since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3)
 
 for proj in board["projects"]:
@@ -276,10 +294,8 @@ for proj in board["projects"]:
             log(f"{t['key']}: {t['status']} -> {new}: {why}")
             if k:
                 k.call("update_task", id=t["key"], status=new)
-                closed.setdefault(t["key"], [])
-                if why not in closed[t["key"]]:
-                    closed[t["key"]].append(why)
-                save(CLOSED_STATE, closed)
+                if new == "done":
+                    closed = record_closed(t["key"], why)
                 comment(t["key"], why)
     for repo in proj.get("repos") or []:
         host = next((h for h in me if (h.lower(), repo.lower()) in allowed), None)

@@ -1477,6 +1477,69 @@ path.write_text(json.dumps(data))
                 break
             time.sleep(0.05)
         assert not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")], list(klog.parent.iterdir())
+    # fix round 1: SIGTERM during the wait runs the waiter trap and removes its file before any cleanup
+    kanzo.write_text('#!/bin/sh\nsleep 1; echo term-late-text >&2; exit 1\n')
+    kanzo.chmod(0o755)
+    try:
+        proc = subprocess.Popen([SRC / "bin/lane", repo, "feat/term", "omp:example/small", carded,
+                                 home / ".cache/ai-runs/fixture/run/term.result", main],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env={**os.environ, "LONCA_KANZO_WAIT": "30"})
+        for _ in range(100):
+            if list(klog.parent.glob(f"kanzo-sync.log.{proc.pid}.*")):
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("lane start made no waiter temp file")
+        proc.terminate()
+        proc.wait(timeout=10)
+        assert not list(klog.parent.glob(f"kanzo-sync.log.{proc.pid}.*")), list(klog.parent.iterdir())
+        for _ in range(100):
+            if "term-late-text" in klog.read_text() and not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")]:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("killed waiter's kanzo-sync did not finish cleanly")
+    finally:
+        kanzo.unlink()
+    # fix round 1: a lock left by a killed waiter (dead owner pid) is recovered at once, not after the klock timeout
+    real_tail = shutil.which("tail")
+    tail_stub = base / "bin/tail"
+    tail_stub.write_text('#!/bin/sh\ntouch "$HOME/held-tail"\nwhile [ ! -e "$HOME/release-tail" ]; do sleep 0.05; done\nexec "' + real_tail + '" "$@"\n')
+    tail_stub.chmod(0o755)
+    kanzo.write_text('#!/bin/sh\necho fast-done >&2; exit 1\n')
+    kanzo.chmod(0o755)
+    try:
+        proc = subprocess.Popen([SRC / "bin/lane", repo, "feat/lock-kill", "omp:example/small", carded,
+                                 home / ".cache/ai-runs/fixture/run/lock-kill.result", main],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env={**os.environ, "LONCA_KANZO_WAIT": "5"})
+        for _ in range(100):
+            if (home / "held-tail").exists():
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("waiter never took the kanzo lock")
+        proc.kill()
+        proc.wait(timeout=10)
+        killed_pid = proc.pid
+        (home / "release-tail").write_text("")
+        time.sleep(0.1)
+    finally:
+        tail_stub.unlink()
+    kanzo.write_text('#!/bin/sh\necho fast-after-lock >&2; exit 1\n')
+    kanzo.chmod(0o755)
+    started_lock = time.time()
+    try:
+        after = subprocess.run([SRC / "bin/lane", repo, "feat/after-lock", "omp:example/small", carded,
+                                home / ".cache/ai-runs/fixture/run/after-lock.result", main],
+                               capture_output=True, text=True, env={**os.environ, "LONCA_KANZO_WAIT": "5"}, timeout=60)
+    finally:
+        kanzo.unlink()
+    assert after.returncode == 0 and "fast-after-lock" in after.stderr and time.time() - started_lock < 4, (after, time.time() - started_lock)
+    assert not (home / ".cache/ai-runs/setup/kanzo-sync.log.lock").exists()
+    for stray in klog.parent.glob(f"kanzo-sync.log.{killed_pid}.*"):
+        stray.unlink()
     # lonca#1750: a lane start killed during the wait leaves at most a stale temp file, which the next cleanup removes
     kanzo.write_text('#!/bin/sh\nsleep 2; echo killed-late-text >&2; exit 1\n')
     kanzo.chmod(0o755)
