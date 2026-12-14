@@ -177,6 +177,14 @@ def find(name):
     return rec
 
 
+def find_any(name):
+    """The lane's record by name, read lanes included: a launch plan and its confirmation are lane state, not a pause."""
+    found = [rec for _, rec in records(registered()) if rec["name"] == name]
+    if len(found) != 1:
+        sys.exit(f"lane: {'no' if not found else 'several'} registered lane named {name}")
+    return found[0]
+
+
 def project_of(path):
     p = subprocess.run([os.path.join(BIN, "lonca-project"), path], capture_output=True, text=True)
     if p.returncode == 3:   # outside every project; any other failure (2: a broken marker) is never "no project"
@@ -375,14 +383,14 @@ def plan(name, agent, slow, smol, tools):
     """The launch plan for this start, stored before anything launches: the agent, helper models and tools it will use, pending.
     The record's own `agent`/`slow`/`smol` stay what last confirmed, so a start that never gets ready does not rewrite the lane's
     identity; every relaunch or retry reads this plan instead of deciding again."""
-    rec = find(name)
+    rec = find_any(name)
     rewrite_record(rec, lambda old: {**old, "plan": {"agent": agent, "slow": slow, "smol": smol, "tools": tools,
                                                      "state": "pending", "at": time.time()}})
 
 
 def confirmed(name):
     """The plan reached its start: it becomes the lane's record (agent, helpers, tools) and the plan is marked confirmed."""
-    rec = find(name)
+    rec = find_any(name)
     plan = rec.get("plan") or {}
     if plan.get("state") == "confirmed":
         return

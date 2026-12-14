@@ -2303,16 +2303,30 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
             and "Hand it over with: lane --resume close-orc --agent" in r.stderr and "run --bg" not in calls.read_text(), (r.returncode, r.stderr)
     finally:
         marker.write_text(saved)
-    # a handoff to the same provider inherits the recorded helpers when none are named
+    # a handoff to the same provider inherits the plan's helpers when none are named (the record itself has none)
     cwt, ctemp, res = paused_lane("sp", agent="omp:opencode-go/deepseek-v4.1-flash", session="")
-    edit("sp", slow="opencode-go/deepseek-v4.1-flash", smol="opencode-go/deepseek-v4.1-flash")
+    edit("sp", plan={"agent": "omp:opencode-go/deepseek-v4.1-flash", "slow": "opencode-go/deepseek-v4.1-flash",
+                     "smol": "opencode-go/deepseek-v4.1-flash", "tools": "", "state": "confirmed"})
     put(**{"close-sp": at("sp", cwt, ctemp)})
     arrive("sp", cwt, ctemp)
+    calls.write_text("")
     r = handing("sp", "omp:opencode-go/other-model")
     assert r.returncode == 0, (r.stdout, r.stderr)
     rl = run_line_of()
     assert "omp --model 'opencode-go/other-model'" in rl and "--slow 'opencode-go/deepseek-v4.1-flash'" in rl \
         and "--smol 'opencode-go/deepseek-v4.1-flash'" in rl, rl
+    # a pending plan decides even with empty helpers: its "default" is never refilled from the old record's Copilot helpers
+    cwt, ctemp, res = paused_lane("med", agent="omp:github-copilot/test", session="")
+    edit("med", slow="github-copilot/claude-opus-5.5", smol="github-copilot/claude-sonnet-5.5",
+         plan={"agent": "omp:opencode-go/other-model", "slow": "", "smol": "", "tools": "", "state": "pending"})
+    put(**{"close-med": at("med", cwt, ctemp)})
+    assert pausing("med").returncode == 0
+    arrive("med", cwt, ctemp)
+    calls.write_text("")
+    r = resuming("med")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    rl = run_line_of()
+    assert "omp --model 'opencode-go/other-model'" in rl and "--slow" not in rl and "--smol" not in rl, rl
     # a handoff across providers decides anew: in a restricted project both helpers become the new lane's model
     cwt, ctemp, res = paused_lane("xp", agent="omp:github-copilot/test", session="")
     edit("xp", slow="github-copilot/claude-opus-5.5", smol="github-copilot/claude-sonnet-5.5")

@@ -154,18 +154,29 @@ fi
 # gets the same restricted fill rather than a special case.
 agent_provider() { case $1 in omp:*) a=${1#omp:}; printf '%s' "${a%%/*}" ;; *) printf '' ;; esac; }
 check_helper() { [ -z "$1" ] || { python3 -I "$self/lonca_agent.py" --helper "$1" "$repo" >/dev/null || { resume_hint; exit 2; }; }; }
+# Whether the lane record already holds a plan (pending or confirmed). A plan is the decision, an empty helper in it means
+# "decided: the default"; only a record from before plans existed falls back to its own slow/smol fields.
+plan_present=0
+if [ $resume = 1 ] && [ -n "${r_plan_state:-}" ]; then plan_present=1; fi
 # Tools are a read lane's tool set (`--tools`); an interactive lane runs the agent's own tools, so its plan carries none.
 plan_tools=
 if [ $ro = 1 ]; then
   plan_tools=read,grep,glob   # a --read lane: reading and nothing else, no shell
   [ $review = 1 ] && plan_tools=read,grep,glob,bash,lsp,task
 fi
-if [ $resume = 1 ] && [ -z "$newagent" ] && [ -n "${r_tools:-}" ]; then plan_tools=$r_tools; fi   # a plain resume reads the plan's tools
+if [ $resume = 1 ] && [ -z "$newagent" ]; then   # a plain resume reads the plan's tools (an old record: its tools)
+  if [ $plan_present = 1 ]; then plan_tools=${r_plan_tools:-}; elif [ -n "${r_tools:-}" ]; then plan_tools=$r_tools; fi
+fi
 case $agent in
   omp:*)
     if [ $resume = 1 ] && { [ -z "$newagent" ] || [ "$(agent_provider "$r_old_agent")" = "$(agent_provider "$agent")" ]; }; then
-      [ -n "$slow" ] || slow=${r_plan_slow:-${r_slow:-}}
-      [ -n "$smol" ] || smol=${r_plan_smol:-${r_smol:-}}
+      if [ $plan_present = 1 ]; then
+        [ -n "$slow" ] || slow=$r_plan_slow
+        [ -n "$smol" ] || smol=$r_plan_smol
+      else
+        [ -n "$slow" ] || slow=${r_slow:-}
+        [ -n "$smol" ] || smol=${r_smol:-}
+      fi
     fi
     allowed_list=$(python3 -I "$self/lonca_agent.py" --allowed "$repo") || exit 2
     if [ -z "$allowed_list" ]; then

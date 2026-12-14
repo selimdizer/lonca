@@ -400,7 +400,9 @@ pushes to `origin` (`GIT_CONFIG_*` gives `remote.origin.pushurl` a value that fa
 but a shell can still push to an explicit URL and write inside its copy: this is a guard, not a boundary. On an omp lane,
 `--slow <provider/model>` and `--smol <provider/model>` set omp's helper models (its `/review` runs on them): the launch plan
 decides each one (named and allowed; the lane's own model in a restricting project; the Copilot Claude defaults elsewhere on
-`omp:github-copilot/*`), stores the plan in the lane record before the start and confirms it once the agent is ready. On
+`omp:github-copilot/*`), stores the plan in the lane record before the start and confirms it once the agent is ready (read and
+review lanes included). An empty helper in a stored plan means "the default" (omp's own on a non-Copilot lane) and is never
+refilled from an older record; only a record from before plans existed falls back to its own helper fields. On
 `lane --resume` they may come before or after `--agent`; a plain resume starts the same helpers, a same-provider handoff
 inherits them, a cross-provider handoff decides anew, and a retry after a failed launch reads the stored plan. A review lane
 needs `lonca init` like a writer lane (it has a shell inside the project); a `--read` lane does not (read/grep/glob only).

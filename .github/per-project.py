@@ -321,9 +321,14 @@ def lane_routing(home, base, repo, brief, main):
             brief, run_dir / "read-half.result", main)
         argv = json.loads((home / "terminal.json").read_bytes())
         assert "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1] and "--smol 'opencode-go/other-model'" in argv[-1], argv[-1]
+        # a read lane's plan is confirmed too (its tools come from the plan)
+        read_rec = json.loads(Path(str(run_dir / "read-half.result") + ".lane.json").read_bytes())
+        assert read_rec["plan"]["state"] == "confirmed" and read_rec["tools"] == "read,grep,glob", read_rec
         run(SRC / "bin/lane", "--review", repo, "review-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "review-other.result", main)
         argv = json.loads((home / "terminal.json").read_bytes())
         assert "--tools read,grep,glob,bash,lsp,task" in argv[-1] and "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1], argv[-1]
+        review_rec = json.loads(Path(str(run_dir / "review-other.result") + ".lane.json").read_bytes())
+        assert review_rec["plan"]["state"] == "confirmed" and review_rec["tools"] == "read,grep,glob,bash,lsp,task", review_rec
         # the checkers are Claude-only: a list without anthropic leaves no checker, and lonca-role says so and why
         r = subprocess.run([str(SRC / "bin/lonca-role"), "verifier", str(brief)], cwd=repo, capture_output=True, text=True,
                            env={**os.environ, "PWD": str(repo)})
