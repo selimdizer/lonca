@@ -365,9 +365,11 @@ def lane_routing(home, base, repo, brief, main):
     def gh(*a, shim=review_gh):
         return subprocess.run([str(shim), *a], capture_output=True, text=True, timeout=20,
                               env={**os.environ, "PATH": f"{shim.parent}:{fake}:{os.environ['PATH']}"})
-    for a in (("pr", "view", "1"), ("pr", "diff", "1"), ("api", "repos/o/r/pulls/1"), ("api", "--paginate", "--jq", ".[]", "repos/o/r/pulls"),
-              ("api", "graphql", "-f", "query={viewer{login}}"), ("auth", "status"), ("--version",)):
-        assert gh(*a).stdout.startswith("real-gh"), (a, gh(*a))
+    for a, want in ((("pr", "view", "1"), "pr view 1"), (("run", "view", "5"), "run view 5"), (("api", "repos/o/r/pulls/1"), "api repos/o/r/pulls/1"),
+                    (("api", "--paginate", "--jq", ".[]", "repos/o/r/pulls"), "api --paginate --jq .[] repos/o/r/pulls"),
+                    (("api", "graphql", "-f", "query={viewer{login}}"), "api graphql -f query={viewer{login}}"),
+                    (("auth", "status"), "auth status"), (("--version",), "--version")):
+        assert gh(*a).stdout == f"real-gh {want}\n", (a, gh(*a))   # the real gh gets exactly what was typed, `api` included
     for a in (("pr", "comment", "1", "-b", "x"), ("pr", "merge", "1"), ("pr", "review", "1", "--approve"), ("api", "repos/o/r/issues/1/comments", "-f", "body=x"),
               ("api", "-XPOST", "repos/o/r/issues/1/comments"), ("api", "-iXPOST", "repos/o/r/issues/1/comments"), ("api", "-ifbody=x", "repos/o/r"),
               ("api", "-pX", "DELETE", "repos/o/r"), ("api", "-X", "DELETE", "repos/o/r"), ("api", "--method=POST", "repos/o/r"), ("api", "--input", "x", "repos/o/r"),
@@ -379,8 +381,16 @@ def lane_routing(home, base, repo, brief, main):
     # a symlinked folder must not make the shim run itself: it finds the real gh, or says so and ends
     link = run_dir / "lonca-link"; link.symlink_to(review_gh.parent, target_is_directory=True)
     assert gh("pr", "view", "1", shim=link / "gh").stdout.startswith("real-gh")
-    alone = subprocess.run([str(link / "gh"), "pr", "view", "1"], capture_output=True, text=True, timeout=20, env={**os.environ, "PATH": f"{link}:/usr/bin:/bin"})
-    assert alone.returncode != 126 and not alone.stdout.startswith("real-gh"), alone   # it ended (a timeout raises): the system's own gh, or none (127)
+    # two separate copies of the shim on PATH: each skips the other (by marker), and with no real gh it ends with 127
+    copy = run_dir / "shim-copy"; copy.mkdir(); shutil.copy(review_gh, copy / "gh")
+    two = f"{link}:{copy}"
+    lone = run_dir / "tools"; lone.mkdir()
+    for tool in ("dirname", "grep", "env"):
+        (lone / tool).symlink_to(shutil.which(tool))
+    nogh = subprocess.run(["/bin/sh", str(link / "gh"), "pr", "view", "1"], capture_output=True, text=True, timeout=20, env={**os.environ, "PATH": f"{two}:{lone}"})
+    assert nogh.returncode == 127 and "real gh is not on PATH" in nogh.stderr, nogh
+    both = subprocess.run([str(copy / "gh"), "pr", "view", "1"], capture_output=True, text=True, timeout=20, env={**os.environ, "PATH": f"{two}:{fake}:/usr/bin:/bin"})
+    assert both.stdout == "real-gh pr view 1\n", both
     # the lane env puts the read-only gh first in PATH, exactly once however often it is sourced
     path_line = f"""export PATH='{home}/lonca/config/review-lane':"$PATH\""""
     assert path_line in lane_env_file.read_text(), lane_env_file.read_text()

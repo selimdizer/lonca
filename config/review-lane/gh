@@ -1,14 +1,15 @@
 #!/bin/sh
 # gh for a review lane (lane --review puts this folder first in PATH): reads only, everything else refused (fail closed).
-# A guard, not a boundary: the real gh by its full path still works.
+# A guard, not a boundary: the real gh by its full path still works. lonca-review-gh-shim: the marker other copies of this file are skipped by.
 here=$(cd "$(dirname "$0")" && pwd -P)
 deny() { echo "gh (review lane): '$*' is not allowed: a review only reads. Put the finding in your report." >&2; exit 126; }
 case "${1:-}" in
   api)
     # Only these flags, each in exactly this spelling: a cluster (-iXPOST), -X/--method, --input, -H (method override) are refused.
     # -f/-F/--field/--raw-field only to send a GraphQL query (a mutation, or a value read from a file, is refused).
-    shift; skip= endpoint= fields=
+    skip= endpoint= fields= first=1
     for a do
+      if [ -n "$first" ]; then first=; continue; fi   # the word `api` itself stays in "$@" for the real gh
       if [ -n "$skip" ]; then
         case $skip:$a in field:*[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]*|field:*=@*) deny api "$a" ;; esac
         skip=; continue
@@ -33,13 +34,15 @@ case "${1:-}" in
   --version|-h|--help) ;;
   *) deny "$@" ;;
 esac
-# the real gh: the first PATH entry that is not this folder (compared by physical path, so a symlinked folder is found) and is not this file
+# the real gh: the first PATH entry whose gh is not a copy of this shim (found by the marker below, whatever the folder is called
+# or linked as) and is not this file
 IFS=:
 for d in $PATH; do
   [ -n "$d" ] || continue
   r=$(cd "$d" 2>/dev/null && pwd -P) || continue
   [ "$r" != "$here" ] || continue
-  if [ -x "$d/gh" ] && ! [ "$d/gh" -ef "$0" ]; then exec "$d/gh" "$@"; fi
+  [ -x "$d/gh" ] && ! [ "$d/gh" -ef "$0" ] || continue
+  grep -q 'lonca-review-gh-shim' "$d/gh" 2>/dev/null || exec "$d/gh" "$@"
 done
 echo "gh (review lane): the real gh is not on PATH" >&2
 exit 127

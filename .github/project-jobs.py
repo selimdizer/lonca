@@ -854,9 +854,28 @@ runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
                                                                     "comments": [{"body": "issue closed (own/repo#1)"}]}]},
                           {"slug": "orphan", "repos": ["else/where"], "tasks": [{"key": "orphan#1", "title": "x", "status": "doing",  # lonca:allow-secret (a Kanzo card key, not a credential)
                                                                                   "url": "https://example.invalid/own/repo/issues/1"}]}]}
-    (stubs / "kanzo").write_text("#!/bin/sh\n"
-        'test "$*" = "export --format json" || exit 1\n'
-        + "echo '" + json.dumps(board) + "'\n")
+    # export prints the board; `mcp` answers update_task/add_comment and logs them to kanzo-calls; add_comment fails once
+    # (kanzo-fail-once file), or always (kanzo-fail-always file)
+    (home / "board.json").write_text(json.dumps(board))
+    (stubs / "kanzo").write_text('''#!/usr/bin/env python3
+import json, os, sys
+home = os.environ["HOME"]
+if sys.argv[1:] == ["export", "--format", "json"]:
+    sys.stdout.write(open(home + "/board.json").read()); sys.exit(0)
+if sys.argv[1:] != ["mcp"]:
+    sys.exit(1)
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "kanzo", "version": "0"}}
+    if m["method"] == "tools/call":
+        a = m["params"]
+        open(home + "/kanzo-calls", "a").write(json.dumps([a["name"], a["arguments"]]) + "\\n")
+        fail = a["name"] == "add_comment" and (os.path.exists(home + "/kanzo-fail-always") or (os.path.exists(home + "/kanzo-fail-once") and not os.remove(home + "/kanzo-fail-once")))
+        result = {"content": [{"type": "text", "text": "no" if fail else "ok"}], "isError": bool(fail)}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}), flush=True)
+''')
     gh.write_text("""#!/bin/sh
 echo "$*" >> "$HOME/calls"
 case "$*" in
@@ -871,6 +890,17 @@ esac
     assert "test#10: doing -> done" not in out and "test#10: issue closed (own/repo#1): card was reopened" in out, out
     assert "test#0: doing -> done" in out and "test#9: doing -> done" in out and "orphan#1: doing" not in out, out
     assert out.count("kanzo board orphan: linked to no registered checkout; skipped") == 1, out
+    # a comment that fails once is retried; one that keeps failing is logged (the comment is the "closed for this PR" marker)
+    (stubs / "kanzo").chmod(0o755)
+    calls_file = home / "kanzo-calls"
+    (home / "kanzo-fail-once").write_text("")
+    out = run(BIN / "kanzo-sync")
+    comments = [json.loads(l)[1]["body"] for l in calls_file.read_text().splitlines() if json.loads(l)[0] == "add_comment"]
+    assert comments[0] == comments[1] and "comment not added" not in out, (comments, out)
+    calls_file.unlink(); (home / "kanzo-fail-always").write_text("")
+    out = run(BIN / "kanzo-sync")
+    assert "comment not added" in out and "may close the card again" in out, out
+    (home / "kanzo-fail-always").unlink(); calls_file.unlink()
     # the brief's cards: "Card:" mid-line, a "Cards:" list, duplicates once, other `x#1` text ignored
     brief = home / "cards.brief.md"
     brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006; lonca#1555 / foo#9 (any separator)\nDiscard: bar#3\nCard: lonca#1554\nCard: baz#4 is NOT used\nCard: lonca#1554, then prose qux#5\nCard: ex#6 and ex#7\n")
