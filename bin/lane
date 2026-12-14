@@ -167,6 +167,9 @@ fi
 if [ $resume = 1 ] && [ -z "$newagent" ]; then   # a plain resume reads the plan's tools (an old record: its tools)
   if [ $plan_present = 1 ]; then plan_tools=${r_plan_tools:-}; elif [ -n "${r_tools:-}" ]; then plan_tools=$r_tools; fi
 fi
+# The tools go unquoted into the read-lane launch: only the sets this script writes pass, whatever a record says.
+case $plan_tools in ""|read,grep,glob|read,grep,glob,bash,lsp,task) ;;
+  *) echo "lane: the recorded tools '$plan_tools' are not one of the known sets; edit the lane record or start a new lane" >&2; exit 1 ;; esac
 case $agent in
   omp:*)
     if [ $resume = 1 ] && { [ -z "$newagent" ] || [ "$(agent_provider "$r_old_agent")" = "$(agent_provider "$agent")" ]; }; then
@@ -420,11 +423,17 @@ else ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX")
 lenv="$ltmp/lane.env" benv="$ltmp/bash_env"
 if [ $resume = 0 ]; then
 printf '%s\n' "$lane_env" > "$lenv"
-# A review lane has a shell, so it can run git: block pushes through the environment every git it starts reads (GIT_CONFIG_*),
-# never through the project's own config. A direct push to an explicit URL is outside this; it is not a sandbox.
+# A review lane has a shell, so it can run git and gh: block pushes through the environment every git it starts reads
+# (GIT_CONFIG_*: no push to origin or the default remote, and a pre-push hook in the lane's temp folder that refuses every push,
+# an explicit URL too), never through the project's own config; and put a gh that only reads first in PATH. A guard, not a sandbox.
 if [ $review = 1 ]; then
-  printf '%s\n' 'export GIT_CONFIG_COUNT=2' 'export GIT_CONFIG_KEY_0=remote.origin.pushurl' 'export GIT_CONFIG_VALUE_0=DISABLED' \
-    'export GIT_CONFIG_KEY_1=remote.pushDefault' 'export GIT_CONFIG_VALUE_1=DISABLED' >> "$lenv"
+  mkdir -p "$ltmp/hooks"
+  printf '%s\n' '#!/bin/sh' 'echo "a review lane never pushes" >&2' 'exit 1' > "$ltmp/hooks/pre-push"
+  chmod +x "$ltmp/hooks/pre-push"
+  printf '%s\n' 'export GIT_CONFIG_COUNT=3' 'export GIT_CONFIG_KEY_0=remote.origin.pushurl' 'export GIT_CONFIG_VALUE_0=DISABLED' \
+    'export GIT_CONFIG_KEY_1=remote.pushDefault' 'export GIT_CONFIG_VALUE_1=DISABLED' \
+    'export GIT_CONFIG_KEY_2=core.hooksPath' "export GIT_CONFIG_VALUE_2=$(sq "$ltmp/hooks")" \
+    "case \":\$PATH:\" in *:$(sq "$HOME/lonca/config/review-lane"):*) ;; *) export PATH=$(sq "$HOME/lonca/config/review-lane"):\"\$PATH\" ;; esac" >> "$lenv"
 fi
 printf '%s\n' 'if [ -n "${BASH_EXECUTION_STRING+x}" ]; then unset BASH_ENV; [ ! -f "$LONCA_LANE_ENV" ] || . "$LONCA_LANE_ENV"; fi' > "$benv"
 printf '%s\n' '[ -z "${LONCA_USER_BASH_ENV:-}" ] || . "$LONCA_USER_BASH_ENV"' >> "$benv"

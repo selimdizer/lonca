@@ -351,6 +351,26 @@ def lane_routing(home, base, repo, brief, main):
     assert pushed == "DISABLED", pushed
     assert subprocess.run(["git", "-C", str(repo), "config", "--get", "remote.origin.pushurl"], capture_output=True).returncode, \
         "the review copy's push URL leaked into the main checkout"
+    # an explicit-URL push is refused by the pre-push hook of the lane env; the project's own config is untouched
+    target = run_dir / "push-target.git"
+    run("git", "init", "-q", "--bare", target)
+    wt = rec["worktree"]
+    pushed = subprocess.run(["sh", "-c", '. "$1"; git -C "$2" push "$3" HEAD:refs/heads/x', "sh", str(lane_env_file), wt, str(target)], capture_output=True, text=True)
+    assert pushed.returncode != 0 and "never pushes" in pushed.stderr and not run("git", "-C", target, "branch", "--list"), (pushed.stdout, pushed.stderr)
+    assert subprocess.run(["git", "-C", str(repo), "config", "--get", "core.hooksPath"], capture_output=True).returncode, "hooksPath leaked into the main checkout"
+    # gh in a review lane reads only; reads pass through to the real gh, writes (also through api) are refused
+    fake = run_dir / "fakegh"; fake.mkdir()
+    (fake / "gh").write_text('#!/bin/sh\necho real-gh "$@"\n'); (fake / "gh").chmod(0o755)
+    review_gh = SRC / "config/review-lane/gh"
+    def gh(*a):
+        return subprocess.run([str(review_gh), *a], capture_output=True, text=True, env={**os.environ, "PATH": f"{review_gh.parent}:{fake}:{os.environ['PATH']}"})
+    for a in (("pr", "view", "1"), ("pr", "diff", "1"), ("api", "repos/o/r/pulls/1"), ("--version",)):
+        assert gh(*a).stdout.startswith("real-gh"), (a, gh(*a))
+    for a in (("pr", "comment", "1", "-b", "x"), ("pr", "merge", "1"), ("pr", "review", "1", "--approve"), ("api", "repos/o/r/issues/1/comments", "-f", "body=x"),
+              ("api", "-XPOST", "repos/o/r/issues/1/comments"), ("api", "graphql"), ("issue", "create"), ("repo", "delete", "o/r"), ()):
+        r = gh(*a)
+        assert r.returncode == 126 and not r.stdout and "review only reads" in r.stderr, (a, r)
+    assert f"{SRC}/config/review-lane" in lane_env_file.read_text() or "config/review-lane" in lane_env_file.read_text()
     assert "PI_SHELL_PREFIX" in argv[-1], argv[-1]   # a review lane's later shell calls see what it exported (lane env)
     assert not any(arg in ("--auto-approve", "--no-tools") for arg in argv), argv
     run(SRC / "bin/lane", "--read", repo, "read-plain", "omp:github-copilot/test", brief, run_dir / "read.result", main)
@@ -856,8 +876,11 @@ def marker_reader(base):
            'name = "m"\n"allowed_providers" = ["github-copilot"]\n',
            'name = "m"\n[ lane.env ]\nallowed_providers = ["github-copilot"]\n',
            '[routing.implementer]\nx = []\n')
+    hidden = ('name = "m"\n[allowed_providers]\nx = 1\n',
+              'name = "m"\n"allowed\\u005fproviders" = ["github-copilot"]\n',
+              'name = "m"\n["allowed\\u005fproviders"]\nx = 1\n')   # 3.11+ reads these as the key/table: refused too
     if sys.version_info < (3, 11):
-        for text in odd:
+        for text in odd + hidden:
             marker.write_text(text)
             out = read(project / "sub")
             assert out.returncode != 0 and 'use Python 3.11+ or the simple form' in out.stderr, (text, out.stdout, out.stderr)

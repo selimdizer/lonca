@@ -329,6 +329,7 @@ EOF
     esac ;;
   lonca)
     case ${1:-} in init|remove|migrate) deny "manage project protections from the lead or owner shell" ;; esac
+    case ${1:-} in cleanup-merged) deny "removing merged worktrees is a lead command" ;; esac
     case ${1:-}:${2:-} in questions:answer|questions:amend|questions:drop) deny "only the lead records the owner's answers" ;; esac
     exec "$L/bin/lonca" "$@" ;;
 esac

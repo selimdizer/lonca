@@ -849,7 +849,9 @@ runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
     # no repos and is found by name; "orphan" is linked to nothing registered and is skipped with one line
     board = {"projects": [{"slug": "renamed", "repos": ["own/repo", "other/no"], "tasks": tasks},
                           {"slug": "test", "repos": [], "tasks": [{"key": "test#9", "title": "by name", "status": "doing",
-                                                                    "url": "https://example.invalid/own/repo/issues/1"}]},
+                                                                    "url": "https://example.invalid/own/repo/issues/1"},
+                                                                   {"key": "test#10", "title": "reopened", "status": "doing", "url": "https://example.invalid/own/repo/issues/1",
+                                                                    "comments": [{"body": "issue closed (own/repo#1)"}]}]},
                           {"slug": "orphan", "repos": ["else/where"], "tasks": [{"key": "orphan#1", "title": "x", "status": "doing",  # lonca:allow-secret (a Kanzo card key, not a credential)
                                                                                   "url": "https://example.invalid/own/repo/issues/1"}]}]}
     (stubs / "kanzo").write_text("#!/bin/sh\n"
@@ -866,11 +868,12 @@ esac
 """)
     out = run(BIN / "kanzo-sync", "--dry-run")
     assert "own/repo#1" in out and "other/no" not in logs.read_text()
+    assert "test#10: doing -> done" not in out and "test#10: issue closed (own/repo#1): card was reopened" in out, out
     assert "test#0: doing -> done" in out and "test#9: doing -> done" in out and "orphan#1: doing" not in out, out
     assert out.count("kanzo board orphan: linked to no registered checkout; skipped") == 1, out
     # the brief's cards: "Card:" mid-line, a "Cards:" list, duplicates once, other `x#1` text ignored
     brief = home / "cards.brief.md"
-    brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006; lonca#1555 / foo#9 (any separator)\nDiscard: bar#3\nCard: lonca#1554\n")
+    brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006; lonca#1555 / foo#9 (any separator)\nDiscard: bar#3\nCard: lonca#1554\nCard: baz#4 is NOT used\nCard: lonca#1554, then prose qux#5\n")
     assert run(BIN / "kanzo-sync", "cards", brief).split() == ["lonca#1554", "lonca#1006", "lonca#1555", "foo#9"], run(BIN / "kanzo-sync", "cards", brief)
     brief.write_text("no card here\n")
     assert run(BIN / "kanzo-sync", "cards", brief).strip() == ""
@@ -1962,6 +1965,12 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     ctemp_auto = temp / "lane-close-auto"
     cwt, ctemp = wt_base / "close-auto", ctemp_auto
     arrive("auto", cwt, ctemp)
+    rec_file = home / ".cache/ai-runs/test/close-auto/result.lane.json"   # a tampered record's tools never reach the launch line
+    good = rec_file.read_text(); tampered = json.loads(good); tampered.pop("plan", None); tampered["tools"] = "read;touch evil"
+    rec_file.write_text(json.dumps(tampered))
+    r = resuming("auto", str(fix))
+    assert r.returncode == 1 and "not one of the known sets" in r.stderr, (r.returncode, r.stderr)
+    rec_file.write_text(good)
     r = resuming("auto", str(fix))
     assert r.returncode == 0 and next(l for l in r.stdout.splitlines() if l.startswith("lane: resumed")).count(sid) == 1, (r.returncode, r.stderr[-600:], r.stdout[-300:])   # the id once
     run_line = calls.read_text()[calls.read_text().index("run --bg"):]   # the multi-line script is one logged call

@@ -34,7 +34,7 @@ if sys.argv[1:2] == ["export"]:
     if os.path.exists(override):
         sys.stdout.write(open(override).read())
         sys.exit(int(os.environ.get("EXPORT_EXIT", "0")))
-    print(json.dumps({"projects": [{"slug": "dhl", "repos": ["DHL/Form"]}, {"slug": "other", "repos": ["o/o"]}, {"slug": "bare", "repos": []}]}))
+    print(json.dumps({"projects": [{"slug": "dhl", "repos": ["DHL/Form"], "tasks": [{"key": "dhl#12"}, {"key": "dhl#13"}]}, {"slug": "other", "repos": ["o/o"], "tasks": [{"key": "other#1"}]}, {"slug": "bare", "repos": [], "tasks": [{"key": "bare#1"}, {"key": "bare#2"}]}]}))
     sys.exit(0)
 if sys.argv[1:2] != ["mcp"]:
     sys.exit(2)
@@ -93,7 +93,7 @@ def kanzo_set(home):
     assert r.returncode == 0, r.stderr
     assert [json.loads(line) for line in calls.read_text().splitlines()] == [{"id": "dhl#12", "status": "doing"}]
     r = run(script, "set", "dhl#99", "doing", str(repo), env=env, ok=False)
-    assert r.returncode and "could not set dhl#99" in r.stderr and "Traceback" not in r.stderr, r.stderr
+    assert r.returncode and "dhl#99 left alone: no such card" in r.stderr and "Traceback" not in r.stderr, r.stderr
     r = run(script, "set", "dhl#12", env=env, ok=False)
     assert r.returncode and "usage: kanzo-sync set" in r.stderr, r.stderr
     # another project's card, and a checkout with no origin, stay untouched with one line
@@ -102,15 +102,15 @@ def kanzo_set(home):
         r = run(script, "set", card, "doing", str(where), env=env, ok=False)
         assert r.returncode == 0 and f"{card} left alone" in r.stdout, (r.stdout, r.stderr)
     assert calls.read_text() == before
-    # a board with no linked repos keeps the name-only behaviour; several cards share one board read; each is judged alone
-    r = run(script, "set-all", "doing", str(repo), "dhl#12", "bare#1", "other#1", "dhl#13", env=env, ok=False)
-    assert r.returncode == 0 and "other#1 left alone" in r.stdout, (r.stdout, r.stderr)
-    assert [json.loads(l)["id"] for l in calls.read_text().splitlines()[len(before.splitlines()):]] == ["dhl#12", "bare#1", "dhl#13"]
+    # a board with no linked repos is refused (one line per board); several cards share one board read; each is judged alone
+    r = run(script, "set-all", "doing", str(repo), "dhl#12", "bare#1", "bare#2", "other#1", "dhl#13", env=env, ok=False)
+    assert r.returncode == 0 and "other#1 left alone" in r.stdout and r.stdout.count("board bare has no linked repos") == 1, (r.stdout, r.stderr)
+    assert [json.loads(l)["id"] for l in calls.read_text().splitlines()[len(before.splitlines()):]] == ["dhl#12", "dhl#13"]
     # a path origin matches the board's path entry by resolved path
     local = home / "local-origin"
     run("git", "init", "-q", str(local), env=env)
     run("git", "-C", str(local), "remote", "add", "origin", str(home / "src/../src-repo"), env=env)
-    (home / "export-override").write_text(json.dumps({"projects": [{"slug": "loc", "repos": [str(home / "src-repo")]}]}))
+    (home / "export-override").write_text(json.dumps({"projects": [{"slug": "loc", "repos": [str(home / "src-repo")], "tasks": [{"key": "loc#1"}]}]}))
     r = run(script, "set", "loc#1", "doing", str(local), env=env, ok=False)
     assert r.returncode == 0 and "left alone" not in r.stdout, (r.stdout, r.stderr)
     # an unreadable board is one line on stderr and a non-zero exit, never a traceback

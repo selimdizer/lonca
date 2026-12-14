@@ -1,0 +1,16 @@
+#!/bin/sh
+# gh for a review lane (lane --review puts this folder first in PATH): read subcommands only. A guard, not a boundary:
+# an absolute path to the real gh still works. Everything not listed is refused (fail closed).
+here=$(cd "$(dirname "$0")" && pwd -P)
+deny() { echo "gh (review lane): '$*' is not allowed: a review only reads. Put the finding in your report." >&2; exit 126; }
+case "${1:-} ${2:-}" in
+  "pr view"|"pr list"|"pr diff"|"pr checks"|"pr status"|"issue view"|"issue list"|"issue status"|"repo view"|"run view"|"run list"|"release view"|"release list"|"auth status") ;;
+  "api "*)
+    # api is GET unless a method, field or body is given (those turn it into a write); graphql is always POST
+    for a do
+      case $a in graphql|-X*|--method*|-f*|-F*|--field*|--raw-field*|--input*) deny "$@" ;; esac
+    done ;;
+  *) case ${1:-} in --version|-h|--help) ;; *) deny "$@" ;; esac ;;
+esac
+real_path=$(printf '%s' "$PATH" | tr ':' '\n' | grep -Fvx "$here" | paste -sd: -)
+exec env PATH="$real_path" gh "$@"

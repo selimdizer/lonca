@@ -26,6 +26,7 @@ t() { want=$1; shift; PATH="$S:$stubs:$PATH" "$@" >/dev/null 2>&1; rc=$?; got=ok
 t blocked lonca migrate
 t blocked lonca init fixture
 t blocked lonca remove fixture
+t blocked lonca cleanup-merged fixture
 t blocked lonca questions answer Q-1 fixture
 t blocked lonca questions drop Q-1 fixture
 t blocked pkill -f nothing-xyz

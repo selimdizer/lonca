@@ -85,6 +85,8 @@ def table(path):
             if not s:
                 continue
             if s.startswith("["):
+                if "allowed_providers" in s or "\\" in s:   # a table of that name, or an escaped (hidden) spelling of a header
+                    simple(f"this Python (< 3.11) reads no table header {s} that may be allowed_providers")
                 if s == "[routing]":
                     section = "routing"
                 elif "routing" in s:
@@ -96,6 +98,8 @@ def table(path):
             key = m[1] if m else s.split("=", 1)[0].strip()
             if "routing" in key:
                 simple(f"this Python (< 3.11) reads no {key!r} routing form")
+            if section is None and re.search(r"[\"'\\]", key):   # a quoted or escaped top-level key may spell allowed_providers
+                simple(f"this Python (< 3.11) reads no quoted or escaped top-level key {key!r}")
             if "allowed_providers" in key:
                 if key != "allowed_providers" or section is not None or m is None:
                     simple(f"this Python (< 3.11) reads only a top-level allowed_providers = [\"...\"] line, not {key!r}")
