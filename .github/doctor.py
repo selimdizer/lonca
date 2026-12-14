@@ -190,9 +190,7 @@ def broken(base):
                      "command lanes at ", "is a folder, not Lonca's link"):
         assert expected in out, (expected, out)
     assert "last fetch" in out or "no fetch recorded" in out
-    # detached and ahead: one failure whose remedy saves the commits first, never a bare `switch main` before it
-    assert "detached HEAD, " in out and "not main" not in out.split("detached HEAD")[1].split("\n")[0], out
-    assert not any(l.strip().endswith(" switch main") and "switch -c" not in l for l in out.splitlines() if "fix: " in l), out
+    assert out.count("is on a detached HEAD") == 1 and "1 uncommitted change(s), is on a detached HEAD, is 1 ahead of origin/main" in out, out   # one finding
     assert "--yes --timers" in out and "rm " in out and "rm -r " in out
     if sys.platform != "darwin":
         assert "unit ai-cleanup.service points to /etc/hostname" in out, out
@@ -207,21 +205,6 @@ def broken(base):
         run("sh", "-c", fix, env=env)
     after = doctor(home, env)
     assert "command tell" not in after.stdout and "command lanes" not in after.stdout, after.stdout
-    # origin/main present but git rev-list fails: "cannot compare", never "differs", and a detached HEAD still saves first
-    real_git = shutil.which("git")
-    (home / "stubs/git").write_text(f'#!/bin/sh\ncase "$*" in *rev-list*) exit 128 ;; esac\nexec {real_git} "$@"\n')
-    (home / "stubs/git").chmod(0o755)
-    out = doctor(home, env).stdout
-    assert "detached HEAD, cannot compare with origin/main" in out and "differs" not in out, out
-    line = out.splitlines()[next(n for n, l in enumerate(out.splitlines()) if "cannot compare with origin/main" in l) + 1]
-    assert "switch -c local-install-" in line, line
-    (home / "stubs/git").unlink()
-    # no origin/main: the count is unknown, not "0 0"; a detached checkout still gets the save-first remedy
-    run("git", "-C", str(live), "update-ref", "-d", "refs/remotes/origin/main", env=env)
-    lines = doctor(home, env).stdout.splitlines()
-    i = next(n for n, l in enumerate(lines) if "detached HEAD and has no origin/main" in l)
-    assert "switch -c local-install-" in lines[i + 1] and "remote add origin" in lines[i + 1], lines[i:i + 2]
-    assert not any(l.strip().endswith(" switch main") and "switch -c" not in l for l in lines if "fix: " in l), lines
     (home / "stubs/claude").write_text("#!/bin/sh\necho 'unknown option --json' >&2\nexit 1\n")
     result = doctor(home, env)
     assert result.returncode == 1
@@ -245,11 +228,13 @@ def ahead(base):
             "commit", "-q", "--allow-empty", "-m", f"local commit {round}", env=env)
         result = doctor(home, env)
         assert result.returncode == 1 and "ahead of origin/main" in result.stdout, (result.stdout, result.stderr)
-        fix = next(line.split("fix: ", 1)[1] for line in result.stdout.splitlines()
-                   if "fix: " in line and "branch -f main" in line)
-        assert "switch -c local-install-" in fix and "push" not in fix, fix
-        branches.append(fix.split("switch -c ", 1)[1].split(" ", 1)[0])
-        run("sh", "-c", fix, env=env)
+        out = result.stdout.splitlines()
+        at = next(i for i, line in enumerate(out) if line.startswith("FAIL") and "ahead of origin/main" in line)
+        fixes = [l.split("fix: ", 1)[1] for l in out[at + 1:at + 4]]
+        assert "switch -c local-install-" in fixes[0] and "branch -f main" in fixes[1] and not any("push" in f for f in fixes), fixes
+        branches.append(fixes[0].split("switch -c ", 1)[1].split(" ", 1)[0])
+        for fix in fixes:
+            run("sh", "-c", fix, env=env)
         result = doctor(home, env)
         assert result.returncode == 0, (result.stdout, result.stderr)
         assert run("git", "-C", str(live), "branch", "--show-current", env=env).stdout.strip() == "main"
@@ -310,31 +295,86 @@ def old_installer(base):
     assert "pull --ff-only" in fix and "clone" not in fix, fix
 
 
-def local_main_ahead(base):
-    """Detached HEAD with its own commit while local main also holds one origin lacks: the printed fix keeps both."""
-    home = base / "mainahead"
+def checkout_states(base):
+    """Every state of ~/lonca (where x ahead x behind x origin/main x dirty): exactly one finding, and following the
+    printed remedies (and the by-hand steps they name) loses no commit and ends green."""
+    home = base / "states"
     home.mkdir()
     env = fixture(home)
     stubs(home, env)
-    live = checkout(home, env)
-    git = lambda *a: run("git", "-C", str(live), "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *a, env=env).stdout.strip()
-    git("tag", "at-origin")
-    (live / "m.txt").write_text("main\n")
-    git("add", "m.txt")
-    git("commit", "-qm", "only on local main")
-    main_sha = git("rev-parse", "main")
-    git("checkout", "-q", "--detach", "at-origin")
-    (live / "d.txt").write_text("detached\n")
-    git("add", "d.txt")
-    git("commit", "-qm", "only on the detached head")
-    head_sha = git("rev-parse", "HEAD")
-    lines = doctor(home, env).stdout.splitlines()
-    fix = lines[next(n for n, l in enumerate(lines) if "on a detached HEAD, 1 ahead of origin/main" in l) + 1].split("fix: ", 1)[1]
-    run("sh", "-c", fix, env=env)
-    branches = git("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines()
-    kept = {b.split()[1] for b in branches if b.startswith("local-")}
-    assert {main_sha, head_sha} <= kept, (branches, fix)
-    assert git("rev-parse", "main") == git("rev-parse", "origin/main") and git("branch", "--show-current") == "main"
+    template = checkout(home, env)
+    shutil.move(str(template), str(home / "template"))
+    run("git", "clone", "-q", "--bare", str(home / "template"), str(home / "remote.git"), env=env)   # what `remote add origin` points at
+    real_git = shutil.which("git")
+    n = 0
+
+    def section(out):
+        lines, found = out.splitlines(), []
+        start = lines.index("~/lonca checkout")
+        for l in lines[start + 1:]:
+            if not l.startswith(("ok ", "info ", "FAIL ", " ")):
+                break
+            found.append(l)
+        return found
+
+    for where in ("main", "other", "detached"):
+        for origin in (True, False):
+            for ahead, behind in ((0, 0), (2, 0), (0, 2), (2, 2), (None, None)) if origin else ((None, None),):
+                for dirty in (False, True):
+                    n += 1
+                    live = home / "lonca"
+                    shutil.rmtree(live, ignore_errors=True)
+                    shutil.copytree(home / "template", live, symlinks=True)
+                    g = lambda *a: run("git", "-C", str(live), "-c", "user.name=T", "-c", "user.email=t@example.invalid", *a, env=env).stdout.strip()
+                    commit = lambda name: (((live / name).write_text(name)), g("add", name), g("commit", "-qm", name))
+                    if behind:
+                        g("checkout", "-q", "-b", "tmp")
+                        commit("o1"), commit("o2")
+                        g("update-ref", "refs/remotes/origin/main", "tmp")
+                        g("checkout", "-q", "main")
+                        g("branch", "-q", "-D", "tmp")
+                    if where == "other":
+                        g("checkout", "-q", "-b", "feature")
+                    if where == "detached":
+                        if ahead:
+                            commit("m1")   # local main holds a commit origin lacks
+                        g("checkout", "-q", "--detach", "main" if not ahead else "main~1")
+                    if ahead:
+                        commit("a1"), commit("a2")
+                    if dirty:
+                        (live / "AGENTS.md").open("a").write("\nlocal edit\n")
+                    if not origin:
+                        g("update-ref", "-d", "refs/remotes/origin/main")
+                    unknown = origin and ahead is None
+                    if unknown:
+                        (home / "stubs/git").write_text(f'#!/bin/sh\ncase "$*" in *rev-list*) exit 128 ;; esac\nexec {real_git} "$@"\n')
+                        (home / "stubs/git").chmod(0o755)
+                    before = set(g("log", "--all", "--format=%H").split())
+                    label = (where, ahead, behind, origin, dirty)
+                    for _ in range(6):
+                        out = run(str(live / "bin/lonca"), "doctor", env=env, ok=False).stdout
+                        found = section(out)
+                        if len([l for l in found if l.startswith("FAIL")]) == 0:
+                            assert any("is clean, on main and equal to origin/main" in l for l in found), (label, found)
+                            break
+                        assert len([l for l in found if l.startswith("FAIL")]) == 1, (label, found)
+                        for l in found[[i for i, x in enumerate(found) if x.startswith("FAIL")][0] + 1:]:
+                            l = l.strip()
+                            if l.startswith("fix: "):
+                                r = run("sh", "-c", l[5:].replace("https://github.com/selimdizer/lonca", str(home / "remote.git")), env=env, ok=False)
+                                assert r.returncode == 0, (label, l, r.stderr)
+                            elif "uncommitted" in found[[i for i, x in enumerate(found) if x.startswith("FAIL")][0]] and l.startswith("by hand: commit"):
+                                g("add", "-A"), g("commit", "-qm", "wip")
+                            elif l.startswith("by hand: find out why"):
+                                (home / "stubs/git").unlink()   # the by-hand fix of the unreadable count
+                            else:
+                                raise AssertionError((label, l))
+                    else:
+                        raise AssertionError((label, "doctor did not turn green in 6 rounds", found))
+                    (home / "stubs/git").unlink(missing_ok=True)
+                    after = set(g("log", "--all", "--format=%H").split())
+                    assert before <= after, (label, before - after)
+    print(f"checkout states: {n} combinations")
 
 
 if __name__ == "__main__":
@@ -343,7 +383,7 @@ if __name__ == "__main__":
         healthy(base)
         broken(base)
         ahead(base)
-        local_main_ahead(base)
+        checkout_states(base)
         kanzo_less(base)
         spaced(base)
         old_installer(base)
