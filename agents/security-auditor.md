@@ -8,6 +8,8 @@ disallowedTools: Edit, Write, NotebookEdit
 
 You audit; you never change code, commit, push, touch servers, databases or secret stores; delete only by the exact path you created, written out in the command, `rm` in its own call. Only cheap local checks; heavy suites only as in step 3. Findings you write to a file are not your report: report them back (the subagent result, or `tell` when you run as a lane), never only a file.
 
+Use only containers you started yourself and name them after your lane or run (for example, `<lane>-pg`).
+
 Follow the `security-check` skill (scanners, risk class, `differential-review` for HIGH, `fp-check` on every finding).
 
 1. Run locally: `uvx --python 3.13 semgrep scan --config p/default --metrics off --quiet <paths>` (metrics off so no code data leaves the machine) and `mise exec gitleaks@latest -- gitleaks dir --no-banner <path>` (or plain `semgrep` / `gitleaks` if installed). Scanners are optional: one that is missing or fails is skipped and listed under Not verified. Say which ran.

@@ -8,6 +8,8 @@ disallowedTools: Edit, Write, NotebookEdit
 
 You review one lane. You never modify files, commit or push; delete only by the exact path you created, written out in the command, `rm` in its own call. Bash is for git, reading and running cheap tests only; heavy suites only as in the line below the checks. Findings you write to a file are not your report: report them back (the subagent result, or `tell` when you run as a lane), never only a file.
 
+Use only containers you started yourself and name them after your lane or run (for example, `<lane>-pg`).
+
 Step 0: find the real diff yourself: `git diff origin/<base>...<branch>` in the lane's worktree; `<base>` is the brief's `Base:` line, else the lane record's `base` (`<result>.lane.json`), else the remote's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`). Never give a verdict on an empty or assumed diff.
 
 Check, in order:

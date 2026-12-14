@@ -209,6 +209,7 @@ def timers_check():
 
     if sys.platform == "darwin":
         import plistlib
+        from lonca_service import directives, launchd_path
         agents, uid = HOME / "Library/LaunchAgents", str(os.getuid())
 
         def program(name):
@@ -227,15 +228,25 @@ def timers_check():
                 fail(f"launchd job {label} is not installed", f"{INSTALL} --yes --timers")
                 continue
             try:
-                args = plistlib.loads(plist.read_bytes()).get("ProgramArguments", [])
+                job = plistlib.loads(plist.read_bytes())
+                args = job.get("ProgramArguments", [])
             except Exception:   # any unreadable plist: reported as pointing nowhere
-                args = []
+                job, args = {}, []
             args = [str(Path(x).resolve()) if x.startswith("/") else x for x in args]   # macOS /var -> /private/var
             wanted = program(name)
             if not wanted or args != wanted:
                 fail(f"launchd job {label} runs {args or 'nothing'}, not the installer's {wanted}",
                      f"rm {q(plist)} && {INSTALL} --yes --timers")
                 continue
+            if name in ("lonca-go-cache", "lonca-health"):
+                env = job.get("EnvironmentVariables", {})
+                desired_path = launchd_path(directives(LIVE / f"config/systemd/{name}.service"), str(HOME))
+                actual_path = env.get("PATH") if isinstance(env, dict) else None
+                if (not isinstance(actual_path, str)
+                        or [Path(part).resolve() for part in actual_path.split(":")]
+                        != [Path(part).resolve() for part in desired_path.split(":")]):
+                    fail(f"launchd job {label} has an outdated PATH", f"{INSTALL} --yes --timers")
+                    continue
             loaded = run("launchctl", "print", f"gui/{uid}/{label}")
             if loaded is None or loaded.returncode:
                 fail(f"launchd job {label} is not loaded", f"launchctl bootstrap gui/{uid} {q(plist)}")
@@ -466,6 +477,13 @@ def doctor():
     timers_check()
     checkout_check()
     plugin_check()
+    from lonca_health import report as health_report
+    summary, metrics, limits = health_report()
+    print("machine health")
+    info(summary)
+    for metric in metrics:
+        if metric.exceeded(limits):
+            info(f"health threshold reached: {metric.display()}")
     print()
     if problems:
         print(f"{problems} problem(s): each FAIL line has its fix above.")

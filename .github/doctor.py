@@ -9,6 +9,7 @@ Linux and macOS: the timer manager is stubbed (systemctl or launchctl).
 import itertools
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -68,6 +69,8 @@ sys.exit(1)
     if sys.platform == "darwin":
         (bin / "launchctl").write_text('#!/bin/sh\nexit 0\n')
         (bin / "launchctl").chmod(0o755)
+        (bin / "iostat").write_text('#!/bin/sh\nprintf "disk0\nsps tps msps\n10 2 30\n8 4 8.0\n"\n')
+        (bin / "iostat").chmod(0o755)
     else:
         (bin / "systemctl").write_text('#!/bin/sh\n'
             'case "$*" in\n'
@@ -103,6 +106,87 @@ def snapshot(home, live):
              for p in (home / ".local/state/lonca").rglob("*")})
 
 
+def health(base):
+    from unittest.mock import patch
+    sys.path.insert(0, str(SRC / "bin"))
+    import lonca_health as check
+
+    assert check.linux_memory("MemTotal: 1000 kB\nMemAvailable: 250 kB\nSwapTotal: 20 kB\nSwapFree: 12 kB\n") == (75, 40)
+    assert check.linux_memory("SwapTotal: 0 kB\nSwapFree: 0 kB\n") == (None, 0)
+    mac = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nAnonymous pages: 30.\n"
+           "Pages purgeable: 1.\nPages wired down: 10.\nPages occupied by compressor: 1.\n")
+    assert check.mac_memory(mac, "1638400", "total = 2.00G used = 512.00M free = 1.50G") == (40, 25)
+    assert check.mac_io("disk0 disk1\nsps tps msps sps tps msps\n10 2 90 10 2 80\n0 0 0.0 8 4 5.7\n") == 5.7
+    assert check.mac_io("disk0\nsps tps msps\n10 2 90\n") is None
+    assert check.containers("1970-01-01 03:00:00 +0300 EET\n", 7200) == (1, 2)
+    assert check.containers("Docker version 27\n", 7200) == (1, None)
+    assert check.containers(None, 7200) == (None, None)
+    assert check.orphans("100 1 S /opt/chromium --headless=new\n"
+                         "100 1 S /opt/chromium --headless --type=renderer\n"
+                         "100 1 S /opt/chrome\n"
+                         "100 40 S /opt/chromium --headless\n"
+                         "101 1 S /opt/chromium --headless\n"
+                         "100 1 S node /tmp/chrome-devtools-mcp/build/src/index.js\n"
+                         "100 1 S /bin/deja mcp\n"
+                         "100 1 S node /tmp/example/index.js\n", 100) == (1, 2)
+    cfg = base / "health-settings" / "lonca"
+    cfg.mkdir(parents=True)
+    (cfg / "config.toml").write_text('health_swap_pct = 82\nhealth_min_available_pct = true\ntmpdir = "/fixture/tmp"\n')
+    with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg.parent)}):
+        configured, invalid, tmpdir = check.config()
+    assert configured["health_swap_pct"] == 82 and configured["health_min_available_pct"] == 10
+    assert invalid == ["health_min_available_pct"] and tmpdir == "/fixture/tmp"
+    with patch.object(check, "read_text", side_effect=[
+        "some avg10=90.00 avg60=3.25 avg300=5.00 total=3\nfull avg10=82.00 avg60=1.25 avg300=2.00 total=1\n",
+        "some avg60=11.60 total=42\n",
+    ]):
+        pressure = {m.setting: m.value for m in check.linux_pressure()}
+    assert pressure == {"health_memory_some_pct": 3.25, "health_memory_full_pct": 1.25,
+                        "health_io_some_pct": 11.60, "health_io_full_pct": None}
+    with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg.parent)}):
+        (cfg / "config.toml").write_text("health_bad_ticks = 3\nhealth_good_ticks = 1.5\n")
+        configured, invalid, _ = check.config()
+    assert configured["health_bad_ticks"] == 3 and configured["health_good_ticks"] == 2
+    assert invalid == ["health_good_ticks"]
+
+    state = base / "health"
+    limits = {**check.LIMITS, **check.TICKS}
+    # A single breach, including one interrupted by an unknown tick, stays quiet.
+    # The first episode fails twice, waits 30 then 60 minutes, and sends once.
+    # Two healthy readings must be consecutive, so an unavailable reading cannot re-arm.
+    # A small btrfs volume can have low unallocated space with plenty of metadata headroom.
+    from lonca_disk import BtrfsSpace, GIB
+    for unallocated, used, expected in ((5, 40, False), (5, 90, False), (5, 91, True), (25, 98, False)):
+        usage = BtrfsSpace(base, unallocated * GIB, used, 100, False)
+        with patch.object(check, "_btrfs_mount", return_value=base), patch.object(
+                check, "disk_space", return_value=(10 * GIB, usage)):
+            readings_for_disk = [m for m in check.disks(str(base)) if "btrfs" in m.name]
+        assert len(readings_for_disk) == 2, readings_for_disk
+        assert [m.exceeded(limits) for m in readings_for_disk] == [expected, False], readings_for_disk
+    latency = check.Metric("I/O latency (max disk)", 500, " ms", "health_io_ms")
+    assert latency.exceeded(limits) is False and latency.exceeded({**limits, "health_io_ms": 250}) is True
+    readings = (5, None, 5, 50, 5, 5, 5, 5, 5, 5, 5, 5, 50, 5, 50, None, 50, 50, 5, 5)
+    with patch.object(check, "STATE", state), patch.object(check, "send_notice", side_effect=[False, False, True, True]) as notify:
+        ticks = []
+        for tick, available in enumerate(readings):
+            sample = [check.Metric("RAM available", available, "%", "health_min_available_pct", low=True),
+                      check.Metric("load/core (1m, 12 CPUs)", 5, "")]
+            with patch.object(check, "report", return_value=("fixture sample", sample, limits)), patch.object(
+                    check.time, "time", return_value=1000 + tick * 900):
+                before = notify.call_count
+                assert check.check() == 0
+                if notify.call_count != before:
+                    ticks.append(tick)
+        assert ticks == [5, 7, 11, 19], ticks
+        calls = [call.args for call in notify.call_args_list]
+        assert calls[0] == calls[1] == calls[2] and calls[0][0] != calls[3][0], calls
+        assert all(details == ["RAM available 5%"] for _, details in calls)
+    lines = (state / "health.log").read_text().splitlines()
+    assert len(lines) == len(readings) and sum("notice sent" in line for line in lines) == 2
+    assert sum("notice pending" in line for line in lines) == 1 and "notice pending" in lines[5]
+    print("host health readings and episode notices passed")
+
+
 def healthy(base):
     home = base / "healthy"
     home.mkdir()
@@ -131,8 +215,18 @@ def healthy(base):
     assert "claude: logged in" in result.stdout and "codex: Logged in using ChatGPT" in result.stdout, result.stdout
     assert "last limit notice for codex" in result.stdout and "demo-lane" in result.stdout and "usage limit reached" in result.stdout, result.stdout
     assert "omp: not configured or not installed" in result.stdout, result.stdout
-    for section in ("providers", "tools", "commands", "hooks", "timers", "~/lonca checkout", "plugin"):
+    for section in ("providers", "tools", "commands", "hooks", "timers", "~/lonca checkout", "plugin", "machine health"):
         assert section in result.stdout, section
+    for name in ("lonca-health", "lonca-go-cache"):
+        assert name in result.stdout
+        if sys.platform == "darwin":
+            import plistlib
+            job = plistlib.loads((home / f"Library/LaunchAgents/dev.lonca.{name}.plist").read_bytes())
+            assert job["StartInterval"] == 900, job
+            assert str(home / ".local/share/mise/shims") in job["EnvironmentVariables"]["PATH"].split(":"), job
+    assert "load/core (1m" in result.stdout and "disk root" in result.stdout and "orphan MCP servers" in result.stdout
+    if sys.platform == "darwin":
+        assert "I/O latency (max disk) 8 ms" in result.stdout, result.stdout
     assert "plugin " in result.stdout and str(repo) in result.stdout
     assert snapshot(home, live) == before, "doctor changed the checkout, the registry or the state folder"
     # a corrupt or wrong-shape provider-limits.json is information, never a traceback or a failure
@@ -158,9 +252,11 @@ def broken(base):
     (home / ".local/bin/lanes").mkdir()
     if sys.platform == "darwin":
         (home / "Library/LaunchAgents/dev.lonca.kanzo-sync.plist").unlink()
+        (home / "Library/LaunchAgents/dev.lonca.lonca-health.plist").unlink()
         (home / "Library/LaunchAgents/dev.lonca.ai-cleanup.plist").write_text("not a plist")
     else:
         (home / ".config/systemd/user/kanzo-sync.timer").unlink()
+        (home / ".config/systemd/user/lonca-health.timer").unlink()
         cleanup = home / ".config/systemd/user/ai-cleanup.timer"
         cleanup.unlink()
         cleanup.symlink_to("/etc/hostname")
@@ -181,6 +277,9 @@ def broken(base):
         "root": str(home / "work"), "agents": ["claude", "codex"],
         "repos": {str(repo): {"plugin": True, "ready": True}}}))
     result = doctor(home, env)
+    rows = result.stdout.splitlines()
+    index = next(i for i, row in enumerate(rows) if "lonca-health" in row and "not installed" in row)
+    assert rows[index + 1].strip() == f"fix: {shlex.quote(str((live / 'install.sh').resolve()))} --yes --timers", rows[index:index+2]
     assert result.returncode == 1, (result.stdout, result.stderr)
     out = result.stdout
     missing_timer = ("launchd job dev.lonca.kanzo-sync is not installed" if sys.platform == "darwin"
@@ -407,6 +506,7 @@ def checkout_states(base):
 if __name__ == "__main__":
     base = Path(tempfile.mkdtemp(prefix="lonca-doctor-"))
     try:
+        health(base)
         healthy(base)
         broken(base)
         ahead(base)

@@ -44,10 +44,10 @@ def _btrfs_mount(path):
         return None
 
 
-def _btrfs_usage(command, mount):
+def _btrfs_usage(command, mount, timeout):
     try:
         usage = subprocess.check_output([command, "filesystem", "usage", "-b", mount], text=True,
-                                        stderr=subprocess.DEVNULL, env=dict(os.environ, LC_ALL="C"))
+                                        stderr=subprocess.DEVNULL, env=dict(os.environ, LC_ALL="C"), timeout=timeout)
         unallocated = None
         used, total, mixed = 0, 0, False
         for line in usage.splitlines():
@@ -67,22 +67,22 @@ def _btrfs_usage(command, mount):
                 used += consumed
                 total += size
                 mixed |= line.startswith("Data+Metadata,")
-    except (OSError, ValueError, subprocess.CalledProcessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     if unallocated is not None and total:
         return BtrfsSpace(mount, unallocated, used, total, mixed)
     return None
 
 
-def disk_space(path, *, check_btrfs=True, btrfs_cache=None):
+def disk_space(path, *, check_btrfs=True, btrfs_cache=None, timeout=None):
     """Return (statfs free bytes, optional BtrfsSpace) for an existing path."""
     free = shutil.disk_usage(path).free
     if not check_btrfs or not (command := shutil.which("btrfs")) or (mount := _btrfs_mount(path)) is None:
         return free, None
     if btrfs_cache is None:
-        return free, _btrfs_usage(command, mount)
+        return free, _btrfs_usage(command, mount, timeout)
     if mount not in btrfs_cache:
-        btrfs_cache[mount] = _btrfs_usage(command, mount)
+        btrfs_cache[mount] = _btrfs_usage(command, mount, timeout)
     return free, btrfs_cache[mount]
 
 
@@ -101,8 +101,15 @@ def _min_unallocated():
     raise ValueError(f"min_unallocated_gb in Lonca's config.toml must be a non-negative number: {raw!r}")
 
 
+def btrfs_pressured(usage, minimum):
+    """Check the unallocated and metadata limits together, or report unavailable usage."""
+    if usage is None:
+        return None
+    return usage.unallocated < minimum * GIB and 10 * usage.metadata_used > 9 * usage.metadata_total
+
+
 def _pressure(usage, minimum):
-    if usage is None or usage.unallocated >= minimum * GIB or 10 * usage.metadata_used <= 9 * usage.metadata_total:
+    if not btrfs_pressured(usage, minimum):
         return None
     mount = shlex.quote(str(usage.mount))
     data_usage = 5 if usage.mixed else 10  # mixed data and metadata balance filters must match

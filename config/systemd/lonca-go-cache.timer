@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Go build cache size every 15 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+
+[Install]
+WantedBy=timers.target
