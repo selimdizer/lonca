@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """A throwaway home, nested repos, a linked worktree and an unrelated checkout."""
+import time
 import json
 import re
 import os
@@ -1198,6 +1199,7 @@ path.write_text(json.dumps(data))
     # Errors in a later project or global CLI must leave earlier settings and projects untouched.
     invalid_hooks = repo / ".codex/hooks.json"
     invalid_hooks.parent.mkdir()
+    shutil.rmtree(home / ".local/state/lonca/projects")   # an earlier step made it (with a recovery folder); an aborted migrate must not make it again (lonca#1737)
     for path, bad, expected in ((opencode, b"// personal note\n" + opencode_original, str(opencode)),
                                 (invalid_hooks, b"// personal note\n{}", str(invalid_hooks))):
         path.write_bytes(bad)
@@ -1205,7 +1207,7 @@ path.write_text(json.dumps(data))
         assert blocked.returncode and expected in blocked.stderr and "not plain JSON" in blocked.stderr, blocked.stderr
         assert path.read_bytes() == bad and all(p.read_bytes() == data for p, data in originals.items())
         assert not (explicit / ".lonca.toml").exists() and codex.is_symlink()
-        assert not list((home / ".local/state/lonca/projects").glob("*.json"))
+        assert not (home / ".local/state/lonca/projects").exists()   # lonca#1737: no empty registry folder either
         assert not (home / ".local/state/lonca/migration-backups").exists()
     opencode.write_bytes(opencode_original)
     invalid_hooks.unlink()
@@ -1426,6 +1428,39 @@ path.write_text(json.dumps(data))
     finally:
         sleep.unlink()
     assert near.returncode == 0 and "read the brief" in near.stdout and "not confirmed" not in near.stderr, near
+    # lonca#1740: a card left alone because its board has no linked repos is told at the lane start
+    kanzo = base / "bin/kanzo"
+    kanzo.write_text('#!/bin/sh\n[ "$1" = export ] && echo \'{"projects":[{"slug":"bare","repos":[],"tasks":[{"key":"bare#1"}]}]}\'\n')
+    kanzo.chmod(0o755)
+    carded = home / "carded.brief.md"
+    carded.write_text("# Lane\nCard: bare#1\n")
+    try:
+        told = subprocess.run([SRC / "bin/lane", repo, "feat/card", "omp:example/small", carded, home / ".cache/ai-runs/fixture/run/card.result", main],
+                              capture_output=True, text=True)
+    finally:
+        kanzo.unlink()
+    assert told.returncode == 0 and "lane: kanzo-sync: board bare has no linked repos" in told.stderr, told
+    # the pr92 review: a failing kanzo-sync never ends the lane start; a hung kanzo is waited for LONCA_KANZO_WAIT seconds, then the lane goes on
+    for body, wait, want, limit in (('exit 1\n', "5", "cannot read the board", 20), ('sleep 4; echo late-failure-text >&2; exit 1\n', "2", "kanzo-sync is still running after 2 s", 15)):
+        kanzo.write_text('#!/bin/sh\n' + body)
+        kanzo.chmod(0o755)
+        started = time.time()
+        try:
+            r = subprocess.run([SRC / "bin/lane", repo, "feat/card-" + wait, "omp:example/small", carded, home / f".cache/ai-runs/fixture/run/card-{wait}.result", main],
+                               capture_output=True, text=True, env={**os.environ, "LONCA_KANZO_WAIT": wait}, timeout=60)
+        finally:
+            kanzo.unlink()
+        assert r.returncode == 0 and want in r.stderr and "(hc terminal" in r.stdout and time.time() - started < limit, (body, r)
+    # the late failure (after the wait) still reaches the log, and no temp file stays behind
+    klog = home / ".cache/ai-runs/setup/kanzo-sync.log"
+    for _ in range(100):
+        if "late-failure-text" in (klog.read_text() if klog.exists() else ""):
+            break
+        time.sleep(0.2)
+    else:
+        raise AssertionError("late kanzo-sync text never reached the log")
+    time.sleep(0.5)
+    assert not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")], list(klog.parent.iterdir())
     git(repo, "branch", "feat/left", main)
     left = Path(first["worktree"]).parent / "feat-left"
     git(repo, "worktree", "add", "-q", left, "feat/left")

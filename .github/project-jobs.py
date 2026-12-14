@@ -851,7 +851,9 @@ runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
                           {"slug": "test", "repos": [], "tasks": [{"key": "test#9", "title": "by name", "status": "doing",
                                                                     "url": "https://example.invalid/own/repo/issues/1"},
                                                                    {"key": "test#10", "title": "reopened", "status": "doing", "url": "https://example.invalid/own/repo/issues/1",
-                                                                    "comments": [{"body": "issue closed (own/repo#1)"}]}]},
+                                                                    "comments": [{"body": "issue closed (own/repo#1)", "author": "kanzo-sync"}]},
+                                                                   {"key": "test#11", "title": "marker typed by someone else", "status": "doing", "url": "https://example.invalid/own/repo/issues/1",
+                                                                    "comments": [{"body": "issue closed (own/repo#1)", "author": "claude-code"}]}]},
                           {"slug": "orphan", "repos": ["else/where"], "tasks": [{"key": "orphan#1", "title": "x", "status": "doing",  # lonca:allow-secret (a Kanzo card key, not a credential)
                                                                                   "url": "https://example.invalid/own/repo/issues/1"}]}]}
     # export prints the board; `mcp` answers update_task/add_comment and logs them to kanzo-calls; add_comment fails once
@@ -888,6 +890,7 @@ esac
     out = run(BIN / "kanzo-sync", "--dry-run")
     assert "own/repo#1" in out and "other/no" not in logs.read_text()
     assert "test#10: doing -> done" not in out and "test#10: issue closed (own/repo#1): card was reopened" in out, out
+    assert "test#11: doing -> done" in out and "test#11: issue closed (own/repo#1): card was reopened" not in out, out   # lonca#1739
     assert "test#0: doing -> done" in out and "test#9: doing -> done" in out and "orphan#1: doing" not in out, out
     assert out.count("kanzo board orphan: linked to no registered checkout; skipped") == 1, out
     # a comment that fails once is retried; one that keeps failing is logged (the comment is the "closed for this PR" marker)
@@ -2403,6 +2406,19 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     r = handing("how", "codex:gpt-5")
     assert r.returncode == 1 and "not idle" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stdout + r.stderr
     assert json.loads(close_record("how").read_text())["agent"] == "claude:implementer"
+    # an agent in hc state "error" whose session log ends in a provider limit can be handed over (lonca#1723); any other "error" cannot
+    sid2 = "22222222-2222-4222-8222-222222222222"
+    (home / f".claude/projects/p/{sid2}.jsonl").write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "hi"}}) + "\n")
+    for tag, session, ok in (("hel", sid, True), ("hen", sid2, False)):
+        cwt, ctemp, res = paused_lane(tag, session=session)
+        put(**{f"close-{tag}": at(tag, cwt, ctemp, status="error")})
+        if ok:
+            term = at(tag, cwt, ctemp)
+            (home / "run.py").write_text("(home / 'killed.json').unlink(missing_ok=True); (home / 'terms.json').write_text(json.dumps(%r))" % {"lead-cwd": str(root), f"close-{tag}": term, "extra": [term]})   # the new terminal lives after the kill
+        calls.write_text("")
+        r = handing(tag, "codex:gpt-5")
+        assert (r.returncode == 0) == ok and (ok or "not pausing" in r.stderr), (tag, r.stdout, r.stderr)
+        assert ok == (json.loads(close_record(tag).read_text())["agent"] == "codex:gpt-5"), tag
     # a refused handoff stops nothing: every static refusal comes before the live idle agent is paused
     def refused(tag, agent, why, **fields):
         cwt, ctemp, res = paused_lane(tag)
@@ -2550,7 +2566,7 @@ print("record ok")
     assert not cwt.exists() and "paused" not in stat(state_of(ctemp)), (cwt.exists(), stat(state_of(ctemp)))
     # 8. a pause that stopped halfway (mark set, agent alive): lane-watch finishes it when idle, takes the mark back when working,
     # and leaves a lane being resumed alone
-    for tag, status, extra_state in (("crash1", "done", {}), ("crash2", "working", {}), ("crash3", "done", {"resuming_at": time.time()})):
+    for tag, status, extra_state in (("crash1", "done", {}), ("crash2", "working", {}), ("crash3", "done", {"resuming_at": time.time()}), ("crash4", "error", {})):   # crash4: provider limit, lane-watch leaves it for the lead (pr92)
         cwt, ctemp, _ = paused_lane(tag, result=False)
         f = state_of(ctemp); f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps({"paused": True, "paused_at": time.time() - 900, "session": sid, **extra_state}))
@@ -2560,7 +2576,7 @@ print("record ok")
         killed = f"kill close-{tag}" in calls.read_text().splitlines()
         assert killed == (tag == "crash1"), (tag, out, calls.read_text())
         assert bool(stat(f).get("paused")) == (tag != "crash2"), (tag, stat(f))
-        assert (f"{'close-' + tag}: paused mark but its agent runs" in out) == (tag != "crash3"), (tag, out)
+        assert (f"{'close-' + tag}: paused mark but its agent runs" in out) == (tag not in ("crash3", "crash4")), (tag, out)
     shutil.rmtree(home / "lonca")
     (home / "lonca").symlink_to(BIN.parent)
     # Receipts of files that are not lane records are skipped, not fatal, for every record reader.

@@ -40,10 +40,10 @@ INSTRUCTIONS = {"agents.md", "agent.md", "claude.md", "gemini.md", "agents.overr
 RISKY_WORDS = re.compile(r"auth|login|session|permission|rbac|acl|payment|billing|checkout|crypto|token|password", re.I)
 # ban|role|claims|admin|moderation only as whole words of a path (split at non-letters and camelCase: AdminDashboard.tsx,
 # user_roles.go; not roleplay, urban, administrator): in a diff's text they hit ~1 in 4 of this repo's commits
-# Prefix/suffix matches were measured on this repo's history (349 paths): 0 extra hits, but for "ban" they would hit
-# urban, bank, band, banner; so the compounds are named: claim, sysadmin, superadmin, banlist.
-WORD_SET = {"ban", "bans", "role", "roles", "claim", "claims", "admin", "admins", "sysadmin", "superadmin", "banlist",
-            "moderation"}
+# Rule for compounds (lonca#1741), measured on every path of this repo's history (429 paths, all branches): a word ENDING in
+# admin/admins is a hit (no English word ends so: siteadmin, sysadmin, superadmin, webadmin; 0 extra hits here); a suffix match on
+# ban/role/claim/user is not (urban, bank, band, abuser, refuser), so those stay named: banlist, superuser.
+WORD_SET = {"ban", "bans", "role", "roles", "claim", "claims", "banlist", "superuser", "superusers", "moderation"}
 def path_words(p):
     return {w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", p)}
 TEST = re.compile(r"(^|/)(tests?|__tests__|spec)/|(_test\.go|\.test\.[jt]sx?|\.spec\.[jt]sx?|(^|/)test_[^/]+\.py|_test\.py)$")
@@ -120,7 +120,7 @@ def tier_of(files, cfg):
         name = os.path.basename(p)
         if name.lower() in INSTRUCTIONS or any(fnmatch.fnmatch(p, g) or fnmatch.fnmatch(name, g) for g in HIGH + extra):
             risky.append(f"{p} is a high-risk path"); continue
-        if (RISKY_WORDS.search(p) or path_words(p) & WORD_SET) and not DOCS.search(p) and not TEST.search(p):
+        if (RISKY_WORDS.search(p) or any(w in WORD_SET or w.endswith(("admin", "admins")) for w in path_words(p))) and not DOCS.search(p) and not TEST.search(p):
             risky.append(f"{p} looks like auth/payment/secrets code"); continue
         if f.get("changeType") in ("RENAMED", "DELETED", "COPIED") and not (f["changeType"] == "DELETED" and p.startswith("changelog.d/")):
             risky.append(f"{p} is {f['changeType'].lower()}")

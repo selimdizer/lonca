@@ -95,6 +95,7 @@ if sys.argv[1:2] in (["set"], ["set-all"]):
     origin = origin_of(repo)
     local = Path(urlsplit(url).path if url.startswith("file://") else url).resolve() if url.startswith(("file://", "/")) else None
     code = 0
+    client = None
     warned = set()
     for card in cards:
         slug = card.split("#")[0]
@@ -113,7 +114,8 @@ if sys.argv[1:2] in (["set"], ["set-all"]):
             code = 1
             continue
         try:
-            Kanzo().call("update_task", id=card, status=status)
+            client = client or Kanzo()   # one `kanzo mcp` for all the cards
+            client.call("update_task", id=card, status=status)
         except (OSError, RuntimeError) as error:
             print(f"kanzo-sync: could not set {card}: {error}", file=sys.stderr)
             code = 1
@@ -240,10 +242,11 @@ for proj in board["projects"]:
             new, why = "done", f"{'PR merged' if merged else ('PR closed without merge' if is_pr else 'issue closed')} ({repo}#{n})"
         elif is_pr and t["status"] in ("todo", "doing"):
             new, why = "review", f"PR open ({repo}#{n})"
-        if new == "done" and why in {c.get("body") for c in t.get("comments", [])}:
+        own = {c.get("body") for c in t.get("comments", []) if c.get("author") == "kanzo-sync"}   # only filters accidental same-text comments: the author is caller-supplied, so this is no security check
+        if new == "done" and why in own:
             # this card was already closed for this PR: someone reopened it after that, and the reopen wins
             note = f"{why}: card was reopened after kanzo-sync closed it; left open"
-            if note not in {c.get("body") for c in t.get("comments", [])}:
+            if note not in own:
                 log(f"{t['key']}: {note}")
                 if k:
                     comment(t["key"], note)

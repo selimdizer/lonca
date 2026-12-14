@@ -133,7 +133,7 @@ open the folder from Herdr to see the setup hint when the session starts.
 
 `lonca cleanup-merged [--dry-run] [dir]` runs the same checks for the worktrees of merged PRs now (merged, clean including untracked files, nothing running, no live terminal), without waiting for the idle age. Of the lanes it removes it also clears their containers, lane branch, temp folder and check copies; it touches nothing of a lane it keeps and does no network, temp, run or Go cache sweep. A folder that is not a registered project is an error.
 
-`lane` sets a brief's cards to doing in the background with one board read (`kanzo-sync set-all`); a card is left alone when its board lists no repos (one warning line per board; `lonca doctor` lists such boards a project uses: link the repo on the board), when none of the board's repos is the lane's repo (matched by origin, or by resolved path for a local origin), or when the board has no such card. This guards against a mistake, not against a lane that fakes its origin; failures go to `~/.cache/ai-runs/setup/kanzo-sync.log`.
+`lane` sets a brief's cards to doing with one board read and one Kanzo client (`kanzo-sync set-all`), waiting at most `LONCA_KANZO_WAIT` seconds (default 5) so a hung Kanzo never holds the lane start: lines ready in time are printed on stderr, later lines and any failure only go to `~/.cache/ai-runs/setup/kanzo-sync.log`, and a failure never ends the lane start; a card is left alone when its board lists no repos (one warning line per board; `lonca doctor` lists such boards a project uses: link the repo on the board), when none of the board's repos is the lane's repo (matched by origin, or by resolved path for a local origin), or when the board has no such card. This guards against a mistake, not against a lane that fakes its origin; failures go to `~/.cache/ai-runs/setup/kanzo-sync.log`.
 
 Run `ai-cleanup --dry-run` to preview linked worktree cleanup for registered repositories, including
 worktrees created outside `lane`. Worktree discovery requires Git 2.36 or newer. It keeps primary,
@@ -192,6 +192,13 @@ Migration and uninstall also clear the old installer’s exact attribution setti
 `env.TMPDIR` value. A distinct prior value in the backup is restored. `autoMemoryDirectory` stays in
 `~/.claude/settings.json`: Claude reads it only from user settings.
 If a command stops, correct the reported problem and repeat it.
+Before it writes anything, `lonca migrate` checks every project and legacy file. A failure during the real writes
+(a harness CLI that fails to remove an MCP entry, a file that changed after the check) stops the run where it is and
+rolls nothing back: steps already done stay done (backups pruned, projects initialised, entries removed), and the entry
+that could not be removed stays listed in `~/.local/state/lonca/mcp-added`. The legacy cleanup steps write their receipts
+to `changes.jsonl` under `~/.local/state/lonca/migration-backups/` (pruned backups have none); project initialisation keeps its own
+receipts in the project's registry record and `.backups`, not there.
+Repeating `lonca migrate` continues from there; nothing done twice.
 
 Both interactive and read-only omp lanes load Kanzo and deja through the lane extension. Deja receives
 the project's policy. Migration also removes the user-level Kanzo and deja entries the legacy installer
