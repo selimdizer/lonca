@@ -658,6 +658,12 @@ def codex_lead(base):
     (root / ".lonca.toml").write_text('name = "lead-fixture"\n')
     nested = root / "notes"
     nested.mkdir()
+    legacy = base / "legacy lead workspace"
+    legacy.mkdir()
+    (legacy / "lonca.toml").write_text('name = "legacy-lead-fixture"\n')
+    home = base / "lead home $HOME 'quoted' <test>"
+    home.mkdir()
+    (home / "lonca").symlink_to(SRC, target_is_directory=True)
     tools = base / "lead-stubs"
     tools.mkdir()
     herdr = tools / "herdr"
@@ -668,9 +674,9 @@ if sys.argv[1:3] == ["tab", "create"]:
     print(json.dumps({"result": {"root_pane": {"pane_id": "lead-pane"}}}))
 else:
     assert sys.argv[1:4] == ["pane", "run", "lead-pane"]
-    import shlex
-    print(len(shlex.join(sys.argv[4:]).encode()), flush=True)
-    os.execvp(sys.argv[4], sys.argv[4:])
+    line = " ".join(sys.argv[4:])
+    print(len(line.encode()), flush=True)
+    os.execvp("sh", ["sh", "-c", line])
 ''')
     codex = tools / "codex"
     codex.write_text('''#!/usr/bin/env python3
@@ -679,21 +685,31 @@ print(json.dumps([sys.argv[1:], os.environ.get("DEJA_POLICY_FILE")]))
 ''')
     herdr.chmod(0o755)
     codex.chmod(0o755)
-    env = dict(os.environ, HERDR_BIN_PATH=str(herdr), LONCA_LEAD_CMD=f"{codex} --disable apps")
+    env = dict(os.environ, **fixture_home(home), HERDR_BIN_PATH=str(herdr), LONCA_LEAD_CMD=f"{codex} --disable apps")
     env.pop("DEJA_POLICY_FILE", None)
     lengths = []
-    for folder in (root, nested, repo, base):
+    for folder, marker in ((root, ".lonca.toml"), (nested, ".lonca.toml"), (legacy, "lonca.toml"), (repo, None), (base, None)):
         env["HERDR_PLUGIN_CONTEXT_JSON"] = json.dumps({"focused_pane_cwd": str(folder)})
         length, output = run("sh", SRC / "herdr/lead.sh", env=env).splitlines()
         lengths.append(int(length))
         args, policy = json.loads(output)
         assert args[:2] == ["--disable", "apps"]
-        if folder in (root, nested):
+        if marker:
             assert args[2] == "-c" and len(args) == 4
-            assert tomllib.loads(args[3])["project_root_markers"] == [".lonca.toml", "lonca.toml"]
+            assert tomllib.loads(args[3])["project_root_markers"] == [marker]
         else:
             assert args == ["--disable", "apps"]
-        assert policy == (run(SRC / "bin/deja-scope", folder) if folder != base else None)
+        assert policy == (run(SRC / "bin/deja-scope", folder, env=env) if folder != base else None)
+    (tools / "claude").symlink_to(codex)
+    env.pop("LONCA_LEAD_CMD")
+    env["PATH"] = str(tools) + os.pathsep + env["PATH"]
+    length, output = run("sh", SRC / "herdr/lead.sh", env=env).splitlines()
+    lengths.append(int(length))
+    args, policy = json.loads(output)
+    assert args[0::2] == ["--settings", "--append-system-prompt"] and policy is None
+    hook = json.loads(args[1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    assert hook == '"$HOME/lonca/bin/lonca" outside-session'
+    assert str(home / "lonca/skills/lonca/SKILL.md") in args[3]
     assert max(lengths) < 512, lengths
     print(f"Herdr lead command: at most {max(lengths)} bytes in fixtures")
 

@@ -18,6 +18,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from lonca_registry import PROJECT_MARKERS as MARKERS
+
 SRC = Path(__file__).resolve().parent.parent
 HOME = Path.home().resolve()
 REGISTRY = HOME / ".local/state/lonca/projects"
@@ -25,7 +27,6 @@ HOOKS = str(HOME / "lonca/git-hooks")
 PLUGIN = "lonca@lonca"
 SETTINGS = ".claude/settings.local.json"
 IMPORT = "@~/lonca/AGENTS.md"
-MARKERS = (".lonca.toml", "lonca.toml")
 RULES = "Read ~/lonca/AGENTS.md before you start: it holds the Lonca rules for this project."
 # Project MCP and rules files of the other agent CLIs, the paths their own docs name (lonca#361).
 # bin/lane copies the opencode, pi, grok and agy files into lane worktrees: keep both lists the same.

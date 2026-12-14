@@ -284,7 +284,7 @@ them. Copilot, pi and Grok read these files only in a folder you trust. Copilot 
 `lane` copies the OpenCode, pi, Grok and Antigravity files into the worktree, so those
 lanes need the agent opted in. pi lanes start with `--approve` only when the branch tracks nothing under `.pi/` or
 `.agents/skills/`; otherwise pi asks before it loads project files. For a Codex lead in a marked project outside a Git
-checkout, Herdr passes the Lonca marker names as Codex's `project_root_markers`. Codex then discovers the root
+checkout, Herdr passes the project's marker name as Codex's `project_root_markers`. Codex then discovers the root
 `AGENTS.md` pointer to the installed Lonca rules that `lonca init` adds. [Codex project root detection](https://learn.chatgpt.com/docs/config-file/config-advanced#project-root-detection)
 Status lists linked worktrees inside the project next to their main checkout.
 `LONCA=0` silences memory, deja-scope and temporary-directory automation for that process and its children. The owner can remove the project integration with `lonca remove`.
