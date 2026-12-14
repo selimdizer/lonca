@@ -545,6 +545,25 @@ def routing_check(state, limits):
         info(f"routing {role}: " + ", then ".join(f"{spec} ({spec_state(spec, allowed, state, limits)})" for spec in routes[role]))
 
 
+def boards_check():
+    """kanzo-sync set refuses a board with no linked repos: list the ones a registered project uses (matched by name)."""
+    print("kanzo boards")
+    if not shutil.which("kanzo"):
+        return
+    from lonca_registry import names, registered
+    exported = run("kanzo", "export", "--format", "json", timeout=30)
+    try:
+        boards = json.loads(exported.stdout)["projects"] if exported and exported.returncode == 0 else []
+        used = names(registered())
+        bare = sorted(b["slug"] for b in boards if not b.get("repos") and b["slug"] in used)
+    except (ValueError, KeyError, TypeError):
+        return
+    for slug in bare:
+        fail(f"kanzo board {slug} has no linked repos: lanes cannot set its cards", f"link the project's repo on the {slug} board in Kanzo")
+    if not bare:
+        ok("every board a registered project uses has linked repos")
+
+
 def doctor():
     tools_check()
     providers_check()
@@ -552,6 +571,7 @@ def doctor():
     hooks_check()
     global_cli_check()
     timers_check()
+    boards_check()
     checkout_check()
     plugin_check()
     from lonca_health import report as health_report

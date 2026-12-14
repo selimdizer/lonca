@@ -7,7 +7,7 @@
   kanzo-sync set <id> <status> [repo-dir]
   kanzo-sync set-all <status> <repo-dir> <id>...
                                    cards of a lane start (doing): one board read; a card whose board does not list the lane's repo is left alone
-  kanzo-sync cards <brief-file>    the cards a brief names after `Card:` / `Cards:` anywhere in it, space-separated
+  kanzo-sync cards <brief-file>    the cards a brief names directly after `Card:` / `Cards:` anywhere in it, space-separated
 Human cards are left alone. Writes go through `kanzo mcp`; reads use `kanzo export`. Log: ~/.cache/ai-runs/setup/kanzo-sync.log
 """
 from pathlib import Path
@@ -68,7 +68,8 @@ if sys.argv[1:2] == ["cards"]:
         text = open(sys.argv[2], encoding="utf-8", errors="replace").read()
     except (IndexError, OSError) as error:
         sys.exit(f"usage: kanzo-sync cards <brief-file> ({error})")
-    found = [c for m in re.finditer(r"(?<![A-Za-z])Cards?:(.*)", text) for c in re.findall(TOKEN, m[1])]   # every card to the end of the line
+    # refs only directly after the label ("Card: x#1, y#2"); a sentence ("Card: x#1 is NOT used") never counts; refs are separated by space, comma, ; / or "and"
+    found = [c for m in re.finditer(rf"(?<![A-Za-z])Cards?:((?:(?:[ \t,;/]|[ \t]and[ \t])*{TOKEN})+)(?![ \t]+[A-Za-z]|[\w#-])", text) for c in re.findall(TOKEN, m[1])]
     print(" ".join(dict.fromkeys(found)))
     sys.exit(0)
 
@@ -82,23 +83,34 @@ if sys.argv[1:2] in (["set"], ["set-all"]):
     if not cards or not all(re.fullmatch(r"[^#\s]+#\d+", c) for c in cards):
         sys.exit("usage: kanzo-sync set <project#card> <status> [repo-dir] | set-all <status> <repo-dir> <project#card>...")
     # A mistake-guard, not a boundary: a brief naming another project's card must not move it (anyone can fake an origin).
-    # One board read for all cards. A board without linked repos keeps the name-only behaviour; the board decides unknown ids.
+    # One board read for all cards. A board with no linked repos, and a card the board does not list, are refused.
     exported = command("kanzo", "export", "--format", "json")
     try:
         if exported.returncode:
             raise ValueError(exported.stderr.strip()[-200:] or f"exit {exported.returncode}")
-        boards = {p["slug"]: p.get("repos") or [] for p in json.loads(exported.stdout)["projects"]}
+        boards = {p["slug"]: (p.get("repos") or [], {t["key"] for t in p.get("tasks", [])}) for p in json.loads(exported.stdout)["projects"]}
     except (ValueError, KeyError, TypeError) as error:
         sys.exit(f"kanzo-sync: cannot read the board, cards not set: {error}")
     url = command("git", "-C", repo, "remote", "get-url", "origin").stdout.strip()
     origin = origin_of(repo)
     local = Path(urlsplit(url).path if url.startswith("file://") else url).resolve() if url.startswith(("file://", "/")) else None
     code = 0
+    warned = set()
     for card in cards:
-        linked = boards.get(card.split("#")[0])
-        if linked and not (origin and origin[1] in {r.lower() for r in linked}
-                           or local and local in {Path(r).resolve() for r in linked if r.startswith("/")}):
+        slug = card.split("#")[0]
+        linked, keys = boards.get(slug, ([], set()))
+        if slug in boards and not linked:   # no repo to check the lane against: any lane could move these cards
+            if slug not in warned:
+                print(f"kanzo-sync: board {slug} has no linked repos, so its cards are left alone (link the lane's repo on the board)")
+                warned.add(slug)
+            continue
+        if not (origin and origin[1] in {r.lower() for r in linked}
+                or local and local in {Path(r).resolve() for r in linked if r.startswith("/")}):
             print(f"kanzo-sync: {card} left alone: the lane's repo is not one of board {card.split('#')[0]}'s")
+            continue
+        if card not in keys:
+            print(f"kanzo-sync: {card} left alone: no such card on the board", file=sys.stderr)
+            code = 1
             continue
         try:
             Kanzo().call("update_task", id=card, status=status)
@@ -113,6 +125,16 @@ if not slugs:
     sys.exit(0)
 if not GH:
     sys.exit("kanzo-sync: gh (GitHub CLI) is not on PATH")
+
+def comment(key, body):
+    """The comment is the marker that a card was closed for a PR: retry once, and say so when it still fails."""
+    for attempt in (1, 2):
+        try:
+            return k.call("add_comment", id=key, body=body)
+        except (OSError, RuntimeError) as error:
+            if attempt == 2:
+                log(f"{key}: comment not added ({error}); the next run may close the card again")
+
 
 def link_lane_prs():
     """A lane's PR -> its card's URL (the lane record names the card and branch); cards that already have a URL are kept."""
@@ -218,11 +240,18 @@ for proj in board["projects"]:
             new, why = "done", f"{'PR merged' if merged else ('PR closed without merge' if is_pr else 'issue closed')} ({repo}#{n})"
         elif is_pr and t["status"] in ("todo", "doing"):
             new, why = "review", f"PR open ({repo}#{n})"
-        if new:
+        if new == "done" and why in {c.get("body") for c in t.get("comments", [])}:
+            # this card was already closed for this PR: someone reopened it after that, and the reopen wins
+            note = f"{why}: card was reopened after kanzo-sync closed it; left open"
+            if note not in {c.get("body") for c in t.get("comments", [])}:
+                log(f"{t['key']}: {note}")
+                if k:
+                    comment(t["key"], note)
+        elif new:
             log(f"{t['key']}: {t['status']} -> {new}: {why}")
             if k:
                 k.call("update_task", id=t["key"], status=new)
-                k.call("add_comment", id=t["key"], body=why)
+                comment(t["key"], why)
     for repo in proj.get("repos") or []:
         host = next((h for h in me if (h.lower(), repo.lower()) in allowed), None)
         if not host:

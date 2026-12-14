@@ -7,7 +7,7 @@ older than the checkout and whose Codex hooks are missing; doctor must exit 1 an
 Linux and macOS: the timer manager is stubbed (systemctl or launchctl).
 """
 import itertools
-import json
+import hashlib, json
 import os
 import shlex
 import shutil
@@ -229,6 +229,20 @@ def healthy(base):
         assert "I/O latency (max disk) 8 ms" in result.stdout, result.stdout
     assert "plugin " in result.stdout and str(repo) in result.stdout
     assert snapshot(home, live) == before, "doctor changed the checkout, the registry or the state folder"
+    # a board a registered project uses and that links no repo is a FAIL with its fix; with a repo (or no match) it is fine
+    kanzo = Path(env["PATH"].split(os.pathsep)[0]) / "kanzo"
+    (home / "work/.lonca.toml").write_text('name = "work"\n')
+    (registry / "fixture.json").unlink()   # a record is registered only under the hash of its root
+    root = (home / "work").resolve()   # macOS: /var is a link, and a record counts only under its resolved root
+    (registry / (hashlib.sha256(os.fsencode(str(root))).hexdigest() + ".json")).write_text(json.dumps({"root": str(root), "repos": {}}))
+    for repos, other, bad in (([], "work", True), (["a/b"], "work", False), ([], "unrelated", False)):
+        kanzo.write_text("#!/bin/sh\necho '" + json.dumps({"projects": [{"slug": other, "repos": repos}]}) + "'\n")
+        result = doctor(home, env)
+        assert ("kanzo board work has no linked repos" in result.stdout) == bad and (result.returncode == 1) == bad, (repos, other, result.stdout)
+    kanzo.write_text("#!/bin/sh\nexit 0\n")
+    (home / "work/.lonca.toml").unlink()
+    for f in registry.glob("*.json"):
+        f.rename(registry / "fixture.json")
     global_configs = {
         "opencode": (".config/opencode/opencode.json", '{"mcp":{"servers":{"kanzo":{"command":["kanzo","mcp"]}}}}'),
         "copilot": (".copilot/mcp-config.json", '{"mcpServers":{"kanzo":{"command":"kanzo","args":["mcp"]}}}'),

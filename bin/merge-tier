@@ -40,7 +40,10 @@ INSTRUCTIONS = {"agents.md", "agent.md", "claude.md", "gemini.md", "agents.overr
 RISKY_WORDS = re.compile(r"auth|login|session|permission|rbac|acl|payment|billing|checkout|crypto|token|password", re.I)
 # ban|role|claims|admin|moderation only as whole words of a path (split at non-letters and camelCase: AdminDashboard.tsx,
 # user_roles.go; not roleplay, urban, administrator): in a diff's text they hit ~1 in 4 of this repo's commits
-WORD_SET = {"ban", "bans", "role", "roles", "claims", "admin", "admins", "moderation"}
+# Prefix/suffix matches were measured on this repo's history (349 paths): 0 extra hits, but for "ban" they would hit
+# urban, bank, band, banner; so the compounds are named: claim, sysadmin, superadmin, banlist.
+WORD_SET = {"ban", "bans", "role", "roles", "claim", "claims", "admin", "admins", "sysadmin", "superadmin", "banlist",
+            "moderation"}
 def path_words(p):
     return {w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", p)}
 TEST = re.compile(r"(^|/)(tests?|__tests__|spec)/|(_test\.go|\.test\.[jt]sx?|\.spec\.[jt]sx?|(^|/)test_[^/]+\.py|_test\.py)$")

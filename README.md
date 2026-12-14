@@ -133,7 +133,7 @@ open the folder from Herdr to see the setup hint when the session starts.
 
 `lonca cleanup-merged [--dry-run] [dir]` runs the same checks for the worktrees of merged PRs now (merged, clean including untracked files, nothing running, no live terminal), without waiting for the idle age. Of the lanes it removes it also clears their containers, lane branch, temp folder and check copies; it touches nothing of a lane it keeps and does no network, temp, run or Go cache sweep. A folder that is not a registered project is an error.
 
-`lane` sets a brief's cards to doing in the background with one board read (`kanzo-sync set-all`); a card is left alone when its board lists repos and none is the lane's repo (matched by origin, or by resolved path for a local origin). This guards against a mistake, not against a lane that fakes its origin; failures go to `~/.cache/ai-runs/setup/kanzo-sync.log`.
+`lane` sets a brief's cards to doing in the background with one board read (`kanzo-sync set-all`); a card is left alone when its board lists no repos (one warning line per board; `lonca doctor` lists such boards a project uses: link the repo on the board), when none of the board's repos is the lane's repo (matched by origin, or by resolved path for a local origin), or when the board has no such card. This guards against a mistake, not against a lane that fakes its origin; failures go to `~/.cache/ai-runs/setup/kanzo-sync.log`.
 
 Run `ai-cleanup --dry-run` to preview linked worktree cleanup for registered repositories, including
 worktrees created outside `lane`. Worktree discovery requires Git 2.36 or newer. It keeps primary,
@@ -429,7 +429,7 @@ Crush and Amp take no starting prompt, so they get the rules and skills but don'
 the tests, and its prompt asks for every finding in its final message. Both accept an optional branch or sha.
 `--review` needs a Git repository (there is no copy to review in place, so a plain folder is refused). Its lane environment blocks
 pushes to `origin` (`GIT_CONFIG_*` gives `remote.origin.pushurl` a value that fails, without touching the project's own config),
-but a shell can still push to an explicit URL and write inside its copy: this is a guard, not a boundary. On an omp lane,
+a pre-push hook in the lane's temp folder (`core.hooksPath` through the same variables) refuses every push, an explicit URL too (`git push --no-verify` or `git -c core.hooksPath=` skips it; it also replaces the project's own hooks in that lane), and `gh` in a review lane is `config/review-lane/gh`, which passes read subcommands only (`pr view|diff|list|checks|status`, `issue view|list|status`, `repo view`, `run`/`release view|list`, `auth status` without flags, and `api` with only `--jq`, `--paginate`, `--slurp`, `--cache`, `--template`, plus `-f/-F` for a GraphQL query) and refuses everything else, flag clusters, `-X`, `--input` and `-H` included. A shell can still call the real `gh` by its full path and write inside its copy: this is a guard, not a boundary. On an omp lane,
 `--slow <provider/model>` and `--smol <provider/model>` set omp's helper models (its `/review` runs on them): the launch plan
 decides each one (named and allowed; the lane's own model in a restricting project; the Copilot Claude defaults elsewhere on
 `omp:github-copilot/*`), stores the plan in the lane record before the start and confirms it once the agent is ready (read and
