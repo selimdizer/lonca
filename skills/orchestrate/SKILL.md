@@ -18,7 +18,7 @@ Routing table: `~/lonca-local/routing.md` if it exists, else `~/lonca/routing.md
 Skills-only use (a Lonca command is not on PATH):
 - No `lane`: dispatch each worker as a subagent in its own git worktree and branch, with the same brief, and read its result; checkers get their own copy of the head.
 - No `merge-pr`: never merge a PR yourself; report it ready and ask the owner to merge.
-- No `test-slot`: run the command directly.
+- No `~/lonca/bin/test-slot`: run the command directly.
 - No `lonca` ledger, `deja`, `merge-evidence`, `merge-tier` or Kanzo: read memory and the project's decision files, keep checker results in `$RUN` and derive the tier by the `merge-tier` path rules, and put open questions in the report.
 - No `gh-wait-comments`: wait with `gh pr checks <n> --watch` or `gh run watch --exit-status`, and check comments once before reporting.
 - Non-code work (writing, research, notes): no git worktree, branch, PR or CI is needed unless the owner asks; the same rules apply without them.
@@ -67,7 +67,7 @@ Focus:           the invariant at stake; the cheapest wrong fix to avoid; when t
 Risks:           the specific ways this change can fail, one per line
 Paths:           files/dirs this lane may touch
 Never:           what must not happen (scope, APIs, data)
-Quality bar:     tests required, standards (read `~/lonca/standards/engineering.md` and `~/lonca/standards/signal.md`), the `verify` skill if present; focused tests for what changed (`required_checks` and CI cover the rest; a wider suite only if you say so here, via `~/lonca/bin/test-slot -- <command>`, or directly when test-slot is absent); a suite counts as passed only with its own summary line quoted in the report; root cause first, one `Root cause:` sentence per item in the report, no symptom patches; report to the exact result path
+Quality bar:     tests required, standards (read `~/lonca/standards/engineering.md` and `~/lonca/standards/signal.md`), the `verify` skill if present; focused tests for what changed (`required_checks` and CI cover the rest; a wider suite only if you say so here, via `~/lonca/bin/test-slot -- <command>`, or directly when that command is absent); a suite counts as passed only with its own summary line quoted in the report; root cause first, one `Root cause:` sentence per item in the report, no symptom patches; report to the exact result path
 Assumptions:     the open choices you settled yourself (step 1), one line each
 Worktree/branch: <path> / <branch>
 Base:            <branch the PR targets> (omit for the remote's default branch)
