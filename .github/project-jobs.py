@@ -465,6 +465,12 @@ with patch("shutil.rmtree", remove):
     summary = home / ".local/state/lonca/cleanup.log"
     last = summary.read_text().splitlines()[-1]
     assert re.search(r"removed \d+, go cache [\d.]+ -> [\d.]+ GB, warnings \d+, errors 0$", last), last
+    # a warning (btrfs pressure here) counts as a warning, not as an error
+    run("python3", "-c", "import sys, runpy; bin_dir = sys.argv[1]; sys.path.insert(0, bin_dir); import lonca_disk; "
+        "lonca_disk.btrfs_warning = lambda raw: 'btrfs pressure'; sys.argv = ['ai-cleanup']; "
+        "runpy.run_path(bin_dir + '/ai-cleanup', run_name='__main__')", BIN)
+    last = summary.read_text().splitlines()[-1]
+    assert re.search(r"warnings 1, errors 0$", last), last
     summary.write_text("old\n" * 600)
     run(BIN / "ai-cleanup")
     lines = summary.read_text().splitlines()
@@ -501,6 +507,7 @@ with patch("shutil.rmtree", remove):
     nogo = dict(env, PATH=os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if not (Path(p) / "go").exists()))
     done = subprocess.run([str(BIN / "ai-cleanup")], env=nogo, capture_output=True, text=True)
     assert done.returncode == 0 and "Go build cache" not in done.stdout and len(names()) == 3, done
+    assert "go cache skipped (no go)," in summary.read_text().splitlines()[-1], summary.read_text()[-200:]
     # a symlinked GOCACHE is followed to the real cache; the `gocache` config key wins over `go env`
     link = home / "gocache-link"
     link.symlink_to(gocache)
@@ -752,8 +759,8 @@ esac
     assert out.count("kanzo board orphan: linked to no registered checkout; skipped") == 1, out
     # the brief's cards: "Card:" mid-line, a "Cards:" list, duplicates once, other `x#1` text ignored
     brief = home / "cards.brief.md"
-    brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006, lonca#1555 and see foo#9\nDiscard: bar#3\nCard: lonca#1554\n")
-    assert run(BIN / "kanzo-sync", "cards", brief).split() == ["lonca#1554", "lonca#1006", "lonca#1555"], run(BIN / "kanzo-sync", "cards", brief)
+    brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006; lonca#1555 / foo#9 (any separator)\nDiscard: bar#3\nCard: lonca#1554\n")
+    assert run(BIN / "kanzo-sync", "cards", brief).split() == ["lonca#1554", "lonca#1006", "lonca#1555", "foo#9"], run(BIN / "kanzo-sync", "cards", brief)
     brief.write_text("no card here\n")
     assert run(BIN / "kanzo-sync", "cards", brief).strip() == ""
 
@@ -2291,6 +2298,19 @@ print("record ok")
     good_temp.mkdir()
     run(BIN / "lane-record", "valid-fixture", root, "", "fixture", "main",
         bad / "valid", "test#2", "main", root, root, good_temp)
+    # A lane of another registered project naming a card of this board never sets that card's url (isolation).
+    root_b = home / "project-b"
+    root_b.mkdir()
+    run("git", "-C", root_b, "init", "-q")
+    run("git", "-C", root_b, "remote", "add", "origin", "https://example.invalid/proj/b.git")
+    (root_b / ".lonca.toml").write_text('name = "projb"')
+    common_b = root_b / ".git"
+    st_b = common_b.stat()
+    (registry / (hashlib.sha256(os.fsencode(root_b)).hexdigest() + ".json")).write_text(json.dumps({"root": str(root_b), "repos": {str(root_b): {
+        "ready": True, "common": str(common_b), "identity": [st_b.st_dev, st_b.st_ino]}}}))
+    temp_b = temp / "lane-b-record"
+    temp_b.mkdir()
+    run(BIN / "lane-record", "b-fixture", root_b, "", "fixture", "main", bad / "b", "test#5", "main", root_b, root_b, temp_b)
     # Older records may lack both the lead and the run folder identity needed for cleanup.
     good_record = bad / "valid.lane.json"
     good_data = json.loads(good_record.read_bytes())
@@ -2298,7 +2318,7 @@ print("record ok")
     del good_data["lead"]
     good_data["card"] = "test#2 test#3"   # a lane with several cards: the PR url goes on each
     good_record.write_text(json.dumps(good_data))
-    board["projects"][0]["tasks"] += [{"key": "test#2", "status": "doing"}, {"key": "test#3", "status": "doing"}]
+    board["projects"][0]["tasks"] += [{"key": "test#2", "status": "doing"}, {"key": "test#3", "status": "doing"}, {"key": "test#5", "status": "doing"}]
     (stubs / "kanzo").write_text("#!/bin/sh\necho '" + json.dumps(board) + "'\n")
     gh.write_text("""#!/bin/sh
 case "$*" in
@@ -2318,6 +2338,7 @@ esac
     assert "test#2: url -> https://example.invalid/own/repo/pull/2 (lane valid-fixture)" in synced, synced
     assert "test#2: doing -> review: PR open" in synced, synced
     assert "test#3: url -> https://example.invalid/own/repo/pull/2 (lane valid-fixture)" in synced, synced
+    assert "test#5: not linked to a PR of lane b-fixture" in synced and "test#5: url ->" not in synced, synced
     scanned = subprocess.run(["python3", "-c",
                               "import sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import records, registered; "
                               "projects = registered(); list(records(projects)); list(records(projects))", BIN],

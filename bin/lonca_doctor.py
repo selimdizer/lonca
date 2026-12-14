@@ -315,16 +315,21 @@ def checkout_check():
         fail(f"~/lonca {'is on a detached HEAD and ' if branch == 'HEAD' else ''}has no origin/main",
              f"git -C {q(LIVE)} switch -c {saved} && {add}" if branch == "HEAD" else add)
     elif head != origin:
-        state = ", ".join(part for part in (f"{behind} behind" if behind not in (None, "0") else "",
-                                            f"{ahead} ahead of" if ahead not in (None, "0") else "") if part) or "differs from"
+        state = ("cannot compare with" if ahead is None else
+                 ", ".join(part for part in (f"{behind} behind" if behind != "0" else "",
+                                             f"{ahead} ahead of" if ahead != "0" else "") if part) or "differs from")
         if ahead == "0":
             fix = f"git -C {q(LIVE)} pull --ff-only"
         elif ahead is None and branch != "HEAD":
             fix = f"git -C {q(LIVE)} fetch origin"
         else:
-            fix = (f"git -C {q(LIVE)} switch -c {saved} && git -C {q(LIVE)} branch -f main origin/main "
+            main = stdout("git", "-C", LIVE, "rev-parse", "--verify", "refs/heads/main")
+            # `branch -f main` would drop commits only local main holds, so a detached HEAD saves main as well
+            keep_main = (f"git -C {q(LIVE)} branch local-main-{time.strftime('%Y-%m-%d')}-{main[:7]} main && "
+                         if branch == "HEAD" and main and main not in (head, origin) else "")
+            fix = (f"git -C {q(LIVE)} switch -c {saved} && {keep_main}git -C {q(LIVE)} branch -f main origin/main "
                    f"&& git -C {q(LIVE)} switch main")
-        fail(f"~/lonca is {'on a detached HEAD, ' if branch == 'HEAD' else ''}{state} origin/main", fix)
+        fail(f"~/lonca {'is on a detached HEAD, ' if branch == 'HEAD' else 'is ' if ahead is not None else ''}{state} origin/main", fix)
     if not count and branch == "main" and head == origin:
         ok("~/lonca is clean, on main and equal to origin/main")
 

@@ -53,7 +53,7 @@ if sys.argv[1:2] == ["cards"]:
         text = open(sys.argv[2], encoding="utf-8", errors="replace").read()
     except (IndexError, OSError) as error:
         sys.exit(f"usage: kanzo-sync cards <brief-file> ({error})")
-    found = [c for m in re.finditer(rf"(?<![A-Za-z])Cards?:[ \t]*({TOKEN}(?:[ \t,]+{TOKEN})*)", text) for c in re.findall(TOKEN, m[1])]
+    found = [c for m in re.finditer(r"(?<![A-Za-z])Cards?:(.*)", text) for c in re.findall(TOKEN, m[1])]   # every card to the end of the line
     print(" ".join(dict.fromkeys(found)))
     sys.exit(0)
 
@@ -78,9 +78,17 @@ if not GH:
 def link_lane_prs():
     """A lane's PR -> its card's URL (the lane record names the card and branch); cards that already have a URL are kept."""
     urls = {t["key"]: t.get("url") for p in board["projects"] for t in p.get("tasks", [])}
+    board_of = {t["key"]: p["slug"] for p in board["projects"] for t in p.get("tasks", [])}
     for _, rec in records(projects):
         branch, repo = rec.get("branch"), rec.get("repo")
-        cards = [c for c in (rec.get("card") or "").split() if c in urls and not urls[c]]   # a record may name several cards
+        cards = []
+        for c in (rec.get("card") or "").split():   # a record may name several cards
+            if c not in urls or urls[c]:
+                continue
+            if repo_pair.get(str(rec.get("repo"))) not in allowed_for.get(board_of[c], set()):   # another project's board stays untouched
+                log(f"{c}: not linked to a PR of lane {rec['name']}: its repo is not one of board {board_of[c]}'s")
+                continue
+            cards.append(c)
         if not (cards and branch and repo):
             continue
         r = command(GH, "pr", "list", "--head", branch, "--state", "all", "--json", "url", "-q", ".[0].url", cwd=repo)
@@ -99,7 +107,7 @@ def link_lane_prs():
 
 
 # A board can contain URLs and repository links beyond the registered checkouts.
-origins = {}
+origins, repo_pair = {}, {}
 for root, project in projects.items():
     for path, entry in project["repos"].items():
         common = Path(path) / ".git"
@@ -115,6 +123,7 @@ for root, project in projects.items():
         parsed = urlsplit(url)
         full_name = parsed.path.strip("/").removesuffix(".git").lower()
         if parsed.hostname and full_name.count("/") == 1:
+            repo_pair[path] = (parsed.hostname.lower(), full_name)
             for slug in names([root]):
                 origins.setdefault(slug, set()).add((parsed.hostname.lower(), full_name))
 

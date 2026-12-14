@@ -207,6 +207,15 @@ def broken(base):
         run("sh", "-c", fix, env=env)
     after = doctor(home, env)
     assert "command tell" not in after.stdout and "command lanes" not in after.stdout, after.stdout
+    # origin/main present but git rev-list fails: "cannot compare", never "differs", and a detached HEAD still saves first
+    real_git = shutil.which("git")
+    (home / "stubs/git").write_text(f'#!/bin/sh\ncase "$*" in *rev-list*) exit 128 ;; esac\nexec {real_git} "$@"\n')
+    (home / "stubs/git").chmod(0o755)
+    out = doctor(home, env).stdout
+    assert "detached HEAD, cannot compare with origin/main" in out and "differs" not in out, out
+    line = out.splitlines()[next(n for n, l in enumerate(out.splitlines()) if "cannot compare with origin/main" in l) + 1]
+    assert "switch -c local-install-" in line, line
+    (home / "stubs/git").unlink()
     # no origin/main: the count is unknown, not "0 0"; a detached checkout still gets the save-first remedy
     run("git", "-C", str(live), "update-ref", "-d", "refs/remotes/origin/main", env=env)
     lines = doctor(home, env).stdout.splitlines()
@@ -301,12 +310,40 @@ def old_installer(base):
     assert "pull --ff-only" in fix and "clone" not in fix, fix
 
 
+def local_main_ahead(base):
+    """Detached HEAD with its own commit while local main also holds one origin lacks: the printed fix keeps both."""
+    home = base / "mainahead"
+    home.mkdir()
+    env = fixture(home)
+    stubs(home, env)
+    live = checkout(home, env)
+    git = lambda *a: run("git", "-C", str(live), "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *a, env=env).stdout.strip()
+    git("tag", "at-origin")
+    (live / "m.txt").write_text("main\n")
+    git("add", "m.txt")
+    git("commit", "-qm", "only on local main")
+    main_sha = git("rev-parse", "main")
+    git("checkout", "-q", "--detach", "at-origin")
+    (live / "d.txt").write_text("detached\n")
+    git("add", "d.txt")
+    git("commit", "-qm", "only on the detached head")
+    head_sha = git("rev-parse", "HEAD")
+    lines = doctor(home, env).stdout.splitlines()
+    fix = lines[next(n for n, l in enumerate(lines) if "on a detached HEAD, 1 ahead of origin/main" in l) + 1].split("fix: ", 1)[1]
+    run("sh", "-c", fix, env=env)
+    branches = git("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines()
+    kept = {b.split()[1] for b in branches if b.startswith("local-")}
+    assert {main_sha, head_sha} <= kept, (branches, fix)
+    assert git("rev-parse", "main") == git("rev-parse", "origin/main") and git("branch", "--show-current") == "main"
+
+
 if __name__ == "__main__":
     base = Path(tempfile.mkdtemp(prefix="lonca-doctor-"))
     try:
         healthy(base)
         broken(base)
         ahead(base)
+        local_main_ahead(base)
         kanzo_less(base)
         spaced(base)
         old_installer(base)

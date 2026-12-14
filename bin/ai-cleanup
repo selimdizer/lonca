@@ -510,7 +510,10 @@ def go_cache_trim():
         GO = "error"
         say(f"Go build cache not trimmed: go_cache_max_gb in ~/.config/lonca/config.toml is not a number: {raw_cap!r}")
         return
-    if cap_gb == 0 or not shutil.which("go"):
+    if cap_gb == 0:
+        return
+    if not shutil.which("go"):
+        GO = "skipped (no go)"
         return
     # the timer's environment lacks the user's shell exports: a `gocache` config key wins, then `go env` (honours `go env -w`)
     configured = run(str(bin_dir / "lonca-config"), "gocache").stdout.strip()
