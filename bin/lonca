@@ -1018,7 +1018,7 @@ def migration_roots(explicit):
     return sorted(result)
 
 
-def migrate(args):
+def migrate(args, check_only=False):
     from lonca_legacy import Legacy
     roots = migration_roots(args.roots)
     if not roots:
@@ -1044,7 +1044,7 @@ def migrate(args):
                 migration_preview(project, found[project.root])
             preview.cleanup(upcoming=managed_claude)
             preview.timers()
-    if args.dry_run:
+    if args.dry_run or check_only:
         return
     legacy = Legacy()
     legacy.prune()
@@ -1381,6 +1381,8 @@ def main():
     agents = args.agents.split(",") if getattr(args, "agents", None) is not None else None
     if agents is not None and set(agents) - set(AGENTS):
         parser.error("--agents accepts " + ",".join(AGENTS))
+    if args.command == "migrate":
+        migrate(args, check_only=True)   # a refused run leaves nothing behind, not even the registry folder; the locked run checks again
     # Serialize overlapping init/remove calls without leaving a stale lock after interruption.
     REGISTRY.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(REGISTRY, os.O_RDONLY)

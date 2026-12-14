@@ -199,6 +199,16 @@ def status_of(term):
     return st.get("state") if isinstance(st, dict) else st
 
 
+def stoppable(rec, term, auto):
+    """Idle or done; or (not on lane-watch's own) in hc state "error" with a provider quota/limit error as the last thing in the agent's session log: it stops on its own, the worktree stays."""
+    if status_of(term) in ("idle", "done"):
+        return True
+    if auto or status_of(term) != "error":
+        return False
+    log = lonca_stuck.session_log(rec)
+    return bool(log and lonca_stuck.limit_message(lonca_stuck.harness_of(rec.get("agent")), lonca_stuck.tail_entries(log)))
+
+
 def alive(term):
     return bool(term) and term.get("state") == "live"
 
@@ -242,7 +252,7 @@ def pause(name, auto):
     if (term.get("labels") or {}).get("lonca.run") != rec["temp"]:
         sys.exit(f"lane --pause: terminal {name} is not this lane's (its lonca.run label differs): left alone")
     # a mark with a live agent: a pause that stopped halfway (crash) or a lane that runs again; decided by what it does now
-    if status_of(term) not in ("idle", "done"):
+    if not stoppable(rec, term, auto):
         if prior.get("paused"):
             unmark(path)
             sys.exit(f"lane --pause: {name} runs again ({status_of(term) or 'no status'}): paused mark taken back")
@@ -269,7 +279,7 @@ def pause(name, auto):
     with state_lock(path):   # first: from now on lane-watch skips this lane, whatever happens to its terminal next
         save(path, {**read_state(path), "paused": True, "paused_at": paused_at, "session": sid})
     term2, known2 = hc_term(name)   # the agent may have started working since the first look: stop only an idle one
-    if not known2 or not alive(term2) or status_of(term2) not in ("idle", "done"):
+    if not known2 or not alive(term2) or not stoppable(rec, term2, auto):
         unmark(path, paused_at, prior)
         sys.exit(f"lane --pause: {name} changed while pausing ({status_of(term2) or 'no status'}): not paused")
     bad = stop_lane_terminal(name, rec, WAIT, term2)   # the terminal and pid of the second look: no lookup between check and stop

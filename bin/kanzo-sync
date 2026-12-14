@@ -240,10 +240,11 @@ for proj in board["projects"]:
             new, why = "done", f"{'PR merged' if merged else ('PR closed without merge' if is_pr else 'issue closed')} ({repo}#{n})"
         elif is_pr and t["status"] in ("todo", "doing"):
             new, why = "review", f"PR open ({repo}#{n})"
-        if new == "done" and why in {c.get("body") for c in t.get("comments", [])}:
+        own = {c.get("body") for c in t.get("comments", []) if c.get("author") == "kanzo-sync"}   # the marker counts only from our own client: anyone else's comment is not it
+        if new == "done" and why in own:
             # this card was already closed for this PR: someone reopened it after that, and the reopen wins
             note = f"{why}: card was reopened after kanzo-sync closed it; left open"
-            if note not in {c.get("body") for c in t.get("comments", [])}:
+            if note not in own:
                 log(f"{t['key']}: {note}")
                 if k:
                     comment(t["key"], note)

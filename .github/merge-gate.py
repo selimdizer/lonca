@@ -181,7 +181,7 @@ def main(home):
     for name, high in (("firestore.rules", 1), ("android/app/build.gradle.kts", 1), ("ios/Runner/Info.plist", 1),
                        ("fastlane/Fastfile", 1), ("lib/admin/page.dart", 1), ("src/user_roles.ts", 1),
                        ("src/AdminDashboard.tsx", 1), ("src/UserRoles.ts", 1), ("src/adminPanel.ts", 1), ("pkg/user_roles.go", 1),
-                       ("src/HTTPAdmin.go", 1), ("src/claim.ts", 1), ("src/sysadmin.go", 1), ("src/banlist.go", 1), ("src/urban.ts", 0), ("src/bank.ts", 0), ("src/roleplay.ts", 0), ("src/Administrator.ts", 0)):
+                       ("src/HTTPAdmin.go", 1), ("src/claim.ts", 1), ("src/sysadmin.go", 1), ("src/siteadmin.go", 1), ("src/superuser.go", 1), ("src/WebAdmins.ts", 1), ("src/abuser.ts", 0), ("src/refuser.ts", 0), ("src/banlist.go", 1), ("src/urban.ts", 0), ("src/bank.ts", 0), ("src/roleplay.ts", 0), ("src/Administrator.ts", 0)):
         got = tier_of([dict(path=name, additions=1, deletions=0)], {})[0]
         assert (got == "high") == bool(high), (name, got)
 
