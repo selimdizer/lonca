@@ -544,6 +544,25 @@ runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
     fresh_cache()
     kept = [entry(i, "d", 12, "dir") for i in range(3)]
     assert "left alone" in run(BIN / "ai-cleanup") and len(names()) == 3
+    # The timer explains an unenforceable cap once an hour without removing entries.
+    fake_cache_clock = """import sys, runpy, time
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import lonca_go_cache as cache
+now = float(sys.argv[2])
+cache.time = SimpleNamespace(time=lambda: now, monotonic=time.monotonic)
+sys.argv = ["ai-cleanup", "--go-cache-only"]
+runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
+"""
+    check_at = time.time()
+    before = summary.read_bytes()
+    assert "left alone" in run("python3", "-c", fake_cache_clock, BIN, str(check_at))
+    first = summary.read_bytes()
+    assert first != before and b"(age floor)" in first.splitlines()[-1] and len(names()) == 3
+    assert not run("python3", "-c", fake_cache_clock, BIN, str(check_at + 3599))
+    assert summary.read_bytes() == first
+    assert "left alone" in run("python3", "-c", fake_cache_clock, BIN, str(check_at + 3600))
+    assert summary.read_bytes() != first and len(names()) == 3
     # still above twice the cap after the 24 h floor: emergency trim with a 2 h floor, the newest stay
     fresh_cache()
     ents = [entry(i, "d", 3 + i, "file") for i in range(8)] + [entry(20, "d", 0.5, "file")]

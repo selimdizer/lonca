@@ -12,7 +12,7 @@ import sys
 import time
 from typing import NamedTuple, Optional
 
-from lonca_disk import GIB, _btrfs_mount, disk_space
+from lonca_disk import BtrfsSpace, GIB, _btrfs_mount, btrfs_pressured, disk_space
 from lonca_registry import DEFAULT_TMPDIR, STATE, WORKTREE_ROOT, read_state, save, state_lock
 from lonca_settings import read_settings
 
@@ -26,10 +26,9 @@ LIMITS = {
     "health_memory_full_pct": 10,
     "health_io_some_pct": 30,
     "health_io_full_pct": 15,
-    "health_io_ms": 50,
+    "health_io_ms": 0,
     "health_disk_pct": 90,
     "min_unallocated_gb": 20,
-    "health_metadata_pct": 90,
 }
 TICKS = {"health_bad_ticks": 2, "health_good_ticks": 2}
 
@@ -40,6 +39,7 @@ class Metric(NamedTuple):
     unit: str
     setting: Optional[str] = None
     low: bool = False
+    btrfs_usage: Optional[BtrfsSpace] = None
 
     def display(self):
         return f"{self.name} {self.value:.3g}{self.unit}" if self.value is not None else f"{self.name} unavailable"
@@ -48,6 +48,8 @@ class Metric(NamedTuple):
         limit = limits.get(self.setting, 0)
         if limit == 0:
             return False
+        if self.setting == "min_unallocated_gb":
+            return btrfs_pressured(self.btrfs_usage, limit)
         if self.value is None:
             return None
         return self.value < limit if self.low else self.value >= limit
@@ -154,9 +156,8 @@ def disks(tmpdir):
                 mounts.add(mount)
                 _, space = disk_space(path, btrfs_cache=btrfs_cache, timeout=5)
                 yield Metric(name + " btrfs unallocated", space.unallocated / GIB if space else None,
-                             " GiB", "min_unallocated_gb", low=True)
-                yield Metric(name + " btrfs metadata", percent(space.metadata_used, space.metadata_total) if space else None,
-                             "%", "health_metadata_pct")
+                             " GiB", "min_unallocated_gb", low=True, btrfs_usage=space)
+                yield Metric(name + " btrfs metadata", percent(space.metadata_used, space.metadata_total) if space else None, "%")
         except OSError:
             yield Metric(name, None, "%", "health_disk_pct")
 

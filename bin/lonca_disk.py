@@ -101,8 +101,15 @@ def _min_unallocated():
     raise ValueError(f"min_unallocated_gb in Lonca's config.toml must be a non-negative number: {raw!r}")
 
 
+def btrfs_pressured(usage, minimum):
+    """Check the unallocated and metadata limits together, or report unavailable usage."""
+    if usage is None:
+        return None
+    return usage.unallocated < minimum * GIB and 10 * usage.metadata_used > 9 * usage.metadata_total
+
+
 def _pressure(usage, minimum):
-    if usage is None or usage.unallocated >= minimum * GIB or 10 * usage.metadata_used <= 9 * usage.metadata_total:
+    if not btrfs_pressured(usage, minimum):
         return None
     mount = shlex.quote(str(usage.mount))
     data_usage = 5 if usage.mixed else 10  # mixed data and metadata balance filters must match

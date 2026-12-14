@@ -11,7 +11,7 @@ Keys (all optional):
   test_slot_min_available_mib = 1024            minimum available MiB for a new heavy suite; 0 = off
   min_free_gb       = 20                        `lane` starts none with less free disk for TMPDIR or the worktrees; 0 = off
   pause_idle_min    = 15                        `lane-watch` pauses a lane idle this many minutes after its report (`lane --pause`); 0 = off
-  min_unallocated_gb = 20                       minimum unallocated GiB when btrfs metadata is over 90% used; 0 = off
+  min_unallocated_gb = 20                       minimum unallocated GiB when btrfs metadata is over 90% used (lane and health); 0 = off
   worktree_age_hours = 24                       `ai-cleanup` keeps linked worktrees with changes newer than this
   go_cache_max_gb   = 50                     Go build cache size cap checked every 15 minutes; 0 = off
   gocache           = ""                         Go cache folder for that trim; default `go env GOCACHE` (the timer has none of your shell exports)
@@ -23,9 +23,8 @@ Host health alert thresholds (0 disables an alert, readings are still shown):
   health_memory_full_pct   = 10      Linux memory PSI “full”, 60-second average percent
   health_io_some_pct       = 30      Linux I/O PSI “some”, 60-second average percent
   health_io_full_pct       = 15      Linux I/O PSI “full”, 60-second average percent
-  health_io_ms             = 50      macOS maximum per-disk mean transaction latency, milliseconds
+  health_io_ms             = 0       optional macOS alert on maximum per-disk mean latency, milliseconds
   health_disk_pct          = 90      used disk percent
-  health_metadata_pct      = 90      used btrfs metadata percent; unallocated space uses min_unallocated_gb
   health_bad_ticks         = 2       consecutive breached ticks to send a notice (positive integer)
   health_good_ticks        = 2       consecutive healthy ticks to re-arm (positive integer)
 """

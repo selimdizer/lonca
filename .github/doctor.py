@@ -154,6 +154,17 @@ def health(base):
     # A single breach, including one interrupted by an unknown tick, stays quiet.
     # The first episode fails twice, waits 30 then 60 minutes, and sends once.
     # Two healthy readings must be consecutive, so an unavailable reading cannot re-arm.
+    # A small btrfs volume can have low unallocated space with plenty of metadata headroom.
+    from lonca_disk import BtrfsSpace, GIB
+    for unallocated, used, expected in ((5, 40, False), (5, 90, False), (5, 91, True), (25, 98, False)):
+        usage = BtrfsSpace(base, unallocated * GIB, used, 100, False)
+        with patch.object(check, "_btrfs_mount", return_value=base), patch.object(
+                check, "disk_space", return_value=(10 * GIB, usage)):
+            readings_for_disk = [m for m in check.disks(str(base)) if "btrfs" in m.name]
+        assert len(readings_for_disk) == 2, readings_for_disk
+        assert [m.exceeded(limits) for m in readings_for_disk] == [expected, False], readings_for_disk
+    latency = check.Metric("I/O latency (max disk)", 500, " ms", "health_io_ms")
+    assert latency.exceeded(limits) is False and latency.exceeded({**limits, "health_io_ms": 250}) is True
     readings = (5, None, 5, 50, 5, 5, 5, 5, 5, 5, 5, 5, 50, 5, 50, None, 50, 50, 5, 5)
     with patch.object(check, "STATE", state), patch.object(check, "send_notice", side_effect=[False, False, True, True]) as notify:
         ticks = []

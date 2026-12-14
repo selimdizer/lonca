@@ -9,7 +9,7 @@ import stat
 import subprocess
 import time
 
-from lonca_registry import STATE, state_lock
+from lonca_registry import STATE, read_state, save, state_lock
 from lonca_walk import tree_entries
 
 BIN = Path(__file__).resolve().parent
@@ -112,6 +112,17 @@ def go_cache_trim(say, dry, *, cache_only=False):
         return measure_and_trim(cache, cap_gb, say, dry, cache_only)
 
 
+def age_floor_log_due(now):
+    # Cache ticks already hold the trim lock, so only one process can claim this hour.
+    receipt = STATE / "go-cache-age-floor.json"
+    previous = read_state(receipt)
+    last = previous.get("at") if isinstance(previous, dict) else None
+    if isinstance(last, (int, float)) and 0 <= now - last < HOUR:
+        return False
+    save(receipt, {"at": now})
+    return True
+
+
 def measure_and_trim(cache, cap_gb, say, dry, cache_only):
     try:
         device = cache.stat().st_dev
@@ -160,7 +171,7 @@ def measure_and_trim(cache, cap_gb, say, dry, cache_only):
         cutoff, _ = cutoff_for(2)
     if cutoff is None:
         floor = 2 if emergency else 24
-        if not cache_only or dry:
+        if not cache_only or dry or age_floor_log_due(now):
             say(f"Go build cache {cache}: {before} GB is over the {cap_gb:g} GB cap but no removable entries are older than {floor} h; left alone")
         return f"{before} -> {before} GB (age floor)"
 
