@@ -20,6 +20,9 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
 import ast, json, os, re, shlex, subprocess, sys
 from pathlib import Path
 
+BIN = Path(__file__).resolve().parent
+# An isolated interpreter omits the script directory, including through an installation symlink.
+sys.path.insert(0, str(BIN))
 from lonca_registry import PROJECT_MARKERS
 
 def fail(message):
@@ -154,7 +157,6 @@ def lane_env(path):
         print(f"export {name}={shlex.quote(value)}")
 
 def resource_shims(path, target):
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from lonca_test_resource import COMMAND_NAME, RESOURCE_NAME
 
     def bad(why):
@@ -214,7 +216,7 @@ def resource_shims(path, target):
 
     if rules:
         target.mkdir(mode=0o700)
-        guard = Path(__file__).resolve().with_name("lonca-resource-guard")
+        guard = BIN / "lonca-resource-guard"
         invoke = shlex.join([sys.executable, str(guard)])
         for command, prefixes in rules.items():
             shim = target / command

@@ -338,12 +338,13 @@ def main():
         slog.write_text(good)
         # Python 3.9 without tomllib: a resources form it cannot read is refused, not silently missed
         proj_dir = W / "ganbitera"
-        code = "import sys; sys.modules['tomllib'] = None; sys.argv = ['lonca-project', '--resources', sys.argv[1]]; exec(open(sys.argv[0] if False else '%s').read())" % (d / "bin" / "lonca-project")
+        code = "import runpy, sys; sys.modules['tomllib'] = None; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+        resources = [sys.executable, "-I", "-c", code, d / "bin" / "lonca-project", "--resources", W / "inline"]
         (W / "inline" / ".lonca.toml").write_text('name = "inline"\n[resources]\nsolo = { prefixes = [] }\n')
-        low = subprocess.run([sys.executable, "-c", code, str(W / "inline")], capture_output=True, text=True)
+        low = subprocess.run(resources, capture_output=True, text=True)
         assert low.returncode != 0 and "Python 3.11" in low.stderr, low
         (W / "inline" / ".lonca.toml").write_text('name = "inline"\n[resources.solo]\ncommands = ["x"]\n')
-        low = subprocess.run([sys.executable, "-c", code, str(W / "inline")], capture_output=True, text=True)
+        low = subprocess.run(resources, capture_output=True, text=True)
         assert low.stdout.split() == ["solo"], low
         # entries older than a week are dropped at the next write
         (nd / "tebli.log").write_text(json.dumps({"id": "old", "at": 1, "from": "x", "text": "old", "state": "open"}) + "\n")
