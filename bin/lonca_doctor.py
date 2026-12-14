@@ -37,7 +37,8 @@ def fail(message, fix):
     global problems
     problems += 1
     print(f"FAIL   {message}")
-    print(f"       fix: {fix}")
+    for line in [fix] if isinstance(fix, str) else fix:
+        print(f"       {line if line.startswith('by hand: ') else 'fix: ' + line}")
 
 
 def q(path):
@@ -291,14 +292,6 @@ def checkout_check():
     if dirty is None or branch is None or head is None:
         fail(f"cannot read the state of {LIVE}", f"check the checkout by hand: git -C {q(LIVE)} status")
         return
-    count = len(dirty.splitlines())
-    if count:
-        fail(f"~/lonca has {count} uncommitted change(s): agents load its rules from here",
-             "commit or discard them in ~/lonca so every agent reads the same rules")
-    if branch == "HEAD":
-        fail("~/lonca is on a detached HEAD, not main", f"git -C {q(LIVE)} switch main")
-    elif branch != "main":
-        fail(f"~/lonca is on branch {branch}, not main", f"git -C {q(LIVE)} switch main")
     gitdir = stdout("git", "-C", LIVE, "rev-parse", "--absolute-git-dir")
     fetched = Path(gitdir) / "FETCH_HEAD" if gitdir else None
     if fetched and fetched.is_file():
@@ -306,22 +299,69 @@ def checkout_check():
         info(f"last fetch {f'{days} day(s) ago' if days else 'today'}; run git fetch to compare with origin/main")
     else:
         info("no fetch recorded; run git fetch to compare with origin/main")
-    if origin is None:
-        fail("~/lonca has no origin/main", f"git -C {q(LIVE)} remote add origin https://github.com/selimdizer/lonca && git -C {q(LIVE)} fetch origin")
-    elif head != origin:
-        counts = stdout("git", "-C", LIVE, "rev-list", "--left-right", "--count", "origin/main...HEAD")
-        behind, ahead = (counts or "0\t0").split()
-        state = ", ".join(part for part in (f"{behind} behind" if behind != "0" else "",
-                                            f"{ahead} ahead of" if ahead != "0" else "") if part) or "differs from"
-        if ahead == "0":
-            fix = f"git -C {q(LIVE)} pull --ff-only"
-        else:
-            saved = f"local-install-{time.strftime('%Y-%m-%d')}-{head[:7]}"
-            fix = (f"git -C {q(LIVE)} switch -c {saved} && git -C {q(LIVE)} branch -f main origin/main "
-                   f"&& git -C {q(LIVE)} switch main")
-        fail(f"~/lonca is {state} origin/main", fix)
-    if not count and branch == "main" and head == origin:
+    counts = (stdout("git", "-C", LIVE, "rev-list", "--left-right", "--count", "origin/main...HEAD") or "").split() if origin else []
+    behind, ahead = (int(n) for n in counts) if len(counts) == 2 and all(n.isdigit() for n in counts) else (None, None)
+    main = stdout("git", "-C", LIVE, "rev-parse", "--verify", "refs/heads/main")
+    where = "detached" if branch == "HEAD" else "main" if branch == "main" else "other"
+    found = checkout_finding(q(LIVE), where, branch, ahead, behind, origin, len(dirty.splitlines()), time.strftime("%Y-%m-%d"), head, main)
+    if found:
+        fail(*found)
+    else:
         ok("~/lonca is clean, on main and equal to origin/main")
+
+
+def checkout_finding(live, where, branch, ahead, behind, origin, dirty, stamp, head, main):
+    """The one finding for the state of ~/lonca, or None when it is clean, on main and equal to origin/main.
+
+    where: main | other (a branch) | detached; ahead/behind: commits vs origin/main, None when unknown (never 0);
+    origin: origin/main's sha or None; dirty: number of uncommitted changes; main: local main's sha or None.
+    Returns (message, remedies): the remedies are run in order; a remedy that starts with "by hand: " is not a command.
+    A remedy never drops a commit: HEAD (when detached or ahead) and local main are saved to branches first."""
+    git = f"git -C {live}"
+    known = ahead is not None and behind is not None
+    parts, fixes = [], []
+    if dirty:
+        parts.append(f"has {dirty} uncommitted change(s)")
+        fixes.append("by hand: commit or discard them in ~/lonca so every agent reads the same rules")
+    if where == "detached":
+        parts.append("is on a detached HEAD")
+    elif where == "other":
+        parts.append(f"is on branch {branch} (not main)")
+    # -C: a rerun after a partial failure finds the branch again (the name holds 12 hex digits of the commit it saves)
+    save_head = f"{git} switch -C local-install-{stamp}-{head[:12]}"
+    to_main = f"{git} switch main" if main else f"{git} switch -c main origin/main"   # no local main yet: make it
+    if origin is None:
+        parts.append("has no origin/main")
+        if where == "detached":
+            fixes.append(save_head)
+        fixes.append(f"{git} remote set-url origin https://github.com/selimdizer/lonca 2>/dev/null || {git} remote add origin https://github.com/selimdizer/lonca; {git} fetch origin")
+    elif not known:
+        parts.append("cannot compare with origin/main")
+        if where == "detached":
+            fixes.append(save_head)
+        fixes.append(f"by hand: find out why this fails: {git} rev-list --left-right --count origin/main...HEAD")
+    else:
+        if ahead:
+            parts.append(f"is {f'{behind} behind and ' if behind else ''}{ahead} ahead of origin/main")
+        elif behind:
+            parts.append(f"is {behind} behind origin/main")
+        keep_main = (f"{git} branch -f local-main-{stamp}-{main[:12]} main" if where != "main" and ahead and main and main not in (head, origin) else None)
+        if where == "main" and ahead:
+            fixes += [save_head, f"{git} branch -f main origin/main", to_main]
+        elif where == "main" and behind:
+            fixes.append(f"{git} merge --ff-only origin/main")
+        elif where == "other":
+            fixes.append(to_main)   # the branch keeps its commits; the next run looks at main
+        elif where == "detached":
+            if ahead:
+                fixes += [save_head] + ([keep_main] if keep_main else []) + [f"{git} branch -f main origin/main", f"{git} switch main"]
+            else:
+                fixes.append(to_main)   # HEAD is already inside origin/main
+    if not parts:
+        return None
+    if dirty:   # committing changes what the other remedies would do: they are worked out again on the next run
+        fixes = fixes[:1]
+    return "~/lonca " + ", ".join(parts), fixes
 
 
 def plugin_check():

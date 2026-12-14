@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import select
+import shlex
 import shutil
 from pathlib import Path
 import subprocess
@@ -460,6 +461,25 @@ with patch("shutil.rmtree", remove):
     assert names() == sorted([old[3], new, "keep.txt", "abcd-d"]), names()
     assert (outside / f"{99:064x}-d").exists() and (gocache / "trim.txt").read_text() == "1"
     assert "Go build cache" in cleanup_log.read_text()
+    # one summary line per run in the state folder: what was removed, the Go cache before -> after, errors; last 500 lines kept
+    summary = home / ".local/state/lonca/cleanup.log"
+    last = summary.read_text().splitlines()[-1]
+    assert re.search(r"removed \d+, go cache [\d.]+ -> [\d.]+ GB, warnings \d+, errors 0$", last), last
+    # a warning (btrfs pressure here) counts as a warning, not as an error
+    run("python3", "-c", "import sys, runpy; bin_dir = sys.argv[1]; sys.path.insert(0, bin_dir); import lonca_disk; "
+        "lonca_disk.btrfs_warning = lambda raw: 'btrfs pressure'; sys.argv = ['ai-cleanup']; "
+        "runpy.run_path(bin_dir + '/ai-cleanup', run_name='__main__')", BIN)
+    last = summary.read_text().splitlines()[-1]
+    assert re.search(r"warnings 1, errors 0$", last), last
+    summary.write_text("old\n" * 600)
+    run(BIN / "ai-cleanup")
+    lines = summary.read_text().splitlines()
+    assert len(lines) == 500 and lines[0] == "old" and "go cache" in lines[-1], (len(lines), lines[-1])
+    cleanup_log.write_text("# old\n" * 600)
+    run(BIN / "ai-cleanup")
+    assert len(cleanup_log.read_text().splitlines()) <= 500   # the verbose log is bounded the same way
+    run(BIN / "ai-cleanup", "--dry-run")
+    assert len(summary.read_text().splitlines()) == 500   # a dry run writes nothing
     # nothing older than 24 h and under twice the cap: left alone (Go's "do not trim what was used in the last day")
     fresh_cache()
     kept = [entry(i, "d", 12, "dir") for i in range(3)]
@@ -482,10 +502,12 @@ with patch("shutil.rmtree", remove):
     cfg.write_text('go_cache_max_gb = "50GB"\n')
     out = run(BIN / "ai-cleanup")
     assert "go_cache_max_gb" in out and "not a number" in out and len(names()) == 3 and "not a number" in cleanup_log.read_text(), out
+    assert "go cache error, warnings 0, errors 1; Go build cache not trimmed" in summary.read_text().splitlines()[-1], summary.read_text()[-300:]
     cfg.write_text("go_cache_max_gb = 0.001\n")
     nogo = dict(env, PATH=os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if not (Path(p) / "go").exists()))
     done = subprocess.run([str(BIN / "ai-cleanup")], env=nogo, capture_output=True, text=True)
     assert done.returncode == 0 and "Go build cache" not in done.stdout and len(names()) == 3, done
+    assert "go cache skipped (no go)," in summary.read_text().splitlines()[-1], summary.read_text()[-200:]
     # a symlinked GOCACHE is followed to the real cache; the `gocache` config key wins over `go env`
     link = home / "gocache-link"
     link.symlink_to(gocache)
@@ -712,9 +734,15 @@ with patch("shutil.rmtree", remove):
     run("git", "-C", root, "remote", "add", "origin", "https://example.invalid/own/repo.git")
     tasks = [{"key": "test#" + str(i), "title": name, "status": "doing",
               "url": "https://example.invalid/" + name + "/issues/1"} for i, name in enumerate(("own/repo", "other/no"))]
-    board = {"projects": [{"slug": "test", "repos": ["own/repo", "other/no"], "tasks": tasks}]}
+    # the board "renamed" is found by its linked repo (the registered project is called "test"); "test" itself has
+    # no repos and is found by name; "orphan" is linked to nothing registered and is skipped with one line
+    board = {"projects": [{"slug": "renamed", "repos": ["own/repo", "other/no"], "tasks": tasks},
+                          {"slug": "test", "repos": [], "tasks": [{"key": "test#9", "title": "by name", "status": "doing",
+                                                                    "url": "https://example.invalid/own/repo/issues/1"}]},
+                          {"slug": "orphan", "repos": ["else/where"], "tasks": [{"key": "orphan#1", "title": "x", "status": "doing",  # lonca:allow-secret (a Kanzo card key, not a credential)
+                                                                                  "url": "https://example.invalid/own/repo/issues/1"}]}]}
     (stubs / "kanzo").write_text("#!/bin/sh\n"
-        'test "$*" = "export --project test --format json" || exit 1\n'
+        'test "$*" = "export --format json" || exit 1\n'
         + "echo '" + json.dumps(board) + "'\n")
     gh.write_text("""#!/bin/sh
 echo "$*" >> "$HOME/calls"
@@ -727,6 +755,14 @@ esac
 """)
     out = run(BIN / "kanzo-sync", "--dry-run")
     assert "own/repo#1" in out and "other/no" not in logs.read_text()
+    assert "test#0: doing -> done" in out and "test#9: doing -> done" in out and "orphan#1: doing" not in out, out
+    assert out.count("kanzo board orphan: linked to no registered checkout; skipped") == 1, out
+    # the brief's cards: "Card:" mid-line, a "Cards:" list, duplicates once, other `x#1` text ignored
+    brief = home / "cards.brief.md"
+    brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006; lonca#1555 / foo#9 (any separator)\nDiscard: bar#3\nCard: lonca#1554\n")
+    assert run(BIN / "kanzo-sync", "cards", brief).split() == ["lonca#1554", "lonca#1006", "lonca#1555", "foo#9"], run(BIN / "kanzo-sync", "cards", brief)
+    brief.write_text("no card here\n")
+    assert run(BIN / "kanzo-sync", "cards", brief).strip() == ""
 
     # Read lanes on temp copies: watched when the copy's marker names a registered project, else not.
     (stubs / "hc").write_text("""#!/usr/bin/env python3
@@ -1591,7 +1627,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         assert checks[-1].is_dir() and checks[-1].parent == wt_base and checks[-1].name.startswith("read-check-") and checks[-1] != cwt, r.stdout
         assert run("git", "-C", path, "rev-parse", "HEAD").strip() == run("git", "-C", cwt, "rev-parse", "HEAD").strip()
         assert not run("git", "-C", path, "branch", "--show-current").strip(), "not detached"
-        assert r.stdout.split("\n")[2].startswith(f"cd {path} && ") and f"lonca-role {role} <brief-file>" in r.stdout, r.stdout
+        assert r.stdout.split("\n")[2].startswith(f"cd {shlex.quote(path)} && ") and f"{shlex.quote(str(BIN / 'lonca-role'))} {role} <brief-file>" in r.stdout, r.stdout
     # lonca-role refuses from a scratch folder (no project: the plugin's roles are invisible there); from a copy it passes that check
     scratch = home / "scratch-dir"; scratch.mkdir()
     (home / "brief.md").write_text("x")
@@ -2246,6 +2282,8 @@ print("record ok")
     for field, value in (("branch", ["main"]), ("card", {}), ("started", "yesterday"), ("repo", "bad\u0000path")):
         result = str(bad / field)
         Path(result + ".lane.json").write_text(json.dumps({**lane, field: value, "result": result}))
+    result = str(bad / "nan")
+    Path(result + ".lane.json").write_text(json.dumps({**lane, "started": float("nan"), "result": result}))
     for field in ("base", "temp"):
         result = str(bad / ("missing-" + field))
         incomplete = {**lane, "result": result, "name": "incomplete-fixture"}
@@ -2260,13 +2298,27 @@ print("record ok")
     good_temp.mkdir()
     run(BIN / "lane-record", "valid-fixture", root, "", "fixture", "main",
         bad / "valid", "test#2", "main", root, root, good_temp)
+    # A lane of another registered project naming a card of this board never sets that card's url (isolation).
+    root_b = home / "project-b"
+    root_b.mkdir()
+    run("git", "-C", root_b, "init", "-q")
+    run("git", "-C", root_b, "remote", "add", "origin", "https://example.invalid/proj/b.git")
+    (root_b / ".lonca.toml").write_text('name = "projb"')
+    common_b = root_b / ".git"
+    st_b = common_b.stat()
+    (registry / (hashlib.sha256(os.fsencode(root_b)).hexdigest() + ".json")).write_text(json.dumps({"root": str(root_b), "repos": {str(root_b): {
+        "ready": True, "common": str(common_b), "identity": [st_b.st_dev, st_b.st_ino]}}}))
+    temp_b = temp / "lane-b-record"
+    temp_b.mkdir()
+    run(BIN / "lane-record", "b-fixture", root_b, "", "fixture", "main", bad / "b", "test#5", "main", root_b, root_b, temp_b)
     # Older records may lack both the lead and the run folder identity needed for cleanup.
     good_record = bad / "valid.lane.json"
     good_data = json.loads(good_record.read_bytes())
     del good_data["run_id"]
     del good_data["lead"]
+    good_data["card"] = "test#2 test#3"   # a lane with several cards: the PR url goes on each
     good_record.write_text(json.dumps(good_data))
-    board["projects"][0]["tasks"].append({"key": "test#2", "status": "doing"})
+    board["projects"][0]["tasks"] += [{"key": "test#2", "status": "doing"}, {"key": "test#3", "status": "doing"}, {"key": "test#5", "status": "doing"}]
     (stubs / "kanzo").write_text("#!/bin/sh\necho '" + json.dumps(board) + "'\n")
     gh.write_text("""#!/bin/sh
 case "$*" in
@@ -2285,6 +2337,8 @@ esac
     synced = run(BIN / "kanzo-sync", "--dry-run")
     assert "test#2: url -> https://example.invalid/own/repo/pull/2 (lane valid-fixture)" in synced, synced
     assert "test#2: doing -> review: PR open" in synced, synced
+    assert "test#3: url -> https://example.invalid/own/repo/pull/2 (lane valid-fixture)" in synced, synced
+    assert "test#5: not linked to a PR of lane b-fixture" in synced and "test#5: url ->" not in synced, synced
     scanned = subprocess.run(["python3", "-c",
                               "import sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import records, registered; "
                               "projects = registered(); list(records(projects)); list(records(projects))", BIN],
@@ -2292,6 +2346,11 @@ esac
     for field in ("base", "temp"):
         expected = f"skipped lane record {bad / ('missing-' + field + '.lane.json')}: missing {field}"
         assert scanned.stderr.splitlines().count(expected) == 1, scanned.stderr
+    for name, why in (("1", "not a JSON object"), ("branch", "branch is not a string"), ("card", "card is not a string"),
+                      ("started", "started is not a finite number"), ("nan", "started is not a finite number"),
+                      ("repo", "repo holds a NUL byte"), ("0", "unreadable (JSONDecodeError")):
+        line = [l for l in scanned.stderr.splitlines() if l.startswith(f"skipped lane record {bad / (name + '.lane.json')}: ")]
+        assert len(line) == 1 and why in line[0], (name, scanned.stderr)
     (stubs / "kanzo").write_text("#!/bin/sh\nexec /bin/sleep 30\n")
     hung_kanzo = subprocess.run([BIN / "kanzo-sync", "--dry-run"], env={**env, "LONCA_KANZO_SYNC_TIMEOUT": "0.2"},
                                  capture_output=True, text=True, timeout=10)

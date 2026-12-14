@@ -60,12 +60,16 @@ def marker_value(path, key):
                 match = re.match(r"[ \t]*" + re.escape(key) + r"[ \t]*=[ \t]*", line)
                 if match:
                     raw = line[match.end():].rstrip("\r\n")
-                    quoted = re.fullmatch(r"""(?:"([^"\\]*)"|'([^']*)')[ \t]*(?:#.*)?""", raw)
+                    quoted = re.fullmatch(r"""(?:"((?:[^"\\]|\\.)*)"|'([^']*)')[ \t]*(?:#.*)?""", raw)
+                    if quoted and quoted.group(2) is not None:
+                        return quoted.group(2)
                     if quoted:
-                        return quoted.group(1) if quoted.group(1) is not None else quoted.group(2)
-                    if key == "lane_memory_max":
-                        fail(f"lonca-project: lane_memory_max in {path}: must be a quoted systemd size such as \"8G\"")
-                    return None
+                        try:
+                            return json.loads('"' + quoted.group(1) + '"')   # TOML basic-string escapes read as JSON's
+                        except ValueError:
+                            pass
+                    # shortcut: no multi-line or exotic-escape strings before Python 3.11 (macOS 3.9); say so instead of using the folder name
+                    fail(f"lonca-project: {key} in {path}: this Python (< 3.11) reads only a single-line quoted string")
 
 def marker_name(path):
     return marker_value(path, "name")

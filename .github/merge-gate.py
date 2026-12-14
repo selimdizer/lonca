@@ -4,7 +4,7 @@ refuses, a PR that passes merges without any approval code (approval is a writte
 holder does not block, the base's settings are fetched (fail closed), only a worktree at the merged head is removed,
 and the tier reads every page of the PR's files and rates a short list high. required_checks and pre_merge_check come
 from the base's .lonca.toml."""
-import json, os, re, subprocess, sys, tempfile, time
+import json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 from lead_shell import lead_shell  # noqa: E402
@@ -149,6 +149,15 @@ def main(home):
     pr(1, worktree=False)
     r = merge(1, lane_env=dict(env, LONCA_LANE="fixture-x"))
     assert r.returncode == 1 and "refused in a lane" in r.stderr, r.stderr
+
+    # A7b: when the registry cannot say where lane worktrees are, the refusal says so (not "refused in a lane")
+    broken = home / "broken-home"
+    (broken / "lonca/bin").mkdir(parents=True)
+    shutil.copy(SRC / "bin/merge-pr", broken / "lonca/bin/merge-pr")
+    (broken / "lonca/bin/lonca_registry.py").write_text("import sys; sys.exit(1)\n")
+    r = subprocess.run([broken / "lonca/bin/merge-pr", "--dry-run", repo, "1", run, "x1"], env=dict(env, HOME=str(broken)),
+                       cwd=home, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and "cannot tell where Lonca's lane worktrees are" in r.stderr and "in a lane" not in r.stderr, r.stderr
 
     # A3: every page of the PR's files counts (a high-risk file after the first 100)
     (home / "files_1").write_text(DOC * 120 + '{"filename":".github/workflows/ci.yml","additions":1,"deletions":0,"status":"modified"}\n')
