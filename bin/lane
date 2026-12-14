@@ -6,12 +6,14 @@
 #     In a Git repo it reads a fresh detached worktree at origin's head of <branch-or-sha> (default: the remote's default
 #     branch), never your checkout; a folder outside Git is read in place
 #   lane --review <repo-dir> <name> omp:<provider/model> <brief-file> <result-file> [branch-or-sha]
-#     read-only review lane next to --read: same fresh copy of origin's head, but with bash, lsp and task too, so it can run
-#     git and the tests it needs; the prompt asks for every finding in its final message. Its answer is the report
+#     review lane next to --read: same fresh copy of origin's head (a Git repository is required), but with bash, lsp and task
+#     too, so it can run git and the tests it needs; the prompt asks for every finding in its final message. Its answer is the
+#     report; the copy's push URL is disabled, but bash is a shell (it can run commands and write inside its own copy)
 #   lane [--read|--review] [--slow <provider/model>] [--smol <provider/model>] ...
 #     --slow/--smol are an omp lane's helper models (its /review and small tasks): always <provider/model>, so a client project's
 #     allowed_providers covers them too. On an `omp:github-copilot/*` lane they default to Copilot's claude-sonnet-5.5/claude-opus-5.5
-#     (omp's own defaults are DeepSeek/GLM); name the family that did not write the code so omp's /review is independent
+#     (omp's own defaults are DeepSeek/GLM); name the family that did not write the code so omp's /review is independent. A
+#     project that lists allowed_providers needs both named on any other omp lane
 #   lane --close <name> [reason]
 #     the lead ends a lane on purpose: lane-watch will not report it STALLED; stops its terminal and work, removes its
 #     worktree (a read copy too) unless that has uncommitted changes or unpushed commits (then it is kept and says so),
@@ -92,14 +94,26 @@ else
 newagent=
 [ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--review] [--browser] [--slow <provider/model>] [--smol <provider/model>] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }
 repo=$1 branch=$2 agent=$3 brief=$(realpath "$4") result=$5 base=${6:-}
+self=$(dirname "$(realpath "$0")")
 # A helper model is an omp lane's, <provider/model>, and passes the project's allowed_providers (a client project's helpers stay
 # where its code may go). Checked before the spec so a non-omp lane hears why its flag does not apply.
 if [ -n "$slow$smol" ]; then
   case $agent in omp:*) ;; *) echo "lane --slow/--smol: omp lanes only (their helper models)" >&2; exit 2 ;; esac
-  [ -z "$slow" ] || python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" --helper "$slow" "$repo" >/dev/null || exit 2
-  [ -z "$smol" ] || python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" --helper "$smol" "$repo" >/dev/null || exit 2
+  [ -z "$slow" ] || python3 -I "$self/lonca_agent.py" --helper "$slow" "$repo" >/dev/null || exit 2
+  [ -z "$smol" ] || python3 -I "$self/lonca_agent.py" --helper "$smol" "$repo" >/dev/null || exit 2
 fi
-python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" "$agent" "$repo" || exit 2   # one parser for every spec (the resume's is checked by lane-pause, which knows the repo)
+python3 -I "$self/lonca_agent.py" "$agent" "$repo" || exit 2   # one parser for every spec (the resume's is checked by lane-pause, which knows the repo)
+# omp's own helper default is DeepSeek/GLM, which a project's allowed_providers must cover too: a Copilot lane's defaults are on
+# the lane's own provider (the parse above checked it), any other omp lane in a restricted project has to name both
+case $agent in omp:*)
+  allowed_list=$(python3 -I "$self/lonca_agent.py" --allowed "$repo") || exit 2
+  case $agent in omp:github-copilot/*) ;; *)
+    if [ -n "$allowed_list" ]; then
+      [ -n "$slow" ] && [ -n "$smol" ] ||
+        { echo "lane: $agent must name --slow and --smol: this project lists allowed_providers ($(printf '%s' "$allowed_list" | tr '\n' ' ')) and omp's own helper default (DeepSeek/GLM) is outside it" >&2; exit 2; }
+    fi ;;
+  esac ;;
+esac
 fi
 if [ $browser = 1 ]; then
   case $agent in claude:*) ;; *) echo "lane --browser: Claude lanes only (Codex/omp: not needed now)" >&2; exit 2 ;; esac
@@ -241,12 +255,17 @@ if [ $ro = 1 ]; then
     rcopy=$sha   # created below, once nothing can stop the lane any more
   fi
   ro_tools=read,grep,glob   # reading only: no shell, so nothing can be run or written
+  prompt="$prompt Read the brief at $brief and answer it from the code in this folder. Your final answer is saved as the report: at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section (facts a future session in this project would need, or none)."
   if [ $review = 1 ]; then
-    # a review must be able to run git and the tests it judges: bash, lsp and task come along; it still does not edit files
+    # a review must be able to run git and the tests it judges: bash, lsp and task come along. Everything the lane prompt
+    # already says (secrets, no other project, no progress messages) stays: the review paragraph is appended, not put in place.
     ro_tools=read,grep,glob,bash,lsp,task
-    prompt="Read the brief at $brief and review what it names in the code in this folder; you cannot edit files. Run what you need to judge it (git, the project's tests) and put every finding in your final message, each with file:line, why it is wrong and how to fix it. Your final answer is saved as the report: at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section (facts a future session in this project would need, or none)."
-  else
-    prompt="Read the brief at $brief and answer it from the code in this folder. Your final answer is saved as the report: at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section (facts a future session in this project would need, or none)."
+    prompt="$prompt You are reviewing: do not edit, commit or push anything. Run what you need to judge the code (git, the project's tests) and put every finding in your final message, each with file:line, why it is wrong and how to fix it."
+  fi
+  # a folder outside Git has no copy to review in: an agent with a shell would work in the owner's own checkout
+  if [ $review = 1 ] && [ -z "${rcopy:-}" ]; then
+    echo "lane --review: $repo is not a Git repository: a review runs in a fresh copy of origin's head, never in a folder in place (lane --read reads one in place)" >&2
+    exit 2
   fi
   quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
 else
@@ -416,6 +435,12 @@ PY
   if [ -n "${rcopy:-}" ]; then
     mkdir -p "$(dirname "$wt")"
     [ -d "$wt" ] || add_worktree -q --detach "$wt" "$rcopy"
+    # A review copy has a shell, so it could push into the real branches: give that copy its own push URL, a name that resolves
+    # to nothing. Git reads per-worktree config only once the repository enables it; the main checkout's own pushes stay as they are.
+    if [ $review = 1 ]; then
+      git -C "$repo" config extensions.worktreeConfig true
+      git -C "$wt" config --worktree remote.origin.pushurl DISABLED
+    fi
   fi
   # Record ownership before the terminal starts (a failed launch is still recoverable).
   if [ $resume = 1 ]; then

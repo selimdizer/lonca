@@ -303,20 +303,45 @@ def lane_routing(home, base, repo, brief, main):
                 ("claude:implementer", "anthropic"), ("codex:gpt-5:xhigh", "openai"), ("copilot:claude-sonnet", "github-copilot"),
                 ("agy:gemini-3", "google"), ("grok:grok-4", "x-ai"), ("omp:github-copilot/x", "github-copilot"),
                 ("opencode:zai/glm", "zai"), ("pi:openrouter/m", "openrouter"), ("omp:x", "None")]
+        # an omp lane outside Copilot has no named helpers of its own: a restricted project needs both, or omp's default (DeepSeek/GLM) leaves it
+        marker.write_bytes(b'allowed_providers = ["github-copilot", "opencode-go"]\n' + original)
+        r = lane(repo, "feat/omp-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "omp-other.result", main)
+        assert r.returncode == 2 and "must name --slow and --smol" in r.stderr and "opencode-go" in r.stderr, r.stderr
+        run(SRC / "bin/lane", "--slow", "opencode-go/deepseek-v4.1-flash", "--smol", "opencode-go/deepseek-v4.1-flash", repo,
+            "feat/omp-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "omp-other.result", main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1] and "--smol 'opencode-go/deepseek-v4.1-flash'" in argv[-1], argv[-1]
+        # the checkers are Claude-only: a list without anthropic leaves no checker, and lonca-role says so and why
+        r = subprocess.run([str(SRC / "bin/lonca-role"), "verifier", str(brief)], cwd=repo, capture_output=True, text=True,
+                           env={**os.environ, "PWD": str(repo)})
+        assert r.returncode == 2 and "no checker can run here" in r.stderr and "anthropic" in r.stderr, (r.returncode, r.stderr)
     finally:
         marker.write_bytes(original)
-    # `lane --review`: read-only like --read, but with a shell so it can judge what it finds; every finding in its final message
+    # `lane --review`: a read-only copy with a shell so it can judge what it finds; every finding in its final message
     result = run_dir / "review.result"
     run(SRC / "bin/lane", "--review", repo, "review-fixture", "omp:github-copilot/test", brief, result, main)
     argv = json.loads((home / "terminal.json").read_bytes())
     assert "--tools read,grep,glob,bash,lsp,task" in argv[-1], argv[-1]
-    assert "every finding in your final message" in argv[-1] and "you cannot edit files" in argv[-1], argv[-1]
+    assert "every finding in your final message" in argv[-1] and "do not edit, commit or push" in argv[-1], argv[-1]
+    # the review paragraph is appended: the lane's own rules (secrets, project scope) still reach it
+    assert "Never print secret files" in argv[-1] and "Stay inside this project" in argv[-1], argv[-1]
+    rec = json.loads(Path(str(result) + ".lane.json").read_bytes())
+    assert run("git", "-C", rec["worktree"], "config", "--get", "remote.origin.pushurl") == "DISABLED", rec
+    assert subprocess.run(["git", "-C", str(repo), "config", "--get", "remote.origin.pushurl"], capture_output=True).returncode, \
+        "the review copy's push URL leaked into the main checkout"
     assert not any(arg in ("--auto-approve", "--no-tools") for arg in argv), argv
     run(SRC / "bin/lane", "--read", repo, "read-plain", "omp:github-copilot/test", brief, run_dir / "read.result", main)
     argv = json.loads((home / "terminal.json").read_bytes())
     assert "--tools read,grep,glob " in argv[-1] + " " and "bash" not in argv[-1].split("--tools")[1].split("'")[0], argv[-1]
     r = lane("--read", "--review", repo, "both", "omp:github-copilot/test", brief, run_dir / "both.result", main)
     assert r.returncode == 2 and "one or the other" in r.stderr, r.stderr
+    # a review has no copy to run in outside Git: a plain folder in a project is refused, never reviewed in place
+    plain = base / "plain-project"
+    (plain / "inbox").mkdir(parents=True)
+    (plain / ".lonca.toml").write_text('name = "plain"')
+    r = lane("--review", plain / "inbox", "plain-review", "omp:github-copilot/test", brief, run_dir / "plain.result", main)
+    assert r.returncode == 2 and "is not a Git repository" in r.stderr, (r.returncode, r.stderr)
+    assert not list((home / ".herdr/worktrees").glob(f"*/read-plain-review-*"))
 
 
 def test(base):
@@ -758,6 +783,41 @@ if sys.argv[1] == "get":
     hc.chmod(0o755)
 
 
+def marker_reader(base):
+    """lonca#1011: a marker is a whole project file, so the routing keys are read and every other key or table is skipped, on
+    every supported Python (3.9 reads it line by line); one of our own keys in a form that reader cannot see is refused."""
+    project = base / "marker-project"
+    (project / "sub").mkdir(parents=True)
+    marker = project / ".lonca.toml"
+    probe = ("import sys; sys.path.insert(0, sys.argv[1]); import lonca_agent; "
+             "print(sorted(lonca_agent.allowed(sys.argv[2]) or []), lonca_agent.routing(sys.argv[2])[1])")
+
+    def read(*args):
+        return subprocess.run([sys.executable, "-c", probe, str(SRC / "bin"), *map(str, args)], capture_output=True, text=True)
+
+    marker.write_text('name = "marker"\nauto_merge = "low"\nrequired_checks = ["build"]\nhigh_paths = ["src/pay/*"]  # a comment\n'
+                      'allowed_providers = ["github-copilot", "anthropic"]\n\n[lane.env]\nDATABASE_URL = "postgres://lane@db.invalid/none"\n\n'
+                      '[resources.demo]\ncommands = ["gh workflow run deploy.yml"]\n\n[routing]\n'
+                      'implementer = ["claude:implementer:sonnet", "omp:github-copilot/claude-opus-5.5"]\n')
+    out = read(project / "sub")
+    assert out.returncode == 0 and "['anthropic', 'github-copilot']" in out.stdout and "claude:implementer:sonnet" in out.stdout, (out.stdout, out.stderr)
+    marker.write_text('name = "marker"\n')   # no routing key: no restriction, no fallbacks, no parse error
+    out = read(project / "sub")
+    assert out.returncode == 0 and out.stdout.startswith("[] {}"), out.stdout
+    marker.write_text('name = "marker"\nallowed_providers = [\n  "github-copilot",\n]\n')   # a form the old reader cannot see
+    out = read(project / "sub")
+    if sys.version_info < (3, 11):
+        assert out.returncode != 0 and "one one-line" in out.stderr, out.stderr
+    else:
+        assert out.returncode == 0 and "github-copilot" in out.stdout, out.stdout
+    marker.write_text('name = "marker"\n\n[routing]\nimplementer = [\n  "claude:implementer",\n]\n')
+    out = read(project / "sub")
+    if sys.version_info < (3, 11):
+        assert out.returncode != 0 and "[routing]" in out.stderr, out.stderr
+    else:
+        assert out.returncode == 0 and "claude:implementer" in out.stdout, out.stdout
+
+
 def smoke(base):
     home = base / "home"
     stubs = base / "stubs"
@@ -848,6 +908,7 @@ def smoke(base):
         config.write_text("min_free_gb = 0\nworktree_age_hours = 0\n")
         output = run("ai-cleanup", cwd=repo, env=linked_env)
         assert not read_wt.exists() and f"removed worktree {read_wt} " in output, output
+    marker_reader(base)
     print("per-project smoke passed (install, init, fake hc launch, deja MCP inside and outside)")
 
 

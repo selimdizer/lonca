@@ -4,7 +4,8 @@ and `lane-pause` (the handoff). `python3 lonca_agent.py <spec> [<project folder>
 It also reads the project marker's routing: `allowed_providers` (client work: no lane spec may spend quota on another provider)
 and `[routing] <role> = ["<spec>", ...]`, the specs a lead tries in order for that role, so one provider's limit moves the lane on.
 `python3 lonca_agent.py --provider <spec> [<project folder>]` prints the provider a spec spends quota on and checks it against
-the project; `--helper <provider/model> [<project folder>]` does the same for a lane's helper models (`lane --slow/--smol`)."""
+the project; `--helper <provider/model> [<project folder>]` does the same for a lane's helper models (`lane --slow/--smol`);
+`--allowed <project folder>` prints the project's allowed providers (nothing when it restricts nothing)."""
 import ast
 import os
 import re
@@ -64,8 +65,9 @@ def marker(start):
 
 
 def table(path):
-    """The marker's TOML. On Python < 3.11 only the two routing forms: `allowed_providers = [...]` and one-line
-    `[routing] <role> = [...]` entries; anything else is refused rather than read differently."""
+    """The marker's TOML. A marker is a whole project file, so Python < 3.11 skips every key and table Lonca does not read
+    here and reads only `allowed_providers = [...]` and one-line `[routing] <role> = [...]` entries; one of those in a form
+    this reader cannot see is refused, never read as absent."""
     try:
         import tomllib
     except ImportError:
@@ -80,18 +82,27 @@ def table(path):
             if not s:
                 continue
             if s.startswith("["):
-                if s != "[routing]":
-                    raise ValueError(f"{path}: this Python (< 3.11) reads only allowed_providers and a [routing] table with one-line arrays")
-                section = data.setdefault("routing", {})
+                section = "routing" if re.fullmatch(r"\[routing\]", s) else None
                 continue
-            m = re.fullmatch(r"([A-Za-z_][\w-]*)\s*=\s*(\[.*\])", s)
-            if not m:
-                raise ValueError(f"{path}: this Python (< 3.11) reads only one-line arrays, not: {s}")
-            try:
-                value = ast.literal_eval(m[2])
-            except (SyntaxError, ValueError):
-                raise ValueError(f"{path}: {m[1]} is not a list of strings")
-            (data if section is None else section)[m[1]] = value
+            m = re.fullmatch(r"([A-Za-z_][\w-]*)\s*=\s*(.*)", s)
+            if section == "routing":
+                value = None
+                if m and m[2].startswith("["):
+                    try:
+                        value = ast.literal_eval(m[2])
+                    except (SyntaxError, ValueError):
+                        value = None
+                if not isinstance(value, list):
+                    raise ValueError(f"{path}: this Python (< 3.11) reads only one-line [routing] <role> = [\"spec\", ...] entries, not: {s}")
+                data.setdefault("routing", {})[m[1]] = value
+            elif m and m[1] == "allowed_providers":
+                try:
+                    value = ast.literal_eval(m[2])
+                except (SyntaxError, ValueError):
+                    value = None
+                if not isinstance(value, list):
+                    raise ValueError(f"{path}: allowed_providers must be one one-line [\"provider\", ...] list on this Python (< 3.11)")
+                data[m[1]] = value
         return data
     try:
         with open(path, "rb") as f:
@@ -176,9 +187,14 @@ def helper(spec, repo=None):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    mode = args[0] if args and args[0] in ("--provider", "--helper") else None
+    mode = args[0] if args and args[0] in ("--provider", "--helper", "--allowed") else None
     try:
-        if mode:
+        if mode == "--allowed":   # the project's allowed_providers, one per line; nothing when it restricts nothing
+            if len(args) != 2:
+                sys.exit("usage: lonca_agent.py --allowed <project folder>")
+            for name in allowed(args[1]) or []:
+                print(name)
+        elif mode:
             if len(args) not in (2, 3):
                 sys.exit(f"usage: lonca_agent.py {mode} <value> [<project folder>]")
             spec, repo = args[1], args[2] if len(args) == 3 else None

@@ -330,7 +330,7 @@ implementer = ["claude:implementer:sonnet", "omp:github-copilot/claude-opus-5.5"
 reviewer = ["omp:github-copilot/claude-opus-5.5"]
 ```
 
-`allowed_providers` names the provider a spec spends quota on: the harness's own for `claude` (anthropic), `codex` (openai), `copilot` (github-copilot), `agy` (google) and `grok` (x-ai), the provider part of `omp:<provider>/<model>`, `opencode:`, `pi:`. `lane`, `lane --resume --agent` and `lonca-role` refuse a spec (or a `--slow`/`--smol` helper) outside the list, naming it; a spec whose provider cannot be told (`omp:<model>` without a provider) counts as not allowed. `[routing]` is read by the lead's workflow and shown by `lonca doctor` in the project folder: each spec with what the report already knows about it (installed, logged in, last limit notice), without asking a provider.
+`allowed_providers` names the provider a spec spends quota on: the harness's own for `claude` (anthropic), `codex` (openai), `copilot` (github-copilot), `agy` (google) and `grok` (x-ai), the provider part of `omp:<provider>/<model>`, `opencode:`, `pi:`. `lane`, `lane --resume --agent` and `lonca-role` refuse a spec (or a `--slow`/`--smol` helper) outside the list, naming it; a spec whose provider cannot be told (`omp:<model>` without a provider) counts as not allowed. omp's own helper default is DeepSeek/GLM, so an `omp:` lane that is not `omp:github-copilot/*` (whose defaults are Copilot's Claude models) must name both `--slow` and `--smol` in a project that lists providers. The checkers (`verifier`, `reviewer`, `security-auditor` through `lonca-role`) are Claude-only, so a list without `anthropic` means no checker can run there: `lonca-role` says so and names the way out (a review lane on an allowed provider, or widening the list). `lane --resume <name>` without `--agent` keeps the recorded agent and is not re-checked against the list. `[routing]` is read by the lead's workflow and shown by `lonca doctor` in the project folder: each spec with what the report already knows about it (installed, logged in, last limit notice), without asking a provider. On Python older than 3.11 the marker reader skips every key and table it does not need here (a marker is a whole project file); `allowed_providers` and `[routing]` still have to be one-line arrays.
 
 Lonca finds it the way mise and EditorConfig find theirs: a lane's worktree counts as its main repo, Lonca walks up from
 there, and the closest `.lonca.toml` (or `lonca.toml`) wins. A directory without a project marker in its ancestry is outside Lonca. Project-only
@@ -385,7 +385,10 @@ accidents, not a hostile agent: lanes have full permissions and can read any fil
 Crush and Amp take no starting prompt, so they get the rules and skills but don't run lanes.
 `lane --read` runs an omp agent on a fresh detached copy of origin's head with `read`, `grep` and `glob` only (no shell);
 `lane --review` is the same copy and one-shot report with `bash`, `lsp` and `task` too, for a review that has to run git or
-the tests, and its prompt asks for every finding in its final message. Both accept an optional branch or sha. On an omp lane,
+the tests, and its prompt asks for every finding in its final message. Both accept an optional branch or sha.
+`--review` needs a Git repository (there is no copy to review in place, so a plain folder is refused) and its copy's push URL is
+disabled so it cannot push into real branches, but `bash` is a shell: it can run commands and write inside its own copy, not a
+sandbox. On an omp lane,
 `--slow <provider/model>` and `--smol <provider/model>` set omp's helper models (its `/review` runs on them; `omp:github-copilot/*`
 defaults to `github-copilot/claude-sonnet-5.5`/`claude-opus-5.5` so nothing leaves Copilot): name the family that did not write
 the code there, and the provider must be in the project's `allowed_providers`.

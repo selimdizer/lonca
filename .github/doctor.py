@@ -147,7 +147,9 @@ def healthy(base):
     project.mkdir(parents=True)
     run("git", "init", "-q", str(project), env=env)
     marker = project / ".lonca.toml"
-    marker.write_text('name = "routed"\nallowed_providers = ["github-copilot", "anthropic"]\n\n[routing]\n'
+    marker.write_text('name = "routed"\nauto_merge = "low"\nrequired_checks = ["build"]\nhigh_paths = ["src/pay/*"]  # a comment\n'
+                      'allowed_providers = ["github-copilot", "anthropic"]\n\n[lane.env]\nDATABASE_URL = "postgres://lane@db.invalid/none"\n\n'
+                      '[resources.demo]\ncommands = ["gh workflow run deploy.yml"]\n\n[routing]\n'
                       'implementer = ["claude:implementer:sonnet", "codex:gpt-5.2:high"]\nreviewer = ["omp:github-copilot/claude-opus-5.5"]\n')
     result = doctor(home, env, cwd=project)
     assert result.returncode == 0, (result.stdout, result.stderr)
