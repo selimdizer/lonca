@@ -1461,6 +1461,55 @@ path.write_text(json.dumps(data))
         raise AssertionError("late kanzo-sync text never reached the log")
     time.sleep(0.5)
     assert not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")], list(klog.parent.iterdir())
+    # lonca#1749: kanzo-sync finishing at the wait edge leaves no temp file or late marker behind
+    for edge in ("0.85", "0.95", "1.05"):
+        kanzo.write_text('#!/bin/sh\nsleep ' + edge + '; echo near-edge >&2; exit 1\n')
+        kanzo.chmod(0o755)
+        try:
+            r = subprocess.run([SRC / "bin/lane", repo, "feat/edge-" + edge.replace(".", ""), "omp:example/small", carded,
+                                home / f".cache/ai-runs/fixture/run/edge-{edge}.result", main],
+                               capture_output=True, text=True, env={**os.environ, "LONCA_KANZO_WAIT": "1"}, timeout=60)
+        finally:
+            kanzo.unlink()
+        assert r.returncode == 0, r
+        for _ in range(40):
+            if not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")]:
+                break
+            time.sleep(0.05)
+        assert not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")], list(klog.parent.iterdir())
+    # lonca#1750: a lane start killed during the wait leaves at most a stale temp file, which the next cleanup removes
+    kanzo.write_text('#!/bin/sh\nsleep 2; echo killed-late-text >&2; exit 1\n')
+    kanzo.chmod(0o755)
+    try:
+        proc = subprocess.Popen([SRC / "bin/lane", repo, "feat/killed", "omp:example/small", carded,
+                                 home / ".cache/ai-runs/fixture/run/killed.result", main],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env={**os.environ, "LONCA_KANZO_WAIT": "30"})
+        for _ in range(100):
+            if [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")]:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("lane start made no kanzo temp file")
+        proc.kill()
+        proc.wait(timeout=10)
+        for _ in range(100):
+            if "killed-late-text" in klog.read_text():
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("killed lane's kanzo-sync never finished")
+        time.sleep(0.2)
+        leftovers = [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")]
+        old = time.time() - 2 * 86400
+        for path in leftovers:
+            os.utime(path, (old, old))
+        cleaned = subprocess.run([SRC / "bin/ai-cleanup"], capture_output=True, text=True, cwd=repo)
+        assert cleaned.returncode == 0, cleaned.stderr
+        assert "stale kanzo-sync temp" in cleaned.stdout, cleaned.stdout
+        assert not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")], list(klog.parent.iterdir())
+    finally:
+        kanzo.unlink()
     git(repo, "branch", "feat/left", main)
     left = Path(first["worktree"]).parent / "feat-left"
     git(repo, "worktree", "add", "-q", left, "feat/left")

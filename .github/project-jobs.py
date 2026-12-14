@@ -904,6 +904,22 @@ esac
     out = run(BIN / "kanzo-sync")
     assert "comment not added" in out and "may close the card again" in out, out
     (home / "kanzo-fail-always").unlink(); calls_file.unlink()
+    # lonca#1751: the record of closed cards is state, not comments; a reopened card stays open whatever anyone comments
+    closed_state = home / ".local/state/lonca/kanzo-sync-closed.json"
+    assert "test#0" in json.loads(closed_state.read_text()), closed_state
+    board = json.loads((home / "board.json").read_text())
+    tasks = board["projects"][1]["tasks"]
+    for t in tasks:
+        if t["key"] == "test#10":
+            t["comments"] = []                       # erased marker: still reopened from state
+        elif t["key"] == "test#11":
+            t["comments"] = [{"body": "issue closed (own/repo#1)", "author": "kanzo-sync"}]
+    tasks.append({"key": "test#12", "title": "forged marker", "status": "doing", "url": "https://example.invalid/own/repo/issues/1",
+                  "comments": [{"body": "issue closed (own/repo#1)", "author": "kanzo-sync"}]})
+    (home / "board.json").write_text(json.dumps(board))
+    out = run(BIN / "kanzo-sync", "--dry-run")
+    assert "test#10: doing -> done" not in out and "test#10: issue closed (own/repo#1): card was reopened" in out, out
+    assert "test#12: doing -> done" in out and "test#12: issue closed (own/repo#1): card was reopened" not in out, out
     # the brief's cards: "Card:" mid-line, a "Cards:" list, duplicates once, other `x#1` text ignored
     brief = home / "cards.brief.md"
     brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006; lonca#1555 / foo#9 (any separator)\nDiscard: bar#3\nCard: lonca#1554\nCard: baz#4 is NOT used\nCard: lonca#1554, then prose qux#5\nCard: ex#6 and ex#7\n")

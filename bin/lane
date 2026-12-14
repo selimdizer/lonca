@@ -600,14 +600,36 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
   # the cards: kanzo-sync runs beside the lane start and is waited for at most 5 s (a hung kanzo must not hold it). Its lines go to the log;
   # those ready in time are told here too (a card left alone because its board has no linked repos must not pass unseen). Its exit status never ends the lane.
   if [ -n "$card" ]; then
-    mkdir -p "$HOME/.cache/ai-runs/setup"; ksl="$HOME/.cache/ai-runs/setup/kanzo-sync.log"; kso="$ksl.$$"
-    ( "$HOME/lonca/bin/kanzo-sync" set-all doing "$repo" $card </dev/null >"$kso" 2>&1 || :; cat "$kso" >>"$ksl"; [ ! -e "$kso.late" ] || rm -f "$kso" "$kso.late" ) >/dev/null 2>&1 </dev/null &
+    setup="$HOME/.cache/ai-runs/setup"; ksl="$setup/kanzo-sync.log"; mkdir -p "$setup"
+    klock() { j=0; while ! mkdir "$ksl.lock" 2>/dev/null; do j=$((j+1)); [ $j -lt 200 ] || return 1; sleep 0.01; done; }
+    kunlock() { rmdir "$ksl.lock" 2>/dev/null || :; }
+    ksw=$(mktemp "$setup/kanzo-sync.log.$$.XXXXXX") || ksw=
+    if [ $resume = 1 ]; then
+      trap 'rc=$?; rm -f "$ksw"; [ $rc = 0 ] || python3 "$(dirname "$(realpath "$0")")/lane-pause" abort "$r_name" 2>/dev/null' EXIT
+    else
+      trap 'rm -f "$ksw"' EXIT
+    fi
+    trap 'rm -f "$ksw"; exit 130' INT TERM
+    koff=0
+    if klock; then [ ! -f "$ksl" ] || koff=$(wc -c < "$ksl" | tr -d ' '); kunlock
+    elif [ -f "$ksl" ]; then koff=$(wc -c < "$ksl" | tr -d ' '); fi
+    ( tmp=
+      trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
+      trap '[ -z "$tmp" ] || rm -f "$tmp"; exit 143' INT TERM HUP
+      tmp=$(mktemp "$setup/kanzo-sync.log.XXXXXX") || exit 0
+      "$HOME/lonca/bin/kanzo-sync" set-all doing "$repo" $card </dev/null >"$tmp" 2>&1 || :
+      if klock; then cat "$tmp" >>"$ksl"; kunlock; else cat "$tmp" >>"$ksl"; fi
+      rm -f "$tmp"
+    ) >/dev/null 2>&1 </dev/null &
     ksp=$!; j=0
     while kill -0 "$ksp" 2>/dev/null && [ $j -lt $(( ${LONCA_KANZO_WAIT:-5} * 10 )) ]; do sleep 0.1; j=$((j+1)); done
     if kill -0 "$ksp" 2>/dev/null; then
-      : >"$kso.late"; echo "lane: kanzo-sync is still running after ${LONCA_KANZO_WAIT:-5} s: the cards may move later (log: $ksl)" >&2
+      echo "lane: kanzo-sync is still running after ${LONCA_KANZO_WAIT:-5} s: the cards may move later (log: $ksl)" >&2
     else
-      wait "$ksp" || :; sed 's/^/lane: /' "$kso" >&2; rm -f "$kso"
+      wait "$ksp" || :
+      if klock; then [ ! -f "$ksl" ] || tail -c +$((koff+1)) "$ksl" >"$ksw"; kunlock; fi
+      [ ! -s "$ksw" ] || sed 's/^/lane: /' "$ksw" >&2
+      rm -f "$ksw"
     fi
   fi
   [ $ro = 1 ] && { echo "lane: read-only $name in $wt (hc terminal $name) -> $result"; exit 0; }

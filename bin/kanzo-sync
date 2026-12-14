@@ -13,11 +13,13 @@ Human cards are left alone. Writes go through `kanzo mcp`; reads use `kanzo expo
 from pathlib import Path
 from urllib.parse import urlsplit
 from kanzo_mcp import Kanzo
-from lonca_registry import names, registered, records, identity, timeout_from_env
+from lonca_registry import names, registered, records, identity, timeout_from_env, STATE, read_state, save
 import datetime, json, os, re, subprocess, sys, time
 
 DRY = "--dry-run" in sys.argv
 LOG = os.path.expanduser("~/.cache/ai-runs/setup/kanzo-sync.log")
+CLOSED_STATE = STATE / "kanzo-sync-closed.json"
+MARKER = re.compile(r"^((?:PR merged|PR closed without merge|issue closed) \([^)]+\))(?:: card was reopened after kanzo-sync closed it; left open)?$")
 COMMAND_TIMEOUT = timeout_from_env("LONCA_KANZO_SYNC_TIMEOUT", 30)
 URL = re.compile(r"https://([^/]+)/([^/]+/[^/]+)/(pull|issues)/(\d+)")
 GH = next((os.path.join(d, "gh") for d in os.environ["PATH"].split(":") if "lonca/shims" not in d and os.path.exists(os.path.join(d, "gh"))), None)
@@ -47,6 +49,23 @@ def gh(path, host="github.com"):
     if r.returncode:
         raise RuntimeError(r.stderr.strip()[-200:])
     return json.loads(r.stdout)
+
+
+def load_closed(board):
+    """Cards this script closed (key -> marker list). Existing marker comments are read once as the initial record."""
+    exists = CLOSED_STATE.exists()
+    raw = read_state(CLOSED_STATE) if exists else {}
+    closed = {k: [w for w in v if isinstance(w, str)] for k, v in raw.items() if isinstance(v, list)} if isinstance(raw, dict) else {}
+    if not exists:
+        for proj in board["projects"]:
+            for t in proj.get("tasks", []):
+                for c in t.get("comments", []):
+                    m = MARKER.match(c.get("body") or "") if c.get("author") == "kanzo-sync" else None
+                    if m:
+                        closed.setdefault(t["key"], [])
+                        if m[1] not in closed[t["key"]]:
+                            closed[t["key"]].append(m[1])
+    return closed
 
 
 def origin_of(path):
@@ -213,6 +232,9 @@ for host in HOSTS:
 
 
 link_lane_prs()
+closed = load_closed(board)
+if k and not CLOSED_STATE.exists():
+    save(CLOSED_STATE, closed)
 since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3)
 
 for proj in board["projects"]:
@@ -242,11 +264,11 @@ for proj in board["projects"]:
             new, why = "done", f"{'PR merged' if merged else ('PR closed without merge' if is_pr else 'issue closed')} ({repo}#{n})"
         elif is_pr and t["status"] in ("todo", "doing"):
             new, why = "review", f"PR open ({repo}#{n})"
-        own = {c.get("body") for c in t.get("comments", []) if c.get("author") == "kanzo-sync"}   # only filters accidental same-text comments: the author is caller-supplied, so this is no security check
-        if new == "done" and why in own:
+        recorded = closed.get(t["key"], [])
+        if new == "done" and why in recorded:
             # this card was already closed for this PR: someone reopened it after that, and the reopen wins
             note = f"{why}: card was reopened after kanzo-sync closed it; left open"
-            if note not in own:
+            if note not in {c.get("body") for c in t.get("comments", [])}:
                 log(f"{t['key']}: {note}")
                 if k:
                     comment(t["key"], note)
@@ -254,6 +276,10 @@ for proj in board["projects"]:
             log(f"{t['key']}: {t['status']} -> {new}: {why}")
             if k:
                 k.call("update_task", id=t["key"], status=new)
+                closed.setdefault(t["key"], [])
+                if why not in closed[t["key"]]:
+                    closed[t["key"]].append(why)
+                save(CLOSED_STATE, closed)
                 comment(t["key"], why)
     for repo in proj.get("repos") or []:
         host = next((h for h in me if (h.lower(), repo.lower()) in allowed), None)
