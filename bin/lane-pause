@@ -12,6 +12,9 @@ info [--handoff <agent>]: the lane's record as shell assignments for `lane --res
 paused: an idle live agent is paused first, a working one is refused, a gone one is marked paused; no session is handed on.
 prepare <name>: `lane --resume --agent`'s one stop (an idle live agent is paused, a gone one is marked paused; refused while the old one still runs anything).
 handoff <name> <fix-file|-> <new-agent>: writes the handoff file for the new agent (commits, diff stat, redacted transcript tail) and prints its path.
+plan <name> <agent> <slow> <smol> <tools>: the launch plan of this start, stored before anything launches (pending); `lane` reads it
+back on every resume, retry and not-ready path instead of deciding again. confirm <name>: the agent reported ready (or a read
+lane started): mark the plan confirmed. A plan that never confirms stays pending and is what the next resume starts.
  resumed/abort/held: lane's own calls (clear the paused mark once the
 resumed agent runs; keep it paused; refuse a second lane on a paused lane's branch). The agent's status is looked at twice (before
 and after the mark), and only an idle agent is stopped, by the pid and terminal that second look saw (the residual is the few
@@ -172,6 +175,14 @@ def find(name):
     if rec.get("base") == "-":
         sys.exit(f"lane: {name} is a read lane: it has no worktree to keep")
     return rec
+
+
+def find_any(name):
+    """The lane's record by name, read lanes included: a launch plan and its confirmation are lane state, not a pause."""
+    found = [rec for _, rec in records(registered()) if rec["name"] == name]
+    if len(found) != 1:
+        sys.exit(f"lane: {'no' if not found else 'several'} registered lane named {name}")
+    return found[0]
 
 
 def project_of(path):
@@ -342,7 +353,11 @@ def info(name, handoff=None):
         save(path, {**st, "resuming_at": time.time()})
     fields = {"r_repo": rec["repo"], "r_branch": rec.get("branch", ""), "r_agent": rec.get("agent", ""), "r_brief": rec.get("brief", ""),
               "r_result": rec["result"], "r_base": rec.get("base", ""), "r_name": name, "r_temp": rec["temp"], "r_lane_id": run_id,
-              "r_session": "" if handoff else st.get("session") or "", "r_card": rec.get("card", ""), "r_worktree": rec["worktree"], "r_browser": "1" if rec.get("browser") else "0"}
+              "r_session": "" if handoff else st.get("session") or "", "r_card": rec.get("card", ""), "r_worktree": rec["worktree"], "r_browser": "1" if rec.get("browser") else "0",
+              "r_slow": rec.get("slow", ""), "r_smol": rec.get("smol", ""), "r_tools": rec.get("tools", ""),
+              "r_plan_agent": (rec.get("plan") or {}).get("agent", ""), "r_plan_slow": (rec.get("plan") or {}).get("slow", ""),
+              "r_plan_smol": (rec.get("plan") or {}).get("smol", ""), "r_plan_tools": (rec.get("plan") or {}).get("tools", ""),
+              "r_plan_state": (rec.get("plan") or {}).get("state", "")}
     for k, v in fields.items():
         print(f"{k}={shlex.quote(str(v))}")
 
@@ -362,6 +377,28 @@ def resumed(name, sid=None, new=False, agent=None):
         if new:
             cur["session"], cur["session_since"] = sid, time.time()
         save(path, {**cur, "resumed_at": time.time()})
+
+
+def plan(name, agent, slow, smol, tools):
+    """The launch plan for this start, stored before anything launches: the agent, helper models and tools it will use, pending.
+    The record's own `agent`/`slow`/`smol` stay what last confirmed, so a start that never gets ready does not rewrite the lane's
+    identity; every relaunch or retry reads this plan instead of deciding again."""
+    rec = find_any(name)
+    rewrite_record(rec, lambda old: {**old, "plan": {"agent": agent, "slow": slow, "smol": smol, "tools": tools,
+                                                     "state": "pending", "at": time.time()}})
+
+
+def confirmed(name):
+    """The plan reached its start: it becomes the lane's record (agent, helpers, tools) and the plan is marked confirmed."""
+    rec = find_any(name)
+    plan = rec.get("plan") or {}
+    if plan.get("state") == "confirmed":
+        return
+    if not plan:
+        return
+    rewrite_record(rec, lambda old: {**old, "agent": plan.get("agent", old.get("agent")), "slow": plan.get("slow", ""),
+                                     "smol": plan.get("smol", ""), "tools": plan.get("tools", ""),
+                                     "plan": {**plan, "state": "confirmed"}})
 
 
 def forget(name):
@@ -411,5 +448,9 @@ elif len(args) == 3 and args[0] == "held":
     held(args[1], args[2])
 elif len(args) in (2, 3, 4, 5) and args[0] == "resumed":
     resumed(args[1], (args[2] or None) if len(args) > 2 else None, len(args) > 3, args[4] if len(args) > 4 else None)
+elif len(args) == 6 and args[0] == "plan":
+    plan(args[1], args[2], args[3], args[4], args[5])
+elif len(args) == 2 and args[0] == "confirm":
+    confirmed(args[1])
 else:
     sys.exit(__doc__)

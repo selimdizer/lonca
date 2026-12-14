@@ -13,6 +13,9 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
                                    or a configured cap. `lane` uses it
                                    for its systemd scope instead of 16G.
   lonca-project --resource-shims <folder> <dir> makes PATH shims for the marker's [resources.<name>] commands.
+  lonca-project --marker <dir>     the path of the marker that decides this directory's project; exit 3 outside any project.
+                                   `lonca_agent` uses it so the routing keys (`allowed_providers`, `[routing]`) follow the
+                                   same lookup rule as every other project setting.
 """
 import ast, json, os, re, shlex, subprocess, sys
 from pathlib import Path
@@ -224,12 +227,13 @@ role = None
 want_env = args[:1] == ["--lane-env"]
 want_mem = args[:1] == ["--memory-max"]
 want_res = args[:1] == ["--resources"]
+want_marker = args[:1] == ["--marker"]
 shims = None
 if args[:1] == ["--resource-shims"]:
     if len(args) != 3:
         sys.exit("usage: lonca-project --resource-shims <folder> <dir>")
     shims, args = Path(args[1]), args[2:]
-if want_env or want_mem or want_res:
+if want_env or want_mem or want_res or want_marker:
     args = args[1:]
 if args[:1] == ["--claude-agent"] and len(args) >= 2:
     role, args = args[1], args[2:]
@@ -259,6 +263,9 @@ while True:
         name = os.environ.get("LONCA_PROJECT") or marker_name(os.path.join(d, n)) or os.path.basename(d).lower()
         if not isinstance(name, str) or not name or name in (".", "..") or os.path.basename(name) != name or not name.isprintable():
             fail("invalid Lonca project name")
+        if want_marker:
+            print(os.path.join(d, n))
+            sys.exit(0)
         if want_env:
             lane_env(os.path.join(d, n))
             sys.exit(0)
@@ -297,4 +304,4 @@ while True:
     if d == "/":
         break
     d = os.path.dirname(d)
-sys.exit(0 if want_env or want_mem or want_res else NONE)
+sys.exit(0 if want_env or want_mem or want_res else NONE)   # --marker and the plain lookup: exit 3 matches "no project"

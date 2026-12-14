@@ -5,6 +5,18 @@
 #     read-only lane: runs with read/grep/glob (omp still loads its MCP servers); its answer is the report.
 #     In a Git repo it reads a fresh detached worktree at origin's head of <branch-or-sha> (default: the remote's default
 #     branch), never your checkout; a folder outside Git is read in place
+#   lane --review <repo-dir> <name> omp:<provider/model> <brief-file> <result-file> [branch-or-sha]
+#     review lane next to --read: same fresh copy of origin's head (a Git repository is required), but with bash, lsp and task
+#     too, so it can run git and the tests it needs; the prompt asks for every finding in its final message. Its answer is the
+#     report. Its lane env blocks pushes to origin (GIT_CONFIG_*), without changing the project's git config; a shell can still
+#     push to an explicit URL and write inside its copy (a guard, not a boundary)
+#   lane [--read|--review] [--slow <provider/model>] [--smol <provider/model>] ...
+#     --slow/--smol are an omp lane's helper models (its /review and small tasks): always <provider/model>. Each one is decided
+#     once, in the launch plan: a named helper is used if the project allows its provider; an unnamed one in a project that lists
+#     allowed_providers is the lane's own model (never omp's DeepSeek/GLM default); an unnamed one elsewhere is today's default
+#     (Copilot's claude-sonnet-5.5/claude-opus-5.5 on `omp:github-copilot/*`, else omp's own). The plan (agent, helpers, tools)
+#     is stored in the lane record before the start and confirmed once ready: a resume starts the same helpers, a handoff to the
+#     same provider inherits them, a handoff to another provider decides anew, and every retry reads the stored plan
 #   lane --close <name> [reason]
 #     the lead ends a lane on purpose: lane-watch will not report it STALLED; stops its terminal and work, removes its
 #     worktree (a read copy too) unless that has uncommitted changes or unpushed commits (then it is kept and says so),
@@ -13,16 +25,18 @@
 #     stops the lane's agent and what it started, keeps its worktree, branch, temp folder and record, and stores the agent's
 #     session id; lane-watch does this by itself for a lane idle past pause_idle_min (default 15) after its report. Refused
 #     while the lane runs something of its own. A paused lane is not STALLED; `lanes` shows it as paused
-#   lane --resume <name> [<fix-file>]
+#   lane --resume <name> [--agent <agent>] [--slow <provider/model>] [--smol <provider/model>] [<fix-file>]
 #     starts the paused lane's same session again in its worktree, as a new hc terminal with the same name in your space, and
 #     gives it the fix request as its first prompt (and marks the fix round: `lanes` shows it working). An agent that cannot resume (or whose session was not found) starts a new session with the brief,
-#     the last report and the branch's commits as context
-#   lane --resume <name> --agent <agent> [<fix-file>]
+#     the last report and the branch's commits as context. The agent and its recorded helper models are re-checked against the
+#     project's allowed_providers (refused with the handoff command when they no longer pass); helpers named here, before or
+#     after --agent, are written back to the lane record
+#   lane --resume <name> --agent <agent> [--slow ...] [--smol ...] [<fix-file>]
 #     the lane's own agent cannot go on (quota, credit, account switch, provider down): the same worktree and branch go to
 #     another agent as a NEW session. A paused, stuck or gone lane works; an agent that is still working is refused (an idle live
 #     one is paused first). It gets a handoff file: the brief, the last report, the commits, the diff stat and the redacted tail of
-#     the old agent's transcript. The lane record keeps the history (old agent, new agent, when, why). After an account switch
-#     alone, `lane --resume <name>` (same agent, new login) is enough.
+#     the old agent's transcript. The lane record keeps the history (old agent, new agent, when, why) and the helpers this run
+#     decided. After an account switch alone, `lane --resume <name>` (same agent, new login) is enough.
 #   lane --browser <repo-dir> <branch> claude:<role> <brief-file> <result-file> [base-branch]
 #     a Claude lane with a browser: chrome-devtools MCP from ~/lonca-local/mcp/chrome-devtools.json (Codex/omp: not needed now)
 #   agent: claude:<role>[:<model>] (role: implementer|reviewer|verifier|security-auditor; model: e.g. sonnet, opus;
@@ -47,33 +61,55 @@ set -eu
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*)$'); do unset "$v"; done
 # Agents run with full permissions; ~/lonca/shims (docker, pkill, killall, pgrep, lonca guards) go first in PATH.
 export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"   # Lonca's guards, then your own shims
-ro=0 browser=0 from= branch_created=0 resume=0 fix= sid=; case ${1:-} in --read) ro=1; shift ;; --browser) browser=1; shift ;; esac
+self=$(dirname "$(realpath "$0")")
+ro=0 read=0 review=0 browser=0 from= branch_created=0 resume=0 fix= sid= slow= smol=
+while :; do
+  case ${1:-} in
+    --read) read=1; ro=1; shift ;;
+    --review) review=1; ro=1; shift ;;
+    --browser) browser=1; shift ;;
+    --slow) [ $# -ge 2 ] || { echo "lane --slow: no model" >&2; exit 2; }; slow=$2; shift 2 ;;
+    --smol) [ $# -ge 2 ] || { echo "lane --smol: no model" >&2; exit 2; }; smol=$2; shift 2 ;;
+    *) break ;;
+  esac
+done
 case ${1:-} in -h|--help|"") sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; esac
+[ $read = 0 ] || [ $review = 0 ] || { echo "lane: --read and --review are one or the other" >&2; exit 2; }
 if [ "${1:-}" = --resume ]; then
-  shift; newagent=; usage="usage: lane --resume <name> [--agent <agent>] [<fix-file>]   (lane --help)"
-  [ $# -ge 1 ] || { echo "$usage" >&2; exit 2; }
-  rname=$1; shift
-  if [ "${1:-}" = --agent ]; then
-    [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
-    newagent=$2; shift 2
-  fi
-  [ $# -le 1 ] || { echo "$usage" >&2; exit 2; }
-  [ -z "${1:-}" ] || [ -f "$1" ] || { echo "lane --resume: no fix file $1" >&2; exit 1; }
-  [ -z "${1:-}" ] || fix=$(realpath "$1")
+  shift; newagent=; rname= fix=
+  usage="usage: lane --resume <name> [--agent <agent>] [--slow <provider/model>] [--smol <provider/model>] [<fix-file>]   (lane --help)"
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --agent) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; newagent=$2; shift 2 ;;
+      --slow)  [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; slow=$2; shift 2 ;;
+      --smol)  [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; smol=$2; shift 2 ;;
+      --*) echo "lane --resume: unknown option $1 ($usage)" >&2; exit 2 ;;
+      *) if [ -z "$rname" ]; then rname=$1
+         elif [ -z "$fix" ]; then fix=$1
+         else echo "$usage" >&2; exit 2; fi
+         shift ;;
+    esac
+  done
+  [ -n "$rname" ] || { echo "$usage" >&2; exit 2; }
+  [ -z "$fix" ] || [ -f "$fix" ] || { echo "lane --resume: no fix file $fix" >&2; exit 1; }
+  [ -z "$fix" ] || fix=$(realpath "$fix")
   info=$(python3 "$(dirname "$(realpath "$0")")/lane-pause" info "$rname" ${newagent:+--handoff "$newagent"}) || exit 1
   eval "$info"   # r_*: the lane's record, shell-quoted by lane-pause
   # a refused resume must not leave lane-pause's "being resumed" mark (lane-watch would leave the lane alone for 5 min)
   trap '[ $? = 0 ] || python3 "$(dirname "$(realpath "$0")")/lane-pause" abort "$r_name" 2>/dev/null' EXIT
+  r_old_agent=$r_agent   # the handoff comparison needs the provider the lane had
   [ -z "$newagent" ] || r_agent=$newagent   # the handoff: the lane runs on the new agent from here
+  # a plain resume starts the stored plan (a started-but-never-ready handoff included), not the last confirmed agent
+  [ -n "$newagent" ] || [ -z "${r_plan_agent:-}" ] || r_agent=$r_plan_agent
   resume=1 browser=$r_browser repo=$r_repo branch=$r_branch agent=$r_agent brief=$r_brief result=$r_result base=$r_base name=$r_name
   # The message is the agent's first prompt, never typed into a box that may not take text yet (lonca#1557).
   if [ -n "$fix" ]; then msg="Your lead resumed you for a fix round. Read $fix and fix what it lists in this worktree. Then update your report at $result and send DONE as before."
   else msg="Your lead resumed you. Continue the lane; when you are done update your report at $result and send DONE as before."; fi
 else
 newagent=
-[ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--browser] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }
+[ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--review] [--browser] [--slow <provider/model>] [--smol <provider/model>] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }
 repo=$1 branch=$2 agent=$3 brief=$(realpath "$4") result=$5 base=${6:-}
-python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" "$agent" "$repo" || exit 2   # one parser for every spec (the resume's is checked by lane-pause, which knows the repo)
+python3 -I "$self/lonca_agent.py" "$agent" "$repo" || exit 2   # one parser for every spec (the resume's is checked by lane-pause, which knows the repo)
 fi
 if [ $browser = 1 ]; then
   case $agent in claude:*) ;; *) echo "lane --browser: Claude lanes only (Codex/omp: not needed now)" >&2; exit 2 ;; esac
@@ -86,11 +122,75 @@ project_rc=0; project=$("$HOME/lonca/bin/lonca-project" "$repo") || project_rc=$
 if [ "$project_rc" = 3 ]; then echo "lane: no Lonca project marker for $repo" >&2; exit 1; fi
 [ "$project_rc" = 0 ] || exit 1   # lonca-project already reported the lookup failure
 proot=${project#*	}
-# Read lanes only read files (also temp copies outside Git): no Git guards to check.
-if [ $ro = 0 ] && ! "$HOME/lonca/bin/lonca" status --lane --agent "${agent%%:*}" "$repo" >/dev/null; then
+# A review runs in a fresh detached copy of origin's head: a folder outside Git has none, and a shell there would work in the
+# owner's checkout. Refused here, before the init guard, so a plain folder hears the real reason (a --read lane reads in place).
+if [ $review = 1 ] && ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+  echo "lane --review: $repo is not a Git repository: a review runs in a fresh copy of origin's head, never in a folder in place (lane --read reads one in place)" >&2
+  exit 2
+fi
+# Read lanes only read files (also temp copies outside Git): no Git guards to check. A review lane has a shell inside the
+# project, so it needs the same `lonca init` guard as a writer lane.
+if { [ $ro = 0 ] || [ $review = 1 ]; } && ! "$HOME/lonca/bin/lonca" status --lane --agent "${agent%%:*}" "$repo" >/dev/null; then
   python3 -I -c 'import shlex,sys; print("lane: ask your lead to run lonca init " + shlex.quote(sys.argv[1]), file=sys.stderr)' "$proot"
   exit 1
 fi
+# A resume re-checks the agent too, not only its helpers: a project may have narrowed allowed_providers since the lane started.
+# Refuse, and name the command that hands the lane to an allowed agent, rather than start outside the list.
+resume_hint() { [ $resume = 0 ] || echo "lane --resume: $name cannot go on as it is. Hand it over with: lane --resume $name --agent <agent> [--slow <provider/model> --smol <provider/model>]" >&2; }
+if [ $resume = 1 ]; then
+  python3 -I "$self/lonca_agent.py" "$agent" "$repo" || { resume_hint; exit 2; }
+fi
+# ---- The launch plan: agent, helper models and tools, decided here once and nowhere else. It goes into the lane record
+# before the agent starts (pending) and is confirmed after it reports ready; every launch, relaunch, stale-session retry and
+# not-ready path reads that stored plan instead of deciding again. Helper state, per helper model:
+#   - named on this command: used if the project allows its provider;
+#   - unnamed in a project that lists allowed_providers: the lane's own model (the provider the project allows for this lane),
+#     never omp's own DeepSeek/GLM default;
+#   - unnamed in an unrestricted project: today's default (the Copilot Claude helpers on `omp:github-copilot/*`, else none);
+#   - a plain resume reads the record; a handoff to the same provider inherits the record unless new helpers are named; a
+#     handoff to another provider decides anew.
+# omp's own help lists --slow/--smol for print mode too and names no consumer that print mode skips (`omp --help`,
+# `omp -p --help`: "Smol/fast model for lightweight tasks", "Slow/reasoning model for thorough analysis"), so a --read lane
+# gets the same restricted fill rather than a special case.
+agent_provider() { case $1 in omp:*) a=${1#omp:}; printf '%s' "${a%%/*}" ;; *) printf '' ;; esac; }
+check_helper() { [ -z "$1" ] || { python3 -I "$self/lonca_agent.py" --helper "$1" "$repo" >/dev/null || { resume_hint; exit 2; }; }; }
+# Whether the lane record already holds a plan (pending or confirmed). A plan is the decision, an empty helper in it means
+# "decided: the default"; only a record from before plans existed falls back to its own slow/smol fields.
+plan_present=0
+if [ $resume = 1 ] && [ -n "${r_plan_state:-}" ]; then plan_present=1; fi
+# Tools are a read lane's tool set (`--tools`); an interactive lane runs the agent's own tools, so its plan carries none.
+plan_tools=
+if [ $ro = 1 ]; then
+  plan_tools=read,grep,glob   # a --read lane: reading and nothing else, no shell
+  [ $review = 1 ] && plan_tools=read,grep,glob,bash,lsp,task
+fi
+if [ $resume = 1 ] && [ -z "$newagent" ]; then   # a plain resume reads the plan's tools (an old record: its tools)
+  if [ $plan_present = 1 ]; then plan_tools=${r_plan_tools:-}; elif [ -n "${r_tools:-}" ]; then plan_tools=$r_tools; fi
+fi
+case $agent in
+  omp:*)
+    if [ $resume = 1 ] && { [ -z "$newagent" ] || [ "$(agent_provider "$r_old_agent")" = "$(agent_provider "$agent")" ]; }; then
+      if [ $plan_present = 1 ]; then
+        [ -n "$slow" ] || slow=$r_plan_slow
+        [ -n "$smol" ] || smol=$r_plan_smol
+      else
+        [ -n "$slow" ] || slow=${r_slow:-}
+        [ -n "$smol" ] || smol=${r_smol:-}
+      fi
+    fi
+    allowed_list=$(python3 -I "$self/lonca_agent.py" --allowed "$repo") || exit 2
+    if [ -z "$allowed_list" ]; then
+      case $agent in omp:github-copilot/*)   # Copilot-only client work: its helpers stay on Copilot too
+        [ -n "$slow" ] || slow=github-copilot/claude-opus-5.5
+        [ -n "$smol" ] || smol=github-copilot/claude-sonnet-5.5 ;;
+      esac
+    else
+      [ -n "$slow" ] || slow=${agent#omp:}
+      [ -n "$smol" ] || smol=${agent#omp:}
+    fi
+    check_helper "$slow"; check_helper "$smol" ;;
+  *) [ -z "$slow$smol" ] || { echo "lane --slow/--smol: omp lanes only (their helper models)" >&2; exit 2; } ;;
+esac
 # A project may cap its lanes lower (or higher) than 16G: a full web test run hit the shared cap and kept being killed.
 mmax=$("$HOME/lonca/bin/lonca-project" --memory-max "$repo") || exit 1
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
@@ -154,8 +254,10 @@ case $agent in
             grep -qF "[projects.\"$main\"]" ~/.codex/config.toml 2>/dev/null ||
               printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$main" >> ~/.codex/config.toml ;;
   # Copilot lanes (client work limited to Copilot): helpers stay on Copilot too, so no code goes to DeepSeek/GLM
-  omp:github-copilot/*) cmd="omp --model $(sq "${agent#omp:}") --smol github-copilot/claude-sonnet-5.5 --slow github-copilot/claude-opus-5.5" ;;
-  omp:*)    cmd="omp --model $(sq "${agent#omp:}")" ;;
+  omp:*)
+            cmd="omp --model $(sq "${agent#omp:}")"
+            [ -z "$slow" ] || cmd="$cmd --slow $(sq "$slow")"
+            [ -z "$smol" ] || cmd="$cmd --smol $(sq "$smol")" ;;
   # Copilot: Kanzo and deja for this run only (-i: runs the prompt, stays interactive)
   copilot:*) mcp=$(python3 -I -c 'import json,shlex,sys; print(shlex.quote(json.dumps({"mcpServers": {s: {"type": "local", "command": s, "args": ["mcp"], **({"env": {"DEJA_POLICY_FILE": sys.argv[1]}} if s == "deja" else {})} for s in ("kanzo", "deja")}})))' "$DEJA_POLICY_FILE")
              cmd="copilot --model $(sq "${agent#copilot:}") --yolo --additional-mcp-config $mcp -i" ;;
@@ -194,21 +296,32 @@ if [ $resume = 1 ] && [ -z "$r_session" ]; then   # no session to pick up: a new
   quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
 fi
 if [ $ro = 1 ]; then
-  case $agent in omp:*) ;; *) echo "lane --read: omp agents only (Claude read-only roles are subagents)" >&2; exit 2 ;; esac
+  mode=read; [ $review = 1 ] && mode=review
+  case $agent in omp:*) ;; *) echo "lane --$mode: omp agents only (Claude read-only roles are subagents)" >&2; exit 2 ;; esac
   wt=$(realpath "$repo") ref=$base base=-
   if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then   # a fresh detached copy of origin's state: never the owner's (maybe stale) checkout
-    git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin || echo "lane --read: WARNING: could not fetch origin; reading what this clone already has" >&2
+    git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin || echo "lane --$mode: WARNING: could not fetch origin; reading what this clone already has" >&2
     [ -n "$ref" ] || ref=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD || true)
-    [ -n "$ref" ] || { ref=HEAD; echo "lane --read: WARNING: $repo has no origin/HEAD; reading its local HEAD ($(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo none))" >&2; }
+    [ -n "$ref" ] || { ref=HEAD; echo "lane --$mode: WARNING: $repo has no origin/HEAD; reading its local HEAD ($(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo none))" >&2; }
     sha=$(git -C "$repo" rev-parse -q --verify "origin/${ref#origin/}^{commit}" || git -C "$repo" rev-parse -q --verify "$ref^{commit}") ||
-      { echo "lane --read: no branch or commit '$ref' in $repo" >&2; exit 1; }
+      { echo "lane --$mode: no branch or commit '$ref' in $repo" >&2; exit 1; }
     # its own copy per run: a finished lane's cleanup must never remove the copy of a later lane
     folder=$(python3 -I "$registry" --path worktrees -- "$repo")
     wt="$folder/read-$(printf '%s' "$branch" | tr '/' '-')-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     check_worktree_path "$wt"
     rcopy=$sha   # created below, once nothing can stop the lane any more
   fi
-  prompt="Read the brief at $brief and answer it from the code in this folder. Your final answer is saved as the report: at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section (facts a future session in this project would need, or none)."
+  prompt="$prompt Read the brief at $brief and answer it from the code in this folder. Your final answer is saved as the report: at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section (facts a future session in this project would need, or none)."
+  if [ $review = 1 ]; then
+    # a review must be able to run git and the tests it judges: the plan's tools carry bash, lsp and task. Everything the lane
+    # prompt already says (secrets, no other project, no progress messages) stays: the review paragraph is appended.
+    prompt="$prompt You are reviewing: do not edit, commit or push anything. Run what you need to judge the code (git, the project's tests) and put every finding in your final message, each with file:line, why it is wrong and how to fix it."
+  fi
+  # a folder outside Git has no copy to review in: an agent with a shell would work in the owner's own checkout
+  if [ $review = 1 ] && [ -z "${rcopy:-}" ]; then
+    echo "lane --review: $repo is not a Git repository: a review runs in a fresh copy of origin's head, never in a folder in place (lane --read reads one in place)" >&2
+    exit 2
+  fi
   quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
 else
 # Worktrees live under ~/.herdr/worktrees: Claude already trusts that folder (no trust prompt in lanes).
@@ -307,6 +420,12 @@ else ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX")
 lenv="$ltmp/lane.env" benv="$ltmp/bash_env"
 if [ $resume = 0 ]; then
 printf '%s\n' "$lane_env" > "$lenv"
+# A review lane has a shell, so it can run git: block pushes through the environment every git it starts reads (GIT_CONFIG_*),
+# never through the project's own config. A direct push to an explicit URL is outside this; it is not a sandbox.
+if [ $review = 1 ]; then
+  printf '%s\n' 'export GIT_CONFIG_COUNT=2' 'export GIT_CONFIG_KEY_0=remote.origin.pushurl' 'export GIT_CONFIG_VALUE_0=DISABLED' \
+    'export GIT_CONFIG_KEY_1=remote.pushDefault' 'export GIT_CONFIG_VALUE_1=DISABLED' >> "$lenv"
+fi
 printf '%s\n' 'if [ -n "${BASH_EXECUTION_STRING+x}" ]; then unset BASH_ENV; [ ! -f "$LONCA_LANE_ENV" ] || . "$LONCA_LANE_ENV"; fi' > "$benv"
 printf '%s\n' '[ -z "${LONCA_USER_BASH_ENV:-}" ] || . "$LONCA_USER_BASH_ENV"' >> "$benv"
 fi   # your own BASH_ENV, by value: never re-expanded
@@ -328,9 +447,9 @@ esac
     ok=: failed="exit 1"
     # The report path is data: it reaches the lane's shell only as the single-quoted value of $R, never as code.
     rq=$(printf '%s' "$result" | sed "s/'/'\\\\''/g")
-    [ -n "${HC_TERMINAL_ID:-}" ] && ok="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [read lane $name] \$(grep -m1 . \"\$R\" | cut -c1-120) — \$R\"" &&
-      failed="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [read lane $name] read lane failed (exit \$rc), no report; its output — \$R.part\"; exit 1"
-    run="R='$rq'; echo 'lane $name: omp ${agent#omp:}, read-only, no screen while it works: the report appears here when it finishes.'; { $cmd -p --no-session --tools read,grep,glob '$quoted'; echo \$? > \"\$R.rc\"; } | tee \"\$R.part\"; rc=\$(cat \"\$R.rc\"); rm -f \"\$R.rc\"; if [ \"\$rc\" = 0 ] && mv \"\$R.part\" \"\$R\"; then $ok; else $failed; fi"
+    [ -n "${HC_TERMINAL_ID:-}" ] && ok="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [$mode lane $name] \$(grep -m1 . \"\$R\" | cut -c1-120) — \$R\"" &&
+      failed="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [$mode lane $name] $mode lane failed (exit \$rc), no report; its output — \$R.part\"; exit 1"
+    run="R='$rq'; echo 'lane $name: omp ${agent#omp:}, $mode-only, no screen while it works: the report appears here when it finishes.'; { $cmd -p --no-session --tools $plan_tools '$quoted'; echo \$? > \"\$R.rc\"; } | tee \"\$R.part\"; rc=\$(cat \"\$R.rc\"); rm -f \"\$R.rc\"; if [ \"\$rc\" = 0 ] && mv \"\$R.part\" \"\$R\"; then $ok; else $failed; fi"
   elif [ -n "${HC_TERMINAL_ID:-}" ]; then
     prompt="$prompt Talk to your lead (hc terminal $HC_TERMINAL_ID; hc adds your name itself) only in two cases: a question the brief does not answer -> $HOME/lonca/bin/tell $HC_TERMINAL_ID 'QUESTION: <question>' and wait, the answer is typed into your input; after writing the report -> run ~/lonca/bin/lane-done '$result' '<one plain line for the owner: the outcome, e.g. PR #N opened, tests pass / 3 findings, 1 high / blocked on X>' (it checks your branch is pushed and named in the report, the files you changed, scratch files and the logs you cite, then sends DONE to the lead with that result; fix what it reports FAIL first, and a fix round is checked for a new commit). Never use hc send with --force: it types into a dialog. No progress or status messages: those go in the report."
     quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
@@ -338,7 +457,7 @@ esac
   if [ $ro = 1 ]; then :
   elif [ $resume = 1 ] && [ -n "$r_session" ]; then qmsg=$(printf '%s' "$msg" | sed "s/'/'\\\\''/g"); run="exec $cmd$rarg '$qmsg'"   # a resumed session: the message is its first prompt
   else run="exec $cmd '$quoted'"; fi
-  case $ro$agent in 0omp:*) run="export PI_SHELL_PREFIX=\"[ ! -f \\\"\\\$LONCA_LANE_ENV\\\" ] || . \\\"\\\$LONCA_LANE_ENV\\\"; \${PI_SHELL_PREFIX:-}\"; $run" ;; esac
+  case $agent in omp:*) run="export PI_SHELL_PREFIX=\"[ ! -f \\\"\\\$LONCA_LANE_ENV\\\" ] || . \\\"\\\$LONCA_LANE_ENV\\\"; \${PI_SHELL_PREFIX:-}\"; $run" ;; esac   # read and review lanes too: their shell calls see what they exported
   set -- --label "repo=$(basename "$(realpath "$repo")")"
   [ -n "$space" ] && set -- "$@" --label "herdr.space=$space" --label "herdr.tab=lane-$name"
   [ $ro = 1 ] && set -- "$@" --no-notify   # it sends DONE itself and exits right after: no second "exited" note
@@ -381,9 +500,13 @@ PY
   # Record ownership before the terminal starts (a failed launch is still recoverable).
   if [ $resume = 1 ]; then
     lane_id=$r_lane_id
+    # The plan is lane state: stored before this start, so a failed launch, a retry or a later resume reads the same decision
+    python3 "$HOME/lonca/bin/lane-pause" plan "$name" "$agent" "$slow" "$smol" "$plan_tools" ||
+      { echo "lane --resume: could not store the launch plan for $name" >&2; exit 1; }
   else
     lane_id=$(python3 "$HOME/lonca/bin/lane-record" "$name" "$wt" "${HC_TERMINAL_ID:-}" "$agent" "$base" "$result" "$card" \
-      "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief" "$sid" "$browser") || exit 1
+      "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief" "$sid" "$browser" \
+      "$slow" "$smol" "$plan_tools") || exit 1
   fi
   [ $resume = 1 ] || rm -f "$result.ack"   # an earlier run's confirmation must not count
   set -- "$@" --label "lonca.run=$ltmp"
@@ -406,6 +529,8 @@ PY
         git -C "$repo" worktree remove -- "$wt" 2>/dev/null || true
       fi
       echo "lane: hc could not start terminal $name; left for cleanup: $ltmp and $result.lane.json" >&2; exit 1; }
+  # The no-ready-wait lane (read/review) has used its plan once the terminal starts; confirm it here.
+  [ $ro = 0 ] || python3 "$HOME/lonca/bin/lane-pause" confirm "$name" >/dev/null 2>&1 || true
   if [ $resume = 1 ] && [ -n "$fix" ]; then   # marked once the terminal is up (a failed launch leaves no round): the old report no longer counts; a prose fix file is sent without a round
     if grep -qE '^[[:space:]]*[0-9]+[.)][[:space:]]' "$fix"; then python3 "$(dirname "$(realpath "$0")")/lane-done" --round "$result" "$fix" >/dev/null || echo "lane --resume: the fix round could not be marked" >&2
     else echo "lane --resume: $fix has no numbered items (1. ...): resuming without marking a fix round" >&2; fi
@@ -451,6 +576,10 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
     [ $ready != 0 ] || { echo "lane: $name runs but has not reported ready: it stays paused (lane-watch settles it; lane --pause $name stops it). It was started with the fix request as its first prompt." >&2; exit 1; }
     { if [ -n "$r_session" ]; then python3 "$pause" resumed "$name"; else python3 "$pause" resumed "$name" "$sid" new ${newagent:+"$newagent"}; fi; } ||
       echo "lane: could not clear the paused mark of $name" >&2
+  fi
+  # The plan reached its start: confirmed. A lane that never reported ready keeps it pending, and its next resume reads it.
+  if [ $ro = 0 ]; then
+    python3 "$HOME/lonca/bin/lane-pause" confirm "$name" || echo "lane: could not confirm the launch plan of $name" >&2
   fi
   # The agent runs `lane-done --ack` once it has read the brief. Give it a full wait after readiness.
   if [ $ro = 0 ] && [ $resume = 0 ]; then

@@ -18,6 +18,8 @@ import sys
 import time
 from pathlib import Path
 
+import lonca_agent
+
 HOME = Path.home().resolve()
 LIVE = HOME / "lonca"          # the installed checkout: install.sh links and the timers point here
 REGISTRY = HOME / ".local/state/lonca/projects"
@@ -426,7 +428,9 @@ def plugin_check():
 
 
 def providers_check():
-    """Provider availability for routing a lane (lane --resume --agent): login status and the last limit notice; never a FAIL."""
+    """Provider availability for routing a lane (lane --resume --agent): login status and the last limit notice; never a FAIL.
+    Then the routing of the project the caller stands in: which of the specs its `[routing]` names can answer now, from what this
+    report already knows (never a probe: no quota is spent)."""
     print("providers")
     seen = {}
     try:
@@ -438,10 +442,11 @@ def providers_check():
     except (OSError, ValueError) as e:
         info(f"provider-limits.json is unreadable ({e}): last limit notices not shown")
         seen = {}
+    state = {}   # harness -> "ready", or the short reason it is not (for the routing lines below)
     omp_home = Path(os.environ.get("PI_CODING_AGENT_DIR") or HOME / ".omp/agent")
     for name, cmd in (("claude", ("claude", "auth", "status")), ("codex", ("codex", "login", "status"))):
         if not tool(name):
-            status = "not installed"
+            status, state[name] = "not installed", "not installed"
         else:
             p = run(*cmd)
             first = next((l.strip() for l in ((p.stdout + "\n" + p.stderr) if p else "").splitlines() if l.strip()), "")[:80]
@@ -450,23 +455,62 @@ def providers_check():
             except (ValueError, AttributeError):
                 logged = None
             if logged is not None:
-                status = "logged in" if logged else "NOT logged in"
+                status, state[name] = ("logged in", "ready") if logged else ("NOT logged in", "NOT logged in")
             elif name == "claude" and p and p.returncode == 0:
-                status = "status unreadable"
+                status, state[name] = "status unreadable", "status unreadable"
             elif name == "claude" and p and re.search(r"unknown|unrecognized|invalid|unexpected|usage", first, re.I):
-                status = f"auth status unsupported (update Claude Code): {first}"
+                status, state[name] = f"auth status unsupported (update Claude Code): {first}", "status unsupported"
             elif p and p.returncode == 0 and first:
-                status = first
+                status, state[name] = first, "ready"
             else:
-                status = f"NOT logged in or status unavailable: {first or 'no output'}"
+                status, state[name] = f"NOT logged in or status unavailable: {first or 'no output'}", "NOT logged in"
         info(f"{name}: {status}")
-    info(f"omp: {'provider config found' if tool('omp') and (omp_home / 'agent.db').exists() else 'not configured or not installed'}")
+    omp_ready = tool("omp") and (omp_home / "agent.db").exists()
+    state["omp"] = "ready" if omp_ready else "not configured"
+    info(f"omp: {'provider config found' if omp_ready else 'not configured or not installed'}")
     for name, d in sorted(seen.items()):
         try:
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(d["at"])))
             info(f"last limit notice for {name}: {when} (lane {d.get('lane', '?')}): {str(d.get('message', ''))[:120]}")
         except (TypeError, ValueError, KeyError, OverflowError, OSError):
             info(f"provider-limits.json: the entry for {name} has the wrong shape: skipped")
+    routing_check(state, seen)
+
+
+def spec_state(spec, allowed, state, limits):
+    """What this report knows about one routing spec without asking a provider: whether the project allows its provider, whether
+    its harness is installed and logged in, and its last recorded limit notice."""
+    kind = str(spec).split(":", 1)[0]
+    spent = lonca_agent.provider(spec)
+    if allowed is not None and spent not in allowed:
+        return f"provider {spent or 'unknown'} not allowed here"
+    known = state.get(kind, "harness not checked here")
+    if known != "ready":
+        return known
+    if kind in limits:
+        try:
+            return "last limit notice " + time.strftime("%Y-%m-%d %H:%M", time.localtime(float(limits[kind]["at"])))
+        except (TypeError, ValueError, KeyError, OverflowError, OSError):
+            return "a limit notice was recorded"
+    return "no known blocker"
+
+
+def routing_check(state, limits):
+    """The project around the caller: its `allowed_providers` and each `[routing]` role's fallbacks, each spec marked with what
+    this report knows about it. A marker or routing it cannot read is information here, never a FAIL."""
+    try:
+        allowed, routes = lonca_agent.routing(os.getcwd())
+    except ValueError as e:
+        info(f"routing: {e}")
+        return
+    if allowed is None and not routes:
+        return   # not in a project, or one that names no routing: nothing to route here
+    info(f"allowed providers here: {' '.join(allowed) if allowed is not None else 'every provider (none listed)'}")
+    if not routes:
+        info("routing: the project names no [routing] fallback (one agent per lane)")
+        return
+    for role in sorted(routes):
+        info(f"routing {role}: " + ", then ".join(f"{spec} ({spec_state(spec, allowed, state, limits)})" for spec in routes[role]))
 
 
 def doctor():

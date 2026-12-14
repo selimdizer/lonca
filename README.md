@@ -332,7 +332,14 @@ min_tier = "medium"        # optional: nothing in this project counts as low
 high_paths = ["src/pay/*"] # optional: more paths that make a PR high tier
 protected_branches = ["release"] # optional: EXTRA base branches whose PRs are high tier; main/master/default are not implied (a PR to main is tiered as usual unless listed)
 lane_memory_max = "8G"     # optional: this project's lanes get their own systemd memory scope (lower or higher); default 16G
+allowed_providers = ["github-copilot"]   # optional: every lane spec and helper must spend its quota here (client work)
+
+[routing]                  # optional: the specs a lead tries in order for a lane role, so one provider's limit moves the lane on
+implementer = ["claude:implementer:sonnet", "omp:github-copilot/claude-opus-5.5"]
+reviewer = ["omp:github-copilot/claude-opus-5.5"]
 ```
+
+`allowed_providers` names the provider a spec spends quota on: the harness's own for `claude` (anthropic), `codex` (openai), `copilot` (github-copilot), `agy` (google) and `grok` (x-ai), the provider part of `omp:<provider>/<model>`, `opencode:`, `pi:`. `lane`, `lane --resume --agent` and `lonca-role` refuse a spec (or a `--slow`/`--smol` helper) outside the list, naming it; a spec whose provider cannot be told (`omp:<model>` without a provider) counts as not allowed. omp's own helper default is DeepSeek/GLM, so each helper is decided in the lane's launch plan, one at a time: a named `--slow`/`--smol` is used if its provider is allowed; an unnamed one in a project that lists providers becomes the lane's own model (never a foreign provider); an unnamed one elsewhere is today's default (the Copilot Claude helpers on `omp:github-copilot/*`, else omp's own). The plan (agent, helpers, tools) is written to the lane record before anything launches and confirmed once the agent is ready, so a plain `lane --resume` starts the same helpers (and re-checks both the agent and the helpers against the current list, refusing with the command that fixes it), a handoff to the same provider inherits them unless new ones are named, and a handoff to another provider decides anew; a retry after a failed launch reads the stored plan instead of deciding again. The checkers (`verifier`, `reviewer`, `security-auditor` through `lonca-role`) are Claude-only, so a list without `anthropic` means no checker can run there: `lonca-role` says so and names the way out (a review lane on an allowed provider, or widening the list). `[routing]` is read by the lead's workflow and shown by `lonca doctor` in the project folder: each spec with what the report already knows about it (installed, logged in, last limit notice), without asking a provider. On Python older than 3.11 the marker reader skips every key and table it does not need here (a marker is a whole project file) and fails closed on any other form of the two keys; `allowed_providers` and `[routing]` still have to be one-line arrays there.
 
 Lonca finds it the way mise and EditorConfig find theirs: a lane's worktree counts as its main repo, Lonca walks up from
 there, and the closest `.lonca.toml` (or `lonca.toml`) wins. A directory without a project marker in its ancestry is outside Lonca. Project-only
@@ -385,6 +392,20 @@ accidents, not a hostile agent: lanes have full permissions and can read any fil
 **Lane agents:** `claude:<role>[:<model>]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, `opencode:<provider/model>`,
 `copilot:<model>`, `agy:<model>` (Antigravity), `pi:<provider/model>`, `grok:<model>`.
 Crush and Amp take no starting prompt, so they get the rules and skills but don't run lanes.
+`lane --read` runs an omp agent on a fresh detached copy of origin's head with `read`, `grep` and `glob` only (no shell);
+`lane --review` is the same copy and one-shot report with `bash`, `lsp` and `task` too, for a review that has to run git or
+the tests, and its prompt asks for every finding in its final message. Both accept an optional branch or sha.
+`--review` needs a Git repository (there is no copy to review in place, so a plain folder is refused). Its lane environment blocks
+pushes to `origin` (`GIT_CONFIG_*` gives `remote.origin.pushurl` a value that fails, without touching the project's own config),
+but a shell can still push to an explicit URL and write inside its copy: this is a guard, not a boundary. On an omp lane,
+`--slow <provider/model>` and `--smol <provider/model>` set omp's helper models (its `/review` runs on them): the launch plan
+decides each one (named and allowed; the lane's own model in a restricting project; the Copilot Claude defaults elsewhere on
+`omp:github-copilot/*`), stores the plan in the lane record before the start and confirms it once the agent is ready (read and
+review lanes included). An empty helper in a stored plan means "the default" (omp's own on a non-Copilot lane) and is never
+refilled from an older record; only a record from before plans existed falls back to its own helper fields. On
+`lane --resume` they may come before or after `--agent`; a plain resume starts the same helpers, a same-provider handoff
+inherits them, a cross-provider handoff decides anew, and a retry after a failed launch reads the stored plan. A review lane
+needs `lonca init` like a writer lane (it has a shell inside the project); a `--read` lane does not (read/grep/glob only).
 
 ## Test slots and shared resources
 
