@@ -3,7 +3,8 @@
 #
 # Checks, always: the PR is open, not a draft, mergeable; CI is green (with `wait_for_ci = false` in the project's
 #   .lonca.toml, checks still running don't block; a failed one always does); the lane's evidence files fit the PR's
-#   risk tier (bin/merge-tier) for its current head commit (bin/merge-evidence).
+#   risk tier (bin/merge-tier) for its current head commit (bin/merge-evidence); no review requested changes and no review
+#   thread is unresolved (bin/merge-reviews lists them).
 # Approval is not checked here: merge only when the owner approved this PR in the conversation or the project's
 #   `auto_merge` (.lonca.toml: off | low | medium | all; default from ~/.config/lonca/config.toml, else off) covers
 #   its tier (AGENTS.md). The result line shows the tier and whether auto_merge covers it.
@@ -170,6 +171,7 @@ if p["state"] != "OPEN" or p["isDraft"]: sys.exit("not open, or draft")
 if p["mergeable"] != "MERGEABLE": sys.exit("not mergeable: "+p["mergeable"])
 ' 2>&1) || no "$ci"
 ci=$(ci_check 0 2>&1) || no "$ci"
+rv=$(python3 -I "$L/merge-reviews" "$GH" "$nwo" "$pr" 2>&1) || no "$rv"
 evd=$("$L/merge-evidence" "$run" "$lane" "$head" "$tier" -R "$repo" --base "$base" --pr "$pr" 2>&1) || no "$evd"
 auto=no
 LEVEL=$level TIER=$tier python3 -I -c 'import os,sys; r={"low":0,"medium":1,"high":2,"all":2}; sys.exit(0 if r.get(os.environ["LEVEL"],-1) >= r[os.environ["TIER"]] else 1)' && auto=yes
