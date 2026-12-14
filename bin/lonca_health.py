@@ -132,9 +132,9 @@ def disks():
         yield Metric("disk tmp", None, "%", "health_disk_pct")
     for label, path in paths:
         name = f"disk {label}"
-        while not path.exists() and path != path.parent:
-            path = path.parent
         try:
+            while not path.exists() and path != path.parent:
+                path = path.parent
             device = path.stat().st_dev
             if device in devices:
                 continue
@@ -256,7 +256,7 @@ def check():
             elif breached is False:
                 active.discard(key)
         if breached_now:
-            summary += " | above thresholds: " + ", ".join(breached_now)
+            summary += " | thresholds reached: " + ", ".join(breached_now)
         if pending:
             if send_notice([description for _, description in pending]):
                 active.update(key for key, _ in pending)
