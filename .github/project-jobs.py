@@ -727,9 +727,15 @@ with patch("shutil.rmtree", remove):
     run("git", "-C", root, "remote", "add", "origin", "https://example.invalid/own/repo.git")
     tasks = [{"key": "test#" + str(i), "title": name, "status": "doing",
               "url": "https://example.invalid/" + name + "/issues/1"} for i, name in enumerate(("own/repo", "other/no"))]
-    board = {"projects": [{"slug": "test", "repos": ["own/repo", "other/no"], "tasks": tasks}]}
+    # the board "renamed" is found by its linked repo (the registered project is called "test"); "test" itself has
+    # no repos and is found by name; "orphan" is linked to nothing registered and is skipped with one line
+    board = {"projects": [{"slug": "renamed", "repos": ["own/repo", "other/no"], "tasks": tasks},
+                          {"slug": "test", "repos": [], "tasks": [{"key": "test#9", "title": "by name", "status": "doing",
+                                                                    "url": "https://example.invalid/own/repo/issues/1"}]},
+                          {"slug": "orphan", "repos": ["else/where"], "tasks": [{"key": "orphan#1", "title": "x", "status": "doing",
+                                                                                  "url": "https://example.invalid/own/repo/issues/1"}]}]}
     (stubs / "kanzo").write_text("#!/bin/sh\n"
-        'test "$*" = "export --project test --format json" || exit 1\n'
+        'test "$*" = "export --format json" || exit 1\n'
         + "echo '" + json.dumps(board) + "'\n")
     gh.write_text("""#!/bin/sh
 echo "$*" >> "$HOME/calls"
@@ -742,6 +748,14 @@ esac
 """)
     out = run(BIN / "kanzo-sync", "--dry-run")
     assert "own/repo#1" in out and "other/no" not in logs.read_text()
+    assert "test#0: doing -> done" in out and "test#9: doing -> done" in out and "orphan#1: doing" not in out, out
+    assert out.count("kanzo board orphan: linked to no registered checkout; skipped") == 1, out
+    # the brief's cards: "Card:" mid-line, a "Cards:" list, duplicates once, other `x#1` text ignored
+    brief = home / "cards.brief.md"
+    brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006, lonca#1555 and see foo#9\nDiscard: bar#3\nCard: lonca#1554\n")
+    assert run(BIN / "kanzo-sync", "cards", brief).split() == ["lonca#1554", "lonca#1006", "lonca#1555"], run(BIN / "kanzo-sync", "cards", brief)
+    brief.write_text("no card here\n")
+    assert run(BIN / "kanzo-sync", "cards", brief).strip() == ""
 
     # Read lanes on temp copies: watched when the copy's marker names a registered project, else not.
     (stubs / "hc").write_text("""#!/usr/bin/env python3
@@ -2282,8 +2296,9 @@ print("record ok")
     good_data = json.loads(good_record.read_bytes())
     del good_data["run_id"]
     del good_data["lead"]
+    good_data["card"] = "test#2 test#3"   # a lane with several cards: the PR url goes on each
     good_record.write_text(json.dumps(good_data))
-    board["projects"][0]["tasks"].append({"key": "test#2", "status": "doing"})
+    board["projects"][0]["tasks"] += [{"key": "test#2", "status": "doing"}, {"key": "test#3", "status": "doing"}]
     (stubs / "kanzo").write_text("#!/bin/sh\necho '" + json.dumps(board) + "'\n")
     gh.write_text("""#!/bin/sh
 case "$*" in
@@ -2302,6 +2317,7 @@ esac
     synced = run(BIN / "kanzo-sync", "--dry-run")
     assert "test#2: url -> https://example.invalid/own/repo/pull/2 (lane valid-fixture)" in synced, synced
     assert "test#2: doing -> review: PR open" in synced, synced
+    assert "test#3: url -> https://example.invalid/own/repo/pull/2 (lane valid-fixture)" in synced, synced
     scanned = subprocess.run(["python3", "-c",
                               "import sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import records, registered; "
                               "projects = registered(); list(records(projects)); list(records(projects))", BIN],

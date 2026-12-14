@@ -113,9 +113,9 @@ prompt="Read ~/lonca/AGENTS.md for the project rules. Read the brief at $brief a
 # Project skills live in the project root (the folder with .lonca.toml, not a team repo): point the lane at them
 psk="$proot/.claude/skills"
 [ -n "$proot" ] && [ "$proot" != "$(realpath "$repo")" ] && [ -d "$psk" ] && prompt="$prompt This project's own skills (follow the one that fits, e.g. its verify skill before you report done): $(ls -d "$psk"/*/SKILL.md 2>/dev/null | tr '\n' ' ')"
-# The brief's "Card:" line (Kanzo task, e.g. shop#44): the lane keeps that card current itself
-if [ $resume = 1 ]; then card=$r_card; else card=$(sed -n 's/^Card:[[:space:]]*\([A-Za-z0-9_-]*#[0-9][0-9]*\).*/\1/p' "$brief" | head -1); fi
-[ -n "$card" ] && prompt="$prompt Your Kanzo card is $card (kanzo MCP tools; in Claude load them with ToolSearch first): set it to doing now, add a short comment on what you did at each milestone, set its url to your PR when you open it, and move it to review when you finish or get stuck."
+# Every Kanzo card the brief names after "Card:" or "Cards:" anywhere in it (e.g. shop#44, space-separated here): the lane keeps them current itself
+if [ $resume = 1 ]; then card=$r_card; else card=$(python3 "$HOME/lonca/bin/kanzo-sync" cards "$brief" 2>/dev/null) || card=; fi
+[ -n "$card" ] && prompt="$prompt Your Kanzo card(s): $card (kanzo MCP tools; in Claude load them with ToolSearch first): set each to doing now, add a short comment on what you did at each milestone, set its url to your PR when you open it, and move it to review when you finish or get stuck."
 [ $ro = 1 ] || prompt="$prompt Right after you have read the brief, run: ~/lonca/bin/lane-done --ack '$result' (the lead's lane start waits for it). If your branch changes bin/lane-done, bin/lonca_done.py or bin/lonca_secrets.py, run the copy in your worktree (bin/lane-done) instead of the installed one, which is the old code."
 prompt="$prompt Wait for CI with gh pr checks <n> --watch or gh run watch --exit-status, never a sleep loop over the GitHub API (5000 requests/h). For new comments on a PR or issue, run ~/lonca/bin/gh-wait-comments <repo> <n> --timeout 1800: it uses conditional requests (a 304 does not count against the limit) and gives up when the timeout runs out."
 prompt="$prompt Never print secret files or the values of secret-looking env names (*_KEY, *_SECRET, *_TOKEN, *PASSWORD*) in a command or the report: name them instead."
@@ -457,7 +457,7 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
     [ -e "$result.ack" ] && echo "lane: $name read the brief" ||
       echo "lane: WARNING: $name has not confirmed reading the brief (no lane-done --ack in time); check: hc read $name --lines 40" >&2
   fi
-  [ -n "$card" ] && { "$HOME/lonca/bin/kanzo-sync" set "$card" doing >/dev/null 2>&1 || echo "lane: could not set $card to doing" >&2; }
+  for c in $card; do "$HOME/lonca/bin/kanzo-sync" set "$c" doing >/dev/null 2>&1 || echo "lane: could not set $c to doing" >&2; done
   [ $ro = 1 ] && { echo "lane: read-only $name in $wt (hc terminal $name) -> $result"; exit 0; }
   [ $resume = 0 ] || { echo "lane: resumed $name in $wt (hc terminal $name, $( [ -n "$r_session" ] && echo "session $r_session" || echo "NEW session")) -> $result"; exit 0; }
   echo "lane: $branch in $wt from ${from:-origin/$base} (hc terminal $name) -> $result"

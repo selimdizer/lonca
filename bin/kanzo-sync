@@ -5,6 +5,7 @@
                                    issues/PRs the owner's account opened in a project's repos (last 3 days) without
                                    a card -> new card (issue: todo, PR: review) with the URL
   kanzo-sync set <id> <status>     one card, e.g. from `lane` when a lane starts (doing)
+  kanzo-sync cards <brief-file>    the cards a brief names after `Card:` / `Cards:` anywhere in it, space-separated
 Human cards are left alone. Writes go through `kanzo mcp`; reads use `kanzo export`. Log: ~/.cache/ai-runs/setup/kanzo-sync.log
 """
 from pathlib import Path
@@ -46,6 +47,16 @@ def gh(path, host="github.com"):
     return json.loads(r.stdout)
 
 
+if sys.argv[1:2] == ["cards"]:
+    TOKEN = r"[A-Za-z0-9_-]+#\d+"
+    try:
+        text = open(sys.argv[2], encoding="utf-8", errors="replace").read()
+    except (IndexError, OSError) as error:
+        sys.exit(f"usage: kanzo-sync cards <brief-file> ({error})")
+    found = [c for m in re.finditer(rf"(?<![A-Za-z])Cards?:[ \t]*({TOKEN}(?:[ \t,]+{TOKEN})*)", text) for c in re.findall(TOKEN, m[1])]
+    print(" ".join(dict.fromkeys(found)))
+    sys.exit(0)
+
 if sys.argv[1:2] == ["set"]:
     # The card's slug is a Kanzo project (one board may group several Lonca projects), so never check it against
     # registered()'s names; the board decides whether the id exists.
@@ -68,12 +79,15 @@ def link_lane_prs():
     """A lane's PR -> its card's URL (the lane record names the card and branch); cards that already have a URL are kept."""
     urls = {t["key"]: t.get("url") for p in board["projects"] for t in p.get("tasks", [])}
     for _, rec in records(projects):
-        card, branch, repo = rec.get("card"), rec.get("branch"), rec.get("repo")
-        if not (card and branch and repo) or card not in urls or urls[card]:
+        branch, repo = rec.get("branch"), rec.get("repo")
+        cards = [c for c in (rec.get("card") or "").split() if c in urls and not urls[c]]   # a record may name several cards
+        if not (cards and branch and repo):
             continue
         r = command(GH, "pr", "list", "--head", branch, "--state", "all", "--json", "url", "-q", ".[0].url", cwd=repo)
         url = r.stdout.strip() if r.returncode == 0 else ""
-        if url:
+        if not url:
+            continue
+        for card in cards:
             log(f"{card}: url -> {url} (lane {rec['name']})")
             if k:
                 k.call("update_task", id=card, url=url)
@@ -104,17 +118,26 @@ for root, project in projects.items():
             for slug in names([root]):
                 origins.setdefault(slug, set()).add((parsed.hostname.lower(), full_name))
 
+# A board belongs to the registered checkouts whose origin is one of its linked repos; its name is only the fallback
+# (a registered project and its Kanzo board need not share a name, and one board may group several projects).
 board = {"projects": []}
-for slug in sorted(slugs):
-    result = command("kanzo", "export", "--project", slug, "--format", "json")
-    if result.returncode == 0:
-        board["projects"].extend(p for p in json.loads(result.stdout)["projects"] if p["slug"] == slug)
+allowed_for = {}
+result = command("kanzo", "export", "--format", "json")
+if result.returncode == 0:
+    for p in json.loads(result.stdout)["projects"]:
+        linked = {r.lower() for r in p.get("repos") or []}
+        mine = {slug for slug, pairs in origins.items() if any(full in linked for _, full in pairs)} or ({p["slug"]} & set(origins))
+        if mine:
+            board["projects"].append(p)
+            allowed_for[p["slug"]] = set().union(*(origins[s] for s in mine))
+        else:
+            print(f"kanzo board {p['slug']}: linked to no registered checkout; skipped")
 if not board["projects"] or not origins:
     sys.exit(0)
 k = None if DRY else Kanzo()
 auth = command(GH, "auth", "status")
 HOSTS = re.findall(r"Logged in to (\S+) account", auth.stdout + auth.stderr) or ["github.com"]
-HOSTS = [h for h in HOSTS if any(host == h.lower() for pairs in origins.values() for host, _ in pairs)]
+HOSTS = [h for h in HOSTS if any(host == h.lower() for pairs in allowed_for.values() for host, _ in pairs)]
 me = {}
 for host in HOSTS:
     try:
@@ -128,7 +151,7 @@ since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3
 
 for proj in board["projects"]:
     known, mentioned = set(), set()
-    allowed = origins.get(proj["slug"], set())
+    allowed = allowed_for[proj["slug"]]
     for t in proj.get("tasks", []):
         text = (t.get("title") or "") + (t.get("description") or "") + " ".join(c.get("body", "") for c in t.get("comments", []))
         mentioned |= set(re.findall(r"#(\d+)", text))      # a card that already talks about #N covers it
