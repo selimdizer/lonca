@@ -549,7 +549,7 @@ def checkout_states(base):
 
 
 if __name__ == "__main__":
-    base = Path(tempfile.mkdtemp(prefix="lonca-doctor-"))
+    base = Path(tempfile.mkdtemp(prefix="lonca-doctor-")).resolve()
     try:
         health(base)
         healthy(base)
