@@ -95,6 +95,7 @@ if sys.argv[1:2] in (["set"], ["set-all"]):
     origin = origin_of(repo)
     local = Path(urlsplit(url).path if url.startswith("file://") else url).resolve() if url.startswith(("file://", "/")) else None
     code = 0
+    client = None
     warned = set()
     for card in cards:
         slug = card.split("#")[0]
@@ -113,7 +114,8 @@ if sys.argv[1:2] in (["set"], ["set-all"]):
             code = 1
             continue
         try:
-            Kanzo().call("update_task", id=card, status=status)
+            client = client or Kanzo()   # one `kanzo mcp` for all the cards
+            client.call("update_task", id=card, status=status)
         except (OSError, RuntimeError) as error:
             print(f"kanzo-sync: could not set {card}: {error}", file=sys.stderr)
             code = 1

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """A throwaway home, nested repos, a linked worktree and an unrelated checkout."""
+import time
 import json
 import re
 import os
@@ -1439,6 +1440,17 @@ path.write_text(json.dumps(data))
     finally:
         kanzo.unlink()
     assert told.returncode == 0 and "lane: kanzo-sync: board bare has no linked repos" in told.stderr, told
+    # the pr92 review: a failing kanzo-sync never ends the lane start; a hung kanzo is waited for LONCA_KANZO_WAIT seconds, then the lane goes on
+    for body, wait, want, limit in (('exit 1\n', "5", "cannot read the board", 20), ('exec sleep 30\n', "2", "kanzo-sync is still running after 2 s", 15)):
+        kanzo.write_text('#!/bin/sh\n' + body)
+        kanzo.chmod(0o755)
+        started = time.time()
+        try:
+            r = subprocess.run([SRC / "bin/lane", repo, "feat/card-" + wait, "omp:example/small", carded, home / f".cache/ai-runs/fixture/run/card-{wait}.result", main],
+                               capture_output=True, text=True, env={**os.environ, "LONCA_KANZO_WAIT": wait}, timeout=60)
+        finally:
+            kanzo.unlink()
+        assert r.returncode == 0 and want in r.stderr and "(hc terminal" in r.stdout and time.time() - started < limit, (body, r)
     git(repo, "branch", "feat/left", main)
     left = Path(first["worktree"]).parent / "feat-left"
     git(repo, "worktree", "add", "-q", left, "feat/left")

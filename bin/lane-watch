@@ -361,6 +361,9 @@ def repair_paused(rec):
     term, known = hc_term(rec["name"])
     if not (known and term and term.get("state") == "live" and (term.get("labels") or {}).get("lonca.run") == rec["temp"]):
         return
+    st = term.get("status")
+    if (st.get("state") if isinstance(st, dict) else st) == "error":
+        return   # an agent in error state (provider limit) is stopped only by the lead's own pause or handoff, never by lane-watch
     msg = f"{rec['name']}: paused mark but its agent runs: " + ("would repair" if DRY else "repaired")
     print(msg)
     if not DRY:

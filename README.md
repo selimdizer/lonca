@@ -194,8 +194,10 @@ Migration and uninstall also clear the old installer’s exact attribution setti
 If a command stops, correct the reported problem and repeat it.
 Before it writes anything, `lonca migrate` checks every project and legacy file. A failure during the real writes
 (a harness CLI that fails to remove an MCP entry, a file that changed after the check) stops the run where it is and
-rolls nothing back: steps already done stay done (backups pruned, projects initialised, entries removed, each in its
-`changes.jsonl` receipt), and the entry that could not be removed stays listed in `~/.local/state/lonca/mcp-added`.
+rolls nothing back: steps already done stay done (backups pruned, projects initialised, entries removed), and the entry
+that could not be removed stays listed in `~/.local/state/lonca/mcp-added`. The legacy cleanup steps write their receipts
+to `changes.jsonl` under `~/.local/state/lonca/migration-backups/` (pruned backups have none); project initialisation keeps its own
+receipts in the project's registry record and `.backups`, not there.
 Repeating `lonca migrate` continues from there; nothing done twice.
 
 Both interactive and read-only omp lanes load Kanzo and deja through the lane extension. Deja receives

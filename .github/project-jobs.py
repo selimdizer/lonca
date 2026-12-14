@@ -2566,7 +2566,7 @@ print("record ok")
     assert not cwt.exists() and "paused" not in stat(state_of(ctemp)), (cwt.exists(), stat(state_of(ctemp)))
     # 8. a pause that stopped halfway (mark set, agent alive): lane-watch finishes it when idle, takes the mark back when working,
     # and leaves a lane being resumed alone
-    for tag, status, extra_state in (("crash1", "done", {}), ("crash2", "working", {}), ("crash3", "done", {"resuming_at": time.time()})):
+    for tag, status, extra_state in (("crash1", "done", {}), ("crash2", "working", {}), ("crash3", "done", {"resuming_at": time.time()}), ("crash4", "error", {})):   # crash4: provider limit, lane-watch leaves it for the lead (pr92)
         cwt, ctemp, _ = paused_lane(tag, result=False)
         f = state_of(ctemp); f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps({"paused": True, "paused_at": time.time() - 900, "session": sid, **extra_state}))
@@ -2576,7 +2576,7 @@ print("record ok")
         killed = f"kill close-{tag}" in calls.read_text().splitlines()
         assert killed == (tag == "crash1"), (tag, out, calls.read_text())
         assert bool(stat(f).get("paused")) == (tag != "crash2"), (tag, stat(f))
-        assert (f"{'close-' + tag}: paused mark but its agent runs" in out) == (tag != "crash3"), (tag, out)
+        assert (f"{'close-' + tag}: paused mark but its agent runs" in out) == (tag not in ("crash3", "crash4")), (tag, out)
     shutil.rmtree(home / "lonca")
     (home / "lonca").symlink_to(BIN.parent)
     # Receipts of files that are not lane records are skipped, not fatal, for every record reader.
