@@ -4,7 +4,9 @@
   kanzo-sync [--dry-run]           cards with a PR/issue URL: merged/closed -> done, open PR still todo/doing -> review;
                                    issues/PRs the owner's account opened in a project's repos (last 3 days) without
                                    a card -> new card (issue: todo, PR: review) with the URL
-  kanzo-sync set <id> <status>     one card, e.g. from `lane` when a lane starts (doing)
+  kanzo-sync set <id> <status> [repo-dir]
+  kanzo-sync set-all <status> <repo-dir> <id>...
+                                   cards of a lane start (doing): one board read; a card whose board does not list the lane's repo is left alone
   kanzo-sync cards <brief-file>    the cards a brief names after `Card:` / `Cards:` anywhere in it, space-separated
 Human cards are left alone. Writes go through `kanzo mcp`; reads use `kanzo export`. Log: ~/.cache/ai-runs/setup/kanzo-sync.log
 """
@@ -47,6 +49,19 @@ def gh(path, host="github.com"):
     return json.loads(r.stdout)
 
 
+def origin_of(path):
+    """(host, owner/name) of a checkout's origin remote, lowercased; None when it has none or an odd one."""
+    url = command("git", "-C", path, "remote", "get-url", "origin").stdout.strip()
+    if "://" not in url:
+        match = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(.+)", url)
+        if not match:
+            return None
+        url = f"ssh://{match[1]}/{match[2]}"
+    parsed = urlsplit(url)
+    full_name = parsed.path.strip("/").removesuffix(".git").lower()
+    return (parsed.hostname.lower(), full_name) if parsed.hostname and full_name.count("/") == 1 else None
+
+
 if sys.argv[1:2] == ["cards"]:
     TOKEN = r"[A-Za-z0-9_-]+#\d+"
     try:
@@ -57,16 +72,40 @@ if sys.argv[1:2] == ["cards"]:
     print(" ".join(dict.fromkeys(found)))
     sys.exit(0)
 
-if sys.argv[1:2] == ["set"]:
+if sys.argv[1:2] in (["set"], ["set-all"]):
     # The card's slug is a Kanzo project (one board may group several Lonca projects), so never check it against
     # registered()'s names; the board decides whether the id exists.
-    if len(sys.argv) != 4 or not re.fullmatch(r"[^#\s]+#\d+", sys.argv[2]):
-        sys.exit("usage: kanzo-sync set <project#card> <status>")
+    one = sys.argv[1] == "set"
+    args = sys.argv[2:]
+    cards, status, repo = ([args[0]], args[1], args[2] if len(args) > 2 else ".") if one and len(args) in (2, 3) else (
+        args[2:], args[0], args[1]) if not one and len(args) >= 3 else ([], "", "")
+    if not cards or not all(re.fullmatch(r"[^#\s]+#\d+", c) for c in cards):
+        sys.exit("usage: kanzo-sync set <project#card> <status> [repo-dir] | set-all <status> <repo-dir> <project#card>...")
+    # A mistake-guard, not a boundary: a brief naming another project's card must not move it (anyone can fake an origin).
+    # One board read for all cards. A board without linked repos keeps the name-only behaviour; the board decides unknown ids.
+    exported = command("kanzo", "export", "--format", "json")
     try:
-        Kanzo().call("update_task", id=sys.argv[2], status=sys.argv[3])
-    except (OSError, RuntimeError) as error:
-        sys.exit(f"kanzo-sync: could not set {sys.argv[2]}: {error}")
-    sys.exit(0)
+        if exported.returncode:
+            raise ValueError(exported.stderr.strip()[-200:] or f"exit {exported.returncode}")
+        boards = {p["slug"]: p.get("repos") or [] for p in json.loads(exported.stdout)["projects"]}
+    except (ValueError, KeyError, TypeError) as error:
+        sys.exit(f"kanzo-sync: cannot read the board, cards not set: {error}")
+    url = command("git", "-C", repo, "remote", "get-url", "origin").stdout.strip()
+    origin = origin_of(repo)
+    local = Path(urlsplit(url).path if url.startswith("file://") else url).resolve() if url.startswith(("file://", "/")) else None
+    code = 0
+    for card in cards:
+        linked = boards.get(card.split("#")[0])
+        if linked and not (origin and origin[1] in {r.lower() for r in linked}
+                           or local and local in {Path(r).resolve() for r in linked if r.startswith("/")}):
+            print(f"kanzo-sync: {card} left alone: the lane's repo is not one of board {card.split('#')[0]}'s")
+            continue
+        try:
+            Kanzo().call("update_task", id=card, status=status)
+        except (OSError, RuntimeError) as error:
+            print(f"kanzo-sync: could not set {card}: {error}", file=sys.stderr)
+            code = 1
+    sys.exit(code)
 
 projects = registered()
 slugs = names(projects)
@@ -113,19 +152,13 @@ for root, project in projects.items():
         common = Path(path) / ".git"
         if not entry.get("ready") or not common.is_dir() or common.resolve() != common or identity(common) != entry["identity"]:
             continue
-        remote = command("git", "-C", path, "remote", "get-url", "origin")
-        url = remote.stdout.strip()
-        if "://" not in url:
-            match = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(.+)", url)
-            if not match:
-                continue
-            url = f"ssh://{match[1]}/{match[2]}"
-        parsed = urlsplit(url)
-        full_name = parsed.path.strip("/").removesuffix(".git").lower()
-        if parsed.hostname and full_name.count("/") == 1:
-            repo_pair[path] = (parsed.hostname.lower(), full_name)
-            for slug in names([root]):
-                origins.setdefault(slug, set()).add((parsed.hostname.lower(), full_name))
+        origin = origin_of(path)
+        if not origin:
+            continue
+        parsed_host, full_name = origin
+        repo_pair[path] = (parsed_host, full_name)
+        for slug in names([root]):
+            origins.setdefault(slug, set()).add((parsed_host, full_name))
 
 # A board belongs to the registered checkouts whose origin is one of its linked repos; its name is only the fallback
 # (a registered project and its Kanzo board need not share a name, and one board may group several projects).

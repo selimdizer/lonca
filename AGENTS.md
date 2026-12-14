@@ -7,6 +7,7 @@
 
 ## Hard limits
 - Git: commit and push only your own branch, then open a PR. Never push `main`/`master` directly (push a branch and open a PR). No force-push, no `reset --hard`, no `git clean`, no rebase of shared branches. Delete no branches except your own after they merged. Never skip git hooks (`--no-verify`).
+- Never rename (`git branch -m`) the head branch of an open PR: GitHub closes the PR. Stage files by path, never `git add -A`.
 - Merging: never merge a PR yourself unless the owner approved that PR in the conversation (or the project's `auto_merge` setting allows its tier). Run the checks first: CI, verification, cross-family review and security for the exact head; `merge-pr` runs them and then merges.
 - No AI traces in any PR, issue, comment or commit message, in any project: no AI tool or model names as authors or reviewers, no "Generated with", no co-author lines. Describe checks without naming the tools ("independent review: approved").
 - A permission rule or hook blocked you: don't get the same thing done another way (another agent, another tool, editing the rule). Tell the owner what was blocked and let them decide.

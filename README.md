@@ -70,7 +70,7 @@ Lanes run with full permissions as your user.
   If a lane record is malformed, `lanes`, the watcher, cleanup and Kanzo sync can still process the other records. Registered records missing required fields produce one warning per file in each process.
   If Claude's global trust file contains invalid JSON or project data, `lane` names the file and stops before opening the terminal.
 - 🔏 **A merge command that checks first, sized to the risk.** `merge-evidence <run-dir> <lane> verify|review|security [file|-]` stores a checker's result (only a bare verdict block at the very start or end of its text counts, quoted, fenced or indented lines never; unknown or conflicting verdicts refused; the HEAD is checked against the PR's head only when a PR is given with `--pr` or derivable from the lane record, otherwise the output says it was not checked).
-  - `merge-pr` checks CI and evidence against the PR head; `--wait <seconds>` waits for the project's `required_checks` (all checks when none are set) on check-suite events (`gh event listen`) instead of polling the API, refuses if the PR is pushed meanwhile, and says "still waiting, nothing merged" (exit 75) if they do not finish; a high tier names the first files that made it high, and at high the security result must be `CLEAN` or `FINDINGS (n), highest: LOW` with at least n distinct cards in the result line's note (`SECURITY: FINDINGS (2), highest: LOW (lonca#12, lonca#13)`; cards elsewhere in the text do not count); MEDIUM at high needs your approval.
+  - `merge-pr` refuses a PR with a CHANGES_REQUESTED review decision or unresolved review threads (it lists them), and checks CI and evidence against the PR head; `--wait <seconds>` waits for the project's `required_checks` (all checks when none are set) on check-suite events (`gh event listen`) instead of polling the API, refuses if the PR is pushed meanwhile, and says "still waiting, nothing merged" (exit 75) if they do not finish; a high tier names the first files that made it high, and at high the security result must be `CLEAN` or `FINDINGS (n), highest: LOW` with at least n distinct cards in the result line's note (`SECURITY: FINDINGS (2), highest: LOW (lonca#12, lonca#13)`; cards elsewhere in the text do not count); MEDIUM at high needs your approval.
   - A script reads the diff and sets the risk tier (docs/tests = low, auth/payments/migrations/CI/dependencies = high, the rest medium). Low needs fewer checks, and you choose per project which tiers merge themselves (none, low, medium or all). Other PRs wait for your approval in chat; the lead runs `merge-pr` only after it.
 - ⏳ **Waiting without spending the GitHub token budget.** `gh-wait-comments <repo> <number> [--user LOGIN] [--since TIME] [--timeout SECONDS]` waits for new comments on a pull request or issue: it sends `If-None-Match`, and a 304 does not count against the 5000/h limit; on a PR `gh event listen` wakes it the moment a review is submitted, reads walk further pages when one is full and warn if they hit the comment page cap, the state (per GitHub host) survives a re-arm, and the default timeout is 30 minutes.
   - CI is waited for with `gh pr checks <n> --watch` or `gh run watch --exit-status` (rule in `AGENTS.md` and every lane prompt), never a `gh api` sleep loop, and `lonca status` shows the current core and graphql budget.
@@ -93,7 +93,7 @@ Lanes run with full permissions as your user.
 | [deja](https://github.com/vshulcz/deja-vu) | search across past sessions | the lead asks you instead |
 | semgrep, gitleaks, govulncheck | the security check's scanners | the check lists them under "Not verified" |
 
-Timers run as systemd user units on Linux and as launchd agents on macOS; pass `--timers` to enable them.
+Timers run as systemd user units on Linux and as launchd agents on macOS; pass `--timers` to enable them. On WSL2 with systemd off (the default on older installs) the user units cannot run: enable systemd in `/etc/wsl.conf` (`[boot]` `systemd=true`, then `wsl --shutdown`), or run the same jobs from cron (`crontab -e`, calling `~/lonca/bin/ai-cleanup`, `lane-watch` and `kanzo-sync` on their intervals).
 
 Lanes start from a fresh `origin/<branch>` (by default the remote's default branch, `origin/HEAD`), so a repository
 needs an `origin` remote with that branch: `git remote add origin <url> && git fetch origin`. Without one `lane`
@@ -131,6 +131,10 @@ open the folder from Herdr to see the setup hint when the session starts.
 - `--sui` installs the Sui version selector and Move LSP launcher. In an initialized project, run
   `claude plugin install move-lsp@lonca --scope local` to use the language server from the same marketplace.
 
+`lonca cleanup-merged [--dry-run] [dir]` runs the same checks for the worktrees of merged PRs now (merged, clean including untracked files, nothing running, no live terminal), without waiting for the idle age. Of the lanes it removes it also clears their containers, lane branch, temp folder and check copies; it touches nothing of a lane it keeps and does no network, temp, run or Go cache sweep. A folder that is not a registered project is an error.
+
+`lane` sets a brief's cards to doing in the background with one board read (`kanzo-sync set-all`); a card is left alone when its board lists repos and none is the lane's repo (matched by origin, or by resolved path for a local origin). This guards against a mistake, not against a lane that fakes its origin; failures go to `~/.cache/ai-runs/setup/kanzo-sync.log`.
+
 Run `ai-cleanup --dry-run` to preview linked worktree cleanup for registered repositories, including
 worktrees created outside `lane`. Worktree discovery requires Git 2.36 or newer. It keeps primary,
 dirty, locked, recently changed and in-use worktrees, and skips repositories whose primary checkout
@@ -151,8 +155,7 @@ Git removes each deleted worktree's metadata. Cleanup preserves the records of m
 and logs prunable entries once.
 
 `lane` writes an ignored `.lonca-lane-owner.json` with the lane name, lead terminal and run directory.
-Cleanup identifies worktrees missing this file in its log. `lanes --mine` hides gone lanes whose checkout
-was removed, and `lanes --mine --all` shows them. `lane-watch` sends one STALLED notice per cause and
+Cleanup identifies worktrees missing this file in its log. `lanes --mine` hides gone lanes, and `lanes --mine --all` shows them. `lane-watch` sends one STALLED notice per cause and
 closes dead read-only omp and Codex lanes on a later run once it can verify that their work has stopped.
 A finished read lane that wrote a report can close its terminal even where process scanning is
 unavailable. Its checkout and temp folder are kept in that case.
@@ -291,6 +294,7 @@ lonca questions                           # open questions of this project, olde
 lonca questions add --by lead --title "Who gets the leftover cent?" --context "10.00 / 3" \
   --option "The first sharer" --option "The payer" --recommend A    # prints its id, e.g. Q-4
 lonca questions answer Q-4 "A"            # the owner's words; drop Q-4 "<why>" retires it
+lonca questions amend Q-4 "only if paid"   # adds to an answered question; the answer stays
 ```
 
 Ids count up per project and are never reused; answered and dropped questions keep their block. Only the lead
@@ -326,6 +330,7 @@ required_checks = ["build"] # optional: checks that must be green even with wait
 pre_merge_check = "make migrations-check"  # optional: runs on the PR merged onto the base, right before merging
 min_tier = "medium"        # optional: nothing in this project counts as low
 high_paths = ["src/pay/*"] # optional: more paths that make a PR high tier
+protected_branches = ["release"] # optional: EXTRA base branches whose PRs are high tier; main/master/default are not implied (a PR to main is tiered as usual unless listed)
 lane_memory_max = "8G"     # optional: this project's lanes get their own systemd memory scope (lower or higher); default 16G
 ```
 

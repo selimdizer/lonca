@@ -229,7 +229,7 @@ jobs:
           test ! -e "$H/.local/bin/lane" && test ! -e "$H/.local/bin/lane-done"
   macos-smoke:
     runs-on: macos-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     name: macOS smoke (Python 3.9)
     steps:
       - uses: actions/checkout@v4
