@@ -17,17 +17,17 @@ Keys (all optional):
   gocache           = ""                         Go cache folder for that trim; default `go env GOCACHE` (the timer has none of your shell exports)
 
 Host health alert thresholds (0 disables an alert, readings are still shown):
-  health_memory_pct         = 90      used RAM percent
-  health_swap_pct           = 90      used swap percent
-  health_load_per_core      = 1.5     one-minute load per logical CPU
-  health_io_pct             = 10      Linux I/O PSI “some”, 10-second average percent
-  health_io_ms              = 50      macOS maximum per-disk mean transaction latency, milliseconds
-  health_disk_pct           = 90      used disk percent
-  health_metadata_pct       = 90      used btrfs metadata percent; unallocated space uses min_unallocated_gb
-  health_container_count    = 40      containers on the current Docker context, including stopped containers
-  health_container_age_hours = 168    hours since the oldest container was created
-  health_orphan_browsers    = 3       reparented browser roots with automation flags, owned by this user
-  health_orphan_mcps        = 3       reparented MCP processes identified by command, owned by this user
+  health_min_available_pct = 10      minimum available RAM percent (macOS uses estimated RAM headroom)
+  health_swap_pct          = 90      used swap percent
+  health_memory_some_pct   = 20      Linux memory PSI “some”, 60-second average percent
+  health_memory_full_pct   = 10      Linux memory PSI “full”, 60-second average percent
+  health_io_some_pct       = 30      Linux I/O PSI “some”, 60-second average percent
+  health_io_full_pct       = 15      Linux I/O PSI “full”, 60-second average percent
+  health_io_ms             = 50      macOS maximum per-disk mean transaction latency, milliseconds
+  health_disk_pct          = 90      used disk percent
+  health_metadata_pct      = 90      used btrfs metadata percent; unallocated space uses min_unallocated_gb
+  health_bad_ticks         = 2       consecutive breached ticks to send a notice (positive integer)
+  health_good_ticks        = 2       consecutive healthy ticks to re-arm (positive integer)
 """
 import os
 import sys

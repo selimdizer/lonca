@@ -479,6 +479,52 @@ with patch("shutil.rmtree", remove):
     assert "go cache " in summary.read_text().splitlines()[-1]
     dry = run(BIN / "ai-cleanup", "--go-cache-only", "--dry-run")
     assert not dry and names() == sorted(skewed[:2]), dry
+    before = summary.read_bytes(), cleanup_log.read_bytes()
+    assert not run(BIN / "ai-cleanup", "--go-cache-only")
+    cfg.write_text("go_cache_max_gb = 0\n")
+    assert not run(BIN / "ai-cleanup", "--go-cache-only")
+    assert before == (summary.read_bytes(), cleanup_log.read_bytes())
+
+    fresh_cache()
+    old_names = [entry(i, "d", 48 + i, "file") for i in range(4)]
+    with open(home / ".cache/ai-runs/setup/cleanup.flock", "a") as sweep_lock:
+        fcntl.flock(sweep_lock, fcntl.LOCK_EX)
+        assert "trimmed Go build cache" in run(BIN / "ai-cleanup", "--go-cache-only")
+    assert len(names()) < len(old_names)
+    fresh_cache()
+    old_names = [entry(i, "d", 48 + i, "file") for i in range(4)]
+    with open(home / ".local/state/lonca/go-cache.lock", "a") as cache_lock:
+        fcntl.flock(cache_lock, fcntl.LOCK_EX)
+        before = summary.read_bytes()
+        assert not run(BIN / "ai-cleanup", "--go-cache-only") and summary.read_bytes() == before
+        out = run(BIN / "ai-cleanup")
+        assert "kept worktree" in out and "skipped (cache check already running)" in summary.read_text().splitlines()[-1]
+    assert names() == sorted(old_names)
+
+    fresh_cache()
+    unreadable = entry(10, "d", 96, "dir")
+    mounted = entry(11, "d", 96, "dir")
+    [entry(i, "d", 48 + i, "file") for i in range(4)]
+    faults = """import sys, runpy
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import lonca_go_cache as cache
+walk = cache.tree_entries
+unreadable, mounted = sys.argv[2:]
+def fixture(path, st):
+    if path.endswith(unreadable):
+        raise PermissionError("cache scan fixture")
+    yield from walk(path, st)
+    if path.endswith(mounted):
+        yield None, SimpleNamespace(st_dev=st.st_dev + 1)
+cache.tree_entries = fixture
+sys.argv = ["ai-cleanup", "--go-cache-only"]
+runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
+"""
+    out = run("python3", "-c", faults, BIN, unreadable, mounted)
+    assert "trimmed Go build cache" in out and len(names()) < 6 and {unreadable, mounted} <= set(names()), out
+    assert "skipped 1 cross-device children, 1 entries" in summary.read_text().splitlines()[-1]
+    fresh_cache()
     # a warning (btrfs pressure here) counts as a warning, not as an error
     run("python3", "-c", "import sys, runpy; bin_dir = sys.argv[1]; sys.path.insert(0, bin_dir); import lonca_disk; "
         "lonca_disk.btrfs_warning = lambda raw: 'btrfs pressure'; sys.argv = ['ai-cleanup']; "

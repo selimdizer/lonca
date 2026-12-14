@@ -14,7 +14,7 @@ from lonca_walk import tree_entries
 from lonca_disk import btrfs_warning
 from lonca_legacy import Legacy
 from lonca_registry import DEFAULT_TMPDIR, RUN_ROOT, STATE, registered, records, resources, identity, names, forget_resource
-from lonca_registry import read_state, save, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
+from lonca_registry import read_state, save, state_lock, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
 from lonca_registry import remove_check_copies, path_busy, legacy_lane_resources, stale_networks, lane_id, read_worktree
 
@@ -29,8 +29,8 @@ os.environ["GIT_TERMINAL_PROMPT"] = "0"
 os.environ["GH_PROMPT_DISABLED"] = "1"
 os.environ.pop("GH_REPO", None)   # each PR lookup belongs to the repository being scanned
 LOG = RUN_ROOT / "setup/cleanup.log"
-if not DRY:
-    # one run at a time (timer and a manual run); the kernel drops the lock when we exit
+if not DRY and not CACHE_ONLY:
+    # one full sweep at a time; the kernel drops the lock when we exit
     LOG.parent.mkdir(parents=True, exist_ok=True)
     lock = open(LOG.parent / "cleanup.flock", "a")
     try:
@@ -74,8 +74,13 @@ def keep_last(path):
         print(f"ai-cleanup: cannot trim {path}: {e}", file=sys.stderr)
 
 def log(go="n/a", summary=True):
-    if DRY:
+    if DRY or CACHE_ONLY and not out:
         return
+    # Cache-only and full cleanup can both finish at once. Serialize the short log update.
+    with state_lock(LOG):
+        write_log(go, summary)
+
+def write_log(go, summary):
     if out:
         with open(LOG, "a") as f:
             f.write(f"# {time.strftime('%Y-%m-%d %H:%M')}\n" + "\n".join(out) + "\n")
@@ -100,7 +105,7 @@ def log(go="n/a", summary=True):
 
 if CACHE_ONLY:
     if registered():
-        log(go_cache_trim(say, DRY))
+        log(go_cache_trim(say, DRY, cache_only=True))
     sys.exit(0)
 
 raw = run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(DEFAULT_TMPDIR)).stdout.strip()

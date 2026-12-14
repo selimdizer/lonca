@@ -9,6 +9,7 @@ Linux and macOS: the timer manager is stubbed (systemctl or launchctl).
 import itertools
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -130,23 +131,48 @@ def health(base):
                          "100 1 S node /tmp/example/index.js\n", 100) == (1, 2)
     cfg = base / "health-settings" / "lonca"
     cfg.mkdir(parents=True)
-    (cfg / "config.toml").write_text('health_swap_pct = 82\nhealth_memory_pct = true\ntmpdir = "/fixture/tmp"\n')
+    (cfg / "config.toml").write_text('health_swap_pct = 82\nhealth_min_available_pct = true\ntmpdir = "/fixture/tmp"\n')
     with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg.parent)}):
         configured, invalid, tmpdir = check.config()
-    assert configured["health_swap_pct"] == 82 and configured["health_memory_pct"] == 90
-    assert invalid == ["health_memory_pct"] and tmpdir == "/fixture/tmp"
+    assert configured["health_swap_pct"] == 82 and configured["health_min_available_pct"] == 10
+    assert invalid == ["health_min_available_pct"] and tmpdir == "/fixture/tmp"
+    with patch.object(check, "read_text", side_effect=[
+        "some avg10=90.00 avg60=3.25 avg300=5.00 total=3\nfull avg10=82.00 avg60=1.25 avg300=2.00 total=1\n",
+        "some avg60=11.60 total=42\n",
+    ]):
+        pressure = {m.setting: m.value for m in check.linux_pressure()}
+    assert pressure == {"health_memory_some_pct": 3.25, "health_memory_full_pct": 1.25,
+                        "health_io_some_pct": 11.60, "health_io_full_pct": None}
+    with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg.parent)}):
+        (cfg / "config.toml").write_text("health_bad_ticks = 3\nhealth_good_ticks = 1.5\n")
+        configured, invalid, _ = check.config()
+    assert configured["health_bad_ticks"] == 3 and configured["health_good_ticks"] == 2
+    assert invalid == ["health_good_ticks"]
+
     state = base / "health"
-    limits = check.LIMITS
-    with patch.object(check, "STATE", state), patch.object(check, "send_notice", side_effect=[False, True, True, True]) as notify:
-        for memory, swap in ((95, 0), (95, 0), (96, 0), (None, 0), (95, 0), (95, 92), (40, 92), (95, 92)):
-            sample = [check.Metric("memory", memory, "%", "health_memory_pct"),
-                      check.Metric("swap", swap, "%", "health_swap_pct")]
-            with patch.object(check, "report", return_value=("fixture sample", sample, limits)):
+    limits = {**check.LIMITS, **check.TICKS}
+    # A single breach, including one interrupted by an unknown tick, stays quiet.
+    # The first episode fails twice, waits 30 then 60 minutes, and sends once.
+    # Two healthy readings must be consecutive, so an unavailable reading cannot re-arm.
+    readings = (5, None, 5, 50, 5, 5, 5, 5, 5, 5, 5, 5, 50, 5, 50, None, 50, 50, 5, 5)
+    with patch.object(check, "STATE", state), patch.object(check, "send_notice", side_effect=[False, False, True, True]) as notify:
+        ticks = []
+        for tick, available in enumerate(readings):
+            sample = [check.Metric("RAM available", available, "%", "health_min_available_pct", low=True),
+                      check.Metric("load/core (1m, 12 CPUs)", 5, "")]
+            with patch.object(check, "report", return_value=("fixture sample", sample, limits)), patch.object(
+                    check.time, "time", return_value=1000 + tick * 900):
+                before = notify.call_count
                 assert check.check() == 0
-        assert [call.args[0] for call in notify.call_args_list] == [
-            ["memory 95%"], ["memory 95%"], ["swap 92%"], ["memory 95%"]]
+                if notify.call_count != before:
+                    ticks.append(tick)
+        assert ticks == [5, 7, 11, 19], ticks
+        calls = [call.args for call in notify.call_args_list]
+        assert calls[0] == calls[1] == calls[2] and calls[0][0] != calls[3][0], calls
+        assert all(details == ["RAM available 5%"] for _, details in calls)
     lines = (state / "health.log").read_text().splitlines()
-    assert len(lines) == 8 and sum("notice sent" in line for line in lines) == 3 and "notice pending" in lines[0]
+    assert len(lines) == len(readings) and sum("notice sent" in line for line in lines) == 2
+    assert sum("notice pending" in line for line in lines) == 1 and "notice pending" in lines[5]
     print("host health readings and episode notices passed")
 
 
@@ -186,6 +212,7 @@ def healthy(base):
             import plistlib
             job = plistlib.loads((home / f"Library/LaunchAgents/dev.lonca.{name}.plist").read_bytes())
             assert job["StartInterval"] == 900, job
+            assert str(home / ".local/share/mise/shims") in job["EnvironmentVariables"]["PATH"].split(":"), job
     assert "load/core (1m" in result.stdout and "disk root" in result.stdout and "orphan MCP servers" in result.stdout
     if sys.platform == "darwin":
         assert "I/O latency (max disk) 8 ms" in result.stdout, result.stdout
@@ -214,9 +241,11 @@ def broken(base):
     (home / ".local/bin/lanes").mkdir()
     if sys.platform == "darwin":
         (home / "Library/LaunchAgents/dev.lonca.kanzo-sync.plist").unlink()
+        (home / "Library/LaunchAgents/dev.lonca.lonca-health.plist").unlink()
         (home / "Library/LaunchAgents/dev.lonca.ai-cleanup.plist").write_text("not a plist")
     else:
         (home / ".config/systemd/user/kanzo-sync.timer").unlink()
+        (home / ".config/systemd/user/lonca-health.timer").unlink()
         cleanup = home / ".config/systemd/user/ai-cleanup.timer"
         cleanup.unlink()
         cleanup.symlink_to("/etc/hostname")
@@ -237,6 +266,9 @@ def broken(base):
         "root": str(home / "work"), "agents": ["claude", "codex"],
         "repos": {str(repo): {"plugin": True, "ready": True}}}))
     result = doctor(home, env)
+    rows = result.stdout.splitlines()
+    index = next(i for i, row in enumerate(rows) if "lonca-health" in row and "not installed" in row)
+    assert rows[index + 1].strip() == f"fix: {shlex.quote(str((live / 'install.sh').resolve()))} --yes --timers", rows[index:index+2]
     assert result.returncode == 1, (result.stdout, result.stderr)
     out = result.stdout
     missing_timer = ("launchd job dev.lonca.kanzo-sync is not installed" if sys.platform == "darwin"

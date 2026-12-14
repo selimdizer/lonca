@@ -20,33 +20,32 @@ BIN = Path(__file__).resolve().parent
 
 # A zero threshold turns off that alert while keeping the measurement visible.
 LIMITS = {
-    "health_memory_pct": 90,
+    "health_min_available_pct": 10,
     "health_swap_pct": 90,
-    "health_load_per_core": 1.5,
-    "health_io_pct": 10,
+    "health_memory_some_pct": 20,
+    "health_memory_full_pct": 10,
+    "health_io_some_pct": 30,
+    "health_io_full_pct": 15,
     "health_io_ms": 50,
     "health_disk_pct": 90,
     "min_unallocated_gb": 20,
     "health_metadata_pct": 90,
-    "health_container_count": 40,
-    "health_container_age_hours": 168,
-    "health_orphan_browsers": 3,
-    "health_orphan_mcps": 3,
 }
+TICKS = {"health_bad_ticks": 2, "health_good_ticks": 2}
 
 
 class Metric(NamedTuple):
     name: str
     value: Optional[float]
     unit: str
-    setting: str
+    setting: Optional[str] = None
     low: bool = False
 
     def display(self):
         return f"{self.name} {self.value:.3g}{self.unit}" if self.value is not None else f"{self.name} unavailable"
 
     def exceeded(self, limits):
-        limit = limits[self.setting]
+        limit = limits.get(self.setting, 0)
         if limit == 0:
             return False
         if self.value is None:
@@ -66,15 +65,18 @@ def command(*args, timeout=5):
 def config():
     limits = {}
     invalid = []
+    defaults = {**LIMITS, **TICKS}
     try:
-        values = read_settings([*LIMITS, "tmpdir"])
+        values = read_settings([*defaults, "tmpdir"])
     except (OSError, SyntaxError, ValueError):
         values = {}
         invalid.append("config.toml")
-    for key, default in LIMITS.items():
+    for key, default in defaults.items():
         try:
             value = float(str(values.get(key, default)))
             if not math.isfinite(value) or value < 0 or key.endswith("_pct") and value > 100:
+                raise ValueError
+            if key in TICKS and (value < 1 or not value.is_integer()):
                 raise ValueError
             limits[key] = value
         except ValueError:
@@ -197,16 +199,23 @@ def orphans(text, uid):
     return browsers, mcps
 
 
+def linux_pressure():
+    for kind, name in (("memory", "memory"), ("io", "I/O")):
+        periods = dict(re.findall(r"^(some|full) [^\n]*\bavg60=(\d+(?:\.\d+)?)", read_text(f"/proc/pressure/{kind}"), re.M))
+        for group in ("some", "full"):
+            value = float(periods[group]) if group in periods else None
+            yield Metric(f"{name} PSI {group} (60s)", value, "%", f"health_{kind}_{group}_pct")
+
+
 def sample(tmpdir):
     if sys.platform == "darwin":
         memory, swap = mac_memory(command("vm_stat") or "", command("sysctl", "-n", "hw.memsize"),
                                   command("sysctl", "-n", "vm.swapusage"))
-        io = Metric("I/O latency (max disk)", mac_io(command("iostat", "-od", "-w", "1", "-c", "2") or ""),
-                    " ms", "health_io_ms")
+        pressure = [Metric("I/O latency (max disk)", mac_io(command("iostat", "-od", "-w", "1", "-c", "2") or ""),
+                           " ms", "health_io_ms")]
     else:
         memory, swap = linux_memory(read_text("/proc/meminfo"))
-        psi = re.search(r"^some avg10=([\d.]+)", read_text("/proc/pressure/io"), re.M)
-        io = Metric("I/O pressure (10s)", float(psi[1]) if psi else None, "%", "health_io_pct")
+        pressure = linux_pressure()
     cores = os.cpu_count() or 1
     try:
         load = os.getloadavg()[0]
@@ -215,14 +224,14 @@ def sample(tmpdir):
     count, age = containers(command("docker", "ps", "-a", "--format", "{{.CreatedAt}}"), time.time())
     browsers, mcps = orphans(command("ps", "-ww", "-axo", "uid=,ppid=,stat=,args="), os.getuid())
     return [
-        Metric("memory", memory, "%", "health_memory_pct"),
+        Metric("RAM available", None if memory is None else 100 - memory, "%", "health_min_available_pct", low=True),
         Metric("swap", swap, "%", "health_swap_pct"),
-        Metric(f"load/core (1m, {cores} CPUs)", load / cores if load is not None else None, "", "health_load_per_core"),
-        io, *disks(tmpdir),
-        Metric("containers", count, "", "health_container_count"),
-        Metric("oldest container", age, " h", "health_container_age_hours"),
-        Metric("orphan browsers", browsers, "", "health_orphan_browsers"),
-        Metric("orphan MCP servers", mcps, "", "health_orphan_mcps"),
+        Metric(f"load/core (1m, {cores} CPUs)", load / cores if load is not None else None, ""),
+        *pressure, *disks(tmpdir),
+        Metric("containers", count, ""),
+        Metric("oldest container", age, " h"),
+        Metric("orphan browsers", browsers, ""),
+        Metric("orphan MCP servers", mcps, ""),
     ]
 
 
@@ -235,9 +244,49 @@ def report():
     return summary, metrics, limits
 
 
-def send_notice(breaches):
+def send_notice(episode, breaches):
     return command(BIN / "leads", "--notice", "Machine health threshold reached: " + ", ".join(breaches),
-                   "--affects", "machine", "--from-health", "--id", "lonca-health", timeout=20) is not None
+                   "--affects", "machine", "--from-health", "--id", f"lonca-health-{episode}", timeout=60) is not None
+
+
+def episodes_for_sample(previous, metrics, limits, now):
+    previous = previous if isinstance(previous, dict) else {}
+    episodes = previous.get("episodes")
+    if not isinstance(episodes, dict):
+        # An alert issued before the persisted hysteresis counters is already delivered.
+        active = previous.get("active")
+        episodes = {key: {"since": 0, "sent": True} for key in active if isinstance(key, str)} if isinstance(active, list) else {}
+    # An absent reading breaks a streak without counting as a healthy tick.
+    updated = {key: {**episode, "bad": 0, "good": 0} for key, episode in episodes.items()
+               if isinstance(key, str) and key.partition(":")[0] in LIMITS
+               and limits.get(key.partition(":")[0]) and isinstance(episode, dict) and "since" in episode}
+    pending = {}
+    breached = []
+    for metric in metrics:
+        if not metric.setting or not limits[metric.setting]:
+            continue
+        key = f"{metric.setting}:{metric.name.split(' (')[0]}"
+        state = episodes.get(key, {})
+        if not isinstance(state, dict):
+            state = {}
+        reading = metric.exceeded(limits)
+        if reading:
+            breached.append(metric.name)
+            state["good"] = 0
+            if "since" not in state:
+                state["bad"] = state.get("bad", 0) + 1
+                if state["bad"] >= limits["health_bad_ticks"]:
+                    state = {"since": int(now * 1000)}
+            updated[key] = state
+            if "since" in state and not state.get("sent") and state.get("retry_at", 0) <= now:
+                pending.setdefault(state["since"], []).append((state, metric.display()))
+        elif reading is False and "since" in state:
+            state["good"] = state.get("good", 0) + 1
+            if state["good"] < limits["health_good_ticks"]:
+                updated[key] = state
+            else:
+                updated.pop(key, None)
+    return updated, pending, breached
 
 
 def check():
@@ -246,30 +295,25 @@ def check():
         if not acquired:
             return 0
         summary, metrics, limits = report()
-        previous = read_state(state)
-        episodes = previous.get("active") if isinstance(previous, dict) else None
-        active = {key for key in episodes if isinstance(key, str)} if isinstance(episodes, list) else set()
-        pending = []
-        breached_now = []
-        for metric in metrics:
-            # The setting identifies an episode independently of displayed values and host labels.
-            key = f"{metric.setting}:{metric.name.split(' (')[0]}"
-            breached = metric.exceeded(limits)
-            if breached:
-                breached_now.append(metric.name)
-                if key not in active:
-                    pending.append((key, metric.display()))
-            elif breached is False:
-                active.discard(key)
-        if breached_now:
-            summary += " | thresholds reached: " + ", ".join(breached_now)
-        if pending:
-            if send_notice([description for _, description in pending]):
-                active.update(key for key, _ in pending)
+        now = time.time()
+        episodes, pending, breached = episodes_for_sample(read_state(state), metrics, limits, now)
+        if breached:
+            summary += " | thresholds reached: " + ", ".join(breached)
+        for episode, notices in pending.items():
+            first_attempt = all(not status.get("attempts") for status, _ in notices)
+            for status, _ in notices:
+                attempts = status.get("attempts", 0)
+                status["retry_at"] = now + 30 * 60 * 2**min(attempts, 2)
+                status["attempts"] = attempts + 1
+            # Keep the notice ID and next attempt even if the job is interrupted during delivery.
+            save(state, {"episodes": episodes})
+            if send_notice(episode, [description for _, description in notices]):
+                for status, _ in notices:
+                    status["sent"] = True
                 summary += " | notice sent"
-            else:
+            elif first_attempt:
                 summary += " | notice pending (leads unavailable)"
-        save(state, {"active": sorted(active)})
+        save(state, {"episodes": episodes})
         log = STATE / "health.log"
         lines = deque(maxlen=500)
         if log.exists():
