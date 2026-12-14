@@ -200,6 +200,8 @@ recorded for OpenCode, Copilot, Antigravity, Grok and pi: these CLIs get them pe
 `lonca doctor` reports global Lonca rules links and user-level Kanzo or deja commands it finds. Review any
 unrecorded entries in the named configuration files by hand. On Python 3.9 and 3.10 it recognizes the plain MCP
 tables older installers wrote for Codex and Grok. Use Python 3.11 or newer for full TOML inspection and migration.
+Migration checks the project and recorded global configuration files before writing changes. Resolve invalid or
+unreadable files reported by the preview before applying it.
 
 ## Quick start
 
@@ -270,19 +272,20 @@ name, kept out of Git like the rest:
 | Agent | MCP servers | Rules |
 |-------|-------------|-------|
 | `opencode` | `.opencode/opencode.json` | the same file (`instructions`). [Config](https://opencode.ai/docs/config), [MCP](https://opencode.ai/docs/mcp-servers), [instructions](https://opencode.ai/docs/instructions) |
-| `copilot` | `.github/mcp.json` | `.github/instructions/lonca.instructions.md`. [MCP](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers#adding-per-repository-mcp-servers), [instructions and launch option](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) |
+| `copilot` | `.github/mcp.json` | `.github/instructions/lonca.instructions.md`. [MCP](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers#adding-per-repository-mcp-servers), [instructions](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference#custom-instructions-locations) |
 | `pi` | `.pi/mcp.json` | `.pi/APPEND_SYSTEM.md` (replaces a personal `~/.pi/agent/APPEND_SYSTEM.md`). [Project configuration](https://docs.pi.dev/latest/configuration) |
-| `grok` | `.grok/config.toml` | `.grok/rules/lonca.md`. [MCP config](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/26-config-reference.md), [project rules](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/12-project-rules.md) |
+| `grok` | `.grok/config.toml` | `.grok/rules/lonca.md`. [MCP config](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/26-config-reference.md), [project rules directories](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/12-project-rules.md#rules-directories) |
 | `agy` (Antigravity) | `.agents/mcp_config.json` | `.agents/rules/lonca.md` with `trigger: always_on`. [MCP](https://antigravity.google/docs/mcp/#global-and-workspace-server-configs), [rules](https://antigravity.google/docs/rules/) |
 
 Init stops at a file that already has a different `kanzo` or `deja` entry, or at JSON with comments (these CLIs accept
 it, Lonca does not rewrite it): edit that file by hand. Remove keeps your own lines, and Copilot's `applyTo` header with
 them. Copilot, pi and Grok read these files only in a folder you trust. Copilot lanes get Kanzo and deja via
-`--additional-mcp-config` and the rules pointer in their start prompt. `lane` copies the OpenCode, pi, Grok and Antigravity files into the worktree, so those
+`--additional-mcp-config` and the rules pointer in their start prompt. [Copilot MCP launch option](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference#mcp-server-loading-priority)
+`lane` copies the OpenCode, pi, Grok and Antigravity files into the worktree, so those
 lanes need the agent opted in. pi lanes start with `--approve` only when the branch tracks nothing under `.pi/` or
 `.agents/skills/`; otherwise pi asks before it loads project files. For a Codex lead in a marked project outside a Git
-checkout, Herdr passes the installed Lonca rules via the documented `developer_instructions` config override. Starting
-Codex directly in the project root uses the `AGENTS.md` pointer that `lonca init` adds there. [Codex config reference](https://learn.chatgpt.com/docs/config-file/config-reference#developer-instructions)
+checkout, Herdr passes the Lonca marker names as Codex's `project_root_markers`. Codex then discovers the root
+`AGENTS.md` pointer to the installed Lonca rules that `lonca init` adds. [Codex project root detection](https://learn.chatgpt.com/docs/config-file/config-advanced#project-root-detection)
 Status lists linked worktrees inside the project next to their main checkout.
 `LONCA=0` silences memory, deja-scope and temporary-directory automation for that process and its children. The owner can remove the project integration with `lonca remove`.
 Older versions pointed each repository's `core.hooksPath` at Lonca's git hooks (now removed): `lonca init` unsets it again, and never touches a hooks path the repository set itself.

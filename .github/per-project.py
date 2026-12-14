@@ -668,6 +668,8 @@ if sys.argv[1:3] == ["tab", "create"]:
     print(json.dumps({"result": {"root_pane": {"pane_id": "lead-pane"}}}))
 else:
     assert sys.argv[1:4] == ["pane", "run", "lead-pane"]
+    import shlex
+    print(len(shlex.join(sys.argv[4:]).encode()), flush=True)
     os.execvp(sys.argv[4], sys.argv[4:])
 ''')
     codex = tools / "codex"
@@ -679,16 +681,21 @@ print(json.dumps([sys.argv[1:], os.environ.get("DEJA_POLICY_FILE")]))
     codex.chmod(0o755)
     env = dict(os.environ, HERDR_BIN_PATH=str(herdr), LONCA_LEAD_CMD=f"{codex} --disable apps")
     env.pop("DEJA_POLICY_FILE", None)
+    lengths = []
     for folder in (root, nested, repo, base):
         env["HERDR_PLUGIN_CONTEXT_JSON"] = json.dumps({"focused_pane_cwd": str(folder)})
-        args, policy = json.loads(run("sh", SRC / "herdr/lead.sh", env=env))
+        length, output = run("sh", SRC / "herdr/lead.sh", env=env).splitlines()
+        lengths.append(int(length))
+        args, policy = json.loads(output)
         assert args[:2] == ["--disable", "apps"]
         if folder in (root, nested):
             assert args[2] == "-c" and len(args) == 4
-            assert tomllib.loads(args[3])["developer_instructions"] == (Path.home() / "lonca/AGENTS.md").read_text()
+            assert tomllib.loads(args[3])["project_root_markers"] == [".lonca.toml", "lonca.toml"]
         else:
             assert args == ["--disable", "apps"]
         assert policy == (run(SRC / "bin/deja-scope", folder) if folder != base else None)
+    assert max(lengths) < 512, lengths
+    print(f"Herdr lead command: at most {max(lengths)} bytes in fixtures")
 
 
 def other_clis(base):
@@ -1126,6 +1133,20 @@ path.write_text(json.dumps(data))
     opencode.write_bytes(opencode_original)
     originals = {p: p.read_bytes() for p in (catalog, settings, doc, mcp, state, home / ".gitconfig",
                                             *(home / name for name, _ in user_mcp.values()))}
+    # Errors in a later project or global CLI must leave earlier settings and projects untouched.
+    invalid_hooks = repo / ".codex/hooks.json"
+    invalid_hooks.parent.mkdir()
+    for path, bad, expected in ((opencode, b"// personal note\n" + opencode_original, str(opencode)),
+                                (invalid_hooks, b"// personal note\n{}", str(invalid_hooks))):
+        path.write_bytes(bad)
+        blocked = subprocess.run([script, "migrate", explicit], capture_output=True, text=True)
+        assert blocked.returncode and expected in blocked.stderr and "not plain JSON" in blocked.stderr, blocked.stderr
+        assert path.read_bytes() == bad and all(p.read_bytes() == data for p, data in originals.items())
+        assert not (explicit / ".lonca.toml").exists() and codex.is_symlink()
+        assert not list((home / ".local/state/lonca/projects").glob("*.json"))
+        assert not (home / ".local/state/lonca/migration-backups").exists()
+    opencode.write_bytes(opencode_original)
+    invalid_hooks.unlink()
     preview = run(script, "migrate", "--dry-run", explicit)
     assert all(str(p) in preview for p in (settings, codex, doc, explicit, repo, catalog))
     assert all(p.read_bytes() == data for p, data in originals.items())

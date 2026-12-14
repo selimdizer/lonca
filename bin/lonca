@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import base64
+from contextlib import nullcontext, redirect_stdout
 from datetime import datetime
 import fcntl
 import hashlib
@@ -28,6 +29,7 @@ MARKERS = (".lonca.toml", "lonca.toml")
 RULES = "Read ~/lonca/AGENTS.md before you start: it holds the Lonca rules for this project."
 # Project MCP and rules files of the other agent CLIs, the paths their own docs name (lonca#361).
 # bin/lane copies the opencode, pi, grok and agy files into lane worktrees: keep both lists the same.
+# Grok reads Markdown files in each ancestor's .grok/rules/: https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/12-project-rules.md#rules-directories
 OTHER = {"opencode": (".opencode/opencode.json",),
          "copilot": (".github/mcp.json", ".github/instructions/lonca.instructions.md"),
          "pi": (".pi/mcp.json", ".pi/APPEND_SYSTEM.md"),
@@ -439,11 +441,7 @@ class Project:
         if IMPORT.encode() not in old.splitlines():
             self.write(path, append(old, IMPORT))
 
-    def init_repo(self, repo, common, agents, policy):
-        identity = [common.stat().st_dev, common.stat().st_ino]
-        rec = self.data["repos"].setdefault(str(repo), {"common": str(common), "identity": identity})
-        if rec["common"] != str(common) or rec["identity"] != identity:
-            raise ValueError(f"{repo} now points to a different git directory")
+    def repo_paths(self, repo, agents):
         names = []
         if (repo / ".lonca.toml").as_posix() in self.data["files"]:
             names.append(".lonca.toml")
@@ -452,9 +450,16 @@ class Project:
         if "codex" in agents:
             names.extend([".codex/config.toml", ".codex/hooks.json", ".codex/rules/lonca.rules"])
         names.extend(name for agent in agents for name in OTHER.get(agent, ()))
-        paths = {name: personal(repo, name) for name in names}
+        return {name: personal(repo, name) for name in names}
+
+    def init_repo(self, repo, common, agents, policy):
+        identity = [common.stat().st_dev, common.stat().st_ino]
+        rec = self.data["repos"].setdefault(str(repo), {"common": str(common), "identity": identity})
+        if rec["common"] != str(common) or rec["identity"] != identity:
+            raise ValueError(f"{repo} now points to a different git directory")
+        paths = self.repo_paths(repo, agents)
         # The questions ledger is the owner's data: hidden from Git here, kept by remove.
-        self.exclude(repo, common, names + [".lonca"] * (repo == self.root))
+        self.exclude(repo, common, list(paths) + [".lonca"] * (repo == self.root))
         plain(common / "config")
         # Older versions pointed core.hooksPath at Lonca's git-hooks (now removed): give the repo its own hooks back.
         # A hooksPath the repo set itself is never touched.
@@ -1025,51 +1030,85 @@ def migrate(args):
         if top.returncode == 0 and Path(top.stdout.strip()).resolve() != root:
             raise ValueError(f"choose the repository root or its parent project directory: {root}")
         found[root] = list(repos(root))
-    legacy = Legacy(args.dry_run)
+    projects = [Project(root) for root in roots]
+    managed_claude = [folder for project in projects if "claude" in project.data["agents"]
+                      for folder in (project.root, *(repo for repo, _ in found[project.root]))]
+    # Check every project's inputs and the legacy edits before even pruning old backups.
+    with nullcontext() if args.dry_run else open(os.devnull, "w") as output:
+        with nullcontext() if args.dry_run else redirect_stdout(output):
+            preview = Legacy(dry=True)
+            preview.prune()
+            preview.marketplace()
+            for project in projects:
+                migration_preview(project, found[project.root])
+            preview.cleanup(upcoming=managed_claude)
+            preview.timers()
+    if args.dry_run:
+        return
+    legacy = Legacy()
     legacy.prune()
     legacy.marketplace()
-    managed_claude = []
-    for root in roots:
-        project = Project(root)
-        if "claude" in project.data["agents"]:
-            managed_claude.extend([root, *(repo for repo, _ in found[root])])
-        print(f"init {root}")
-        if args.dry_run:
-            if not marked(root):
-                print(f"  create {root / MARKERS[0]}")
-            if marked(root):
-                spec = json.loads(subprocess.check_output([SRC / "bin/deja-scope", "--policy", root]))
-                policy, data = Path(spec["file"]), json.dumps(spec["policy"], indent=0).encode()
-            else:
-                # init writes an empty marker and uses the folder name as the default project name.
-                import runpy
-                scope = runpy.run_path(str(SRC / "bin/deja-scope"))
-                policy = Path(scope["path_for"](os.environ.get("LONCA_PROJECT") or root.name.lower(), str(root)))
-                data = json.dumps(scope["policy"](str(root)), indent=0).encode()
-            for path, expected in ((policy, data), (policy.with_suffix(".root"), os.fsencode(root))):
-                if read(path) != expected:
-                    print(f"  write {path}")
-            print(f"  reconcile registration {project.file} and backups {project.backups}")
-            if not (root / ".git").exists() and "claude" in project.data["agents"]:
-                print(f"  install {PLUGIN} locally; merge {root / SETTINGS} and {root / 'CLAUDE.local.md'}")
-            if (not (root / ".git").exists() and "codex" in project.data["agents"]
-                    and RULES.encode() not in (read(root / "AGENTS.md") or b"").splitlines()):
-                print(f"  add the Lonca rules line to {root / 'AGENTS.md'}")
-            for repo, common in found[root]:
-                if git(repo, "config", "--local", "--get", "core.hooksPath", optional=True) == HOOKS:
-                    print(f"  unset core.hooksPath ({HOOKS}) in {common / 'config'}")
-                print(f"  reconcile exclusions in {common / 'info/exclude'}")
-                if "claude" in project.data["agents"]:
-                    print(f"  install {PLUGIN} locally; merge {repo / SETTINGS} and {repo / 'CLAUDE.local.md'}")
-                if "codex" in project.data["agents"]:
-                    for name in ("config.toml", "hooks.json", "rules/lonca.rules"):
-                        print(f"  reconcile {repo / '.codex' / name}")
-                for name in (name for agent in project.data["agents"] for name in OTHER.get(agent, ())):
-                    print(f"  reconcile {repo / name}")
-        else:
-            project.init(None)
+    for project in projects:
+        print(f"init {project.root}")
+        project.init(None)
     legacy.cleanup(upcoming=managed_claude)
     legacy.timers()
+
+
+def migration_preview(project, repositories):
+    root, agents = project.root, project.data["agents"]
+    print(f"init {root}")
+    if marked(root):
+        spec = json.loads(subprocess.check_output([SRC / "bin/deja-scope", "--policy", root]))
+        policy, data = Path(spec["file"]), json.dumps(spec["policy"], indent=0).encode()
+    else:
+        # init writes an empty marker and uses the folder name as the default project name.
+        import runpy
+        marker = root / MARKERS[0]
+        read(personal(root, MARKERS[0]) if (root / ".git").exists() else marker)
+        print(f"  create {marker}")
+        scope = runpy.run_path(str(SRC / "bin/deja-scope"))
+        policy = Path(scope["path_for"](os.environ.get("LONCA_PROJECT") or root.name.lower(), str(root)))
+        data = json.dumps(scope["policy"](str(root)), indent=0).encode()
+    for path, expected in ((policy, data), (policy.with_suffix(".root"), os.fsencode(root))):
+        if read(path) != expected:
+            print(f"  write {path}")
+    print(f"  reconcile registration {project.file} and backups {project.backups}")
+    if not (root / ".git").exists():
+        if "claude" in agents:
+            tracked = root / ".claude/settings.json"
+            if tracked.is_file():
+                loads(tracked, tracked.read_bytes())
+            path = root / SETTINGS
+            loads(path, read(path) or b"{}")
+            read(root / "CLAUDE.local.md")
+            print(f"  install {PLUGIN} locally; merge {root / SETTINGS} and {root / 'CLAUDE.local.md'}")
+        if "codex" in agents and RULES.encode() not in (read(root / "AGENTS.md") or b"").splitlines():
+            print(f"  add the Lonca rules line to {root / 'AGENTS.md'}")
+    for repo, common in repositories:
+        if git(repo, "config", "--local", "--get", "core.hooksPath", optional=True) == HOOKS:
+            print(f"  unset core.hooksPath ({HOOKS}) in {common / 'config'}")
+        read(common / "info/exclude")
+        plain(common / "config")
+        print(f"  reconcile exclusions in {common / 'info/exclude'}")
+        paths = project.repo_paths(repo, agents)
+        if "claude" in agents:
+            tracked = repo / ".claude/settings.json"
+            if tracked.is_file():
+                loads(tracked, tracked.read_bytes())
+            loads(paths[SETTINGS], read(paths[SETTINGS]) or b"{}")
+            read(paths["CLAUDE.local.md"])
+            print(f"  install {PLUGIN} locally; merge {repo / SETTINGS} and {repo / 'CLAUDE.local.md'}")
+        if "codex" in agents:
+            codex_mcp(read(paths[".codex/config.toml"]) or b"", policy)
+            hooks = paths[".codex/hooks.json"]
+            loads(hooks, read(hooks) or b"{}")
+            read(paths[".codex/rules/lonca.rules"])
+            for name in ("config.toml", "hooks.json", "rules/lonca.rules"):
+                print(f"  reconcile {repo / '.codex' / name}")
+        for name in (name for agent in agents for name in OTHER.get(agent, ())):
+            other_config(name, read(paths[name]), policy)
+            print(f"  reconcile {repo / name}")
 
 
 LEDGER = ".lonca/questions.md"

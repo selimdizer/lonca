@@ -25,8 +25,8 @@ if [ -n "${LONCA_LEAD_CMD:-}" ]; then
       if "$HOME/lonca/bin/lonca-project" "$cwd" >/dev/null; then
         f=$("$HOME/lonca/bin/deja-scope" "$cwd")
         if ! git -C "$cwd" rev-parse --show-toplevel >/dev/null 2>&1; then
-          instructions=$(python3 -I -c 'import json,sys; from pathlib import Path; print("developer_instructions=" + json.dumps(Path(sys.argv[1]).read_text(encoding="utf-8"), ensure_ascii=False))' "$HOME/lonca/AGENTS.md")
-          set -- "$@" -c "$instructions"
+          # Let Codex discover the project's AGENTS.md, which points to the installed rules.
+          set -- "$@" -c 'project_root_markers=[".lonca.toml","lonca.toml"]'
         fi
         start env DEJA_POLICY_FILE="$f" "$@"
       else

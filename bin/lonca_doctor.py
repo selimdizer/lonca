@@ -215,8 +215,11 @@ def global_cli_check():
         for server in ("kanzo", "deja"):
             if not lonca_mcp_command(entries.get(server), server):
                 continue
-            fix = migrate if f"{harness} {server}" in recorded else "by hand: review the unrecorded user entry in this file"
-            fail(f"{harness} still has global {server} MCP in {path}", fix)
+            message = f"{harness} still has global {server} MCP in {path}"
+            if f"{harness} {server}" in recorded:
+                fail(message, migrate)
+            else:
+                info(f"{message} (unrecorded user entry)")
     for name, target in HARNESS_LINKS.items():
         path = HOME / name
         if path.is_symlink() and path.resolve() == (LIVE / target).resolve():

@@ -411,7 +411,9 @@ class Legacy:
     @staticmethod
     def mcp_entries(harness, inspect_only=False):
         path = HOME / MCP[harness]
-        if not path.exists():
+        try:
+            path.lstat()
+        except FileNotFoundError:
             return {}
         if path.resolve() != path:
             raise ValueError(f"refusing symlink: {path}")
@@ -439,8 +441,10 @@ class Legacy:
             servers = tomllib.loads(path.read_text()).get("mcp_servers", {})
         else:
             try:
-                data = json.loads("".join(line for line in path.read_text().splitlines(True)
-                                          if not line.lstrip().startswith("//")))
+                source = path.read_text()
+                if inspect_only:
+                    source = "".join(line for line in source.splitlines(True) if not line.lstrip().startswith("//"))
+                data = json.loads(source)
             except ValueError:
                 raise ValueError(f"{path} has comments or is not plain JSON; edit it by hand or remove the comments") from None
             if not isinstance(data, dict):

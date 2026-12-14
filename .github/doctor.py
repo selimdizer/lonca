@@ -241,8 +241,12 @@ def healthy(base):
         path = home / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(contents)
-    (state / "mcp-added").write_text("opencode kanzo\n")
     rules = home / ".copilot/copilot-instructions.md"
+    result = doctor(home, env)
+    assert result.returncode == 0, result.stdout
+    assert "info   opencode still has global kanzo MCP" in result.stdout
+    assert "unrecorded user entry" in result.stdout
+    (state / "mcp-added").write_text("opencode kanzo\n")
     rules.symlink_to(live / "AGENTS.md")
     result = doctor(home, env)
     assert result.returncode == 1, (result.stdout, result.stderr)
@@ -251,7 +255,7 @@ def healthy(base):
         assert (home / name).read_text() == contents
         (home / name).unlink()
     assert "pi still has global deja" not in result.stdout
-    assert "lonca migrate --dry-run" in result.stdout and "review the unrecorded user entry" in result.stdout
+    assert "lonca migrate --dry-run" in result.stdout and "FAIL   opencode still has global kanzo MCP" in result.stdout
     assert f"global Lonca link still installed at {rules}" in result.stdout and rules.is_symlink()
     rules.unlink()
     (state / "mcp-added").unlink()
