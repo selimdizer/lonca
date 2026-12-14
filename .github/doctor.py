@@ -233,7 +233,8 @@ def healthy(base):
     kanzo = Path(env["PATH"].split(os.pathsep)[0]) / "kanzo"
     (home / "work/.lonca.toml").write_text('name = "work"\n')
     (registry / "fixture.json").unlink()   # a record is registered only under the hash of its root
-    (registry / (hashlib.sha256(os.fsencode(str(home / "work"))).hexdigest() + ".json")).write_text(json.dumps({"root": str(home / "work"), "repos": {}}))
+    root = (home / "work").resolve()   # macOS: /var is a link, and a record counts only under its resolved root
+    (registry / (hashlib.sha256(os.fsencode(str(root))).hexdigest() + ".json")).write_text(json.dumps({"root": str(root), "repos": {}}))
     for repos, other, bad in (([], "work", True), (["a/b"], "work", False), ([], "unrelated", False)):
         kanzo.write_text("#!/bin/sh\necho '" + json.dumps({"projects": [{"slug": other, "repos": repos}]}) + "'\n")
         result = doctor(home, env)
