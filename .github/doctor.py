@@ -229,6 +229,32 @@ def healthy(base):
         assert "I/O latency (max disk) 8 ms" in result.stdout, result.stdout
     assert "plugin " in result.stdout and str(repo) in result.stdout
     assert snapshot(home, live) == before, "doctor changed the checkout, the registry or the state folder"
+    global_configs = {
+        "opencode": (".config/opencode/opencode.json", '{"mcp":{"servers":{"kanzo":{"command":["kanzo","mcp"]}}}}'),
+        "copilot": (".copilot/mcp-config.json", '{"mcpServers":{"kanzo":{"command":"kanzo","args":["mcp"]}}}'),
+        "agy": (".gemini/config/mcp_config.json", '{"mcpServers":{"kanzo":{"command":"kanzo","args":["mcp"]}}}'),
+        "grok": (".grok/config.toml", '[mcp_servers.kanzo]\ncommand = "kanzo"\nargs = ["mcp"]\n'),
+        "pi": (".pi/agent/mcp.json", '{"mcpServers":{"kanzo":{"command":"kanzo","args":["mcp"]},'
+                                    '"deja":{"command":"personal","args":["mcp"]}}}'),
+    }
+    for name, contents in global_configs.values():
+        path = home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents)
+    (state / "mcp-added").write_text("opencode kanzo\n")
+    rules = home / ".copilot/copilot-instructions.md"
+    rules.symlink_to(live / "AGENTS.md")
+    result = doctor(home, env)
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    for agent, (name, contents) in global_configs.items():
+        assert f"{agent} still has global kanzo MCP in {home / name}" in result.stdout, result.stdout
+        assert (home / name).read_text() == contents
+        (home / name).unlink()
+    assert "pi still has global deja" not in result.stdout
+    assert "lonca migrate --dry-run" in result.stdout and "review the unrecorded user entry" in result.stdout
+    assert f"global Lonca link still installed at {rules}" in result.stdout and rules.is_symlink()
+    rules.unlink()
+    (state / "mcp-added").unlink()
     # a corrupt or wrong-shape provider-limits.json is information, never a traceback or a failure
     for text, expect in (("{not json", "provider-limits.json is unreadable"), ("[1, 2]", "provider-limits.json is unreadable"),
                          (json.dumps({"codex": "oops", "omp": {"at": "soon"}}), "has the wrong shape")):
