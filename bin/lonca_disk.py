@@ -47,7 +47,7 @@ def _btrfs_mount(path):
 def _btrfs_usage(command, mount):
     try:
         usage = subprocess.check_output([command, "filesystem", "usage", "-b", mount], text=True,
-                                        stderr=subprocess.DEVNULL, env=dict(os.environ, LC_ALL="C"))
+                                        stderr=subprocess.DEVNULL, env=dict(os.environ, LC_ALL="C"), timeout=5)
         unallocated = None
         used, total, mixed = 0, 0, False
         for line in usage.splitlines():
@@ -67,7 +67,7 @@ def _btrfs_usage(command, mount):
                 used += consumed
                 total += size
                 mixed |= line.startswith("Data+Metadata,")
-    except (OSError, ValueError, subprocess.CalledProcessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     if unallocated is not None and total:
         return BtrfsSpace(mount, unallocated, used, total, mixed)

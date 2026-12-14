@@ -118,6 +118,16 @@ def main():
         # an act notice for a project without a live lead: recorded, nothing typed
         p, sent = run("--notice", "x", "--affects", "idle", "--act", "--id", "noone")
         assert p.returncode == 0 and not sent and "no live lead" in p.stdout
+        # The health timer has no terminal identity. Its machine notice reaches every project as an FYI.
+        p, sent = run("--notice", "memory 98%", "--affects", "machine", "--from-health", "--id", "health", me="")
+        assert p.returncode == 0 and not sent, (p, sent)
+        for project in marks:
+            e = entries(project)[-1]
+            assert e["id"] == "health" and e["from"] == "Lonca health timer" and not e["act"], e
+        p, sent = run("--notice", "x", "--affects", "machine", "--from-health", "--act", me="")
+        assert p.returncode != 0 and not sent
+        p, sent = run("--notice", "x", "--affects", "machine", "--from-health", me="", LONCA_LANE="x")
+        assert p.returncode != 0 and not sent
         # an unknown name: nothing recorded, exit 1
         p, sent = run("--notice", "x", "--affects", "nope")
         assert p.returncode == 1 and "no project or resource nope" in p.stdout and not sent

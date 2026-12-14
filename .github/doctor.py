@@ -103,6 +103,44 @@ def snapshot(home, live):
              for p in (home / ".local/state/lonca").rglob("*")})
 
 
+def health(base):
+    from unittest.mock import patch
+    sys.path.insert(0, str(SRC / "bin"))
+    import lonca_health as check
+
+    assert check.linux_memory("MemTotal: 1000 kB\nMemAvailable: 250 kB\nSwapTotal: 20 kB\nSwapFree: 12 kB\n") == (75, 40)
+    assert check.linux_memory("SwapTotal: 0 kB\nSwapFree: 0 kB\n") == (None, 0)
+    mac = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nAnonymous pages: 30.\n"
+           "Pages purgeable: 1.\nPages wired down: 10.\nPages occupied by compressor: 1.\n")
+    assert check.mac_memory(mac, "1638400", "total = 2.00G used = 512.00M free = 1.50G") == (40, 25)
+    assert check.mac_io("disk0 disk1\nsps tps msps sps tps msps\n10 2 90 10 2 80\n0 0 0.0 8 4 5.7\n") == 5.7
+    assert check.mac_io("disk0\nsps tps msps\n10 2 90\n") is None
+    assert check.containers("1970-01-01 03:00:00 +0300 EET\n", 7200) == (1, 2)
+    assert check.containers("Docker version 27\n", 7200) == (1, None)
+    assert check.containers(None, 7200) == (None, None)
+    assert check.orphans("100 1 S /opt/chromium --headless=new\n"
+                         "100 1 S /opt/chromium --headless --type=renderer\n"
+                         "100 1 S /opt/chrome\n"
+                         "100 40 S /opt/chromium --headless\n"
+                         "101 1 S /opt/chromium --headless\n"
+                         "100 1 S node /tmp/chrome-devtools-mcp/build/src/index.js\n"
+                         "100 1 S /bin/deja mcp\n"
+                         "100 1 S node /tmp/example/index.js\n", 100) == (1, 2)
+    state = base / "health"
+    limits = check.LIMITS
+    with patch.object(check, "STATE", state), patch.object(check, "send_notice", side_effect=[False, True, True, True]) as notify:
+        for memory, swap in ((95, 0), (95, 0), (96, 0), (None, 0), (95, 0), (95, 92), (40, 92), (95, 92)):
+            sample = [check.Metric("memory", memory, "%", "health_memory_pct"),
+                      check.Metric("swap", swap, "%", "health_swap_pct")]
+            with patch.object(check, "report", return_value=("fixture sample", sample, limits)):
+                assert check.check() == 0
+        assert [call.args[0] for call in notify.call_args_list] == [
+            ["memory 95%"], ["memory 95%"], ["swap 92%"], ["memory 95%"]]
+    lines = (state / "health.log").read_text().splitlines()
+    assert len(lines) == 8 and sum("notice sent" in line for line in lines) == 3 and "notice pending" in lines[0]
+    print("host health readings and episode notices passed")
+
+
 def healthy(base):
     home = base / "healthy"
     home.mkdir()
@@ -131,8 +169,15 @@ def healthy(base):
     assert "claude: logged in" in result.stdout and "codex: Logged in using ChatGPT" in result.stdout, result.stdout
     assert "last limit notice for codex" in result.stdout and "demo-lane" in result.stdout and "usage limit reached" in result.stdout, result.stdout
     assert "omp: not configured or not installed" in result.stdout, result.stdout
-    for section in ("providers", "tools", "commands", "hooks", "timers", "~/lonca checkout", "plugin"):
+    for section in ("providers", "tools", "commands", "hooks", "timers", "~/lonca checkout", "plugin", "machine health"):
         assert section in result.stdout, section
+    for name in ("lonca-health", "lonca-go-cache"):
+        assert name in result.stdout
+        if sys.platform == "darwin":
+            import plistlib
+            job = plistlib.loads((home / f"Library/LaunchAgents/dev.lonca.{name}.plist").read_bytes())
+            assert job["StartInterval"] == 900, job
+    assert "load/core (1m" in result.stdout and "disk root" in result.stdout and "orphan MCP servers" in result.stdout
     assert "plugin " in result.stdout and str(repo) in result.stdout
     assert snapshot(home, live) == before, "doctor changed the checkout, the registry or the state folder"
     # a corrupt or wrong-shape provider-limits.json is information, never a traceback or a failure
@@ -407,6 +452,7 @@ def checkout_states(base):
 if __name__ == "__main__":
     base = Path(tempfile.mkdtemp(prefix="lonca-doctor-"))
     try:
+        health(base)
         healthy(base)
         broken(base)
         ahead(base)

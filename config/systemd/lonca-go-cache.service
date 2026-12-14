@@ -1,0 +1,7 @@
+[Unit]
+Description=Check and trim Go's build cache when over the Lonca size cap
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/lonca/bin/ai-cleanup --go-cache-only

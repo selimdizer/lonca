@@ -13,8 +13,21 @@ Keys (all optional):
   pause_idle_min    = 15                        `lane-watch` pauses a lane idle this many minutes after its report (`lane --pause`); 0 = off
   min_unallocated_gb = 20                       minimum unallocated GiB when btrfs metadata is over 90% used; 0 = off
   worktree_age_hours = 24                       `ai-cleanup` keeps linked worktrees with changes newer than this
-  go_cache_max_gb   = 50                        `ai-cleanup` trims Go's build cache to 80 % of this, least recently used first; 0 = off
+  go_cache_max_gb   = 50                     Go build cache size cap checked every 15 minutes; 0 = off
   gocache           = ""                         Go cache folder for that trim; default `go env GOCACHE` (the timer has none of your shell exports)
+
+Host health alert thresholds (0 disables an alert, readings are still shown):
+  health_memory_pct         = 90      used RAM percent
+  health_swap_pct           = 90      used swap percent
+  health_load_per_core      = 1.5     one-minute load per logical CPU
+  health_io_pct             = 10      Linux I/O PSI “some”, 10-second average percent
+  health_io_ms              = 50      macOS maximum per-disk mean transaction latency, milliseconds
+  health_disk_pct           = 90      used disk percent
+  health_metadata_pct       = 90      used btrfs metadata percent; unallocated space uses min_unallocated_gb
+  health_container_count    = 40      containers on the current Docker context, including stopped containers
+  health_container_age_hours = 168    hours since the oldest container was created
+  health_orphan_browsers    = 3       reparented browser roots with automation flags, owned by this user
+  health_orphan_mcps        = 3       reparented MCP processes identified by command, owned by this user
 """
 import ast, os, re, sys
 

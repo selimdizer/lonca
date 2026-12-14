@@ -152,6 +152,7 @@ def check(home):
     (home / "lonca").symlink_to(BIN.parent)
     for name in ("lane-watch", "ai-cleanup", "memory-review", "kanzo-sync", "monthly-card"):
         run(BIN / name)
+    run(BIN / "ai-cleanup", "--go-cache-only")
     run(BIN / "project-job", "kanzo-backup")
     memory = home / "ai-memory"
     memory.mkdir()
@@ -465,6 +466,19 @@ with patch("shutil.rmtree", remove):
     summary = home / ".local/state/lonca/cleanup.log"
     last = summary.read_text().splitlines()[-1]
     assert re.search(r"removed \d+, go cache [\d.]+ -> [\d.]+ GB, warnings \d+, errors 0$", last), last
+    # Large entries can land outside the old 8-shard sample. A cache-only tick sees them and
+    # does not sweep temp files, query Docker, or touch the registry's cleanup state.
+    fresh_cache()
+    skewed = [entry((1 << 248) + i, "d", 48 + i, "file") for i in range(4)]
+    assert not logs.exists()
+    assert "would trim Go build cache" in run(BIN / "ai-cleanup", "--go-cache-only", "--dry-run")
+    assert names() == sorted(skewed) and last == summary.read_text().splitlines()[-1]
+    out = run(BIN / "ai-cleanup", "--go-cache-only")
+    assert "trimmed Go build cache" in out and "temp dir" not in out and "worktree" not in out, out
+    assert names() == sorted(skewed[:2]) and not logs.exists(), (names(), out)
+    assert "go cache " in summary.read_text().splitlines()[-1]
+    dry = run(BIN / "ai-cleanup", "--go-cache-only", "--dry-run")
+    assert not dry and names() == sorted(skewed[:2]), dry
     # a warning (btrfs pressure here) counts as a warning, not as an error
     run("python3", "-c", "import sys, runpy; bin_dir = sys.argv[1]; sys.path.insert(0, bin_dir); import lonca_disk; "
         "lonca_disk.btrfs_warning = lambda raw: 'btrfs pressure'; sys.argv = ['ai-cleanup']; "

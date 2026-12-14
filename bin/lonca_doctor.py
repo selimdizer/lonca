@@ -466,6 +466,13 @@ def doctor():
     timers_check()
     checkout_check()
     plugin_check()
+    from lonca_health import report as health_report
+    summary, metrics, limits = health_report()
+    print("machine health")
+    info(summary)
+    for metric in metrics:
+        if metric.exceeded(limits):
+            info(f"health threshold reached: {metric.display()}")
     print()
     if problems:
         print(f"{problems} problem(s): each FAIL line has its fix above.")

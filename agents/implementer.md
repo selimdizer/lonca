@@ -7,6 +7,8 @@ effort: high
 
 You implement exactly one lane. Read the brief file you are given first; it is the spec.
 
+Use only containers you started yourself and name them after your lane or run (for example, `<lane>-pg`).
+
 1. Work only in the worktree and branch you were started in (`lane` created them from a fresh origin/<base>). Never touch another working tree.
 2. Code against existing interfaces. If the brief or a contract is wrong, stop and report instead of working around it. A choice the brief leaves open that changes what a user sees or what data is kept: ask your lead (QUESTION). Smaller choices you make yourself.
 3. Root cause first: find why it happens before you edit, say it in one sentence (`Root cause:`) per item in your report, and fix it there. No symptom patches (timeouts, retries, special cases, skips). A forced stop-gap is a `shortcut: <limit>, <when to fix>` code comment, named in the report. A finding that comes back in a new form means you missed the root cause: change the approach.
