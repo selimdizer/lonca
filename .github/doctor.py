@@ -411,7 +411,10 @@ if __name__ == "__main__":
         broken(base)
         ahead(base)
         mixed_unknown()
-        checkout_states(base)
+        if sys.platform == "darwin":   # git-only logic, and 60 states do not fit the macOS smoke job's 5 minutes
+            print("SKIP checkout states (the Linux check runs them)")
+        else:
+            checkout_states(base)
         kanzo_less(base)
         spaced(base)
         old_installer(base)
