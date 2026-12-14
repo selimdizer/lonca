@@ -409,7 +409,7 @@ class Legacy:
                 break
 
     @staticmethod
-    def mcp_entries(harness):
+    def mcp_entries(harness, inspect_only=False):
         path = HOME / MCP[harness]
         if not path.exists():
             return {}
@@ -419,7 +419,23 @@ class Legacy:
             try:
                 import tomllib
             except ImportError:
-                raise ValueError(f"Python 3.11+ is needed to inspect the recorded MCP entry in {path}")
+                if not inspect_only:
+                    raise ValueError(f"Python 3.11+ is needed to inspect the recorded MCP entry in {path}")
+                # Recognize the plain tables written by the old installer. Only the full
+                # parser can establish ownership for a migration or interpret richer TOML.
+                text = path.read_text()
+                if '"""' in text or "'''" in text:
+                    raise ValueError(f"Python 3.11+ is needed to inspect multiline TOML in {path}")
+                entries = {}
+                for section in re.split(r"(?m)(?=^[ \t]*\[)", text):
+                    header, _, body = section.partition("\n")
+                    match = re.fullmatch(r"[ \t]*\[mcp_servers\.(kanzo|deja)\][ \t]*(?:#.*)?", header)
+                    if match:
+                        fields = re.findall(
+                            r'(?m)^[ \t]*(command|args)[ \t]*=[ \t]*("(?:[^"\\]|\\.)*"|\[[^\n]*?\])[ \t]*(?:#.*)?$',
+                            body)
+                        entries[match[1]] = {key: json.loads(value) for key, value in fields}
+                return entries
             servers = tomllib.loads(path.read_text()).get("mcp_servers", {})
         else:
             try:

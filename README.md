@@ -198,7 +198,8 @@ the project's policy. Migration also removes the user-level Kanzo and deja entri
 recorded for OpenCode, Copilot, Antigravity, Grok and pi: these CLIs get them per project now (see
 [Per-project setup](#per-project-setup)). Opt them in with `lonca init --agents` before you migrate.
 `lonca doctor` reports global Lonca rules links and user-level Kanzo or deja commands it finds. Review any
-unrecorded entries in the named configuration files by hand.
+unrecorded entries in the named configuration files by hand. On Python 3.9 and 3.10 it recognizes the plain MCP
+tables older installers wrote for Codex and Grok. Use Python 3.11 or newer for full TOML inspection and migration.
 
 ## Quick start
 

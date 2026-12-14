@@ -208,7 +208,7 @@ def global_cli_check():
     for harness, name in MCP.items():
         path = HOME / name
         try:
-            entries = Legacy.mcp_entries(harness)
+            entries = Legacy.mcp_entries(harness, inspect_only=True)
         except (OSError, ValueError):
             info(f"could not inspect {harness} user MCP in {path}; check this file by hand")
             continue
