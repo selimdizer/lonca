@@ -316,6 +316,11 @@ def lane_routing(home, base, repo, brief, main):
         run(SRC / "bin/lane", "--read", repo, "read-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "read-other.result", main)
         argv = json.loads((home / "terminal.json").read_bytes())
         assert "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1] and "--smol 'opencode-go/deepseek-v4.1-flash'" in argv[-1], argv[-1]
+        # one named helper on a read lane: the other one is still the lane's model
+        run(SRC / "bin/lane", "--read", "--slow", "opencode-go/deepseek-v4.1-flash", repo, "read-half", "omp:opencode-go/other-model",
+            brief, run_dir / "read-half.result", main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1] and "--smol 'opencode-go/other-model'" in argv[-1], argv[-1]
         run(SRC / "bin/lane", "--review", repo, "review-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "review-other.result", main)
         argv = json.loads((home / "terminal.json").read_bytes())
         assert "--tools read,grep,glob,bash,lsp,task" in argv[-1] and "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1], argv[-1]
