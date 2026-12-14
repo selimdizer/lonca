@@ -380,7 +380,7 @@ def lane_routing(home, base, repo, brief, main):
     link = run_dir / "lonca-link"; link.symlink_to(review_gh.parent, target_is_directory=True)
     assert gh("pr", "view", "1", shim=link / "gh").stdout.startswith("real-gh")
     alone = subprocess.run([str(link / "gh"), "pr", "view", "1"], capture_output=True, text=True, timeout=20, env={**os.environ, "PATH": f"{link}:/usr/bin:/bin"})
-    assert alone.returncode == 127 and "real gh is not on PATH" in alone.stderr, alone
+    assert alone.returncode != 126 and not alone.stdout.startswith("real-gh"), alone   # it ended (a timeout raises): the system's own gh, or none (127)
     # the lane env puts the read-only gh first in PATH, exactly once however often it is sourced
     path_line = f"""export PATH='{home}/lonca/config/review-lane':"$PATH\""""
     assert path_line in lane_env_file.read_text(), lane_env_file.read_text()
