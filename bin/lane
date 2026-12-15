@@ -611,12 +611,27 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
         if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then stale=1; fi
         if [ -n "$ts" ] && [ $(( $(date +%s) - ts )) -ge 60 ]; then stale=1; fi
         if [ $stale = 1 ]; then
-          rm -f "$ksl.lock/owner" 2>/dev/null || :
-          if rmdir "$ksl.lock" 2>/dev/null; then continue; fi
+          old="$ksl.lock.stale.$$"; n=0
+          while [ -e "$old" ]; do n=$((n+1)); old="$ksl.lock.stale.$$.$n"; done
+          if mv "$ksl.lock" "$old" 2>/dev/null; then
+            got=; gts=
+            if [ -f "$old/owner" ]; then read got gts < "$old/owner" 2>/dev/null || :; fi
+            if [ "$got" = "$owner" ] && [ "$gts" = "$ts" ]; then
+              rm -f "$old/owner" 2>/dev/null || :; rmdir "$old" 2>/dev/null || :
+              continue
+            elif [ -z "$got" ] && [ -z "$owner" ]; then
+              rmdir "$old" 2>/dev/null || :
+              continue
+            elif [ ! -e "$ksl.lock" ]; then
+              mv "$old" "$ksl.lock" 2>/dev/null || :
+            fi
+          fi
         fi
         j=$((j+1)); [ $j -lt 200 ] || return 1; sleep 0.01
       done
-      echo "$$ $(date +%s)" > "$ksl.lock/owner" 2>/dev/null || :
+      if ! sh -c 'printf "%s %s\n" "$PPID" "$(date +%s)"' > "$ksl.lock/owner" 2>/dev/null; then
+        echo "$$ $(date +%s)" > "$ksl.lock/owner" 2>/dev/null || :
+      fi
       kheld=1
     }
     kunlock() { [ "$kheld" = 1 ] || return 0; rm -f "$ksl.lock/owner" 2>/dev/null || :; rmdir "$ksl.lock" 2>/dev/null || :; kheld=0; }

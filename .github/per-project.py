@@ -1540,6 +1540,46 @@ path.write_text(json.dumps(data))
     assert not (home / ".cache/ai-runs/setup/kanzo-sync.log.lock").exists()
     for stray in klog.parent.glob(f"kanzo-sync.log.{killed_pid}.*"):
         stray.unlink()
+    # fix round 2: the background records its own live pid as lock owner; a lock held after the lane exits is not reclaimed
+    real_cat = shutil.which("cat")
+    cat_stub = base / "bin/cat"
+    cat_stub.write_text('#!/bin/sh\ncase "$1" in\n  *kanzo-sync.log.*) if [ ! -e "$HOME/cat-blocked" ]; then touch "$HOME/cat-blocked" "$HOME/held-cat"; while [ ! -e "$HOME/release-cat" ]; do sleep 0.05; done; fi ;;\nesac\nexec "' + real_cat + '" "$@"\n')
+    cat_stub.chmod(0o755)
+    kanzo.write_text('#!/bin/sh\necho bg-held-text >&2; exit 1\n')
+    kanzo.chmod(0o755)
+    lock_dir = home / ".cache/ai-runs/setup/kanzo-sync.log.lock"
+    try:
+        first_lane = subprocess.run([SRC / "bin/lane", repo, "feat/bg-lock", "omp:example/small", carded,
+                                     home / ".cache/ai-runs/fixture/run/bg-lock.result", main],
+                                    capture_output=True, text=True, env={**os.environ, "LONCA_KANZO_WAIT": "0"}, timeout=60)
+        assert first_lane.returncode == 0, first_lane
+        for _ in range(100):
+            if (home / "held-cat").exists():
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("background never held the kanzo lock")
+        bg_pid = int((lock_dir / "owner").read_text().split()[0])
+        os.kill(bg_pid, 0)
+        second_lane = subprocess.Popen([SRC / "bin/lane", repo, "feat/bg-lock-2", "omp:example/small", carded,
+                                        home / ".cache/ai-runs/fixture/run/bg-lock-2.result", main],
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                       env={**os.environ, "LONCA_KANZO_WAIT": "5"})
+        time.sleep(0.3)
+        assert lock_dir.exists() and int((lock_dir / "owner").read_text().split()[0]) == bg_pid, list(lock_dir.iterdir())
+        (home / "release-cat").write_text("")
+        second_out, second_err = second_lane.communicate(timeout=60)
+        assert second_lane.returncode == 0, (second_out, second_err)
+        for _ in range(100):
+            if not lock_dir.exists() and not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")]:
+                break
+            time.sleep(0.05)
+        assert not lock_dir.exists(), list(lock_dir.iterdir()) if lock_dir.exists() else None
+        assert not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")], list(klog.parent.iterdir())
+    finally:
+        cat_stub.unlink()
+        if not (home / "release-cat").exists():
+            (home / "release-cat").write_text("")
     # lonca#1750: a lane start killed during the wait leaves at most a stale temp file, which the next cleanup removes
     kanzo.write_text('#!/bin/sh\nsleep 2; echo killed-late-text >&2; exit 1\n')
     kanzo.chmod(0o755)
