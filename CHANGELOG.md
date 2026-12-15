@@ -7,6 +7,58 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 Pending changes are in `changelog.d/` (one fragment per PR); the release step folds them in.
 
+## [0.9.0] - 2026-12-15
+
+New: review lanes (`lane --review`, read-only `gh`, pushes refused); `protected_branches`; a Go build cache cap with LRU eviction and a host health check timer; `allowed_providers` and role fallbacks in `[routing]`; skills that stand alone without Lonca and a review loop that runs until a round finds nothing new; per-project MCP and rules for other CLIs (Codex leads outside a Git checkout); `kanzo-sync` keeps its own record so a reopened card stays open; a lane start that never waits long on Kanzo; `lane --resume --agent` handoff after a provider limit; and `lane --approve` (the lead answers a lane's permission prompt by category, a guard against mistakes, not a boundary) with the rule to edit files with the edit tools.
+
+### Added
+
+- `lonca questions amend Q-n "<words>"` adds to an answered question and keeps the answer and its history.
+- `lonca cleanup-merged [--dry-run] [dir]` removes the worktrees of merged lanes now, with ai-cleanup's checks.
+- `lanes --mine` hides gone lanes (`--all` shows them).
+- `.lonca.toml` `allowed_providers = [...]`: a lane spec, a `lane --resume --agent` handoff or a `lonca-role` checker may spend its quota only on a listed provider (client work). `lane` names the list when it refuses; a helper model is checked too, and a spec whose provider cannot be told counts as not allowed. A plain `lane --resume` re-checks the recorded agent and helpers against the current list and refuses with the handoff command instead of starting outside it.
+- `.lonca.toml` `[routing] <role> = ["<spec>", ...]`: the lane specs to try in order for each lane role, so one provider's limit moves the lane to the next. `lonca doctor` shows the project's routing in its `providers` section, each spec with what the report already knows (installed, logged in, last limit notice) and never by asking a provider.
+- `lane --approve <lane>`: the lead answers a Claude lane's permission prompt with "Yes, this once" when the call only reads or edits inside the lane worktree, runs the project's test, build or lint commands (`approve_commands`), or uses git on the lane's own branch; anything else is refused. The command is read off the screen; build scripts or Git config the lane changed are refused. Every answer and refusal is logged to `~/.local/state/lonca/approve/<lane>.log` and the project's notices; `lane_approve = false` turns it off.
+- `lane --review`: a review lane next to `--read`, on the same fresh detached copy of origin's head (a Git repository is required; a plain folder is refused; it needs `lonca init` like a writer lane) and with `bash`, `lsp` and `task` too so it can run git and the tests, and a prompt that asks for every finding in its final message. Its lane environment blocks pushes to `origin` (`GIT_CONFIG_*`, the project's own git config untouched); a shell can still push to an explicit URL and write inside its copy.
+- `lane --slow <provider/model>` / `--smol <provider/model>`: an omp lane's helper models, decided per helper in one launch plan (named and allowed; the lane's own model in a project that lists providers; the Copilot Claude defaults elsewhere on `omp:github-copilot/*`). The plan (agent, helpers, tools) is stored in the lane record before the start and confirmed once the agent is ready: a resume starts the same helpers, a same-provider handoff inherits them, a cross-provider handoff decides anew, and a retry after a failed launch reads the stored plan.
+- `merge-pr` refuses a PR with a CHANGES_REQUESTED review or unresolved review threads, and lists the threads.
+- `.lonca.toml` `protected_branches`: a PR to one of them is high tier. High tier also covers Firebase and mobile config (firestore.rules, firebase.json, pubspec.yaml, build.gradle*, Info.plist, entitlements, fastlane/ ...) and paths with the whole words ban, role, claims, admin, moderation.
+- New `deploy` skill; reviewer treats removing or renaming a shipped API field as blocking; implementer rules: stage by path, never rename an open PR's branch; orchestrate: one PR per card; README note for WSL2 without systemd.
+- CI checks Lonca's own `SKILL.md` files (vendored skills skipped): `name` equals the folder, `description` is one line, and every stage ends on a "Done when" line.
+- Adopt ozstack ideas (MIT, credited in README and `skills/VENDOR.md`): `standards/engineering.md` and `standards/signal.md` read by path, Focus and Risks slots in author and reviewer briefs, review rounds until one finds nothing new, a PR self-review record with no tool names, merge ordering (independent, chained, blocked), and the reviewer reading the repo's `REVIEW.md` when present.
+
+### Changed
+
+- merge-tier treats `claim`, `sysadmin`, `superadmin` and `banlist` in a path as risky words (measured: no extra hits in this repo's history; prefix/suffix matches would also hit urban, bank, band).
+- kanzo-sync counts the "closed for this PR" marker only from comments whose author is `kanzo-sync`; this filters accidental same-text comments, it is no security boundary (any Kanzo MCP client can set an author).
+- Skills stand alone without Lonca's commands: missing `lane` falls back to a subagent in its own git worktree, missing `merge-pr` to never merging (ask the owner), missing `test-slot` to running the suite directly, and non-code work needs no worktree, branch, PR or CI. README adds "Use only the skills" with which skills stand alone and how to install only them.
+
+### Fixed
+
+- Check the Go build cache size every 15 minutes and only trim over the cap. Stream cleanup walks to reduce memory use. Add a host health timer and show its live metrics in `lonca doctor`. Tell agents to use containers they started and name them after the lane or run.
+  Existing timer installations should run `~/lonca/install.sh --yes --timers` once after updating.
+- The lane start sets a brief's card to doing only when the lane's repo belongs to that card's board; another project's card is left alone with one line.
+- Activate Antigravity's project rules, report remaining global CLI integrations in `lonca doctor`, and pass Lonca instructions to Codex leads launched by Herdr outside a Git checkout.
+- Added a `lane --close` test with a plain host process the lane started: the worktree is kept and the reason is named.
+- kanzo-sync no longer closes a card again after it was reopened (it closed that card for the same PR before), and `kanzo-sync cards` counts only refs directly after `Card:`/`Cards:`, not ones in a sentence.
+- A paused lane whose agent stopped in hc state "error" on a provider limit (quota, credit, usage limit in its session log) can now be handed to another agent with `lane --resume --agent`; other "error" states still refuse.
+- lane-watch no longer stops a paused-mark lane whose agent is in the provider-error state; only the lead's own pause or handoff does.
+- `lonca migrate` documents what a failed apply leaves behind (nothing is rolled back; rerunning continues).
+- `lonca migrate` runs its checks before creating the registry folder, so an aborted run leaves no empty `~/.local/state/lonca/projects`.
+- `lane` start waits at most 5 s for kanzo-sync (one `kanzo mcp` client for all cards), tells the lines that are ready on stderr (a card left alone because its board has no linked repos shows), and never ends because kanzo-sync failed.
+- Lane start no longer leaves a kanzo-sync temp file or `.late` marker behind when the background sync finishes at the wait edge: the background always removes its own temp output, and the waiter reads its lines from the log under a lock.
+- A lane start killed during the kanzo-sync wait removes its waiter temp file on a signal (and releases the kanzo lock), a stale lock with a dead owner or older than a minute is recovered at once, and `ai-cleanup` sweeps stale `kanzo-sync.log.*` files older than a day.
+
+### Security
+
+- The guard shim denies `lonca cleanup-merged` inside a lane (a lead command).
+- `kanzo-sync set`/`set-all` refuse a board with no linked repos (one warning per board) and a card the board does not list; `lonca doctor` lists boards a project uses that have no linked repos.
+- Python < 3.11 marker reader refuses an `[allowed_providers]` table header or a quoted/escaped top-level key instead of reading it as no restriction.
+- `lane --resume` accepts only the known tool sets from the lane record before they reach the read-lane launch command.
+- Review lanes get a read-only `gh` and a pre-push hook (through `GIT_CONFIG_*`) that refuses every push, explicit URLs included.
+- merge-tier treats any path word ending in admin/admins (siteadmin, webadmin) and superuser as risky; measured on this repo history: no extra hits.
+- `kanzo-sync` keeps its own record of the cards it closed per PR in `~/.local/state/lonca/kanzo-sync-closed.json` (merged per card under the state lock) and uses it for the reopen rule instead of comment text or authors; existing marker comments are migrated once. A reopened card stays open no matter what anyone comments.
+
 ## [0.8.0] - 2026-12-14
 
 New: `lane-done` scans a report and its commits for secrets; `lane-watch` sends one `STUCK:` notice per episode, judged from harness logs (blocked prompt, quota or credit error, conflicting PR, third NEEDS_WORK round); `lane --resume` gives the agent the fix request as its first prompt and `--resume --agent` hands the lane to another agent; `test-slot` has short and long classes with a fair share of long slots per project; a lane's Docker resources are removed exactly, by its own run record; `lonca doctor`; `merge-pr` takes only structured evidence and honours a project hold; at tier high a carded LOW security finding is accepted and MEDIUM asks the owner; and `kanzo-sync` finds a board by its linked repos.
@@ -477,7 +529,8 @@ First public release.
 - `kanzo-sync`, `lane-watch`, `ai-cleanup` and their timers.
 - `install.sh` (with `--uninstall`) and the Herdr plugin.
 
-[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/selimdizer/lonca/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/selimdizer/lonca/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/selimdizer/lonca/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/selimdizer/lonca/compare/v0.6.1...v0.7.0
