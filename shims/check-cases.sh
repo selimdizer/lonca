@@ -57,6 +57,12 @@ t blocked env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc send --if idle ml-x hi
 t ok env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc keys t8 1
 t ok env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc send t8 ml-x
 t ok env -u LONCA_LANE HC_TERMINAL_ID=t9 hc keys t9 1
+t blocked env LONCA_LANE=ml-x hc connect
+t blocked env LONCA_LANE=ml-x hc label t9 a=b
+t blocked env LONCA_LANE=ml-x hc --json label ml-x lonca.run=x
+t blocked env LONCA_LANE=ml-x hc --session s connect
+t ok env LONCA_LANE=ml-x hc send t8 label
+t ok env -u LONCA_LANE hc label t9 a=b
 # docker in a lane: run/create get the lane's label, compose gets the lane as its project; outside lanes nothing changes
 unset LONCA_LANE_ID COMPOSE_PROJECT_NAME
 d() { want=$1; shift; got=$(PATH="$S:$stubs:$PATH" "$@" 2>&1); [ "$got" = "$want" ] || { echo "FAIL: $* -> '$got' (want '$want')"; fail=1; }; }

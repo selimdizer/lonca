@@ -5,6 +5,7 @@ The pending call comes from the lane's PermissionRequest hook (`bin/permission-r
 screen shows, and every part of it must pass `lonca_approve`: reads and edits inside the lane worktree, the project's test,
 build and lint commands (`approve_commands` in .lonca.toml replaces the default list), git on the lane's own branch.
 The answer is always key 1 (Yes, this once), never an "always allow"; --once says the same and is accepted.
+It guards against mistakes and ordinary agent errors, not against a lane that forges its own state (README: "What this guards").
 Off per project with `lane_approve = false`. Every answer and refusal goes to ~/.local/state/lonca/approve/<lane>.log and the
 project's notices. Worktree, branch and base come from what the lead's `lane` stored there at start, never from the run folder.
 Exit 0: answered and the dialog is gone. Exit 1: refused or not confirmed; ask the owner."""
@@ -151,13 +152,17 @@ def open_log(name):
     return fd
 
 
-def record(rec, project, verdict, rule, command, literals):
-    """One line in the lane's approvals log and one in the project's notices; secrets withheld."""
+def record(rec, project, verdict, rule, command, literals, log=None):
+    """One line in the lane's approvals log (`log`: the handle opened before the key was sent) and one in the project's notices; secrets withheld."""
     who = os.environ.get("HC_TERMINAL_ID") or os.environ.get("USER") or "?"
     shown = "\n".join("(withheld: looks like a secret)" if lonca_secrets.scan_line(l, literals) else l for l in command.split("\n"))
     line = json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "verdict": verdict, "rule": rule, "by": who, "command": shown}, ensure_ascii=False)
-    with os.fdopen(open_log(rec["name"]), "a") as f:
-        f.write(line + "\n")
+    if log:
+        log.write(line + "\n")
+        log.flush()
+    else:
+        with os.fdopen(open_log(rec["name"]), "a") as f:
+            f.write(line + "\n")
     if project:
         entry = {"id": secrets.token_hex(3), "at": time.time(), "from": "lane --approve", "sender": who, "projects": [project], "act": False,
                  "state": "open", "seen": [re.sub(r"[^A-Za-z0-9._-]", "_", who)], "text": f"{rec['name']}: {verdict} ({rule}): {shown[:200]}"}
@@ -183,7 +188,7 @@ def approve(name, rec, cfg, seen):
     hook_blocked(rec, row)
     files = [os.path.join(cfg.get("root", "/"), os.path.expanduser(f)) for f in cfg.get("secrets", []) if not re.fullmatch(r"[A-Za-z_]\w*", f)]
     lane = a.Lane(rec["worktree"], rec["branch"], rec["base"], cfg.get("protected_branches", []),
-                  cfg.get("approve_commands"), files, rec.get("base_commit"), rec.get("origin", []))
+                  cfg.get("approve_commands"), files, rec.get("base_commit"), rec.get("origin", []), rec.get("outer", ""))
     try:
         rules = sorted({r for data in calls for r in a.classify(tool, data, row["cwd"], lane)})
     except a.Refused as e:
@@ -214,11 +219,11 @@ def main():
         project = lonca_project(rec["repo"]).split("\t")[0]
         literals = lonca_secrets.declared(rec.get("project", ""))
         rules, msg, since = approve(name, rec, settings(rec["repo"]), seen)
-        os.close(open_log(name))
-        if hc_call("keys", name, "1")[0] != 0:
-            record(rec, project, "send-failed", ", ".join(rules), seen["command"], literals)
-            sys.exit(f"lane --approve: hc could not send the key to {name}: nothing was answered")
-        record(rec, project, "approved", ", ".join(rules), seen["command"], literals)
+        with os.fdopen(open_log(name), "a") as log:   # logged before the key goes: no unlogged answer
+            record(rec, project, "approved", ", ".join(rules), seen["command"], literals, log)
+            if hc_call("keys", name, "1")[0] != 0:
+                record(rec, project, "send-failed", "hc could not send the key: nothing was answered", seen["command"], literals, log)
+                sys.exit(f"lane --approve: hc could not send the key to {name}: nothing was answered")
     except (a.Refused, OSError, ValueError) as e:   # anything unreadable is a refusal, not a traceback
         if rec:
             try:

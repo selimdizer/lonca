@@ -4,7 +4,7 @@
 The shell is read by `parse`, a small subset of sh: words, quotes, `;` `&&` `||` `|`, plain redirects and quoted heredocs.
 Everything that makes text into something else at run time ($VAR, $(...), backticks, globs, ~, braces, subshells, `&`)
 is refused; the one `$(...)` allowed is a heredoc or file read that becomes a commit message."""
-import os, re, subprocess, unicodedata
+import hashlib, os, re, subprocess
 from lonca_registry import GENERATED_CONFIG, PROJECT_MARKERS, WORKTREE_OWNER
 
 DEFAULT_COMMANDS = ["make test", "make check", "make lint", "npm test", "npm run test", "npm run lint", "npm run build",
@@ -29,6 +29,7 @@ NOWHERE = "/nonexistent/lonca-unknown-folder"   # the folder of a call that cann
 BUILD_NAME = re.compile(r"(?i)^(gnumakefile|makefile.*|.+\.mk|\.?justfile|package\.json|pyproject\.toml|setup\.py|setup\.cfg|tox\.ini|pytest\.ini"
                         r"|conftest\.py|cargo\.toml|build\.rs|.+\.sh)$")
 BUILD_DIRS = {"scripts", ".cargo"}
+INTERPRETERS = {"python", "python3", "node", "ruby", "perl", "php", "sh", "bash", "zsh", "deno", "bun"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv"}
 # The only keys a repository's own Git config may hold for a git approval; anything else can run a program or send elsewhere.
 SAFE_CONFIG = re.compile(r"(?i)^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf"
@@ -78,9 +79,8 @@ class Command:
 
 def parse(text, i=0, closer=None):
     """([Command], end). With `closer` it reads the inside of `$(` up to the matching `)`."""
-    for c in text:
-        if c not in "\n\t" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Cs"):
-            refuse("control or invisible characters in the command")
+    if not all(c == "\n" or " " <= c <= "~" for c in text):
+        refuse("the command holds characters beyond printable ASCII (the screen cannot show what they are)")
     commands, cmd = [], Command()
     buf, subs, started, quoted = [], [], False, False
     pending, target = [], None   # heredocs waiting for their body; the redirect waiting for its file
@@ -221,13 +221,14 @@ def parse(text, i=0, closer=None):
 
 class Lane:
     """What an approval is judged against: the worktree, the lane's own branch and the project's settings."""
-    def __init__(self, worktree, branch, base="main", protected=(), commands=None, secret_files=(), base_commit=None, origin=()):
+    def __init__(self, worktree, branch, base="main", protected=(), commands=None, secret_files=(), base_commit=None, origin=(), outer=""):
         self.wt = os.path.realpath(worktree)
         self.branch, self.base = branch, base
         self.protected = {"main", "master", base, *protected}
         self.commands = DEFAULT_COMMANDS if commands is None else commands
         self.secret_files = {os.path.realpath(f).casefold() for f in secret_files}
-        self.base_commit, self.origin = base_commit, list(origin)   # as they were when the lead started the lane
+        self.start_cwd = ""   # where the call began, as recorded
+        self.base_commit, self.origin, self.outer = base_commit, list(origin), outer   # as they were when the lead started the lane
 
     def inside(self, real):
         return real == self.wt or real.startswith(self.wt + os.sep)
@@ -241,6 +242,8 @@ class Lane:
         if cwd.startswith(NOWHERE) and not os.path.isabs(text):
             refuse(f"`{text}` is relative and the folder the command runs in cannot be told")
         real = os.path.realpath(os.path.join(cwd, text))
+        if os.path.normpath(os.path.join(cwd, text)) != real and not cwd.startswith(NOWHERE):
+            refuse(f"`{text}` goes through a link")
         if not self.inside(real):
             refuse(f"`{text}` is outside the lane worktree")
         rel = [p for p in os.path.relpath(real, self.wt).split(os.sep) if p != "."]
@@ -370,7 +373,10 @@ def file_command(lane, cwd, name, args):
         for p in rest:
             if os.path.islink(os.path.join(cwd, p)):
                 lane.path(os.path.dirname(p) or ".", cwd)
-            lane.tree(p, cwd)
+            real = lane.tree(p, cwd)
+            # Claude Code's own check stops at the folder it runs in and its parents: not for us to say Yes to
+            if any(here == real or here.startswith(real + os.sep) for here in (cwd, lane.start_cwd)):
+                refuse(f"rm of `{p}`: it is the folder the command runs in, or one of its parents")
     elif name in ("cp", "mv"):
         rest = split(args, "")[1]
         if len(rest) < 2:
@@ -382,6 +388,8 @@ def file_command(lane, cwd, name, args):
                 refuse(f"{name} of `{s}`: plain files only")
             lane.path(s, cwd, write=name == "mv")
             lane.path(os.path.join(dest, os.path.basename(s)) if into else dest, cwd, write=True)
+    elif name in INTERPRETERS:
+        refuse(f"`{name}` runs code that cannot be judged (a heredoc edit, for one): tell the lane to use the Edit tool")
     else:
         refuse(f"`{name}` is not on the list")
 
@@ -419,6 +427,17 @@ def differing(lane, matches):
     return next((rel for rel in base if rel not in here and not SKIP_DIRS.intersection(rel.split("/")) and matches(rel, None)), None)
 
 
+OUTER_KEYS = re.compile(r"(?i)^(url\..*\.(push)?insteadof|core\.(sshcommand|hookspath)|credential\..*)$")
+
+
+def outer_config(cwd):
+    """A hash of the global and system Git config that can redirect or run something (not printed: credential values)."""
+    entries = git_output(cwd, "config", "--list", "--show-scope", "-z", "--includes").split("\0")
+    mine = sorted(f"{scope} {entry}" for scope, entry in zip(entries[::2], entries[1::2])
+                  if scope in ("global", "system") and OUTER_KEYS.match(entry.split("\n")[0]))
+    return hashlib.sha256("\0".join(mine).encode()).hexdigest()
+
+
 def safe_git(lane, cwd):
     """A lane can write its repository's config and hooks: a git approval needs both to be ordinary."""
     entries = git_output(cwd, "config", "--list", "--show-scope", "--includes", "-z").split("\0")
@@ -426,6 +445,8 @@ def safe_git(lane, cwd):
         key = entry.split("\n")[0]
         if scope in ("local", "worktree") and not SAFE_CONFIG.match(key):
             refuse(f"the repository's Git config sets `{key}`")
+    if outer_config(cwd) != lane.outer:
+        refuse("the global or system Git config (url rewrites, ssh command, hooks path, credentials) is not what it was when the lane started")
     if git_output(cwd, "config", "--get-all", "remote.origin.url").split("\n") != (lane.origin or [""]):
         refuse("remote.origin.url is not what it was when the lane started")
     hooks = git_output(cwd, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
@@ -543,7 +564,8 @@ def runner(lane, cwd, words):
 def shell(lane, command, cwd):
     """The rules that allow every part of `command`; Refused when any part is not allowed."""
     # The dialog does not show the folder: relative paths count only for a call recorded at the worktree's root.
-    cwd = lane.wt if os.path.realpath(cwd) == lane.wt else NOWHERE
+    lane.start_cwd = os.path.realpath(cwd)
+    cwd = lane.wt if lane.start_cwd == lane.wt else NOWHERE
     rules = []
     commands = parse(command)[0]
     if not commands:

@@ -220,6 +220,9 @@ case $name in
         esac
       done
       [ -n "$unsure" ] && [ -n "$force" ] && deny "cannot tell where hc's subcommand starts; --force is refused (fail closed)"
+      # connect speaks hc's whole API and label rewrites the labels `lane --approve` trusts; neither is a lane's business
+      case $sub in connect|label) deny "a lane has no use for hc $sub" ;; esac
+      [ -z "$unsure" ] || case " $* " in *" connect "*|*" label "*) deny "cannot tell where hc's subcommand starts; connect and label are refused (fail closed)" ;; esac
     fi ;;
   pgrep)
     # `pgrep -f <pattern>` also matches the shell that runs it (its command line holds the pattern): this one leaves out

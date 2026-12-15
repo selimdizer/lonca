@@ -24,6 +24,7 @@
 #   lane --approve <name> [--once]
 #     the lead answers a Claude lane's permission prompt with "Yes, this once", only for reads and edits inside its worktree,
 #     the project's test/build/lint commands and git on its own branch; refused otherwise. Logged to ~/.local/state/lonca/approve/<lane>.log
+#     It guards against mistakes, not against a lane that forges its own state (see README, "What this guards")
 #   lane --pause <name>
 #     stops the lane's agent and what it started, keeps its worktree, branch, temp folder and record, and stores the agent's
 #     session id; lane-watch does this by itself for a lane idle past pause_idle_min (default 15) after its report. Refused
@@ -227,6 +228,7 @@ if [ $resume = 1 ]; then card=$r_card; else card=$(python3 "$HOME/lonca/bin/kanz
 [ $ro = 1 ] || prompt="$prompt Right after you have read the brief, run: ~/lonca/bin/lane-done --ack '$result' (the lead's lane start waits for it). If your branch changes bin/lane-done, bin/lonca_done.py or bin/lonca_secrets.py, run the copy in your worktree (bin/lane-done) instead of the installed one, which is the old code."
 prompt="$prompt Wait for CI with gh pr checks <n> --watch or gh run watch --exit-status, never a sleep loop over the GitHub API (5000 requests/h). For new comments on a PR or issue, run ~/lonca/bin/gh-wait-comments <repo> <n> --timeout 1800: it uses conditional requests (a 304 does not count against the limit) and gives up when the timeout runs out."
 prompt="$prompt Never print secret files or the values of secret-looking env names (*_KEY, *_SECRET, *_TOKEN, *PASSWORD*) in a command or the report: name them instead."
+prompt="$prompt Change files with your edit and write tools, never with an interpreter heredoc, sed -i or a > rewrite; keep scratch files under \$TMPDIR, not in the worktree; never rm the current folder or one of its parents (Claude Code stops to ask about all of these, and a lane waits there)."
 prompt="$prompt Stay inside this project: no other project's Kanzo cards (never project \"all\" or another slug) and no other project's files or past sessions."
 prompt="$prompt Your shell calls do not share variables: to keep one for later calls, append an export line to the file \$LONCA_LANE_ENV (e.g. your own test database URL; never real credentials). If a later call does not see it, start that call with: . \"\$LONCA_LANE_ENV\""
 
