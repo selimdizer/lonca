@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Claude PermissionRequest hook of a lane (`lane` adds it): note the call a dialog is about to ask for, for `lane --approve`.
+Claude Code writes a pending call to its session log only after the answer. Prints nothing: the dialog runs as usual."""
+import json, os, sys, time
+
+try:
+    d = json.load(sys.stdin)
+    data = d.get("tool_input") or {}
+    row = {"at": time.time(), "tool": d["tool_name"], "cwd": d["cwd"],   # no file contents: only what a decision needs
+           "input": {k: data[k] for k in ("command", "file_path", "dangerouslyDisableSandbox") if k in data}}
+    fd = os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a") as f:
+        f.write(json.dumps(row) + "\n")
+except Exception as e:   # a hook must never change what the agent does; lane --approve then refuses for want of a record
+    print(f"permission-record: {type(e).__name__}", file=sys.stderr)

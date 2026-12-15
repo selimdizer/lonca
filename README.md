@@ -364,6 +364,7 @@ can set its merge policy. For a marker inside a repository, merge checks use the
 ```toml
 name = "shop"              # memory group ~/ai-memory/shop/ and Kanzo project slug; default: the folder's name
 auto_merge = "low"         # optional: merge PRs up to this tier without asking: off | low | medium | all
+lane_approve = false       # optional: the lead may not answer this project's lane prompts (`lane --approve`, on by default)
 wait_for_ci = false        # optional: CI checks still running don't block a merge (a failed one always does)
 required_checks = ["build"] # optional: checks that must be green even with wait_for_ci = false
 pre_merge_check = "make migrations-check"  # optional: runs on the PR merged onto the base, right before merging
@@ -511,6 +512,32 @@ gh workflow run deploy-test.yml --ref "$1"
 Use the run URL when `gh workflow run` returns one, or correlate the run using a unique input such as a
 request ID, then wait with `gh run watch --exit-status <run-id>`.
 [GitHub CLI workflow dispatch](https://cli.github.com/manual/gh_workflow_run)
+
+## Lane permission prompts
+
+A lane runs with full permissions, but Claude Code still asks about some calls. The lead can answer such a prompt:
+
+```bash
+lane --approve <lane>      # "Yes, this once" (--once says the same; it never picks "always allow")
+```
+
+It answers only when every part of the pending call is one of:
+
+- **Read or edit** a file whose real path is inside the lane's worktree (no `..`, no link in the path) (`cat`, `ls`, `head`, `grep` without `-r`, `rm`, `cp`, `mv`, `mkdir`, redirects, the Read/Edit/Write tools, ...). Secret-looking and declared secrets files, `.git`, and the guard, agent and CI settings (`.claude/`, `.codex/`, `.lonca.toml`, `.github/workflows/`, `.github/actions/`, `.gitlab-ci.yml`, `.circleci/`, ...; any letter case) are refused.
+- **The project's test, build and lint commands**: `make test|check|lint`, `npm test`, `npm run test|lint|build` (pnpm too), `go test|vet|build`, `pytest`, `cargo test|build`. `approve_commands = ["just test", "./run-tests --fast"]` in `.lonca.toml` replaces this list with exact commands (`[]` allows none). Refused while a build or script file differs from the commit the lane started from: `Makefile*`, `*.mk`, `justfile`, `package.json`, `pyproject.toml`, `setup.py`, `setup.cfg`, `tox.ini`, `pytest.ini`, `conftest.py`, `Cargo.toml`, `build.rs`, `.cargo/`, `*.sh`, `scripts/`, Go files with `//go:generate`, and any file the command itself names.
+- **Git on the lane's own branch**: status, diff, log, show, add, commit, fetch, `merge origin/<base>`, `push origin <branch>`. No force, no other branch, no remote or config change. Refused when the repository's own Git config holds a key beyond the ordinary ones (`pushurl`, `url.*`, `core.sshCommand`, `core.hooksPath`, `filter.*`, `alias.*`, `credential.*`, `include*`, ...), when any Git hook would run, when `origin`'s URL moved, when the global or system Git config's `url.*.insteadOf`, `core.sshCommand`, `core.hooksPath` or `credential.*` changed since the lane started, and for a push that carries changed CI configuration.
+
+A command that writes files (a redirect, `cp`, `mv`, `rm`, `mkdir`, `touch`, `git merge`) is never approved in the same command as a test, build or lint command: run them separately. Commands must be printable ASCII (a name with an accent or another script is refused). Compound commands (`;`, `&&`, `||`, pipes, quoted heredocs, `$(cat <<'EOF' …)` as a commit message) pass only when every part does. Variables, other substitutions, globs, `~`, subshells and `&` are refused, as is anything not listed, anything a hook blocked, and any call whose screen, `hc` status and recorded input do not agree.
+
+The command judged is the one on the screen. A line that fills the terminal's width may be a wrap or a real new line (they can look the same), so both readings must be allowed: most long wrapped commands are refused, and the lead looks at the screen. A refusal says why: ask the owner.
+
+Every answer, refusal and failed send is a line in `~/.local/state/lonca/approve/<lane>.log` (time, command with secrets withheld, rule, who) and in the project's notices. The guard refuses it in a lane (`env -u LONCA_LANE` gets around that, see below). `lane_approve = false` turns it off; `lonca doctor` shows the setting.
+
+The pending call comes from a `PermissionRequest` hook that `lane` gives Claude lanes (Claude Code writes it to its session log only after the answer). The worktree, branch and base come from what `lane` noted at start, so a lane started before this existed is refused: answer it yourself.
+
+**What this guards.** `lane --approve` guards against mistakes and ordinary agent errors: a command that is not what it looks like, a slip, a prompt injection that makes a lane ask for something outside the list. It is **not** a boundary against a lane that deliberately forges its own state. Lanes run as the same user without a sandbox, and such a lane can already answer its own dialog: the guard refuses `lane --approve`, `hc keys`/`hc send` to the lane's own terminal, `hc connect` and `hc label` in a lane, but `env -u LONCA_LANE` or an absolute path to the real `hc` gets around that. Inputs a lane can forge, as with the other guards (lonca#1736): the lead's launch note under `~/.local/state/lonca/approve/`, `lane.env`, `hc` calls and labels, the hook's record (`permissions.jsonl`), the logs, the session logs, and the run folder. The command is read off the screen, not the record, and the worktree, branch and base come from the launch note, so a forged run record alone does not widen what is approved. Limits: the folder a command runs in is not on the dialog, so the hook record's `cwd` is trusted (relative paths count only when it says the worktree's root), and a forged record can say so; tests run the lane's own code; dependencies under `node_modules`/`.venv` are not compared.
+
+Codex and omp lanes are refused: their dialogs are not read (Codex asks `Would you like to run the following command?` with `› 1. Yes, proceed (y)`; omp's has not been captured).
 
 ## Lane environment
 

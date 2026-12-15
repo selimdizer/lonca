@@ -6,7 +6,8 @@ import secrets
 import subprocess
 import sys
 import time
-from lonca_registry import WORKTREE_OWNER, identity, names, read_state, records, registered, remember, save, state_lock
+from lonca_approve import outer_config
+from lonca_registry import WORKTREE_OWNER, identity, launch_file, names, read_state, records, registered, remember, save, state_lock
 
 
 def worktree_owner(rec):
@@ -65,6 +66,12 @@ projects = registered()
 if extra and rec["worktree"] != rec["repo"]:
     record_worktree(rec, projects, extra[0] == "1")
 save(path, rec)
+if rec["base"] != "-":
+    ask = lambda *args: subprocess.run(["git", "-C", rec["worktree"], *args], capture_output=True, text=True).stdout.strip()
+    save(launch_file(rec["name"]), {**{k: rec[k] for k in ("name", "worktree", "branch", "base", "repo", "project", "temp", "result", "agent")},
+                                    "base_commit": ask("rev-parse", "--verify", "-q", f"origin/{rec['base']}^{{commit}}") or rec.get("start_head", ""),
+                                    "origin": ask("config", "--get-all", "remote.origin.url").split("\n"),
+                                    "outer": outer_config(rec["worktree"])})
 owner = root
 if rec["base"] == "-" and root not in projects:
     # A read lane on a temp copy: its marker names the registered project it belongs to.

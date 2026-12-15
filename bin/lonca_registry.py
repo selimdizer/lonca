@@ -23,6 +23,7 @@ RUN_ROOT = (HOME / ".cache/ai-runs").resolve()
 STATE = HOME / ".local/state/lonca"
 REGISTRY = STATE / "projects"
 PROJECT_MARKERS = (".lonca.toml", "lonca.toml")
+APPROVE = STATE / "approve"   # `lane --approve`: what each lane was started with, and its approvals log
 BIN = Path(__file__).resolve().parent
 CGROUP = Path("/sys/fs/cgroup")
 WORKTREE_OWNER = ".lonca-lane-owner.json"
@@ -153,6 +154,11 @@ def refuse_sweep(tmpdir):
 
 def key(path):
     return hashlib.sha256(os.fsencode(path)).hexdigest()
+
+
+def launch_file(name):
+    """What the lead started the lane `name` with; `lane --approve` trusts this, never the record the lane can write."""
+    return APPROVE / f"{name}.json"
 
 
 def identity(path):

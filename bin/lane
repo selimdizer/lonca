@@ -21,6 +21,10 @@
 #     the lead ends a lane on purpose: lane-watch will not report it STALLED; stops its terminal and work, removes its
 #     worktree (a read copy too) unless that has uncommitted changes or unpushed commits (then it is kept and says so),
 #     its temp folder when no process uses it; containers and compose volumes only once the worktree is gone (else stopped)
+#   lane --approve <name> [--once]
+#     the lead answers a Claude lane's permission prompt with "Yes, this once", only for reads and edits inside its worktree,
+#     the project's test/build/lint commands and git on its own branch; refused otherwise. Logged to ~/.local/state/lonca/approve/<lane>.log
+#     It guards against mistakes, not against a lane that forges its own state (see README, "What this guards")
 #   lane --pause <name>
 #     stops the lane's agent and what it started, keeps its worktree, branch, temp folder and record, and stores the agent's
 #     session id; lane-watch does this by itself for a lane idle past pause_idle_min (default 15) after its report. Refused
@@ -55,6 +59,7 @@
 set -eu
 [ "${1:-}" = --check ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-check" "$@"; }
 [ "${1:-}" = --close ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-close" "$@"; }
+[ "${1:-}" = --approve ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-approve" "$@"; }
 [ "${1:-}" = --pause ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-pause" pause "$@"; }
 # Drop the calling agent's session variables: a lane is its own session (else Claude skips its transcript),
 # and an hc core started from here must not carry them (they include the caller's messaging token).
@@ -223,6 +228,7 @@ if [ $resume = 1 ]; then card=$r_card; else card=$(python3 "$HOME/lonca/bin/kanz
 [ $ro = 1 ] || prompt="$prompt Right after you have read the brief, run: ~/lonca/bin/lane-done --ack '$result' (the lead's lane start waits for it). If your branch changes bin/lane-done, bin/lonca_done.py or bin/lonca_secrets.py, run the copy in your worktree (bin/lane-done) instead of the installed one, which is the old code."
 prompt="$prompt Wait for CI with gh pr checks <n> --watch or gh run watch --exit-status, never a sleep loop over the GitHub API (5000 requests/h). For new comments on a PR or issue, run ~/lonca/bin/gh-wait-comments <repo> <n> --timeout 1800: it uses conditional requests (a 304 does not count against the limit) and gives up when the timeout runs out."
 prompt="$prompt Never print secret files or the values of secret-looking env names (*_KEY, *_SECRET, *_TOKEN, *PASSWORD*) in a command or the report: name them instead."
+prompt="$prompt Change files with your edit and write tools, never with an interpreter heredoc, sed -i or a > rewrite; keep scratch files under \$TMPDIR, not in the worktree; never rm the current folder or one of its parents (Claude Code stops to ask about all of these, and a lane waits there)."
 prompt="$prompt Stay inside this project: no other project's Kanzo cards (never project \"all\" or another slug) and no other project's files or past sessions."
 prompt="$prompt Your shell calls do not share variables: to keep one for later calls, append an export line to the file \$LONCA_LANE_ENV (e.g. your own test database URL; never real credentials). If a later call does not see it, start that call with: . \"\$LONCA_LANE_ENV\""
 
@@ -443,7 +449,8 @@ case $agent in
   omp:*) cmd="$cmd"' --extension "$HOME/lonca/config/omp-lane"' ;;
   opencode:*) export OPENCODE_CONFIG_DIR="$HOME/lonca/config/opencode" ;;
   claude:*) hook='[ -z "$CLAUDE_ENV_FILE" ] || echo '\''[ ! -f "$LONCA_LANE_ENV" ] || . "$LONCA_LANE_ENV"'\'' >> "$CLAUDE_ENV_FILE"'
-            settings=$(python3 -I -c 'import json,shlex,sys; print(shlex.quote(json.dumps({"env":{"TMPDIR":sys.argv[1]},"attribution":{"commit":"","pr":""},"includeCoAuthoredBy":False,"hooks":{"SessionStart":[{"matcher":"startup|resume|clear|compact","hooks":[{"type":"command","command":sys.argv[2]}]}]}})))' "$ltmp" "$hook")
+            ask="$(sq "$HOME/lonca/bin/permission-record") $(sq "$ltmp/permissions.jsonl")"   # what `lane --approve` reads
+            settings=$(python3 -I -c 'import json,shlex,sys; print(shlex.quote(json.dumps({"env":{"TMPDIR":sys.argv[1]},"attribution":{"commit":"","pr":""},"includeCoAuthoredBy":False,"hooks":{"SessionStart":[{"matcher":"startup|resume|clear|compact","hooks":[{"type":"command","command":sys.argv[2]}]}],"PermissionRequest":[{"matcher":"*","hooks":[{"type":"command","command":sys.argv[3]}]}]}})))' "$ltmp" "$hook" "$ask")
             cmd="$cmd --settings $settings" ;;
   codex:*)  for v in "TMPDIR=$ltmp" "LONCA_LANE_ENV=$lenv" "BASH_ENV=$benv"; do
               cmd="$cmd -c $(override "shell_environment_policy.set.${v%%=*}" "${v#*=}")"

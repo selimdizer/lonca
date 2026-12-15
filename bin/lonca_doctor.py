@@ -564,6 +564,18 @@ def boards_check():
         ok("every board a registered project uses has linked repos")
 
 
+def lane_approve_check():
+    """The `lane_approve` setting of each registered project (lane --approve: on unless the marker says false)."""
+    from lonca_registry import PROJECT_MARKERS, registered
+    print("lane --approve")
+    for root in sorted(registered()):
+        marker = next((root / m for m in PROJECT_MARKERS if (root / m).is_file()), None)
+        text = marker.read_text(errors="replace").split("\n[")[0] if marker else ""
+        value = re.search(r"^lane_approve[ \t]*=[ \t]*([^#\n]*)", text, re.M)
+        word = value[1].strip() if value else "true"
+        info(f"{root}: {'on' if word == 'true' else 'off' if word == 'false' else f'broken: lane_approve = {word} (every approval is refused)'}")
+
+
 def doctor():
     tools_check()
     providers_check()
@@ -572,6 +584,7 @@ def doctor():
     global_cli_check()
     timers_check()
     boards_check()
+    lane_approve_check()
     checkout_check()
     plugin_check()
     from lonca_health import report as health_report

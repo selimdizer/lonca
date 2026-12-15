@@ -698,15 +698,18 @@ def tell_stale_shells():
     terminals, known = hc_terminals()
     if not known:
         return
-    lanes_dir, sessions = str(WORKTREE_ROOT) + "/", {}
+    lanes_dir, sessions, lane_sessions = str(WORKTREE_ROOT) + "/", {}, set()
     for t in terminals:
         cwd = t.get("cwd")
         if t.get("state") != "live" or (t.get("agent") or "") in ("", "sh", "bash", "zsh", "fish") or (cwd and os.path.realpath(cwd).startswith(lanes_dir)):
             continue
         term, ok = hc_term(t["address"])
         pid = (term.get("foreground") or {}).get("pid")
-        if ok and pid and "lonca.keep-shells" not in (term.get("labels") or {}):
+        labels = term.get("labels") or {}
+        if ok and pid and "lonca.keep-shells" not in labels:
             sessions[t["address"]] = pid
+            if "lonca.run" in labels:
+                lane_sessions.add(t["address"])
     stale = stale_shells(sessions.values(), STALE_HOURS * 3600) if sessions else {}
     if stale is None:
         return
@@ -728,7 +731,9 @@ def tell_stale_shells():
             msg = (f"STALE: {len(ids)} background shell(s) of this session have run for over {STALE_HOURS:g} h "
                    f"(pids {', '.join(i.split(':')[0] for i in ids[:8])}; running: {', '.join(names[:5])}). "
                    f"Check with ps -o pid,etime,args -p <pid>; stop the ones you no longer need, by PID (kill <pid>). "
-                   f"If they should run (a dev server), silence this: hc label {address} lonca.keep-shells=1")
+                   f"If they should run (a dev server), "
+                   + (f"ask your lead to silence this (a lane may not run hc label; the lead runs: hc label {address} lonca.keep-shells=1)"
+                      if address in lane_sessions else f"silence this: hc label {address} lonca.keep-shells=1"))
             print(f"{address}: {msg}")
             if not DRY and hc("send", address, framed("lane-watch", msg))[0] == 0:
                 now_told[address] = ids
