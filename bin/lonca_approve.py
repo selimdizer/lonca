@@ -604,12 +604,17 @@ def shell(lane, command, cwd):
         elif name == "git":
             git_command(lane, cwd, args)
             rules.append("git-own-branch")
+            if args[:1] == ["merge"]:
+                rules.append("edit")   # a merge rewrites files in the worktree
         elif (found := runner(lane, cwd, [name, *args])):
             runner_check(lane, cwd, found)
             rules.append(f"project-command `{found}`")
         else:
             file_command(lane, cwd, name, args)
             rules.append("edit" if name in ("rm", "mv", "cp", "mkdir", "touch") else "read")
+    if "edit" in rules and any(r.startswith("project-command") for r in rules):
+        # the build files were checked before the command, not after what it writes: a write and a build never share one approval
+        refuse("a command that writes files is not approved together with a test, build or lint command: run them separately")
     return sorted(set(rules))
 
 

@@ -1334,6 +1334,12 @@ finally:
                                          "extra": [{"address": "sess-1", "agent": "claude", "state": "live", "cwd": str(home)}]}))
             subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True)
             assert len(sent()) == 2, "the label did not silence the session"
+            # a lane may not run `hc label`: its message says to ask the lead; a lead session keeps the command
+            assert "silence this: hc label sess-1 lonca.keep-shells=1" in sent()[0], sent()[0]
+            terms.write_text(json.dumps({"lead-cwd": str(root), "sess-1": {"address": "sess-1", "foreground": {"pid": agent.pid}, "labels": {"lonca.run": "x"}},
+                                         "extra": [{"address": "sess-1", "agent": "claude", "state": "live", "cwd": str(home)}]}))
+            subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True)
+            assert len(sent()) == 3 and "ask your lead to silence this" in sent()[2] and "a lane may not run hc label" in sent()[2], sent()
         finally:
             os.killpg(agent.pid, 9); agent.wait()
         terms.write_text(before)

@@ -502,6 +502,22 @@ def scratch_rm():
 
 case("7 heredoc edit (Claude Code's own note)", heredoc_edit)
 case("7 rm of the working folder or a parent", scratch_rm)
+def write_and_build(command):
+    bash(command)
+    says_no("run them separately")
+
+
+for command in ["printf 'test:\\n\\tfalse\\n' > Makefile && make test", "cp src/a.py conftest.py && pytest -q", "make test > out.txt",
+                "mkdir build && make test", "git merge --no-edit origin/main && make test", "make test && rm -rf build"]:
+    case(f"2 {command}", lambda: write_and_build(command))
+def write_and_build(command):
+    bash(command)
+    says_no("run them separately")
+
+
+for command in ["printf 'test:\\n\\tfalse\\n' > Makefile && make test", "cp src/a.py conftest.py && pytest -q", "make test > out.txt",
+                "mkdir build && make test", "git merge --no-edit origin/main && make test", "make test && rm -rf build"]:
+    case(f"2 {command}", lambda: write_and_build(command))
 case("N1 non-ASCII characters", ascii_only)
 case("N3 a link inside the worktree", lambda: linked("cat in-link/a.py"))
 case("N3 a link as the last part", lambda: linked("rm in-link"))
@@ -668,6 +684,14 @@ for c in ["git push origin main", "git push origin feat-x:main", "git push origi
 # the lane must be on its own branch, and that branch must not be a protected one
 refused("git add src/a.py", using=Lane(wt, "feat-other"))
 refused("git push origin feat-x", using=Lane(wt, "feat-x", protected=["feat-x"]))
+for c in ["make test > out.txt", "touch x && make test", "cd src && cat a.py && make test", "git merge --no-edit origin/main && make test"]:
+    if "make test >" in c or "touch" in c or "merge" in c:
+        refused(c)
+    else:
+        allowed(c)
+for c in ["make test > out.txt", "touch x && make test", "git merge --no-edit origin/main && make test"]:
+    refused(c)
+allowed("cd src && cat a.py && make test")
 # the project's own list replaces the default one; an empty one allows no command
 own = Lane(wt, "feat-x", commands=["./run-tests --fast", "just check"])
 allowed("./run-tests --fast", using=own)
