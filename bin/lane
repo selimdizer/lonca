@@ -23,7 +23,7 @@
 #     its temp folder when no process uses it; containers and compose volumes only once the worktree is gone (else stopped)
 #   lane --approve <name> [--once]
 #     the lead answers a Claude lane's permission prompt with "Yes, this once", only for reads and edits inside its worktree,
-#     the project's test/build/lint commands and git on its own branch; refused otherwise. Logged to <result>.approvals.log
+#     the project's test/build/lint commands and git on its own branch; refused otherwise. Logged to ~/.local/state/lonca/approve/<lane>.log
 #   lane --pause <name>
 #     stops the lane's agent and what it started, keeps its worktree, branch, temp folder and record, and stores the agent's
 #     session id; lane-watch does this by itself for a lane idle past pause_idle_min (default 15) after its report. Refused

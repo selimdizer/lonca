@@ -1,6 +1,6 @@
 """What `lane --approve` may say Yes to (lonca#1757). An allowlist: whatever is not understood is refused.
 
-`classify(tool, input, cwd, lane)` returns the rules that allow one pending tool call, or raises Refused with the reason.
+`shows()` reads the command off the dialog (every way its line breaks can be meant); `classify(tool, input, cwd, lane)` returns the rules that allow one pending tool call, or raises Refused with the reason.
 The shell is read by `parse`, a small subset of sh: words, quotes, `;` `&&` `||` `|`, plain redirects and quoted heredocs.
 Everything that makes text into something else at run time ($VAR, $(...), backticks, globs, ~, braces, subshells, `&`)
 is refused; the one `$(...)` allowed is a heredoc or file read that becomes a commit message."""
@@ -20,10 +20,36 @@ RUNNER_ARGS = {
     "cargo build": ({"-q", "--lib", "--all-features", "--workspace", "--release"}, {"-p"}),
 }
 # Never edited, added or removed by an approval: the project's guards and agent configuration, and Git's own folder.
-GUARD_PARTS = {".git", ".claude", ".codex", ".opencode", ".pi", ".grok", ".agents", ".mcp.json", WORKTREE_OWNER, *PROJECT_MARKERS}
+GUARD_PARTS = {n.casefold() for n in (".git", ".claude", ".codex", ".opencode", ".pi", ".grok", ".agents", ".mcp.json", WORKTREE_OWNER, *PROJECT_MARKERS)}
 SECRET_NAME = re.compile(r"(?i)^(\.env(\..*)?|.+\.env|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.pgpass|id_(rsa|ed25519|ecdsa|dsa)"
                          r"|.+\.(pem|key|p12|pfx|jks|keystore|tfstate)|auth\.json|.*(credential|secret|passwd|password|token)s?(\.(?!(py|go|rs|ts|js|md|sh)$)\w+)?)$")
 WALK_MAX = 20000
+NOWHERE = "/nonexistent/lonca-unknown-folder"   # the folder of a call that cannot be told: relative paths are refused
+# A test, build or lint command runs these; one that differs from the base commit is code the lead has not seen (lonca#1757).
+BUILD_NAME = re.compile(r"(?i)^(gnumakefile|makefile.*|.+\.mk|\.?justfile|package\.json|pyproject\.toml|setup\.py|setup\.cfg|tox\.ini|pytest\.ini"
+                        r"|conftest\.py|cargo\.toml|build\.rs|.+\.sh)$")
+BUILD_DIRS = {"scripts", ".cargo"}
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv"}
+# The only keys a repository's own Git config may hold for a git approval; anything else can run a program or send elsewhere.
+SAFE_CONFIG = re.compile(r"(?i)^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf"
+                         r"|eol|quotepath|untrackedcache|sharedrepository)|extensions\.(worktreeconfig|objectformat)|user\.(name|email)"
+                         r"|remote\..+\.(url|fetch|prune|gh-resolved)|branch\..+\.(remote|merge|rebase|description|gh-merge-base|vscode-merge-base"
+                         r"|github-pr-owner-number)|gc\.auto|init\.defaultbranch|pull\.rebase|push\.(default|autosetupremote))$")
+
+
+def parts_of(rel):
+    return [p.casefold() for p in rel.split(os.sep) if p != "."]
+
+
+def ci_config(rel):
+    p = parts_of(rel)
+    return bool(p) and (p[-1] == ".gitlab-ci.yml" or p[0] == ".circleci" or p[:2] in ([".github", "workflows"], [".github", "actions"]))
+
+
+def guarded(rel):
+    """A guard, agent configuration, CI or Git path, in any letter case (macOS opens `.Claude` as `.claude`)."""
+    p = parts_of(rel)
+    return bool(GUARD_PARTS.intersection(p)) or "/".join(p) in {g.casefold() for g in GENERATED_CONFIG} or ci_config(rel)
 
 
 class Refused(Exception):
@@ -195,12 +221,13 @@ def parse(text, i=0, closer=None):
 
 class Lane:
     """What an approval is judged against: the worktree, the lane's own branch and the project's settings."""
-    def __init__(self, worktree, branch, base="main", protected=(), commands=None, secret_files=()):
+    def __init__(self, worktree, branch, base="main", protected=(), commands=None, secret_files=(), base_commit=None, origin=()):
         self.wt = os.path.realpath(worktree)
         self.branch, self.base = branch, base
         self.protected = {"main", "master", base, *protected}
         self.commands = DEFAULT_COMMANDS if commands is None else commands
-        self.secret_files = {os.path.realpath(f) for f in secret_files}
+        self.secret_files = {os.path.realpath(f).casefold() for f in secret_files}
+        self.base_commit, self.origin = base_commit, list(origin)   # as they were when the lead started the lane
 
     def inside(self, real):
         return real == self.wt or real.startswith(self.wt + os.sep)
@@ -209,6 +236,10 @@ class Lane:
         """The real path of `text`; refused when it leaves the worktree, names a secret, or (write) is a guard file."""
         if not text:
             refuse("an empty path")
+        if ".." in text.split("/"):
+            refuse(f"`{text}`: `..` is not followed")
+        if cwd.startswith(NOWHERE) and not os.path.isabs(text):
+            refuse(f"`{text}` is relative and the folder the command runs in cannot be told")
         real = os.path.realpath(os.path.join(cwd, text))
         if not self.inside(real):
             refuse(f"`{text}` is outside the lane worktree")
@@ -216,10 +247,10 @@ class Lane:
         for part in [*re.split(r"[/:]", text), *rel]:
             if SECRET_NAME.match(part):
                 refuse(f"`{text}` looks like a secrets file")
-        if real in self.secret_files:
+        if real.casefold() in self.secret_files:
             refuse(f"`{text}` is a declared secrets file")
-        if ".git" in rel or write and (GUARD_PARTS.intersection(rel) or "/".join(rel) in GENERATED_CONFIG):
-            refuse(f"`{text}` is Git's or a guard's own file")
+        if ".git" in [p.casefold() for p in rel] or write and guarded(os.sep.join(rel)):
+            refuse(f"`{text}` is Git's, a guard's or CI's own file")
         if write and real == self.wt:
             refuse("the whole worktree")
         return real
@@ -233,8 +264,9 @@ class Lane:
                 seen += 1
                 if seen > WALK_MAX:
                     refuse(f"`{text}` is too big to check")
-                if SECRET_NAME.match(name) or name in GUARD_PARTS or os.path.join(root, name) in self.secret_files:
-                    refuse(f"`{text}` holds a secrets or guard file ({name})")
+                full = os.path.join(root, name)
+                if SECRET_NAME.match(name) or guarded(os.path.relpath(full, self.wt)) or full.casefold() in self.secret_files:
+                    refuse(f"`{text}` holds a secrets, guard or CI file ({name})")
         return real
 
 
@@ -354,9 +386,51 @@ def file_command(lane, cwd, name, args):
         refuse(f"`{name}` is not on the list")
 
 
-def git_output(cwd, *args):
-    p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
+def git_output(cwd, *args, feed=None):
+    p = subprocess.run(["git", "--no-replace-objects", "-C", cwd, *args], input=feed, capture_output=True, text=True, errors="surrogateescape")
     return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def differing(lane, matches):
+    """The first file that `matches(relative path, full path)` and is not as in the lane's base commit (read from the files, not the index)."""
+    listed = git_output(lane.wt, "ls-tree", "-r", "-z", "--full-tree", lane.base_commit) if lane.base_commit else ""
+    if not listed:
+        refuse("the commit the lane started from is not known, so its build and CI files cannot be checked")
+    base = {path: meta.split()[2] for meta, _, path in (e.partition("\t") for e in listed.split("\0") if e)}
+    here, seen = [], 0
+    for root, dirs, files in os.walk(lane.wt):
+        links = [d for d in dirs if os.path.islink(os.path.join(root, d))]
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and d not in links]
+        for name in files + links:
+            seen += 1
+            if seen > 10 * WALK_MAX:
+                refuse("the worktree is too big to check")
+            full = os.path.join(root, name)
+            rel = os.path.relpath(full, lane.wt)
+            if "\n" in rel:   # git takes the names to hash one per line
+                refuse("a newline in a file name: the build files cannot be compared")
+            if name != ".git" and matches(rel, full):
+                here.append(rel)
+    shas = git_output(lane.wt, "hash-object", "--no-filters", "--stdin-paths", feed="".join(p + "\n" for p in here if os.path.isfile(os.path.join(lane.wt, p))))
+    found = dict(zip([p for p in here if os.path.isfile(os.path.join(lane.wt, p))], shas.split()))
+    for rel in here:
+        if rel not in found or found[rel] != base.get(rel):
+            return rel
+    return next((rel for rel in base if rel not in here and not SKIP_DIRS.intersection(rel.split("/")) and matches(rel, None)), None)
+
+
+def safe_git(lane, cwd):
+    """A lane can write its repository's config and hooks: a git approval needs both to be ordinary."""
+    entries = git_output(cwd, "config", "--list", "--show-scope", "--includes", "-z").split("\0")
+    for scope, entry in zip(entries[::2], entries[1::2]):
+        key = entry.split("\n")[0]
+        if scope in ("local", "worktree") and not SAFE_CONFIG.match(key):
+            refuse(f"the repository's Git config sets `{key}`")
+    if git_output(cwd, "config", "--get-all", "remote.origin.url").split("\n") != (lane.origin or [""]):
+        refuse("remote.origin.url is not what it was when the lane started")
+    hooks = git_output(cwd, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
+    if os.path.isdir(hooks) and any(not n.endswith(".sample") for n in os.listdir(hooks)):
+        refuse(f"Git hooks would run ({hooks})")
 
 
 def git_command(lane, cwd, args):
@@ -368,6 +442,7 @@ def git_command(lane, cwd, args):
     sub, args = str(args[0]), args[1:]
     if os.path.realpath(git_output(cwd, "rev-parse", "--show-toplevel") or "/") != lane.wt:
         refuse("git outside the lane's own checkout")
+    safe_git(lane, cwd)
     branch = git_output(cwd, "branch", "--show-current")
     if sub in ("add", "commit", "merge", "push") and (branch != lane.branch or branch in lane.protected):
         refuse(f"the checkout is on `{branch or 'no branch'}`, not the lane's own branch {lane.branch}")
@@ -414,10 +489,25 @@ def git_command(lane, cwd, args):
         flags, rest = split(args, "uq", long=("--set-upstream",))
         if rest not in (["origin", lane.branch], ["origin", "HEAD"]):
             refuse(f"only `git push [-u] origin {lane.branch}`: no force, no other branch, ref or remote")
-        if git_output(cwd, "config", "--get-all", "remote.origin.push") or git_output(cwd, "config", "remote.origin.mirror") == "true":
-            refuse("remote.origin is configured to push elsewhere")
+        if found := differing(lane, lambda rel, full: ci_config(rel)):
+            refuse(f"the push would run changed CI configuration ({found})")
     else:
         refuse(f"`git {sub}` is not on the list")
+
+
+def runner_check(lane, cwd, command):
+    """A test, build or lint command runs only the base's build and script files, from a folder that is known."""
+    if cwd.startswith(NOWHERE):
+        refuse(f"`{command}`: the folder it runs in cannot be told")
+    named = {os.path.normpath(w) for w in command.split()}
+
+    def build(rel, full):
+        p = parts_of(rel)
+        return bool(BUILD_NAME.match(p[-1]) or BUILD_DIRS.intersection(p[:-1]) or rel in named
+                    or full and p[-1].endswith(".go") and os.path.isfile(full) and b"//go:generate" in open(full, "rb").read())
+
+    if found := differing(lane, build):
+        refuse(f"`{command}` would run {found}, which differs from the lane's base")
 
 
 def runner(lane, cwd, words):
@@ -452,7 +542,8 @@ def runner(lane, cwd, words):
 
 def shell(lane, command, cwd):
     """The rules that allow every part of `command`; Refused when any part is not allowed."""
-    cwd = lane.path(".", cwd)
+    # The dialog does not show the folder: relative paths count only for a call recorded at the worktree's root.
+    cwd = lane.wt if os.path.realpath(cwd) == lane.wt else NOWHERE
     rules = []
     commands = parse(command)[0]
     if not commands:
@@ -492,6 +583,7 @@ def shell(lane, command, cwd):
             git_command(lane, cwd, args)
             rules.append("git-own-branch")
         elif (found := runner(lane, cwd, [name, *args])):
+            runner_check(lane, cwd, found)
             rules.append(f"project-command `{found}`")
         else:
             file_command(lane, cwd, name, args)
@@ -517,10 +609,6 @@ HEADERS = {"Bash command": "Bash", "Edit file": "Edit", "Create file": "Write", 
 HC_VERBS = {"Bash": "Bash", "Update": "Edit", "Edit": "Edit", "Write": "Write", "Read": "Read"}
 
 
-def squash(text):
-    return "".join(text.split())
-
-
 def target(data):
     """What `hc` and the dialog name: the command, or the file."""
     return str(data.get("command") or data.get("file_path") or "")
@@ -531,7 +619,7 @@ def hc_names(msg):
     m = re.match(r"approve (\w+): (.*)", msg or "", re.S)
     if not m or m[1] not in HC_VERBS:
         refuse(f"the dialog is not a tool permission this command answers (hc: {msg or 'no message'})")
-    return HC_VERBS[m[1]], " ".join(m[2].split())
+    return HC_VERBS[m[1]], m[2]
 
 
 def dialog(screen):
@@ -551,28 +639,58 @@ def dialog(screen):
     return HEADERS[lines[heads[-1]].strip()], lines[heads[-1] + 1:q]
 
 
-def shows(tool, body, data, cwd):
-    """Refused unless the dialog on the screen is for exactly this call."""
-    notes = body
+def readings(box, recorded, width):
+    """Every command the screen lines of a Bash box can stand for; refused when the recorded one differs by more than wraps.
+
+    A line break on screen is a wrap only when the next word no longer fitted on the line before it. Such a break can also
+    be a real newline (padding makes the two look the same), so both are returned and every one must be allowed."""
+    text = recorded.rstrip("\n")
+    if not box or not text.startswith(box[0]):
+        refuse("the screen shows another command than the recorded one")
+    pos, found = len(box[0]), [box[0]]
+    for before, line in zip(box, box[1:]):
+        word = len(re.match(r" ?[^ ]*", line)[0]) + (not line.startswith(" "))
+        full = len(before) + word > width - 2
+        if text.startswith("\n" + line, pos):
+            pos += 1
+        elif full and not line.startswith(" ") and text.startswith(" " + line, pos):
+            pos += 1
+        elif not (full and text.startswith(line, pos)):
+            refuse("the screen shows another command than the recorded one (or only part of it)")
+        pos += len(line)
+        joins = ["\n"]
+        if full:
+            joins += [""] if line.startswith(" ") else [" ", ""] if len(before) >= width - 2 else [" "]
+        found = [v + j + line for v in found for j in joins]
+        if len(found) > 64:
+            refuse("too many wrapped lines to be sure what the command is")
+    if pos != len(text):
+        refuse("the screen shows only part of the recorded command")
+    return found
+
+
+def shows(tool, body, data, wt, cols):
+    """The calls the dialog on the screen can be for (each must be allowed); refused when it is not the recorded one."""
+    rules = [i for i, l in enumerate(body) if l and set(l.strip()) == {"╌"}]
+    # only the dialog's own note lines, below its box: the description, a path or a diff may well say "hook"
+    if any("hook" in l.lower() for l in body[rules[-1] + 1 if rules else 0:]):
+        refuse("a hook asks for this confirmation")
     if tool == "Bash":
-        rules = [i for i, l in enumerate(body) if l and set(l.strip()) == {"╌"}]
         if len(rules) != 2:
             refuse("the command box on the screen is not the known one")
-        a, b = rules
-        shown = iter([s for l in body[a + 1:b] if (s := squash(re.sub(r"^\s*│ ?", "", l)))])
-        for line in str(data.get("command")).split("\n"):   # every newline of the command starts a screen line
-            want, got = squash(line), ""
-            while len(got) < len(want) and (part := next(shown, None)) is not None:
-                got += part
-            if got != want:
-                refuse("the screen shows another command than the recorded one (or only part of it)")
-        if next(shown, None) is not None:
-            refuse("the screen shows more than the recorded command")
-        notes = body[1:a] + body[b + 1:]   # body[0] is the model's own description
-    else:
-        path = str(data.get("file_path"))
-        want = f"Read({path})" if tool == "Read" else os.path.relpath(path, cwd)
-        if want not in [l.strip() for l in (body if tool == "Read" else body[:1])]:
-            refuse("the screen shows another file than the recorded one")
-    if any("hook" in l.lower() for l in notes):
-        refuse("a hook asks for this confirmation")
+        box = body[rules[0] + 1:rules[1]]
+        boxed = [re.fullmatch(r" │(?: (.*))?", l) for l in box]
+        if all(boxed):
+            box = [m[1] or "" for m in boxed]
+        elif len(box) == 1 and box[0].startswith(" "):
+            box = [box[0][1:]]
+        else:
+            refuse("the command box on the screen is not the known one")
+        if not isinstance(cols, int):
+            refuse("hc does not tell the terminal's width")
+        return [{**data, "command": c} for c in readings(box, str(data.get("command")), cols - 4)]
+    path = str(data.get("file_path"))
+    want = f"Read({path})" if tool == "Read" else os.path.relpath(path, wt)
+    if want not in [l.strip() for l in (body if tool == "Read" else body[:1])]:
+        refuse("the screen shows another file than the recorded one")
+    return [data]

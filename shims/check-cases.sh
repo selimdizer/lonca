@@ -48,6 +48,15 @@ t ok env LONCA_LANE=ml-x hc --session s send t1 hi
 t ok env LONCA_LANE=ml-x hc send t1 hi
 t ok env LONCA_LANE=ml-x hc ls --force
 t ok env -u LONCA_LANE hc send --force t1 hi
+# a lane never types into its own terminal
+t blocked env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc keys t9 1
+t blocked env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc keys ml-x enter
+t blocked env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc --json keys box/t9 1
+t blocked env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc send t9 hi
+t blocked env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc send --if idle ml-x hi
+t ok env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc keys t8 1
+t ok env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc send t8 ml-x
+t ok env -u LONCA_LANE HC_TERMINAL_ID=t9 hc keys t9 1
 # docker in a lane: run/create get the lane's label, compose gets the lane as its project; outside lanes nothing changes
 unset LONCA_LANE_ID COMPOSE_PROJECT_NAME
 d() { want=$1; shift; got=$(PATH="$S:$stubs:$PATH" "$@" 2>&1); [ "$got" = "$want" ] || { echo "FAIL: $* -> '$got' (want '$want')"; fail=1; }; }

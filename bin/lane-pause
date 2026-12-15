@@ -24,7 +24,7 @@ import contextlib, datetime, json, os, secrets, shlex, subprocess, sys, time
 from pathlib import Path
 import lonca_agent, lonca_secrets, lonca_stuck
 from lonca_registry import (rewrite_record, save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
-                            hc_terminals, lane_worktree, stop_lane_terminal, lane_watch_path as state_path)
+                            hc_terminals, lane_worktree, launch_file, stop_lane_terminal, lane_watch_path as state_path)
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 WAIT = float(os.environ.get("LONCA_CLOSE_WAIT", 20))   # seconds a stop may take to land
@@ -396,6 +396,9 @@ def plan(name, agent, slow, smol, tools):
     rec = find_any(name)
     rewrite_record(rec, lambda old: {**old, "plan": {"agent": agent, "slow": slow, "smol": smol, "tools": tools,
                                                      "state": "pending", "at": time.time()}})
+    file = launch_file(name)
+    if file.is_file():   # `lane --approve` reads the agent from here; the rest stays as the lane was started
+        save(file, {**read_state(file), "agent": agent})
 
 
 def confirmed(name):
