@@ -470,6 +470,24 @@ if MERGED_ONLY:
     log()
     sys.exit(0)
 
+# Stale lane-start kanzo temp files (a killed lane start can leave a waiter copy or lock behind).
+setup = RUN_ROOT / "setup"
+try:
+    with os.scandir(setup) as entries:
+        for entry in entries:
+            if not entry.name.startswith("kanzo-sync.log."):
+                continue
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if st.st_uid == UID and now - st.st_mtime >= 86400:
+                remove(Path(entry.path), "stale kanzo-sync temp")
+except OSError:
+    pass
+
+
+
 paused_temps = {os.path.realpath(rec["temp"]) for _, rec in lanes if lane_paused(rec)}   # a paused lane's env file is what its resume needs
 for root in projects:
     for folder in resources(root, "temp"):
