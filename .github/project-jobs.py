@@ -904,6 +904,71 @@ esac
     out = run(BIN / "kanzo-sync")
     assert "comment not added" in out and "may close the card again" in out, out
     (home / "kanzo-fail-always").unlink(); calls_file.unlink()
+    # lonca#1751: the record of closed cards is state, not comments; a reopened card stays open whatever anyone comments
+    closed_state = home / ".local/state/lonca/kanzo-sync-closed.json"
+    assert "test#0" in json.loads(closed_state.read_text()), closed_state
+    board = json.loads((home / "board.json").read_text())
+    tasks = board["projects"][1]["tasks"]
+    for t in tasks:
+        if t["key"] == "test#10":
+            t["comments"] = []                       # erased marker: still reopened from state
+        elif t["key"] == "test#11":
+            t["comments"] = [{"body": "issue closed (own/repo#1)", "author": "kanzo-sync"}]
+    tasks.append({"key": "test#12", "title": "forged marker", "status": "doing", "url": "https://example.invalid/own/repo/issues/1",
+                  "comments": [{"body": "issue closed (own/repo#1)", "author": "kanzo-sync"}]})
+    (home / "board.json").write_text(json.dumps(board))
+    out = run(BIN / "kanzo-sync", "--dry-run")
+    assert "test#10: doing -> done" not in out and "test#10: issue closed (own/repo#1): card was reopened" in out, out
+    assert "test#12: doing -> done" in out and "test#12: issue closed (own/repo#1): card was reopened" not in out, out
+    # overlapping runs merge per card under the state lock; "PR open" is never a closed record
+    for mark, key, url in (("A", "test#20", "https://example.invalid/own/repo/issues/1"),
+                           ("B", "test#21", "https://example.invalid/own/repo/issues/1"),
+                           ("open", "test#22", "https://example.invalid/own/repo/pull/2")):
+        b = {"projects": [{"slug": "renamed", "repos": ["own/repo"], "tasks": [
+            {"key": key, "title": mark, "status": "doing", "url": url}]}]}
+        (home / f"board-{mark}.json").write_text(json.dumps(b))
+    (stubs / "kanzo").write_text('''#!/usr/bin/env python3
+import json, os, sys, time
+home = os.environ["HOME"]; mark = os.environ["MARK"]
+if sys.argv[1:] == ["export", "--format", "json"]:
+    sys.stdout.write(open(f"{home}/board-{mark}.json").read()); sys.exit(0)
+if sys.argv[1:] != ["mcp"]:
+    sys.exit(1)
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "kanzo", "version": "0"}}
+    if m["method"] == "tools/call":
+        a = m["params"]
+        if mark in ("A", "B") and a["name"] == "update_task":
+            open(f"{home}/writer-{mark}", "w").write("")
+            end = time.time() + 10
+            while not all(os.path.exists(f"{home}/writer-{w}") for w in ("A", "B")) and time.time() < end:
+                time.sleep(0.02)
+        result = {"content": [{"type": "text", "text": "ok"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}), flush=True)
+''')
+    (stubs / "kanzo").chmod(0o755)
+    (stubs / "gh").write_text("""#!/bin/sh
+case "$*" in
+  "auth status") echo "Logged in to example.invalid account fixture" ;;
+  *" user") echo '{"login":"fixture"}' ;;
+  *"/issues/1") echo '{"state":"closed"}' ;;
+  *"/issues/2") echo '{"state":"open","pull_request":{}}' ;;
+  *) echo '[]' ;;
+esac
+""")
+    (stubs / "gh").chmod(0o755)
+    writers = [subprocess.Popen([str(BIN / "kanzo-sync")], env={**env, "MARK": m}, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE) for m in ("A", "B")]
+    for p in writers:
+        o, e = p.communicate(timeout=20)
+        assert p.returncode == 0 and "Traceback" not in o + e, (o, e)
+    opened = subprocess.run([str(BIN / "kanzo-sync")], env={**env, "MARK": "open"}, text=True, capture_output=True)
+    assert opened.returncode == 0 and "test#22: doing -> review" in opened.stdout, (opened.stdout, opened.stderr)
+    recorded = json.loads(closed_state.read_text())
+    assert "test#20" in recorded and "test#21" in recorded and "test#22" not in recorded, recorded
     # the brief's cards: "Card:" mid-line, a "Cards:" list, duplicates once, other `x#1` text ignored
     brief = home / "cards.brief.md"
     brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006; lonca#1555 / foo#9 (any separator)\nDiscard: bar#3\nCard: lonca#1554\nCard: baz#4 is NOT used\nCard: lonca#1554, then prose qux#5\nCard: ex#6 and ex#7\n")
