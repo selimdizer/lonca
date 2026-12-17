@@ -237,6 +237,30 @@ def fallback_home(home):
         assert Path(fixture).parent == home
 
 
+def claude_context_window(home):
+    """lonca#1960: `lonca-project --context-window` gives 400000 unless the marker sets an integer of at least 100000."""
+    root = home / "proj"
+    root.mkdir()
+    marker = root / ".lonca.toml"
+    env = fixture_env(home)
+    fallback = ("import runpy, sys; sys.modules['tomllib'] = None; sys.argv = sys.argv[1:]; "
+                "runpy.run_path(sys.argv[0], run_name='__main__')")   # Python < 3.11 reads the key by hand
+    def window(old=False):
+        flags = ("--context-window", root)
+        return run(sys.executable, "-c", fallback, SRC / "bin/lonca-project", *flags, env=env, ok=False) if old else \
+            run(SRC / "bin/lonca-project", *flags, env=env, ok=False)
+    for old in (False, True):
+        marker.write_text('name = "p"\n')
+        assert window(old).stdout.strip() == "400000"
+        marker.write_text('name = "p"\nclaude_context_window = 250000  # tokens\n')
+        assert window(old).stdout.strip() == "250000"
+        for bad in ("99999", '"400k"', "true", "1.5e5"):
+            marker.write_text(f'name = "p"\nclaude_context_window = {bad}\n')
+            r = window(old)
+            assert r.returncode and "claude_context_window" in r.stderr and "Traceback" not in r.stderr, (old, bad, r.stderr)
+    print("claude_context_window: default, override and refusals read")
+
+
 def lane_memory_max(home):
     """`lonca-project --memory-max` reads the marker's cap and refuses a typo instead of silently using 16G."""
     root = home / "proj"
@@ -311,7 +335,7 @@ os.kill(os.getppid(), signal.SIGKILL)
 # rmtemp fixtures need a known system temp root, not the calling lane's own TMPDIR.
 base = Path(tempfile.mkdtemp(dir="/tmp")).resolve()
 try:
-    for t in (kanzo_set, memory_group, rmtemp, fallback_home, lane_memory_max, claude_settings, detached_status):
+    for t in (kanzo_set, memory_group, rmtemp, fallback_home, claude_context_window, lane_memory_max, claude_settings, detached_status):
         home = base / t.__name__
         home.mkdir()
         t(home)

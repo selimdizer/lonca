@@ -201,6 +201,8 @@ case $agent in
 esac
 # A project may cap its lanes lower (or higher) than 16G: a full web test run hit the shared cap and kept being killed.
 mmax=$("$HOME/lonca/bin/lonca-project" --memory-max "$repo") || exit 1
+# Claude lanes compact at the project's window (default 400k), whatever the model's own default; Codex/omp lanes get none (lonca#1960)
+cw=; case $agent in claude:*) cw=$("$HOME/lonca/bin/lonca-project" --context-window "$repo") || exit 1 ;; esac
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
 registry=$(dirname "$(realpath "$0")")/lonca_registry.py
 worktree_root=$(python3 -I "$registry" --path worktrees)
@@ -537,7 +539,7 @@ PY
   # only this lane is killed, not every terminal in Herdr's unit (lonca#336). $c splits into its words on purpose.
   # shellcheck disable=SC2016
   hc run --bg --outlive-parent --name "$name" --cwd "$wt" "$@" \
-    -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" "LONCA_LANE_ID=$lane_id" "LONCA_PROJECT=${project%%	*}" \
+    -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" "LONCA_LANE_ID=$lane_id" "LONCA_PROJECT=${project%%	*}" ${cw:+"CLAUDE_CODE_AUTO_COMPACT_WINDOW=$cw"} \
        "TMPDIR=$ltmp" "DEJA_POLICY_FILE=$DEJA_POLICY_FILE" "LONCA_LANE_ENV=$lenv" ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} sh -c 'export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"
       [ ! -d "$TMPDIR/resource-shims" ] || export PATH="$TMPDIR/resource-shims:$PATH"
       . "$LONCA_LANE_ENV"
