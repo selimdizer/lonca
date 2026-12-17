@@ -5,17 +5,11 @@ Each timer becomes ~/Library/LaunchAgents/dev.lonca.<name>.plist (StartInterval 
 for OnCalendar), loaded with launchctl. Logs: ~/Library/Logs/lonca/<name>.log.
 """
 import glob, os, plistlib, re, shlex, subprocess, sys
+from lonca_service import directives as keys, launchd_path
 
 H = os.path.expanduser("~"); L = os.path.join(H, "lonca"); A = os.path.join(H, "Library/LaunchAgents")
 UID = str(os.getuid()); LOGS = os.path.join(H, "Library/Logs/lonca")
 skip = set(sys.argv[2:])   # timers whose tool is missing
-
-def keys(path):
-    d = {}
-    for line in open(path):
-        if "=" in line and not line.startswith(("#", "[")):
-            k, v = line.rstrip("\n").split("=", 1); d.setdefault(k, v)
-    return d
 
 def seconds(v):
     n, u = re.fullmatch(r"(\d+)\s*(min|h|s)?", v).groups()
@@ -52,7 +46,7 @@ for t in sorted(glob.glob(f"{L}/config/systemd/*.timer")):
     cmd = sk["ExecStart"].replace("%h", H).replace("%%", "%")
     args = shlex.split(cmd)
     p = {"Label": label, "ProgramArguments": args, "StandardOutPath": f"{LOGS}/{name}.log", "StandardErrorPath": f"{LOGS}/{name}.log",
-         "EnvironmentVariables": {"PATH": f"{H}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": H}}
+         "EnvironmentVariables": {"PATH": launchd_path(sk, H), "HOME": H}}
     if "OnUnitActiveSec" in tk:
         p["StartInterval"] = seconds(tk["OnUnitActiveSec"])
     else:

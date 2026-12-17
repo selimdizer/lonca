@@ -17,8 +17,13 @@ import time
 import types
 
 HOME = Path.home().resolve()
+WORKTREE_ROOT = (HOME / ".herdr/worktrees").resolve()
+DEFAULT_TMPDIR = (HOME / ".cache/lonca/tmp").resolve()
+RUN_ROOT = (HOME / ".cache/ai-runs").resolve()
 STATE = HOME / ".local/state/lonca"
 REGISTRY = STATE / "projects"
+PROJECT_MARKERS = (".lonca.toml", "lonca.toml")
+APPROVE = STATE / "approve"   # `lane --approve`: what each lane was started with, and its approvals log
 BIN = Path(__file__).resolve().parent
 CGROUP = Path("/sys/fs/cgroup")
 WORKTREE_OWNER = ".lonca-lane-owner.json"
@@ -121,14 +126,12 @@ def hc_terminals():
 
 def cache_roots():
     """The user's cache folders (resolved): a temp root, but not a general deletion target (see refuse_sweep)."""
-    home = os.path.expanduser("~")
-    return sorted({os.path.realpath(r) for r in (os.environ.get("XDG_CACHE_HOME") or home + "/.cache",
-                                                 home + "/Library/Caches")})
+    return sorted({os.path.realpath(r) for r in (os.environ.get("XDG_CACHE_HOME") or HOME / ".cache",
+                                                 HOME / "Library/Caches")})
 
 
 def temp_roots():
     """Shared temp and cache folders (resolved). Fixed system dirs, never $TMPDIR: `lane` points TMPDIR at Lonca's own tmpdir."""
-    home = os.path.expanduser("~")
     roots = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", *cache_roots()]
     if sys.platform == "darwin":   # the per-user temp dir under /var/folders
         got = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True)
@@ -139,12 +142,11 @@ def temp_roots():
 def refuse_sweep(tmpdir):
     """Why ai-cleanup would not sweep this resolved `tmpdir` (None if it would): a shared temp dir, HOME or anything holding HOME,
     run records, a project or a lane worktree, or anything inside the last three. One list for ai-cleanup and tmpdir-marker."""
-    home = Path(os.path.realpath(os.path.expanduser("~")))
     roots = [Path(r) for r in temp_roots()]
     projects = registered()
-    inner = [home / ".cache/ai-runs", *projects, *(Path(rec["worktree"]) for _, rec in records(projects))]
+    inner = [RUN_ROOT, *projects, *(Path(rec["worktree"]) for _, rec in records(projects))]
     inner = [g.resolve() for g in inner]
-    holds = [*roots, home, *inner]
+    holds = [*roots, HOME, *inner]
     inside = next((g for g in inner if g in tmpdir.parents), None)
     return next((f"it is or holds {g}" for g in holds if g == tmpdir or tmpdir in g.parents), None) or (
         f"it is inside {inside}" if inside else None)
@@ -152,6 +154,11 @@ def refuse_sweep(tmpdir):
 
 def key(path):
     return hashlib.sha256(os.fsencode(path)).hexdigest()
+
+
+def launch_file(name):
+    """What the lead started the lane `name` with; `lane --approve` trusts this, never the record the lane can write."""
+    return APPROVE / f"{name}.json"
 
 
 def identity(path):
@@ -165,7 +172,7 @@ def registered():
         data = json.loads(record.read_bytes())
         root = Path(data["root"])
         if root.resolve() == root and record.stem == key(root) and any(
-            (root / marker).is_file() for marker in (".lonca.toml", "lonca.toml")
+            (root / marker).is_file() for marker in PROJECT_MARKERS
         ):
             result[root] = data
     return result
@@ -183,12 +190,15 @@ def names(projects):
     return result
 
 
-def save(path, data):
+def save(path, data, *, sync=False):
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, "w") as out:
             json.dump(data, out)
+            if sync:
+                out.flush()
+                os.fsync(out.fileno())
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
@@ -255,55 +265,126 @@ def resources(root, kind):
         try:
             data = json.loads(receipt.read_bytes())
             path = Path(data["path"])
-            if path.resolve() == path and receipt.stem == key(path) and data["identity"] == identity(path):
+            if path.resolve() == path and receipt.stem == key(path) and (data["identity"] == identity(path) or identity(path) in data.get("alt", [])):
                 if kind == "temp":
                     marker = path / ".lonca-temp-owner"
                     if marker.is_symlink() or not marker.is_file() or marker.read_text() != data["token"]:
                         continue
                 yield path
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
             continue
 
 
+def rewrite_record(rec, change):
+    """Change a lane's own record file atomically AND keep it registered at every instant. The registry receipt holds the file's inode:
+    before the rename it also accepts the new file's identity (`alt`), after it the receipt names only the new one. A crash at any
+    point leaves a valid record that the receipt matches; nothing is truncated in place; if the receipt cannot be updated the old file stays."""
+    file = Path(rec["result"] + ".lane.json")
+    receipt = STATE / "activity" / key(Path(rec["project"])) / "lane" / (key(file) + ".json")
+    with state_lock(file):
+        for left in file.parent.glob(file.name + ".*"):   # temp files of an earlier crashed rewrite
+            left.unlink(missing_ok=True)
+        new = change(json.loads(file.read_bytes()))
+        fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=file.name + ".")
+        before = receipt.read_bytes() if receipt.is_file() else None
+        try:
+            with os.fdopen(fd, "w") as out:
+                json.dump(new, out)
+                out.flush()
+                os.fsync(out.fileno())
+            os.chmod(tmp, file.stat().st_mode & 0o777)
+            data = json.loads(before) if before is not None else None
+            if data is not None:
+                save(receipt, {**data, "alt": [identity(file), identity(Path(tmp))]}, sync=True)   # both: a chained crash keeps the lane registered
+            try:
+                os.replace(tmp, file)
+            except OSError:
+                if before is not None:
+                    save(receipt, json.loads(before), sync=True)
+                raise
+            if data is not None:
+                try:
+                    save(receipt, {"path": data["path"], "identity": identity(file)}, sync=True)
+                except OSError:
+                    pass   # the receipt still accepts the new file through `alt`
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+
+_reported_rejected_records = set()
+
+
+def _skipped(file, why):
+    """Say once per file per process why a lane record is left out; always None."""
+    if file not in _reported_rejected_records:
+        _reported_rejected_records.add(file)
+        print(f"skipped lane record {file}: {why}", file=sys.stderr)
+
+
+def read_lane_record(file):
+    """Read one lane record, including older ones that lack optional fields; a rejected one is reported once."""
+    strings = ("name", "worktree", "result", "repo", "project", "temp", "base", "branch",
+               "card", "agent", "lead", "brief", "check_of", "session", "start_head")
+    try:
+        rec = json.loads(file.read_bytes())
+        if not isinstance(rec, dict):
+            return _skipped(file, "not a JSON object")
+        for field in strings:
+            if field in rec:
+                value = rec[field]
+                if not isinstance(value, str):
+                    return _skipped(file, f"{field} is not a string")
+                if b"\0" in os.fsencode(value):
+                    return _skipped(file, f"{field} holds a NUL byte")
+        started = rec.get("started", 0)
+        if not isinstance(started, (int, float)) or not math.isfinite(started):
+            return _skipped(file, "started is not a finite number")
+        return rec
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, OverflowError, RecursionError) as e:
+        _skipped(file, f"unreadable ({type(e).__name__}: {e})"[:200])
+    return None
+
+
 def records(projects, *, unwatched=None):
+    required = {"name", "worktree", "result", "repo", "project", "temp", "base", "branch"}
     for root, project in projects.items():
         name = None
         for file in resources(root, "lane"):
+            rec = read_lane_record(file)
+            if rec is None:
+                continue
+            missing = required - rec.keys()
+            if missing:
+                _skipped(file, f"missing {', '.join(sorted(missing))}")
+                continue
             try:
-                rec = json.loads(file.read_bytes())
-                # Fields every record reader uses; anything else is not a lane record.
-                if not all(isinstance(rec[k], str) for k in ("name", "worktree", "result", "repo", "project", "temp")):
-                    continue
                 repo = Path(rec["repo"])
-            except (OSError, ValueError, KeyError, TypeError):
+                if rec["project"] != str(root) and rec["base"] == "-" and file == Path(rec["result"] + ".lane.json"):
+                    # A read lane on a temp copy whose marker carries this project's name counts as this project's.
+                    name = names([root]) if name is None else name
+                    copy = Path(rec["project"])
+                    if copy.resolve() == copy and repo.resolve() == repo and repo.is_relative_to(copy):
+                        owned = {**rec, "project": str(root)}
+                        if name and names([copy]) == name:
+                            yield file, owned
+                        elif unwatched is not None:
+                            unwatched.append({**owned, "owner_marker_unresolved": not name})
+                    continue
+                entry = project["repos"].get(str(repo), {})
+                common = repo / ".git"
+                if (rec["project"] == str(root) and entry.get("ready") and
+                        file == Path(rec["result"] + ".lane.json") and repo.resolve() == repo and
+                        common.is_dir() and identity(common) == entry["identity"]):
+                    yield file, rec
+            except (OSError, RuntimeError):
                 continue
-            if rec["project"] != str(root) and rec.get("base") == "-" and file == Path(rec["result"] + ".lane.json"):
-                # A read lane on a temp copy whose marker carries this project's name counts as this project's.
-                name = names([root]) if name is None else name
-                copy = Path(rec["project"])
-                if copy.resolve() == copy and repo.resolve() == repo and repo.is_relative_to(copy):
-                    owned = {**rec, "project": str(root)}
-                    if name and names([copy]) == name:
-                        yield file, owned
-                    elif unwatched is not None:
-                        unwatched.append({**owned, "owner_marker_unresolved": not name})
-                continue
-            entry = project["repos"].get(str(repo), {})
-            if not (rec["project"] == str(root) and entry.get("ready") and
-                    file == Path(rec["result"] + ".lane.json") and repo.resolve() == repo and
-                    (repo / ".git").is_dir() and identity(repo / ".git") == entry["identity"]):
-                continue
-            yield file, rec
 
 
 def lane_watch_path(rec):
     return STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
-
-
-# Empty files Claude's Bash sandbox (on whenever CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set) creates in the folder it runs in, as mount points for protected paths
-SANDBOX_PLACEHOLDERS = (".env", ".env.development", ".env.development.local", ".env.local", ".env.production", ".env.production.local", ".env.test",
-                        ".env.test.local", ".gitmodules", ".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml", "package.json", "package-lock.json",
-                        "pnpm-lock.yaml", "yarn.lock")
 
 
 def proc_start(pid, proc=Path("/proc")):
@@ -343,17 +424,198 @@ def clear_paused(rec):
             save(path, cur)
 
 
+def lane_key(rec):
+    """What a lane IS: its project, repo and branch (a read lane: its project and name). The name is only a lookup key, and
+    it can repeat across repos and projects."""
+    if rec.get("base") == "-":
+        return (rec["project"], "-", rec["name"])
+    return (rec["project"], os.path.realpath(rec["repo"]), rec.get("branch", ""))
+
+
+def live_address(rec):
+    """(address of the live hc terminal this record's lane runs in, else None; whether hc could say). The terminal is the one
+    named like the lane that carries the record's lane id in its environment (a record without an id: that runs in its worktree)."""
+    term, known = hc_term(rec["name"])
+    if not known or term.get("state") != "live":
+        return None, known
+    run_id = lane_id(rec)
+    mine = (f"LONCA_LANE_ID={run_id}" in term.get("argv", []) if run_id
+            else os.path.realpath(term.get("cwd", "")) == os.path.realpath(rec["worktree"]))
+    return (term.get("address") if mine else None), True
+
+
+def _keeps(rec):
+    """A record that is not an ended lane's: its terminal runs (or hc cannot say), or it is paused for `lane --resume`."""
+    address, known = live_address(rec)
+    st = read_state(lane_watch_path(rec))
+    return bool(address) or not known or bool(st.get("paused") and not st.get("closed"))
+
+
+_warned_runs = set()
+
+
+def _runs_of(rec):
+    """The retired runs a record carries: dicts with a lane id. A malformed `earlier_runs` (a lane can write its own record) is
+    empty, or loses the bad entries, with one warning."""
+    runs = rec.get("earlier_runs", [])
+    good = [x for x in runs if isinstance(x, dict) and isinstance(x.get("lane_id"), str)] if isinstance(runs, list) else []
+    if (not isinstance(runs, list) or len(good) != len(runs)) and rec.get("result") not in _warned_runs:
+        _warned_runs.add(rec.get("result"))
+        print(f"lane {rec.get('name')}: ignoring malformed earlier_runs in {rec.get('result')}.lane.json", file=sys.stderr)
+    return good
+
+
+def _earlier(rec):
+    """The run ids a record answers for: its own and the retired ones it carries (their containers and volumes stay reachable)."""
+    return [{"lane_id": lane_id(rec), "name": rec["name"], "worktree": rec["worktree"], "temp": rec["temp"]}, *_runs_of(rec)]
+
+
+def with_earlier_runs(recs):
+    """Each record, then one stand-in per run it carries from retired records: cleanup is by lane id."""
+    for rec in recs:
+        yield rec
+        for run in _runs_of(rec):
+            yield {**rec, **{k: run[k] for k in ("lane_id", "name", "worktree", "temp") if isinstance(run.get(k), str) and run[k]}, "earlier_runs": []}
+
+
+def _carry(rec, runs):
+    """Write the retired runs' ids into the surviving record (merged with what it already carries)."""
+    def change(old):
+        have = {x["lane_id"] for x in _runs_of(old)} | {old.get("lane_id")}
+        return {**old, "earlier_runs": [*_runs_of(old), *[x for x in runs if x["lane_id"] not in have]]}
+    rewrite_record(rec, change)
+
+
+def _retire_group(rows, new):
+    """rows: (file, record) of ONE lane (same lane_key). Ended ones go aside, but only after their run ids are in the record that stays."""
+    keep = {f for f, r in rows if f == new or _keeps(r)}
+    if not keep:
+        keep = {max(rows, key=lambda row: row[1].get("started", 0))[0]}
+    survivor = max(((f, r) for f, r in rows if f in keep), key=lambda row: (row[0] == new, row[1].get("started", 0)))
+    for file, rec in rows:
+        if file in keep:
+            continue
+        aside = Path(f"{rec['result']}.superseded-{int(time.time())}-{str(rec.get('lane_id', ''))[:8]}.json")
+        try:
+            _carry(survivor[1], [run for run in _earlier(rec) if run["lane_id"]])   # first: a failure leaves both records
+            with state_lock(file):
+                os.replace(file, aside)
+        except (OSError, ValueError) as e:   # another command moved it first, or a folder is not writable: leave it, say so
+            print(f"lane {rec['name']}: left the record {file} in place: {getattr(e, 'strerror', None) or e}", file=sys.stderr)
+            continue
+        forget_resource(rec["project"], "lane", file)
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(rec.get("started", 0)))
+        print(f"lane {rec['name']}: moved aside the record of the ended lane started {when}: {file} -> {aside}", file=sys.stderr)
+
+
+def retire_duplicates(project, name=None, new=None):
+    """One record per lane (project + repo + branch), under a lock. Records of an ended lane (terminal gone, closed, merged) go
+    aside to <result>.superseded-<time>-<id>.json, never deleted, one stderr line each; their run ids are carried in the record
+    that stays (`earlier_runs`), so cleanup still finds their containers. `new`: the record file a lane start has just written
+    (it stays, and only ITS lane is looked at). Without it (the repair of records an older `lane` left): only this project's
+    records named `name`; a record that is live or paused stays, and when none is, the newest one."""
+    with state_lock(STATE / "activity" / key(project) / "lane-retire"):
+        groups = {}
+        for f, r in records(registered()):
+            if r["project"] == project and (name is None or r["name"] == name):
+                groups.setdefault(lane_key(r), []).append((f, r))
+        if new is not None:
+            groups = {k: v for k, v in groups.items() if any(f == new for f, _ in v)}
+        for rows in groups.values():
+            if len(rows) > 1:
+                _retire_group(rows, new)
+
+
+def caller_project():
+    """The root of the project of the working folder ("" outside every project)."""
+    env = {k: v for k, v in os.environ.items() if k != "LONCA_PROJECT"}
+    p = subprocess.run([BIN / "lonca-project", os.getcwd()], capture_output=True, text=True, env=env)
+    if p.returncode == 3:
+        return ""
+    if p.returncode != 0:
+        sys.exit(f"lane: cannot tell the project of {os.getcwd()}: {p.stderr.strip() or f'lonca-project exit {p.returncode}'}")
+    return p.stdout.rstrip("\n").split("\t")[1]   # the project's root, as the lane records name it
+
+
+def find_lane(name, tool):
+    """The one registered lane `name` names. `name` may also be the address of its live terminal or a run's lane id: the choice
+    when several records share a name (it never picks the newest by itself). Records of an earlier ended run of the same lane
+    (same project, repo and branch) are repaired first, only for the caller's own project."""
+    caller = caller_project()
+    if caller:
+        retire_duplicates(caller, name=name)
+    rows = [rec for _, rec in records(registered()) if rec["name"] == name]
+    if not rows:
+        rows = [rec for _, rec in records(registered()) if lane_id(rec) == name]
+    if len(rows) > 1:   # another project's records are neither chosen between nor listed
+        rows = [rec for rec in rows if rec["project"] == caller] if caller else []
+        if not rows:
+            sys.exit(f"{tool}: several registered lanes named {name}; run this from inside the project of the lane")
+    if not rows:
+        term, _ = hc_term(name)
+        if term.get("state") == "live" and term.get("address") == name:
+            rows = [rec for _, rec in records(registered()) if rec["name"] == term.get("name") and live_address(rec)[0] == name]
+    if len(rows) == 1:
+        return rows[0]
+    if not rows:
+        sys.exit(f"{tool}: no registered lane named {name}")
+    def pick(rec):
+        address, known = live_address(rec)
+        if address:
+            return f"{address} (terminal address)"
+        return f"{lane_id(rec) or rec['result']} (lane id; " + ("paused or ended)" if known else "hc did not answer)")
+    silent = any(not live_address(rec)[1] for rec in rows)
+    why = "hc did not answer, so none could be told apart or repaired; try again, or give one of" if silent else "project, repo or branch differ; give one of"
+    sys.exit(f"{tool}: several registered lanes named {name} ({why}): " + ", ".join(pick(rec) for rec in rows))
+
+
+def worktree_dir(repo):
+    repo = repo.resolve()
+    return (WORKTREE_ROOT / f"{repo.parent.name}-{repo.name}").resolve()
+
+
+def branch_worktree(repo, branch):
+    repo = repo.resolve()
+    parent = worktree_dir(repo)
+    label = re.sub(r"[^A-Za-z0-9_.-]", "-", branch)[:64]
+    # Git forbids ~ in refs, so the new names cannot shadow a legacy checkout.
+    return parent / (label + "~" + key(f"{repo}\0{branch}"))
+
+
+def read_worktree(rec):
+    """The physical path of the lane's detached copy, provided its recorded identity still matches."""
+    if rec["base"] != "-":
+        return None
+    try:
+        raw = Path(rec["worktree"])
+        wt = raw.resolve(strict=True)
+        if (not raw.is_symlink() and wt.is_relative_to(WORKTREE_ROOT)
+                and wt.parent == worktree_dir(Path(rec["repo"])) and wt.name.startswith("read-")
+                and wt.is_dir() and identity(wt) == rec.get("worktree_id")):
+            return wt
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
 def lane_worktree(rec):
-    repo, wt = Path(rec["repo"]), Path(rec["worktree"])
     if rec.get("base") == "-":
         return False
     branch = rec["branch"]
-    expected = HOME / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}" / branch.replace("/", "-")
-    if not wt.is_dir() or wt.resolve() != wt or wt != expected or identity(wt) != rec.get("worktree_id"):
+    try:
+        repo, wt = Path(rec["repo"]).resolve(), Path(rec["worktree"]).resolve(strict=True)
+        expected = branch_worktree(repo, branch)
+        legacy = expected.parent / branch.replace("/", "-")
+        if (not wt.is_relative_to(WORKTREE_ROOT) or wt not in (expected, legacy)
+                or not wt.is_dir() or identity(wt) != rec.get("worktree_id")):
+            return False
+        git = subprocess.run(["git", "-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir",
+                              "--symbolic-full-name", "HEAD"], capture_output=True, text=True)
+        lines = git.stdout.splitlines()
+        return (git.returncode == 0 and len(lines) == 2 and lines[1] == "refs/heads/" + branch
+                and Path(lines[0]).resolve() == (repo / ".git").resolve())
+    except (OSError, RuntimeError):
         return False
-    git = subprocess.run(["git", "-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir",
-                          "--symbolic-full-name", "HEAD"], capture_output=True, text=True)
-    return git.returncode == 0 and git.stdout.splitlines() == [str(repo / ".git"), "refs/heads/" + branch]
 
 
 def mount_points():
@@ -593,18 +855,17 @@ def remove_check_copies(lane, project, dry=False):
     (unknown counts as used), of that lane of that project, with the temp folder of its record. Returns log lines."""
     out = []
     for _, rec in records(registered()):
-        wt, repo = Path(rec["worktree"]), Path(rec["repo"])
-        if rec.get("check_of") != lane or rec["project"] != project or rec.get("base") != "-" or not wt.is_dir():
+        if rec.get("check_of") != lane or rec["project"] != project:
             continue
-        if (wt.resolve() != wt or wt.parent != HOME / ".herdr/worktrees" / f"{repo.parent.name}-{repo.name}"
-                or not wt.name.startswith("read-check-") or identity(wt) != rec.get("worktree_id")):
+        wt = read_worktree(rec)
+        if wt is None or not wt.name.startswith("read-check-"):
             continue
         if reason := busy_reason(wt) or worktree_removal_reason(wt, scratch=True):
             out.append(f"kept check copy {wt}: {reason}")
         elif dry:
             out.append(f"would remove check copy {wt}")
         else:
-            done = subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True, text=True)
+            done = subprocess.run(["git", "-C", rec["repo"], "worktree", "remove", "--force", str(wt)], capture_output=True, text=True)
             out.append(f"removed check copy {wt}" if done.returncode == 0 else f"kept check copy {wt}: {done.stderr.strip()}")
             if done.returncode == 0:
                 out += release_temp(rec)
@@ -642,7 +903,7 @@ def _docker(*args):
 def stop_lane_containers(rec):
     """Stop (keep) a lane's running containers. Returns log lines; "could not ..." ones mean some may still run."""
     name = rec["name"]
-    containers, error = running_lane_containers(rec)
+    containers, error = running_lane_containers(rec, earlier=True)
     if error:
         return [f"could not list containers ({error}) for lane {name}"]
     out = []
@@ -781,6 +1042,7 @@ def remove_lane_containers(closed, dry=False):
     """Remove closed runs' containers and their Compose volumes and networks. Legacy name-only resources stay:
     Docker has no information that can tell two runs with the same name apart. Each recorded stack is cleaned on the daemon
     its run's calls used. Returns log lines."""
+    closed = list(with_earlier_runs(closed))   # a retired run of the same lane is cleaned with it
     roots = {run_id: [os.path.realpath(rec[k]) for k in ("worktree", "temp") if rec.get(k)] for rec in closed if (run_id := lane_id(rec))}
     closed = {run_id: rec["name"] for rec in closed if (run_id := lane_id(rec))}
     if not closed or docker_absent():
@@ -936,6 +1198,10 @@ def stale_networks(live_ids, hours, now=time.time):
     return out
 
 
+HELPER_GRACE_S = 120   # a direct child that started this soon after the agent is its helper (agents that run tool commands as children)
+OMP_BROKER = b"__omp_worker_daemon_broker"   # omp's own worker daemon: `omp __omp_worker_daemon_broker`, a direct child of an idle omp agent
+
+
 def lane_work(rec, fg_pid, shell_tools=True):
     """What a lane still runs besides its idle agent: short labels (program names and container names, never command
     lines: they may hold tokens), or None where /proc is missing (macOS).
@@ -976,11 +1242,14 @@ def lane_work(rec, fg_pid, shell_tools=True):
                     pids.add(int(p.name))
         except OSError:
             pass   # gone meanwhile, or not ours to read
-    info = {}   # pid -> (ppid, start tick, program name)
+    info, brokers = {}, set()   # pid -> (ppid, start tick, program name); omp's broker daemons
     for pid in pids - {fg_pid}:
         try:
             rest = (proc / str(pid) / "stat").read_text(errors="replace").rpartition(")")[2].split()
-            argv0 = (proc / str(pid) / "cmdline").read_bytes().split(b"\0")[0].decode(errors="replace")
+            argv = (proc / str(pid) / "cmdline").read_bytes().split(b"\0")
+            argv0 = argv[0].decode(errors="replace")
+            if OMP_BROKER in argv[1:]:
+                brokers.add(pid)
             if rest[0] not in "ZX" and argv0:
                 info[pid] = (int(rest[1]), int(rest[19]), os.path.basename(argv0).lstrip("-"))
         except (OSError, IndexError, ValueError):
@@ -989,7 +1258,7 @@ def lane_work(rec, fg_pid, shell_tools=True):
         fg_start = int((proc / str(fg_pid) / "stat").read_text().rpartition(")")[2].split()[19])
     except (OSError, IndexError, ValueError):
         fg_start = None
-    grace = 120 * os.sysconf("SC_CLK_TCK")
+    grace = HELPER_GRACE_S * os.sysconf("SC_CLK_TCK")
     shells = {"sh", "bash", "zsh", "fish", "dash", "ash", "ksh"}
     helpers, grew = set(), True
     while grew:   # the agent's helpers, and what they start
@@ -997,7 +1266,7 @@ def lane_work(rec, fg_pid, shell_tools=True):
         for pid, (ppid, start, prog) in info.items():
             if pid in helpers:
                 continue
-            direct = ppid == fg_pid and (prog not in shells if shell_tools else fg_start is not None and start - fg_start < grace)
+            direct = ppid == fg_pid and (pid in brokers or (prog not in shells if shell_tools else fg_start is not None and start - fg_start < grace))
             if direct or ppid in helpers:
                 helpers.add(pid)
                 grew = True
@@ -1046,9 +1315,11 @@ def stale_shells(agent_pids, min_age, proc=Path("/proc")):
     return out
 
 
-def running_lane_containers(rec):
-    run_id = lane_id(rec)
-    if not run_id or docker_absent():
+def running_lane_containers(rec, earlier=False):
+    """The lane's running containers. earlier: also those of its retired runs (only `lane --close` stops them; the busy check
+    must not count an ended run's leftovers as the lane's work)."""
+    run_ids = {run_id for run in (with_earlier_runs([rec]) if earlier else [rec]) if (run_id := lane_id(run))}
+    if not run_ids or docker_absent():
         return [], None
     try:
         ps = _docker("ps", "--no-trunc", "--format", CONTAINER_FORMAT)
@@ -1057,7 +1328,7 @@ def running_lane_containers(rec):
     if ps.returncode:
         reason = ps.stderr if ps.returncode == 124 else "docker ps failed"
         return [], f"{reason}: containers unknown"   # the caller must not close on it
-    return [(cid, name) for cid, name, owners, _, _ in container_rows(ps, recorded_projects()) if run_id in owners], None
+    return [(cid, name) for cid, name, owners, _, _ in container_rows(ps, recorded_projects()) if run_ids & set(owners)], None
 
 
 def lane_containers(rec):
@@ -1069,10 +1340,28 @@ def lane_containers(rec):
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Check whether Git can safely remove a checkout")
-    parser.add_argument("worktree")
+    parser.add_argument("path", nargs="?")
+    parser.add_argument("branch", nargs="?")
     parser.add_argument("--scratch", action="store_true")
+    parser.add_argument("--path", dest="kind", choices=("worktrees", "tmpdir"))
+    parser.add_argument("--branch-path", action="store_true", help="print the checkout path for --branch-path -- REPO BRANCH")
     args = parser.parse_args()
-    reason = worktree_removal_reason(args.worktree, scratch=args.scratch)
+    if args.kind:
+        if args.branch is not None or (args.path is not None and args.kind != "worktrees"):
+            parser.error("--path worktrees accepts only an optional repository")
+        if args.path is not None:
+            print(worktree_dir(Path(args.path)))
+        else:
+            print(WORKTREE_ROOT if args.kind == "worktrees" else DEFAULT_TMPDIR)
+        sys.exit(0)
+    if args.branch_path:
+        if args.branch is None:
+            parser.error("--branch-path requires REPO and BRANCH")
+        print(branch_worktree(Path(args.path), args.branch))
+        sys.exit(0)
+    if args.path is None or args.branch is not None:
+        parser.error("expected a single worktree path")
+    reason = worktree_removal_reason(args.path, scratch=args.scratch)
     if reason:
         print(reason)
         sys.exit(1)

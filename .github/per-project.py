@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """A throwaway home, nested repos, a linked worktree and an unrelated checkout."""
+import time
 import json
 import re
 import os
@@ -244,6 +245,183 @@ commands = ["/usr/bin/gh workflow run deploy.yml", "deploy-cli create 'test env'
         marker.write_bytes(original)
 
 
+def lane_routing(home, base, repo, brief, main):
+    """lonca#1011/#357: `allowed_providers` refuses a lane and its helpers outside the list, `[routing]` reads back per role,
+    `lane --review` is a read-only review that can run commands, and `--slow/--smol` name an omp lane's helpers."""
+    marker = repo / ".lonca.toml"
+    original = marker.read_bytes()
+    run_dir = home / ".cache/ai-runs/fixture/run"
+
+    def lane(*args):
+        return subprocess.run([str(SRC / "bin/lane"), *map(str, args)], capture_output=True, text=True)
+
+    def probe(script, *args):
+        return subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import lonca_agent; " + script,
+                               str(SRC / "bin"), *map(str, args)], capture_output=True, text=True)
+
+    try:
+        # every spec (and helper) must spend its quota on an allowed provider; the message names the list
+        marker.write_bytes(b'allowed_providers = ["github-copilot"]\n' + original)
+        r = lane(repo, "feat/allowed-claude", "claude:implementer", brief, run_dir / "allowed-claude.result", main)
+        assert r.returncode == 2 and "provider anthropic is not allowed in this project (allowed_providers: github-copilot)" in r.stderr, r.stderr
+        r = lane(repo, "feat/allowed-codex", "codex:gpt-5", brief, run_dir / "allowed-codex.result", main)
+        assert r.returncode == 2 and "provider openai is not allowed" in r.stderr, r.stderr
+        result = run_dir / "allowed-copilot.result"
+        run(SRC / "bin/lane", repo, "feat/allowed-copilot", "omp:github-copilot/test", brief, result, main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        # restricted: unnamed helpers are the lane's own model, never the Copilot Claude defaults
+        assert "--slow 'github-copilot/test'" in argv[-1] and "--smol 'github-copilot/test'" in argv[-1], argv[-1]
+        # a named helper is used as given; the other one still gets the lane's model
+        run(SRC / "bin/lane", "--slow", "github-copilot/gpt-5.2", repo, "feat/helper-named", "omp:github-copilot/test", brief,
+            run_dir / "helper-named.result", main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert "--slow 'github-copilot/gpt-5.2'" in argv[-1] and "--smol 'github-copilot/test'" in argv[-1], argv[-1]
+        r = lane("--slow", "anthropic/claude-opus", repo, "feat/allowed-helper", "omp:github-copilot/test", brief,
+                 run_dir / "allowed-helper.result", main)
+        assert r.returncode == 2 and "provider anthropic is not allowed in this project" in r.stderr, r.stderr
+        r = lane("--smol", "bare-model", repo, "feat/allowed-helper", "omp:github-copilot/test", brief,
+                 run_dir / "allowed-helper.result", main)
+        assert r.returncode == 2 and "use <provider>/<model>" in r.stderr, r.stderr
+        assert not (run_dir / "allowed-claude.result").exists()
+        # `[routing]`: one list per lane role; a spec must start a lane, a role must be a lane role
+        marker.write_bytes(original + b'\n[routing]\nimplementer = ["claude:implementer:sonnet", "omp:github-copilot/claude-opus-5.5"]\n')
+        out = probe("print(lonca_agent.routing(sys.argv[2]))", repo)
+        assert out.returncode == 0 and "implementer" in out.stdout and "github-copilot/claude-opus-5.5" in out.stdout, (out.stdout, out.stderr)
+        marker.write_bytes(original + b'\n[routing]\nimplementerr = ["claude:implementer"]\n')
+        out = probe("print(lonca_agent.routing(sys.argv[2]))", repo)
+        assert out.returncode != 0 and "[routing] implementerr is not a lane role" in out.stderr, out.stderr
+        marker.write_bytes(original + b'\n[routing]\nimplementer = ["nope:x"]\n')
+        out = probe("print(lonca_agent.routing(sys.argv[2]))", repo)
+        assert out.returncode != 0 and "unknown agent 'nope:x'" in out.stderr, out.stderr
+        marker.write_bytes(b'allowed_providers = []\n' + original)   # an empty list is a mistake, never "everything allowed"
+        out = probe("lonca_agent.parse('claude:implementer', sys.argv[2])", repo)
+        assert out.returncode != 0 and "allowed_providers must be a nonempty list" in out.stderr, out.stderr
+        # the provider each spec spends: harness kinds and omp/opencode/pi's own provider part
+        assert [(s, probe("print(lonca_agent.provider(sys.argv[2]))", s).stdout.strip())
+                for s in ("claude:implementer", "codex:gpt-5:xhigh", "copilot:claude-sonnet", "agy:gemini-3", "grok:grok-4",
+                          "omp:github-copilot/x", "opencode:zai/glm", "pi:openrouter/m", "omp:x")] == [
+                ("claude:implementer", "anthropic"), ("codex:gpt-5:xhigh", "openai"), ("copilot:claude-sonnet", "github-copilot"),
+                ("agy:gemini-3", "google"), ("grok:grok-4", "x-ai"), ("omp:github-copilot/x", "github-copilot"),
+                ("opencode:zai/glm", "zai"), ("pi:openrouter/m", "openrouter"), ("omp:x", "None")]
+        # an omp lane outside Copilot: each unnamed helper becomes the lane's own model in a restricting project, never omp's default
+        marker.write_bytes(b'allowed_providers = ["github-copilot", "opencode-go"]\n' + original)
+        run(SRC / "bin/lane", repo, "feat/omp-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "omp-other.result", main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1] and "--smol 'opencode-go/deepseek-v4.1-flash'" in argv[-1], argv[-1]
+        # per helper: a named one is used, the unnamed one still gets the lane's model
+        run(SRC / "bin/lane", "--slow", "opencode-go/deepseek-v4.1-flash", repo, "feat/omp-half", "omp:opencode-go/other-model",
+            brief, run_dir / "omp-half.result", main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1] and "--smol 'opencode-go/other-model'" in argv[-1], argv[-1]
+        # a --read lane gets the same fill, and a review lane too (its plan carries bash/lsp/task)
+        run(SRC / "bin/lane", "--read", repo, "read-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "read-other.result", main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1] and "--smol 'opencode-go/deepseek-v4.1-flash'" in argv[-1], argv[-1]
+        # one named helper on a read lane: the other one is still the lane's model
+        run(SRC / "bin/lane", "--read", "--slow", "opencode-go/deepseek-v4.1-flash", repo, "read-half", "omp:opencode-go/other-model",
+            brief, run_dir / "read-half.result", main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1] and "--smol 'opencode-go/other-model'" in argv[-1], argv[-1]
+        # a read lane's plan is confirmed too (its tools come from the plan)
+        read_rec = json.loads(Path(str(run_dir / "read-half.result") + ".lane.json").read_bytes())
+        assert read_rec["plan"]["state"] == "confirmed" and read_rec["tools"] == "read,grep,glob", read_rec
+        run(SRC / "bin/lane", "--review", repo, "review-other", "omp:opencode-go/deepseek-v4.1-flash", brief, run_dir / "review-other.result", main)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        assert "--tools read,grep,glob,bash,lsp,task" in argv[-1] and "--slow 'opencode-go/deepseek-v4.1-flash'" in argv[-1], argv[-1]
+        review_rec = json.loads(Path(str(run_dir / "review-other.result") + ".lane.json").read_bytes())
+        assert review_rec["plan"]["state"] == "confirmed" and review_rec["tools"] == "read,grep,glob,bash,lsp,task", review_rec
+        # the checkers are Claude-only: a list without anthropic leaves no checker, and lonca-role says so and why
+        r = subprocess.run([str(SRC / "bin/lonca-role"), "verifier", str(brief)], cwd=repo, capture_output=True, text=True,
+                           env={**os.environ, "PWD": str(repo)})
+        assert r.returncode == 2 and "no checker can run here" in r.stderr and "anthropic" in r.stderr, (r.returncode, r.stderr)
+    finally:
+        marker.write_bytes(original)
+    # `lane --review`: a read-only copy with a shell so it can judge what it finds; every finding in its final message
+    result = run_dir / "review.result"
+    run(SRC / "bin/lane", "--review", repo, "review-fixture", "omp:github-copilot/test", brief, result, main)
+    argv = json.loads((home / "terminal.json").read_bytes())
+    assert "--tools read,grep,glob,bash,lsp,task" in argv[-1], argv[-1]
+    assert "every finding in your final message" in argv[-1] and "do not edit, commit or push" in argv[-1], argv[-1]
+    # the review paragraph is appended: the lane's own rules (secrets, project scope) still reach it
+    assert "Never print secret files" in argv[-1] and "Stay inside this project" in argv[-1], argv[-1]
+    rec = json.loads(Path(str(result) + ".lane.json").read_bytes())
+    # pushes to origin are blocked through the lane env every git the agent starts reads, never through the project's config
+    lane_env_file = Path(rec["temp"]) / "lane.env"
+    assert "GIT_CONFIG_KEY_0=remote.origin.pushurl" in lane_env_file.read_text(), lane_env_file.read_text()
+    pushed = run("sh", "-c", '. "$1"; git -C "$2" config --get remote.origin.pushurl', "sh", str(lane_env_file), rec["worktree"])
+    assert pushed == "DISABLED", pushed
+    assert subprocess.run(["git", "-C", str(repo), "config", "--get", "remote.origin.pushurl"], capture_output=True).returncode, \
+        "the review copy's push URL leaked into the main checkout"
+    # an explicit-URL push is refused by the pre-push hook of the lane env; the project's own config is untouched
+    target = run_dir / "push-target.git"
+    run("git", "init", "-q", "--bare", target)
+    wt = rec["worktree"]
+    pushed = subprocess.run(["sh", "-c", '. "$1"; git -C "$2" push "$3" HEAD:refs/heads/x', "sh", str(lane_env_file), wt, str(target)], capture_output=True, text=True)
+    assert pushed.returncode != 0 and "never pushes" in pushed.stderr and not run("git", "-C", target, "branch", "--list"), (pushed.stdout, pushed.stderr)
+    assert subprocess.run(["git", "-C", str(repo), "config", "--get", "core.hooksPath"], capture_output=True).returncode, "hooksPath leaked into the main checkout"
+    # gh in a review lane reads only; reads pass through to the real gh, every write spelling is refused
+    fake = run_dir / "fakegh"; fake.mkdir()
+    (fake / "gh").write_text('#!/bin/sh\necho real-gh "$@"\n'); (fake / "gh").chmod(0o755)
+    review_gh = SRC / "config/review-lane/gh"
+    def gh(*a, shim=review_gh):
+        return subprocess.run([str(shim), *a], capture_output=True, text=True, timeout=20,
+                              env={**os.environ, "PATH": f"{shim.parent}:{fake}:{os.environ['PATH']}"})
+    for a, want in ((("pr", "view", "1"), "pr view 1"), (("run", "view", "5"), "run view 5"), (("api", "repos/o/r/pulls/1"), "api repos/o/r/pulls/1"),
+                    (("api", "--paginate", "--jq", ".[]", "repos/o/r/pulls"), "api --paginate --jq .[] repos/o/r/pulls"),
+                    (("api", "graphql", "-f", "query={viewer{login}}"), "api graphql -f query={viewer{login}}"),
+                    (("auth", "status"), "auth status"), (("--version",), "--version")):
+        assert gh(*a).stdout == f"real-gh {want}\n", (a, gh(*a))   # the real gh gets exactly what was typed, `api` included
+    for a in (("pr", "comment", "1", "-b", "x"), ("pr", "merge", "1"), ("pr", "review", "1", "--approve"), ("api", "repos/o/r/issues/1/comments", "-f", "body=x"),
+              ("api", "-XPOST", "repos/o/r/issues/1/comments"), ("api", "-iXPOST", "repos/o/r/issues/1/comments"), ("api", "-ifbody=x", "repos/o/r"),
+              ("api", "-pX", "DELETE", "repos/o/r"), ("api", "-X", "DELETE", "repos/o/r"), ("api", "--method=POST", "repos/o/r"), ("api", "--input", "x", "repos/o/r"),
+              ("api", "-H", "X-HTTP-Method-Override:POST", "repos/o/r"), ("api", "graphql", "-f", "query=mutation{x}"), ("api", "graphql", "-F", "query=@q.graphql"),
+              ("api", "repos/o/r", "-f", "a=b"), ("api", "repos/o/r", "extra"), ("auth", "status", "-t"), ("auth", "status", "--show-token"), ("auth", "token"),
+              ("issue", "create"), ("repo", "delete", "o/r"), ()):
+        r = gh(*a)
+        assert r.returncode == 126 and not r.stdout and "review only reads" in r.stderr, (a, r)
+    # a symlinked folder must not make the shim run itself: it finds the real gh, or says so and ends
+    link = run_dir / "lonca-link"; link.symlink_to(review_gh.parent, target_is_directory=True)
+    assert gh("pr", "view", "1", shim=link / "gh").stdout.startswith("real-gh")
+    # two separate copies of the shim on PATH: each skips the other (by marker), and with no real gh it ends with 127
+    copy = run_dir / "shim-copy"; copy.mkdir(); shutil.copy(review_gh, copy / "gh")
+    two = f"{link}:{copy}"
+    lone = run_dir / "tools"; lone.mkdir()
+    for tool in ("dirname", "grep", "env"):
+        (lone / tool).symlink_to(shutil.which(tool))
+    nogh = subprocess.run(["/bin/sh", str(link / "gh"), "pr", "view", "1"], capture_output=True, text=True, timeout=20, env={**os.environ, "PATH": f"{two}:{lone}"})
+    assert nogh.returncode == 127 and "real gh is not on PATH" in nogh.stderr, nogh
+    both = subprocess.run([str(copy / "gh"), "pr", "view", "1"], capture_output=True, text=True, timeout=20, env={**os.environ, "PATH": f"{two}:{fake}:/usr/bin:/bin"})
+    assert both.stdout == "real-gh pr view 1\n", both
+    # the lane env puts the read-only gh first in PATH, exactly once however often it is sourced
+    path_line = f"""export PATH='{home}/lonca/config/review-lane':"$PATH\""""
+    assert path_line in lane_env_file.read_text(), lane_env_file.read_text()
+    assert "PI_SHELL_PREFIX" in argv[-1], argv[-1]   # a review lane's later shell calls see what it exported (lane env)
+    assert not any(arg in ("--auto-approve", "--no-tools") for arg in argv), argv
+    run(SRC / "bin/lane", "--read", repo, "read-plain", "omp:github-copilot/test", brief, run_dir / "read.result", main)
+    argv = json.loads((home / "terminal.json").read_bytes())
+    assert "--tools read,grep,glob " in argv[-1] + " " and "bash" not in argv[-1].split("--tools")[1].split("'")[0], argv[-1]
+    r = lane("--read", "--review", repo, "both", "omp:github-copilot/test", brief, run_dir / "both.result", main)
+    assert r.returncode == 2 and "one or the other" in r.stderr, r.stderr
+    # --slow/--smol are omp's: a codex lane (whose spec the restored marker allows) says so
+    r = lane("--slow", "github-copilot/gpt-5.2", repo, "feat/helper-codex", "codex:gpt-5", brief, run_dir / "helper-codex.result", main)
+    assert r.returncode == 2 and "omp lanes only" in r.stderr, r.stderr
+    # a review lane has a shell inside the project: an uninitialised project refuses it like a writer lane
+    uninit = base / "uninit-project"
+    uninit.mkdir()
+    (uninit / ".lonca.toml").write_text('name = "uninit"')
+    run("git", "init", "-q", str(uninit))
+    r = lane("--review", uninit, "uninit-review", "omp:github-copilot/test", brief, run_dir / "uninit.result", main)
+    assert r.returncode == 1 and "lonca init" in r.stderr, (r.returncode, r.stderr)
+    # ... while a --read lane (no shell) needs neither `lonca init` nor a Git repo, and a reviewed folder outside Git is refused
+    plain = base / "plain-project"
+    (plain / "inbox").mkdir(parents=True)
+    (plain / ".lonca.toml").write_text('name = "plain"')
+    run(SRC / "bin/lane", "--read", plain / "inbox", "plain-read", "omp:github-copilot/test", brief, run_dir / "plain-read.result", main)
+    r = lane("--review", plain / "inbox", "plain-review", "omp:github-copilot/test", brief, run_dir / "plain.result", main)
+    assert r.returncode == 2 and "is not a Git repository" in r.stderr, (r.returncode, r.stderr)
+    assert not list((home / ".herdr/worktrees").glob(f"*/read-plain-review-*"))
+
+
 def test(base):
     home = base / "home"
     home.mkdir()
@@ -406,7 +584,7 @@ p.write_text(json.dumps(data))
     assert "@~/lonca/AGENTS.md" in (root / AGENTS[0]).read_text().splitlines()
     assert Path(root_settings["env"]["DEJA_POLICY_FILE"]).is_file()
     report = lonca("status", root)
-    assert "Codex lead guards are unavailable" in report
+    assert "Herdr can pass Lonca instructions to a Codex lead" in report
     assert f"{root}: Claude lead guards on" in report
     assert "Claude plugin enabled, settings on, Codex on" in report and "hooksPath" not in report
     assert str(root) in lonca("status")
@@ -516,6 +694,70 @@ p.write_text(json.dumps(data))
     assert not (home / ".gitconfig").exists()
 
 
+def codex_lead(base):
+    root = base / "lead workspace"
+    repo = root / "repo"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q")
+    (root / ".lonca.toml").write_text('name = "lead-fixture"\n')
+    nested = root / "notes"
+    nested.mkdir()
+    legacy = base / "legacy lead workspace"
+    legacy.mkdir()
+    (legacy / "lonca.toml").write_text('name = "legacy-lead-fixture"\n')
+    home = base / "lead home $HOME 'quoted' <test>"
+    home.mkdir()
+    (home / "lonca").symlink_to(SRC, target_is_directory=True)
+    tools = base / "lead-stubs"
+    tools.mkdir()
+    herdr = tools / "herdr"
+    herdr.write_text('''#!/usr/bin/env python3
+import json, os, sys
+if sys.argv[1:3] == ["tab", "create"]:
+    assert sys.argv[3:5] == ["--cwd", json.loads(os.environ["HERDR_PLUGIN_CONTEXT_JSON"])["focused_pane_cwd"]]
+    print(json.dumps({"result": {"root_pane": {"pane_id": "lead-pane"}}}))
+else:
+    assert sys.argv[1:4] == ["pane", "run", "lead-pane"]
+    line = " ".join(sys.argv[4:])
+    print(len(line.encode()), flush=True)
+    os.execvp("sh", ["sh", "-c", line])
+''')
+    codex = tools / "codex"
+    codex.write_text('''#!/usr/bin/env python3
+import json, os, sys
+print(json.dumps([sys.argv[1:], os.environ.get("DEJA_POLICY_FILE")]))
+''')
+    herdr.chmod(0o755)
+    codex.chmod(0o755)
+    env = dict(os.environ, **fixture_home(home), HERDR_BIN_PATH=str(herdr), LONCA_LEAD_CMD=f"{codex} --disable apps")
+    env.pop("DEJA_POLICY_FILE", None)
+    lengths = []
+    for folder, marker in ((root, ".lonca.toml"), (nested, ".lonca.toml"), (legacy, "lonca.toml"), (repo, None), (base, None)):
+        env["HERDR_PLUGIN_CONTEXT_JSON"] = json.dumps({"focused_pane_cwd": str(folder)})
+        length, output = run("sh", SRC / "herdr/lead.sh", env=env).splitlines()
+        lengths.append(int(length))
+        args, policy = json.loads(output)
+        assert args[:2] == ["--disable", "apps"]
+        if marker:
+            assert args[2] == "-c" and len(args) == 4
+            assert tomllib.loads(args[3])["project_root_markers"] == [marker]
+        else:
+            assert args == ["--disable", "apps"]
+        assert policy == (run(SRC / "bin/deja-scope", folder, env=env) if folder != base else None)
+    (tools / "claude").symlink_to(codex)
+    env.pop("LONCA_LEAD_CMD")
+    env["PATH"] = str(tools) + os.pathsep + env["PATH"]
+    length, output = run("sh", SRC / "herdr/lead.sh", env=env).splitlines()
+    lengths.append(int(length))
+    args, policy = json.loads(output)
+    assert args[0::2] == ["--settings", "--append-system-prompt"] and policy is None
+    hook = json.loads(args[1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    assert hook == '"$HOME/lonca/bin/lonca" outside-session'
+    assert str(home / "lonca/skills/lonca/SKILL.md") in args[3]
+    assert max(lengths) < 512, lengths
+    print(f"Herdr lead command: at most {max(lengths)} bytes in fixtures")
+
+
 def other_clis(base):
     # The other CLIs' project files: written per opted-in agent, kept out of Git, reported, repaired and undone.
     lonca = runpy.run_path(str(SRC / "bin/lonca"))
@@ -550,12 +792,20 @@ def other_clis(base):
     for name in (".github/instructions/lonca.instructions.md", ".pi/APPEND_SYSTEM.md", ".grok/rules/lonca.md", ".agents/rules/lonca.md"):
         assert lonca["RULES"] in (repo / name).read_text().splitlines(), name
     assert (repo / ".github/instructions/lonca.instructions.md").read_text().startswith('---\napplyTo: "**"\n---\n')
+    agy_rules = repo / ".agents/rules/lonca.md"
+    assert agy_rules.read_bytes().startswith(lonca["ALWAYS_ON"])
     # Codex started in the folder (no Git root) reads only that folder's AGENTS.md.
     assert (root / "AGENTS.md").read_text() == "Folder notes\n" + lonca["RULES"] + "\n"
     for name in names:
         assert git(repo, "check-ignore", "--", name) == name
     assert not git(repo, "status", "--porcelain")
     installed = snapshot(repo, files)
+    # Upgrade an earlier headerless rule without losing the owner's edit.
+    agy_rules.write_text(lonca["RULES"] + "\nPersonal guidance\n")
+    assert "agy off" in run(script, "status", root)
+    run(script, "init", root)
+    assert agy_rules.read_bytes() == lonca["ALWAYS_ON"] + (lonca["RULES"] + "\nPersonal guidance\n").encode()
+    installed[".agents/rules/lonca.md"] = agy_rules.read_bytes()
     run(script, "init", root)
     assert snapshot(repo, files) == installed
     assert "opencode on, copilot on, pi on, grok on, agy on" in run(script, "status", root)
@@ -610,8 +860,12 @@ def other_clis(base):
     instructions.unlink()
     instructions.parent.rmdir()
     (repo / ".github").rmdir()
+    assert agy_rules.read_bytes() == lonca["ALWAYS_ON"] + b"Personal guidance\n"
+    agy_rules.unlink()
+    agy_rules.parent.rmdir()
+    agy_rules.parent.parent.rmdir()
     assert snapshot(repo, files) == baseline and (root / "AGENTS.md").read_text() == "Folder notes\n"
-    assert not any((repo / folder).exists() for folder in (".opencode", ".github", ".grok", ".agents"))
+    assert not any((repo / folder).exists() for folder in (".opencode", ".github", ".grok"))
     # A folder inside a repository is refused, so init never edits an AGENTS.md that repository tracks.
     enclosing = base / "enclosing"
     (enclosing / "space/app").mkdir(parents=True)
@@ -676,10 +930,65 @@ if sys.argv[1] == "send":
 if sys.argv[1] == "get":
     live = home / "live" / sys.argv[2]
     if not live.is_file():
+        print(json.dumps({"error": {"kind": "not_found"}}), file=sys.stderr)
         sys.exit(3)
     print(json.dumps({"state": "live", "cwd": live.read_text()}))
 """)
     hc.chmod(0o755)
+
+
+def marker_reader(base):
+    """lonca#1011: a marker is a whole project file, so the routing keys are read and every other key or table is skipped, on
+    every supported Python (3.9 reads it line by line); one of our own keys in a form that reader cannot see is refused."""
+    project = base / "marker-project"
+    (project / "sub").mkdir(parents=True)
+    marker = project / ".lonca.toml"
+    probe = ("import sys; sys.path.insert(0, sys.argv[1]); import lonca_agent; "
+             "print(sorted(lonca_agent.allowed(sys.argv[2]) or []), lonca_agent.routing(sys.argv[2])[1])")
+
+    def read(*args):
+        return subprocess.run([sys.executable, "-c", probe, str(SRC / "bin"), *map(str, args)], capture_output=True, text=True)
+
+    marker.write_text('name = "marker"\nauto_merge = "low"\nrequired_checks = ["build"]\nhigh_paths = ["src/pay/*"]  # a comment\n'
+                      'allowed_providers = ["github-copilot", "anthropic"]\n\n[lane.env]\nDATABASE_URL = "postgres://lane@db.invalid/none"\n\n'
+                      '[resources.demo]\ncommands = ["gh workflow run deploy.yml"]\n\n[routing]\n'
+                      'implementer = ["claude:implementer:sonnet", "omp:github-copilot/claude-opus-5.5"]\n')
+    out = read(project / "sub")
+    assert out.returncode == 0 and "['anthropic', 'github-copilot']" in out.stdout and "claude:implementer:sonnet" in out.stdout, (out.stdout, out.stderr)
+    marker.write_text('name = "marker"\n')   # no routing key: no restriction, no fallbacks, no parse error
+    out = read(project / "sub")
+    assert out.returncode == 0 and out.stdout.startswith("[] {}"), out.stdout
+    marker.write_text('name = "marker"\nallowed_providers = [\n  "github-copilot",\n]\n')   # a form the old reader cannot see
+    out = read(project / "sub")
+    if sys.version_info < (3, 11):
+        assert out.returncode != 0 and "one one-line" in out.stderr, out.stderr
+    else:
+        assert out.returncode == 0 and "github-copilot" in out.stdout, out.stdout
+    marker.write_text('name = "marker"\n\n[routing]\nimplementer = [\n  "claude:implementer",\n]\n')
+    out = read(project / "sub")
+    if sys.version_info < (3, 11):
+        assert out.returncode != 0 and "[routing]" in out.stderr, out.stderr
+    else:
+        assert out.returncode == 0 and "claude:implementer" in out.stdout, out.stdout
+    # fail closed: every other form of the two keys is refused on 3.9 (legal TOML, read on 3.11+), never skipped as absent
+    odd = ('[ routing ]\nimplementer = ["claude:implementer"]\n',
+           'name = "m"\nrouting.implementer = ["claude:implementer"]\n',
+           'name = "m"\n"allowed_providers" = ["github-copilot"]\n',
+           'name = "m"\n[ lane.env ]\nallowed_providers = ["github-copilot"]\n',
+           '[routing.implementer]\nx = []\n')
+    hidden = ('name = "m"\n[allowed_providers]\nx = 1\n',
+              'name = "m"\n"allowed\\u005fproviders" = ["github-copilot"]\n',
+              'name = "m"\n["allowed\\u005fproviders"]\nx = 1\n')   # 3.11+ reads these as the key/table: refused too
+    if sys.version_info < (3, 11):
+        for text in odd + hidden:
+            marker.write_text(text)
+            out = read(project / "sub")
+            assert out.returncode != 0 and 'use Python 3.11+ or the simple form' in out.stderr, (text, out.stdout, out.stderr)
+    else:
+        for text in odd[:4]:   # legal TOML on 3.11+: read, not refused
+            marker.write_text(text)
+            out = read(project / "sub")
+            assert out.returncode == 0, (text, out.stdout, out.stderr)
 
 
 def smoke(base):
@@ -721,13 +1030,33 @@ def smoke(base):
 
     brief, result = base / "brief.md", base / "result.md"
     brief.write_text("Read the fixture.\n")
+    herdr = base / "herdr location"
+    herdr.mkdir()
+    (home / ".herdr").symlink_to(herdr, target_is_directory=True)
+    assert not (home / ".codex").exists()
     run("lane", repo, "smoke", "codex:fixture", brief, result, "main", env=env)
-    rec = json.loads(result.with_suffix(".md.lane.json").read_bytes())
+    assert f'[projects."{repo}"]' in (home / ".codex/config.toml").read_text()
+    record = result.with_suffix(".md.lane.json")
+    rec = json.loads(record.read_bytes())
     wt = Path(rec["worktree"])
     argv = json.loads((home / "terminal.json").read_bytes())
     assert argv[argv.index("--cwd") + 1] == str(wt)
     assert git(wt, "branch", "--show-current", env=env) == "smoke"
     assert Path(rec["temp"]).is_dir()
+    assert wt.is_relative_to(herdr / "worktrees")
+
+    alias = base / "linked home"
+    alias.symlink_to(home, target_is_directory=True)
+    del rec["lead"]   # An older record with no lead can still establish ownership on reuse.
+    record.write_text(json.dumps(rec))
+    rerun = base / "rerun.md"
+    run("lane", repo, "smoke", "codex:fixture", brief, rerun, "main", env={**env, "HOME": str(alias)})
+    new_rec = json.loads(rerun.with_suffix(".md.lane.json").read_bytes())
+    assert new_rec["worktree"] == str(wt) and new_rec["branch_created"], new_rec
+    read = base / "read.md"
+    run("lane", "--read", repo, "linked", "omp:fixture", brief, read, "main", env={**env, "HOME": str(alias)})
+    read_wt = Path(json.loads(read.with_suffix(".md.lane.json").read_bytes())["worktree"])
+    assert read_wt.parent == wt.parent and read_wt.is_dir()
 
     outside = base / "plain"
     outside.mkdir()
@@ -737,6 +1066,22 @@ def smoke(base):
     policy = run(SRC / "bin/deja-scope", repo, env=env)
     assert Path(policy).is_file() and f"DEJA_POLICY_FILE={policy}" in argv
     assert run(mcp, cwd=wt, env=mcp_env) == policy
+    if Path("/proc").is_dir():   # lane --close keeps the copy when it cannot inspect running processes
+        for command, script in (("gh", "echo '[]'"), ("docker", "exit 0")):
+            stub = stubs / command
+            stub.write_text(f"#!/bin/sh\n{script}\n")
+            stub.chmod(0o755)
+        linked_env = {**env, "HOME": str(alias)}
+        opened = json.loads(read.with_suffix(".md.lane.json").read_bytes())
+        output = run("lane", "--close", opened["name"], cwd=repo, env=linked_env)
+        assert not read_wt.exists() and f"removed the read copy {read_wt}" in output, output
+        run("lane", "--read", repo, "linked-cleanup", "omp:fixture", brief, read, "main", env=linked_env)
+        read_wt = Path(json.loads(read.with_suffix(".md.lane.json").read_bytes())["worktree"])
+        assert read_wt.parent == wt.parent and read_wt.is_dir()
+        config.write_text("min_free_gb = 0\nworktree_age_hours = 0\n")
+        output = run("ai-cleanup", cwd=repo, env=linked_env)
+        assert not read_wt.exists() and f"removed worktree {read_wt} " in output, output
+    marker_reader(base)
     print("per-project smoke passed (install, init, fake hc launch, deja MCP inside and outside)")
 
 
@@ -819,10 +1164,53 @@ def migration(base):
     opencode = home / ".config/opencode/opencode.json"
     opencode.parent.mkdir(parents=True)
     mine = {"type": "local", "command": ["mine"]}
-    opencode.write_text(json.dumps({"mcp": {"servers": {"kanzo": {"type": "local", "command": ["kanzo", "mcp"]}, "mine": mine}}}))
-    state.write_text("omp kanzo\nclaude kanzo\nclaude deja\npi deja\nopencode kanzo\n")
+    opencode_entry = {"type": "local", "command": ["kanzo", "mcp"]}
+    opencode.write_text(json.dumps({"mcp": {"deja": {"type": "local", "command": ["deja", "mcp"]},
+                                            "servers": {"kanzo": opencode_entry, "deja": mine}}}))
+    user_mcp = {"copilot": (".copilot/mcp-config.json", {"type": "local", "tools": ["*"], **standard}),
+                "agy": (".gemini/config/mcp_config.json", {"disabled": False, **standard})}
+    for agent, (name, entry) in user_mcp.items():
+        path = home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"mcpServers": {"kanzo": entry, "personal": {}}}))
+        stub = base / "bin" / agent
+        stub.write_text(f'''#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+assert sys.argv[1:] == ["mcp", "remove", "kanzo"]
+path = Path.home() / {name!r}
+data = json.loads(path.read_bytes())
+del data["mcpServers"]["kanzo"]
+path.write_text(json.dumps(data))
+''')
+        stub.chmod(0o755)
+    state.write_text("omp kanzo\nclaude kanzo\nclaude deja\npi deja\nopencode kanzo\nopencode deja\ncopilot kanzo\nagy kanzo\n")
     script = SRC / "bin/lonca"
-    originals = {p: p.read_bytes() for p in (catalog, settings, doc, mcp, state, home / ".gitconfig")}
+    opencode_original = opencode.read_bytes()
+    ambiguous = json.loads(opencode_original)
+    ambiguous["mcp"]["kanzo"] = opencode_entry
+    opencode.write_text(json.dumps(ambiguous))
+    blocked = subprocess.run([script, "migrate", "--dry-run", explicit], capture_output=True, text=True)
+    assert blocked.returncode and "has two kanzo registrations" in blocked.stderr, blocked.stderr
+    assert json.loads(opencode.read_bytes()) == ambiguous
+    opencode.write_bytes(opencode_original)
+    originals = {p: p.read_bytes() for p in (catalog, settings, doc, mcp, state, home / ".gitconfig",
+                                            *(home / name for name, _ in user_mcp.values()))}
+    # Errors in a later project or global CLI must leave earlier settings and projects untouched.
+    invalid_hooks = repo / ".codex/hooks.json"
+    invalid_hooks.parent.mkdir()
+    shutil.rmtree(home / ".local/state/lonca/projects")   # an earlier step made it (with a recovery folder); an aborted migrate must not make it again (lonca#1737)
+    for path, bad, expected in ((opencode, b"// personal note\n" + opencode_original, str(opencode)),
+                                (invalid_hooks, b"// personal note\n{}", str(invalid_hooks))):
+        path.write_bytes(bad)
+        blocked = subprocess.run([script, "migrate", explicit], capture_output=True, text=True)
+        assert blocked.returncode and expected in blocked.stderr and "not plain JSON" in blocked.stderr, blocked.stderr
+        assert path.read_bytes() == bad and all(p.read_bytes() == data for p, data in originals.items())
+        assert not (explicit / ".lonca.toml").exists() and codex.is_symlink()
+        assert not (home / ".local/state/lonca/projects").exists()   # lonca#1737: no empty registry folder either
+        assert not (home / ".local/state/lonca/migration-backups").exists()
+    opencode.write_bytes(opencode_original)
+    invalid_hooks.unlink()
     preview = run(script, "migrate", "--dry-run", explicit)
     assert all(str(p) in preview for p in (settings, codex, doc, explicit, repo, catalog))
     assert all(p.read_bytes() == data for p, data in originals.items())
@@ -848,7 +1236,9 @@ def migration(base):
     assert not mcp.with_name("mcp.json.lonca-bak").exists()
     # Every CLI now gets Kanzo and deja per project: the recorded global entries go, personal ones stay.
     assert not state.exists() and json.loads(deferred.read_bytes())["mcpServers"] == {"personal": {}}
-    assert json.loads(opencode.read_bytes()) == {"mcp": {"servers": {"mine": mine}}}
+    assert json.loads(opencode.read_bytes()) == {"mcp": {"servers": {"deja": mine}}}
+    for name, _ in user_mcp.values():
+        assert json.loads((home / name).read_bytes()) == {"mcpServers": {"personal": {}}}
     status = run(script, "status", repo)
     assert "still global" not in status and "global install still present" not in status
     assert "outside a Lonca project" in run(script, "outside-session", cwd=base)
@@ -876,8 +1266,9 @@ def migration(base):
         run(SRC / "bin/lane", *flags, repo, branch, "omp:" + model, brief, result, main)
         argv = json.loads((home / "terminal.json").read_bytes())
         assert '--extension "$HOME/lonca/config/omp-lane"' in argv[-1]
-        # Copilot lanes keep their helpers on Copilot, read lanes too; the brief may set its own report length
-        assert ("--smol github-copilot/" in argv[-1]) == model.startswith("github-copilot/")
+        # Copilot lanes keep their helpers on Copilot, read lanes too, and both helpers are quoted as one model word
+        assert ("--smol 'github-copilot/" in argv[-1]) == model.startswith("github-copilot/")
+        assert ("--slow 'github-copilot/" in argv[-1]) == model.startswith("github-copilot/")
         assert "at most 30 lines unless the brief sets another length" in argv[-1]
         assert any(arg.startswith("DEJA_POLICY_FILE=") for arg in argv)
         assert not any(arg.startswith("GIT_CONFIG_") for arg in argv)   # lanes no longer carry a hooks path
@@ -945,6 +1336,8 @@ def migration(base):
             run(sys.executable, "-c", check, SRC / "bin", wt)
         policy = next(arg.split("=", 1)[1] for arg in argv if arg.startswith("DEJA_POLICY_FILE="))
         assert ("--additional-mcp-config" in argv[-1] and policy in argv[-1]) == (kind == "copilot")
+        if kind == "copilot":
+            assert "Read ~/lonca/AGENTS.md for the project rules." in argv[-1]
         assert ("--approve" in argv[-1]) == (kind == "pi")
         assert any(arg.startswith("OPENCODE_CONFIG_DIR=") for arg in argv) == (kind == "opencode")
     assert unavailable_gitdir.is_dir(), "starting a lane pruned another checkout's metadata"
@@ -960,29 +1353,39 @@ def migration(base):
     result = home / ".cache/ai-runs/fixture/run/pi-skills.result"
     run(SRC / "bin/lane", repo, "feat/pi-skills", "pi:x/y", brief, result, "with-skills")
     argv = json.loads((home / "terminal.json").read_bytes())
-    assert "pi --model x/y" in argv[-1] and "--approve" not in argv[-1], argv[-1]
+    assert "pi --model 'x/y'" in argv[-1] and "--approve" not in argv[-1], argv[-1]
     lane_env(home, base, repo, brief, main)
     lane_resources(home, base, repo, brief, main)
+    lane_routing(home, base, repo, brief, main)
     # a nearly full disk: no lane starts, and nothing is created for it
     config = home / ".config/lonca/config.toml"
     saved_config = config.read_text() if config.exists() else None
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text((saved_config or "") + "min_free_gb = 1000000000\n")
+    checkouts = set((home / ".herdr/worktrees").glob("*/*"))
     full = subprocess.run([SRC / "bin/lane", repo, "feat/full", "omp:example/small", brief,
                            home / ".cache/ai-runs/fixture/run/full.result", main], capture_output=True, text=True)
     assert full.returncode == 1 and "GB free" in full.stderr and "min_free_gb" in full.stderr, full.stderr
-    assert not list((home / ".herdr/worktrees").glob("*/feat-full"))
+    assert set((home / ".herdr/worktrees").glob("*/*")) == checkouts
     config.write_text(saved_config) if saved_config is not None else config.unlink()
-    # Two branches that map to one worktree folder: the second is refused, not run in the first one's worktree.
+    # Both branches can run even though their readable folder labels and initial terminal names match.
     first = json.loads((home / ".cache/ai-runs/fixture/run/fixture.result.lane.json").read_bytes())
     assert first["start_head"] == git(first["worktree"], "rev-parse", "HEAD") and first["brief"] == str(brief), first   # lonca#1552: where the lane began
-    result = home / ".cache/ai-runs/fixture/run/clash.result"
-    clash = subprocess.run([SRC / "bin/lane", repo, "feat-fixture", "omp:example/small", brief, result, main],
-                           capture_output=True, text=True)
-    assert clash.returncode and "existing worktree does not match" in clash.stderr, clash.stderr
-    # lonca#410: another repo's live lane holds the name: this one adds its hash; a live lane in this folder: refused
     live = home / "live"
     live.mkdir()
+    (live / first["name"]).write_text(first["worktree"])
+    result = home / ".cache/ai-runs/fixture/run/clash.result"
+    run(SRC / "bin/lane", repo, "feat-fixture", "omp:example/small", brief, result, main)
+    clash_file = Path(str(result) + ".lane.json")
+    clash = json.loads(clash_file.read_bytes())
+    assert clash["worktree"] != first["worktree"] and clash["name"] != first["name"], clash
+    assert git(clash["worktree"], "branch", "--show-current") == "feat-fixture"
+    assert git(first["worktree"], "branch", "--show-current") == "feat/fixture"
+    run(sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from lonca_registry import lane_worktree; import json; from pathlib import Path; "
+        "assert lane_worktree(json.loads(Path(sys.argv[2]).read_bytes()))", SRC / "bin", clash_file)
+    # lonca#410: another repo's live lane holds the name: this one adds its hash; a live lane in this folder: refused
+    result = home / ".cache/ai-runs/fixture/run/rerun.result"
     (live / first["name"]).write_text(str(base / "other-repo/worktree"))
     run(SRC / "bin/lane", repo, "feat/fixture", "omp:example/small", brief, result, main)
     second = json.loads(Path(str(result) + ".lane.json").read_bytes())
@@ -998,8 +1401,18 @@ def migration(base):
     for name in (first["name"], second["name"]):
         (live / name).unlink()
     live.rmdir()
+    # An existing empty folder is also somebody's path. Git itself would adopt it.
+    path_command = [sys.executable, "-I", SRC / "bin/lonca_registry.py", "--branch-path", "--", repo]
+    occupied = Path(run(*path_command, "feat/occupied"))
+    assert Path(run(*path_command, "-leading-dash")).parent == occupied.parent
+    occupied.mkdir()
+    refused = subprocess.run([SRC / "bin/lane", repo, "feat/occupied", "omp:example/small", brief, result, main],
+                             capture_output=True, text=True)
+    assert refused.returncode and "existing worktree does not match" in refused.stderr, refused
+    assert not list(occupied.iterdir())
+    git(repo, "show-ref", "--verify", "refs/heads/feat/occupied", ok=False)
     # lonca#1005: the agent's confirmation is waited for; without it the lane says so. A clean leftover worktree of the
-    # branch (a lane folder under another name) is reused, a changed one or one outside the lane folders is refused with the fix.
+    # branch (including an old lane folder) is reused. A changed one or one outside the lane folders is refused with the fix.
     ack = home / ".cache/ai-runs/fixture/run/ack.result"
     quiet = subprocess.run([SRC / "bin/lane", repo, "feat/ack", "omp:example/small", brief, ack, main], capture_output=True, text=True)
     assert quiet.returncode == 0 and "has not confirmed reading the brief" in quiet.stderr, quiet
@@ -1015,8 +1428,193 @@ def migration(base):
     finally:
         sleep.unlink()
     assert near.returncode == 0 and "read the brief" in near.stdout and "not confirmed" not in near.stderr, near
+    # lonca#1740: a card left alone because its board has no linked repos is told at the lane start
+    kanzo = base / "bin/kanzo"
+    kanzo.write_text('#!/bin/sh\n[ "$1" = export ] && echo \'{"projects":[{"slug":"bare","repos":[],"tasks":[{"key":"bare#1"}]}]}\'\n')
+    kanzo.chmod(0o755)
+    carded = home / "carded.brief.md"
+    carded.write_text("# Lane\nCard: bare#1\n")
+    try:
+        told = subprocess.run([SRC / "bin/lane", repo, "feat/card", "omp:example/small", carded, home / ".cache/ai-runs/fixture/run/card.result", main],
+                              capture_output=True, text=True)
+    finally:
+        kanzo.unlink()
+    assert told.returncode == 0 and "lane: kanzo-sync: board bare has no linked repos" in told.stderr, told
+    # the pr92 review: a failing kanzo-sync never ends the lane start; a hung kanzo is waited for LONCA_KANZO_WAIT seconds, then the lane goes on
+    for body, wait, want, limit in (('exit 1\n', "5", "cannot read the board", 20), ('sleep 4; echo late-failure-text >&2; exit 1\n', "2", "kanzo-sync is still running after 2 s", 15)):
+        kanzo.write_text('#!/bin/sh\n' + body)
+        kanzo.chmod(0o755)
+        started = time.time()
+        try:
+            r = subprocess.run([SRC / "bin/lane", repo, "feat/card-" + wait, "omp:example/small", carded, home / f".cache/ai-runs/fixture/run/card-{wait}.result", main],
+                               capture_output=True, text=True, env={**os.environ, "LONCA_KANZO_WAIT": wait}, timeout=60)
+        finally:
+            kanzo.unlink()
+        assert r.returncode == 0 and want in r.stderr and "(hc terminal" in r.stdout and time.time() - started < limit, (body, r)
+    # the late failure (after the wait) still reaches the log, and no temp file stays behind
+    klog = home / ".cache/ai-runs/setup/kanzo-sync.log"
+    for _ in range(100):
+        if "late-failure-text" in (klog.read_text() if klog.exists() else ""):
+            break
+        time.sleep(0.2)
+    else:
+        raise AssertionError("late kanzo-sync text never reached the log")
+    time.sleep(0.5)
+    assert not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")], list(klog.parent.iterdir())
+    # lonca#1749: kanzo-sync finishing at the wait edge leaves no temp file or late marker behind
+    for edge in ("0.85", "0.95", "1.05"):
+        kanzo.write_text('#!/bin/sh\nsleep ' + edge + '; echo near-edge >&2; exit 1\n')
+        kanzo.chmod(0o755)
+        try:
+            r = subprocess.run([SRC / "bin/lane", repo, "feat/edge-" + edge.replace(".", ""), "omp:example/small", carded,
+                                home / f".cache/ai-runs/fixture/run/edge-{edge}.result", main],
+                               capture_output=True, text=True, env={**os.environ, "LONCA_KANZO_WAIT": "1"}, timeout=60)
+        finally:
+            kanzo.unlink()
+        assert r.returncode == 0, r
+        for _ in range(40):
+            if not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")]:
+                break
+            time.sleep(0.05)
+        assert not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")], list(klog.parent.iterdir())
+    # fix round 1: SIGTERM during the wait runs the waiter trap and removes its file before any cleanup
+    kanzo.write_text('#!/bin/sh\nsleep 1; echo term-late-text >&2; exit 1\n')
+    kanzo.chmod(0o755)
+    try:
+        proc = subprocess.Popen([SRC / "bin/lane", repo, "feat/term", "omp:example/small", carded,
+                                 home / ".cache/ai-runs/fixture/run/term.result", main],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env={**os.environ, "LONCA_KANZO_WAIT": "30"})
+        for _ in range(100):
+            if list(klog.parent.glob(f"kanzo-sync.log.{proc.pid}.*")):
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("lane start made no waiter temp file")
+        proc.terminate()
+        proc.wait(timeout=10)
+        assert not list(klog.parent.glob(f"kanzo-sync.log.{proc.pid}.*")), list(klog.parent.iterdir())
+        for _ in range(100):
+            if "term-late-text" in klog.read_text() and not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")]:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("killed waiter's kanzo-sync did not finish cleanly")
+    finally:
+        kanzo.unlink()
+    # fix round 1: a lock left by a killed waiter (dead owner pid) is recovered at once, not after the klock timeout
+    real_tail = shutil.which("tail")
+    tail_stub = base / "bin/tail"
+    tail_stub.write_text('#!/bin/sh\ntouch "$HOME/held-tail"\nwhile [ ! -e "$HOME/release-tail" ]; do sleep 0.05; done\nexec "' + real_tail + '" "$@"\n')
+    tail_stub.chmod(0o755)
+    kanzo.write_text('#!/bin/sh\necho fast-done >&2; exit 1\n')
+    kanzo.chmod(0o755)
+    try:
+        proc = subprocess.Popen([SRC / "bin/lane", repo, "feat/lock-kill", "omp:example/small", carded,
+                                 home / ".cache/ai-runs/fixture/run/lock-kill.result", main],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env={**os.environ, "LONCA_KANZO_WAIT": "5"})
+        for _ in range(100):
+            if (home / "held-tail").exists():
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("waiter never took the kanzo lock")
+        proc.kill()
+        proc.wait(timeout=10)
+        killed_pid = proc.pid
+        (home / "release-tail").write_text("")
+        time.sleep(0.1)
+    finally:
+        tail_stub.unlink()
+    kanzo.write_text('#!/bin/sh\necho fast-after-lock >&2; exit 1\n')
+    kanzo.chmod(0o755)
+    started_lock = time.time()
+    try:
+        after = subprocess.run([SRC / "bin/lane", repo, "feat/after-lock", "omp:example/small", carded,
+                                home / ".cache/ai-runs/fixture/run/after-lock.result", main],
+                               capture_output=True, text=True, env={**os.environ, "LONCA_KANZO_WAIT": "5"}, timeout=60)
+    finally:
+        kanzo.unlink()
+    assert after.returncode == 0 and "fast-after-lock" in after.stderr and time.time() - started_lock < 4, (after, time.time() - started_lock)
+    assert not (home / ".cache/ai-runs/setup/kanzo-sync.log.lock").exists()
+    for stray in klog.parent.glob(f"kanzo-sync.log.{killed_pid}.*"):
+        stray.unlink()
+    # fix round 2: the background records its own live pid as lock owner; a lock held after the lane exits is not reclaimed
+    real_cat = shutil.which("cat")
+    cat_stub = base / "bin/cat"
+    cat_stub.write_text('#!/bin/sh\ncase "$1" in\n  *kanzo-sync.log.*) if [ ! -e "$HOME/cat-blocked" ]; then touch "$HOME/cat-blocked" "$HOME/held-cat"; while [ ! -e "$HOME/release-cat" ]; do sleep 0.05; done; fi ;;\nesac\nexec "' + real_cat + '" "$@"\n')
+    cat_stub.chmod(0o755)
+    kanzo.write_text('#!/bin/sh\necho bg-held-text >&2; exit 1\n')
+    kanzo.chmod(0o755)
+    lock_dir = home / ".cache/ai-runs/setup/kanzo-sync.log.lock"
+    try:
+        first_lane = subprocess.run([SRC / "bin/lane", repo, "feat/bg-lock", "omp:example/small", carded,
+                                     home / ".cache/ai-runs/fixture/run/bg-lock.result", main],
+                                    capture_output=True, text=True, env={**os.environ, "LONCA_KANZO_WAIT": "0"}, timeout=60)
+        assert first_lane.returncode == 0, first_lane
+        for _ in range(100):
+            if (home / "held-cat").exists():
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("background never held the kanzo lock")
+        bg_pid = int((lock_dir / "owner").read_text().split()[0])
+        os.kill(bg_pid, 0)
+        second_lane = subprocess.Popen([SRC / "bin/lane", repo, "feat/bg-lock-2", "omp:example/small", carded,
+                                        home / ".cache/ai-runs/fixture/run/bg-lock-2.result", main],
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                       env={**os.environ, "LONCA_KANZO_WAIT": "5"})
+        time.sleep(0.3)
+        assert lock_dir.exists() and int((lock_dir / "owner").read_text().split()[0]) == bg_pid, list(lock_dir.iterdir())
+        (home / "release-cat").write_text("")
+        second_out, second_err = second_lane.communicate(timeout=60)
+        assert second_lane.returncode == 0, (second_out, second_err)
+        for _ in range(100):
+            if not lock_dir.exists() and not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")]:
+                break
+            time.sleep(0.05)
+        assert not lock_dir.exists(), list(lock_dir.iterdir()) if lock_dir.exists() else None
+        assert not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")], list(klog.parent.iterdir())
+    finally:
+        cat_stub.unlink()
+        if not (home / "release-cat").exists():
+            (home / "release-cat").write_text("")
+    # lonca#1750: a lane start killed during the wait leaves at most a stale temp file, which the next cleanup removes
+    kanzo.write_text('#!/bin/sh\nsleep 2; echo killed-late-text >&2; exit 1\n')
+    kanzo.chmod(0o755)
+    try:
+        proc = subprocess.Popen([SRC / "bin/lane", repo, "feat/killed", "omp:example/small", carded,
+                                 home / ".cache/ai-runs/fixture/run/killed.result", main],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env={**os.environ, "LONCA_KANZO_WAIT": "30"})
+        for _ in range(100):
+            if [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")]:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("lane start made no kanzo temp file")
+        proc.kill()
+        proc.wait(timeout=10)
+        for _ in range(100):
+            if "killed-late-text" in klog.read_text():
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("killed lane's kanzo-sync never finished")
+        time.sleep(0.2)
+        leftovers = [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")]
+        old = time.time() - 2 * 86400
+        for path in leftovers:
+            os.utime(path, (old, old))
+        cleaned = subprocess.run([SRC / "bin/ai-cleanup"], capture_output=True, text=True, cwd=repo)
+        assert cleaned.returncode == 0, cleaned.stderr
+        assert "stale kanzo-sync temp" in cleaned.stdout, cleaned.stdout
+        assert not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")], list(klog.parent.iterdir())
+    finally:
+        kanzo.unlink()
     git(repo, "branch", "feat/left", main)
-    left = home / ".herdr/worktrees/leftover"
+    left = Path(first["worktree"]).parent / "feat-left"
     git(repo, "worktree", "add", "-q", left, "feat/left")
     reuse = subprocess.run([SRC / "bin/lane", repo, "feat/left", "omp:example/small", brief, home / ".cache/ai-runs/fixture/run/left.result", main],
                            capture_output=True, text=True)
@@ -1075,6 +1673,11 @@ def migration(base):
     mcp_file.write_text("{}")
     # A clean install has no ~/.claude.json yet: the lane writes the folder trust into a new private one.
     saved = claude_mcp.read_bytes()
+    for invalid in (b"", b"{", b'{"projects": []}'):
+        claude_mcp.write_bytes(invalid)
+        refused = subprocess.run(browser, capture_output=True, text=True)
+        assert refused.returncode and "repair it before starting a Claude lane" in refused.stderr, refused
+        assert "Traceback" not in refused.stderr and claude_mcp.read_bytes() == invalid, refused
     claude_mcp.unlink()
     run(*browser)
     assert json.loads(claude_mcp.read_bytes())["projects"][str(repo.resolve())]["hasTrustDialogAccepted"]
@@ -1114,6 +1717,9 @@ user.write_text(re.sub(rf"(?m)^\\[mcp_servers\\.{name}(\\.env)?\\]\\n(?:(?!\\[).
     assert backups
     records = [json.loads(line) for directory in backups for line in (directory / "changes.jsonl").read_text().splitlines()]
     assert any(r["path"] == str(claude_mcp) and r["removed"] == {"mcpServers": {"kanzo": standard}} for r in records)
+    assert {"path": str(opencode), "removed": {"mcp": {"servers": {"kanzo": opencode_entry}}}} in records
+    for name, entry in user_mcp.values():
+        assert {"path": str(home / name), "removed": {"mcpServers": {"kanzo": entry}}} in records
     recorded_deny = [rule for record in records if record["path"] == str(settings)
                      for rule in record["removed"].get("permissions", {}).get("deny", [])]
     assert recorded_deny == owned
@@ -1187,6 +1793,7 @@ if __name__ == "__main__":
         overlapping_hooks(base)
         off_switch(base)
         test(base)
+        codex_lead(base)
         other_clis(base)
         migration(base)
         direct_uninstall(base)

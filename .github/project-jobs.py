@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import select
+import shlex
 import shutil
 from pathlib import Path
 import subprocess
@@ -151,6 +152,7 @@ def check(home):
     (home / "lonca").symlink_to(BIN.parent)
     for name in ("lane-watch", "ai-cleanup", "memory-review", "kanzo-sync", "monthly-card"):
         run(BIN / name)
+    run(BIN / "ai-cleanup", "--go-cache-only")
     run(BIN / "project-job", "kanzo-backup")
     memory = home / "ai-memory"
     memory.mkdir()
@@ -456,19 +458,130 @@ with patch("shutil.rmtree", remove):
     dry = run(BIN / "ai-cleanup", "--dry-run")
     assert "would trim Go build cache" in dry and len(names()) == 7, dry
     out = run(BIN / "ai-cleanup")
-    assert "trimmed Go build cache" in out and "EMERGENCY" not in out, out
+    assert "trimmed Go build cache" in out and "1 h floor" not in out, out
     assert names() == sorted([old[3], new, "keep.txt", "abcd-d"]), names()
     assert (outside / f"{99:064x}-d").exists() and (gocache / "trim.txt").read_text() == "1"
     assert "Go build cache" in cleanup_log.read_text()
-    # nothing older than 24 h and under twice the cap: left alone (Go's "do not trim what was used in the last day")
+    # one summary line per run in the state folder: what was removed, the Go cache before -> after, errors; last 500 lines kept
+    summary = home / ".local/state/lonca/cleanup.log"
+    last = summary.read_text().splitlines()[-1]
+    assert re.search(r"removed \d+, go cache [\d.]+ -> [\d.]+ GB, warnings \d+, errors 0$", last), last
+    # Large entries can land outside the old 8-shard sample. A cache-only tick sees them and
+    # does not sweep temp files, query Docker, or touch the registry's cleanup state.
     fresh_cache()
-    kept = [entry(i, "d", 12, "dir") for i in range(3)]
+    skewed = [entry((1 << 248) + i, "d", 48 + i, "file") for i in range(4)]
+    assert not logs.exists()
+    assert "would trim Go build cache" in run(BIN / "ai-cleanup", "--go-cache-only", "--dry-run")
+    assert names() == sorted(skewed) and last == summary.read_text().splitlines()[-1]
+    out = run(BIN / "ai-cleanup", "--go-cache-only")
+    assert "trimmed Go build cache" in out and "temp dir" not in out and "worktree" not in out, out
+    assert names() == sorted(skewed[:2]) and not logs.exists(), (names(), out)
+    assert "go cache " in summary.read_text().splitlines()[-1]
+    dry = run(BIN / "ai-cleanup", "--go-cache-only", "--dry-run")
+    assert not dry and names() == sorted(skewed[:2]), dry
+    before = summary.read_bytes(), cleanup_log.read_bytes()
+    assert not run(BIN / "ai-cleanup", "--go-cache-only")
+    cfg.write_text("go_cache_max_gb = 0\n")
+    assert not run(BIN / "ai-cleanup", "--go-cache-only")
+    assert before == (summary.read_bytes(), cleanup_log.read_bytes())
+
+    fresh_cache()
+    old_names = [entry(i, "d", 48 + i, "file") for i in range(4)]
+    with open(home / ".cache/ai-runs/setup/cleanup.flock", "a") as sweep_lock:
+        fcntl.flock(sweep_lock, fcntl.LOCK_EX)
+        assert "trimmed Go build cache" in run(BIN / "ai-cleanup", "--go-cache-only")
+    assert len(names()) < len(old_names)
+    fresh_cache()
+    old_names = [entry(i, "d", 48 + i, "file") for i in range(4)]
+    with open(home / ".local/state/lonca/go-cache.lock", "a") as cache_lock:
+        fcntl.flock(cache_lock, fcntl.LOCK_EX)
+        before = summary.read_bytes()
+        assert not run(BIN / "ai-cleanup", "--go-cache-only") and summary.read_bytes() == before
+        out = run(BIN / "ai-cleanup")
+        assert "kept worktree" in out and "skipped (cache check already running)" in summary.read_text().splitlines()[-1]
+    assert names() == sorted(old_names)
+
+    fresh_cache()
+    unreadable = entry(10, "d", 96, "dir")
+    mounted = entry(11, "d", 96, "dir")
+    [entry(i, "d", 48 + i, "file") for i in range(4)]
+    faults = """import sys, runpy
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import lonca_go_cache as cache
+walk = cache.tree_entries
+unreadable, mounted = sys.argv[2:]
+def fixture(path, st):
+    if path.endswith(unreadable):
+        raise PermissionError("cache scan fixture")
+    yield from walk(path, st)
+    if path.endswith(mounted):
+        yield None, SimpleNamespace(st_dev=st.st_dev + 1)
+cache.tree_entries = fixture
+sys.argv = ["ai-cleanup", "--go-cache-only"]
+runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
+"""
+    out = run("python3", "-c", faults, BIN, unreadable, mounted)
+    assert "trimmed Go build cache" in out and len(names()) < 6 and {unreadable, mounted} <= set(names()), out
+    assert "skipped 1 cross-device children, 1 entries" in summary.read_text().splitlines()[-1]
+    fresh_cache()
+    # a warning (btrfs pressure here) counts as a warning, not as an error
+    run("python3", "-c", "import sys, runpy; bin_dir = sys.argv[1]; sys.path.insert(0, bin_dir); import lonca_disk; "
+        "lonca_disk.btrfs_warning = lambda raw: 'btrfs pressure'; sys.argv = ['ai-cleanup']; "
+        "runpy.run_path(bin_dir + '/ai-cleanup', run_name='__main__')", BIN)
+    last = summary.read_text().splitlines()[-1]
+    assert re.search(r"warnings 1, errors 0$", last), last
+    summary.write_text("old\n" * 600)
+    run(BIN / "ai-cleanup")
+    lines = summary.read_text().splitlines()
+    assert len(lines) == 500 and lines[0] == "old" and "go cache" in lines[-1], (len(lines), lines[-1])
+    cleanup_log.write_text("# old\n" * 600)
+    run(BIN / "ai-cleanup")
+    assert len(cleanup_log.read_text().splitlines()) <= 500   # the verbose log is bounded the same way
+    run(BIN / "ai-cleanup", "--dry-run")
+    assert len(summary.read_text().splitlines()) == 500   # a dry run writes nothing
+    # A cache consisting entirely of fresh outputs can still be blocked by the one-hour floor.
+    fresh_cache()
+    kept = [entry(i, "d", 0.1, "dir") for i in range(3)]
     assert "left alone" in run(BIN / "ai-cleanup") and len(names()) == 3
-    # still above twice the cap after the 24 h floor: emergency trim with a 2 h floor, the newest stay
+    # The timer explains an unenforceable cap once an hour without removing entries.
+    fake_cache_clock = """import sys, runpy, time
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import lonca_go_cache as cache
+now = float(sys.argv[2])
+cache.time = SimpleNamespace(time=lambda: now, monotonic=time.monotonic)
+sys.argv = ["ai-cleanup", "--go-cache-only"]
+runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
+"""
+    check_at = time.time()
+    before = summary.read_bytes()
+    assert "left alone" in run("python3", "-c", fake_cache_clock, BIN, str(check_at))
+    first = summary.read_bytes()
+    assert first != before and b"(age floor)" in first.splitlines()[-1] and len(names()) == 3
+    # Go can refresh the entries during the elapsed hour.
+    for name in kept:
+        os.utime(gocache / name[:2] / name, (check_at + 3599,) * 2)
+    assert not run("python3", "-c", fake_cache_clock, BIN, str(check_at + 3599))
+    assert summary.read_bytes() == first
+    assert "left alone" in run("python3", "-c", fake_cache_clock, BIN, str(check_at + 3600))
+    assert summary.read_bytes() != first and len(names()) == 3
+    # Entries in a single hour window still go in precise LRU order, including subsecond ages.
+    # All are newer than 24 h, and the newest output is less than an hour old.
     fresh_cache()
-    ents = [entry(i, "d", 3 + i, "file") for i in range(8)] + [entry(20, "d", 0.5, "file")]
-    out = run(BIN / "ai-cleanup")
-    assert "EMERGENCY" in out and ents[-1] in names() and ents[0] in names() and len(names()) < 9, (out, names())   # newest stay
+    now_ns = time.time_ns()
+    recent = [entry(i, "d", 3, "file") for i in range(15)]
+    for i, name in enumerate(recent):
+        ts = now_ns - (3 * 3600 * 10**9 + i * 10**6 if i else 1800 * 10**9)
+        os.utime(gocache / name[:2] / name, ns=(ts, ts))
+    sizes = [(gocache / name[:2] / name).stat().st_blocks * 512 for name in recent]
+    cap = sum(sizes) * 0.75
+    cfg.write_text(f"go_cache_max_gb = {cap / 2**30}\n")
+    out = run(BIN / "ai-cleanup", "--go-cache-only")
+    remaining = names()
+    assert "1 h floor" in out and remaining and remaining == recent[:len(remaining)], (out, remaining)
+    kept_bytes = sum(sizes[:len(remaining)])
+    assert kept_bytes <= cap * 0.8 < kept_bytes + sizes[len(remaining)], (out, kept_bytes)
     # not trimmed, and why: GOCACHE off, no README, a malformed cap; no go at all says nothing
     fresh_cache()
     entry(0, "d", 100, "file"), entry(1, "d", 100, "file"), entry(2, "d", 100, "file")
@@ -482,10 +595,12 @@ with patch("shutil.rmtree", remove):
     cfg.write_text('go_cache_max_gb = "50GB"\n')
     out = run(BIN / "ai-cleanup")
     assert "go_cache_max_gb" in out and "not a number" in out and len(names()) == 3 and "not a number" in cleanup_log.read_text(), out
+    assert "go cache error, warnings 0, errors 1; Go build cache not trimmed" in summary.read_text().splitlines()[-1], summary.read_text()[-300:]
     cfg.write_text("go_cache_max_gb = 0.001\n")
     nogo = dict(env, PATH=os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if not (Path(p) / "go").exists()))
     done = subprocess.run([str(BIN / "ai-cleanup")], env=nogo, capture_output=True, text=True)
     assert done.returncode == 0 and "Go build cache" not in done.stdout and len(names()) == 3, done
+    assert "go cache skipped (no go)," in summary.read_text().splitlines()[-1], summary.read_text()[-200:]
     # a symlinked GOCACHE is followed to the real cache; the `gocache` config key wins over `go env`
     link = home / "gocache-link"
     link.symlink_to(gocache)
@@ -578,6 +693,24 @@ with patch("shutil.rmtree", remove):
     cleanup_config = home / ".config/lonca/config.toml"
     dry = run(BIN / "ai-cleanup", "--dry-run")
     assert f"kept worktree {wt}:" in dry and "24h" in dry, dry
+    # `lonca cleanup-merged` reuses these checks but does not wait out the activity age, and sweeps nothing else.
+    dry = run(BIN / "lonca", "cleanup-merged", "--dry-run", root)
+    assert f"would remove worktree {wt}" in dry and f"kept worktree {personal}: its PR is not merged" in dry, dry
+    assert "temp dir" not in dry and "recorded run" not in dry and wt.exists(), dry
+    assert [l.split()[3] for l in dry.splitlines() if l.startswith("would remove container")] == ["c-lane", "c-compose"], dry
+    assert "legacy resources" not in dry and "network" not in dry, dry   # only what belongs to the lane it removes
+    (wt / "untracked").write_text("x")   # the dry run says what a real run does: an unsaved file keeps the worktree
+    dry = run(BIN / "lonca", "cleanup-merged", "--dry-run", root)
+    assert f"kept worktree {wt}: dirty worktree" in dry and "would remove container" not in dry, dry
+    kept = run(BIN / "lonca", "cleanup-merged", root)
+    assert f"kept worktree {wt}: dirty worktree" in kept and wt.exists(), kept
+    last_cleanup = (home / ".local/state/lonca/cleanup.log").read_text().splitlines()[-1]
+    assert "removed 0, go cache n/a," in last_cleanup, last_cleanup
+    (wt / "untracked").unlink()
+    (home / "unreg").mkdir()
+    (home / "unreg/.lonca.toml").write_text('name = "unreg"')   # a marker, but never `lonca init`ed
+    nope = subprocess.run([BIN / "lonca", "cleanup-merged", "--dry-run", str(home / "unreg")], capture_output=True, text=True, env=env)
+    assert nope.returncode and "not a registered Lonca project" in nope.stderr + nope.stdout, nope
     cleanup_config.write_text("worktree_age_hours = 0\n")
     dry = run(BIN / "ai-cleanup", "--dry-run")
     assert f"would remove worktree {wt}" in dry and f"kept worktree {personal}" in dry, dry
@@ -712,10 +845,39 @@ with patch("shutil.rmtree", remove):
     run("git", "-C", root, "remote", "add", "origin", "https://example.invalid/own/repo.git")
     tasks = [{"key": "test#" + str(i), "title": name, "status": "doing",
               "url": "https://example.invalid/" + name + "/issues/1"} for i, name in enumerate(("own/repo", "other/no"))]
-    board = {"projects": [{"slug": "test", "repos": ["own/repo", "other/no"], "tasks": tasks}]}
-    (stubs / "kanzo").write_text("#!/bin/sh\n"
-        'test "$*" = "export --project test --format json" || exit 1\n'
-        + "echo '" + json.dumps(board) + "'\n")
+    # the board "renamed" is found by its linked repo (the registered project is called "test"); "test" itself has
+    # no repos and is found by name; "orphan" is linked to nothing registered and is skipped with one line
+    board = {"projects": [{"slug": "renamed", "repos": ["own/repo", "other/no"], "tasks": tasks},
+                          {"slug": "test", "repos": [], "tasks": [{"key": "test#9", "title": "by name", "status": "doing",
+                                                                    "url": "https://example.invalid/own/repo/issues/1"},
+                                                                   {"key": "test#10", "title": "reopened", "status": "doing", "url": "https://example.invalid/own/repo/issues/1",
+                                                                    "comments": [{"body": "issue closed (own/repo#1)", "author": "kanzo-sync"}]},
+                                                                   {"key": "test#11", "title": "marker typed by someone else", "status": "doing", "url": "https://example.invalid/own/repo/issues/1",
+                                                                    "comments": [{"body": "issue closed (own/repo#1)", "author": "claude-code"}]}]},
+                          {"slug": "orphan", "repos": ["else/where"], "tasks": [{"key": "orphan#1", "title": "x", "status": "doing",  # lonca:allow-secret (a Kanzo card key, not a credential)
+                                                                                  "url": "https://example.invalid/own/repo/issues/1"}]}]}
+    # export prints the board; `mcp` answers update_task/add_comment and logs them to kanzo-calls; add_comment fails once
+    # (kanzo-fail-once file), or always (kanzo-fail-always file)
+    (home / "board.json").write_text(json.dumps(board))
+    (stubs / "kanzo").write_text('''#!/usr/bin/env python3
+import json, os, sys
+home = os.environ["HOME"]
+if sys.argv[1:] == ["export", "--format", "json"]:
+    sys.stdout.write(open(home + "/board.json").read()); sys.exit(0)
+if sys.argv[1:] != ["mcp"]:
+    sys.exit(1)
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "kanzo", "version": "0"}}
+    if m["method"] == "tools/call":
+        a = m["params"]
+        open(home + "/kanzo-calls", "a").write(json.dumps([a["name"], a["arguments"]]) + "\\n")
+        fail = a["name"] == "add_comment" and (os.path.exists(home + "/kanzo-fail-always") or (os.path.exists(home + "/kanzo-fail-once") and not os.remove(home + "/kanzo-fail-once")))
+        result = {"content": [{"type": "text", "text": "no" if fail else "ok"}], "isError": bool(fail)}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}), flush=True)
+''')
     gh.write_text("""#!/bin/sh
 echo "$*" >> "$HOME/calls"
 case "$*" in
@@ -727,6 +889,92 @@ esac
 """)
     out = run(BIN / "kanzo-sync", "--dry-run")
     assert "own/repo#1" in out and "other/no" not in logs.read_text()
+    assert "test#10: doing -> done" not in out and "test#10: issue closed (own/repo#1): card was reopened" in out, out
+    assert "test#11: doing -> done" in out and "test#11: issue closed (own/repo#1): card was reopened" not in out, out   # lonca#1739
+    assert "test#0: doing -> done" in out and "test#9: doing -> done" in out and "orphan#1: doing" not in out, out
+    assert out.count("kanzo board orphan: linked to no registered checkout; skipped") == 1, out
+    # a comment that fails once is retried; one that keeps failing is logged (the comment is the "closed for this PR" marker)
+    (stubs / "kanzo").chmod(0o755)
+    calls_file = home / "kanzo-calls"
+    (home / "kanzo-fail-once").write_text("")
+    out = run(BIN / "kanzo-sync")
+    comments = [json.loads(l)[1]["body"] for l in calls_file.read_text().splitlines() if json.loads(l)[0] == "add_comment"]
+    assert comments[0] == comments[1] and "comment not added" not in out, (comments, out)
+    calls_file.unlink(); (home / "kanzo-fail-always").write_text("")
+    out = run(BIN / "kanzo-sync")
+    assert "comment not added" in out and "may close the card again" in out, out
+    (home / "kanzo-fail-always").unlink(); calls_file.unlink()
+    # lonca#1751: the record of closed cards is state, not comments; a reopened card stays open whatever anyone comments
+    closed_state = home / ".local/state/lonca/kanzo-sync-closed.json"
+    assert "test#0" in json.loads(closed_state.read_text()), closed_state
+    board = json.loads((home / "board.json").read_text())
+    tasks = board["projects"][1]["tasks"]
+    for t in tasks:
+        if t["key"] == "test#10":
+            t["comments"] = []                       # erased marker: still reopened from state
+        elif t["key"] == "test#11":
+            t["comments"] = [{"body": "issue closed (own/repo#1)", "author": "kanzo-sync"}]
+    tasks.append({"key": "test#12", "title": "forged marker", "status": "doing", "url": "https://example.invalid/own/repo/issues/1",
+                  "comments": [{"body": "issue closed (own/repo#1)", "author": "kanzo-sync"}]})
+    (home / "board.json").write_text(json.dumps(board))
+    out = run(BIN / "kanzo-sync", "--dry-run")
+    assert "test#10: doing -> done" not in out and "test#10: issue closed (own/repo#1): card was reopened" in out, out
+    assert "test#12: doing -> done" in out and "test#12: issue closed (own/repo#1): card was reopened" not in out, out
+    # overlapping runs merge per card under the state lock; "PR open" is never a closed record
+    for mark, key, url in (("A", "test#20", "https://example.invalid/own/repo/issues/1"),
+                           ("B", "test#21", "https://example.invalid/own/repo/issues/1"),
+                           ("open", "test#22", "https://example.invalid/own/repo/pull/2")):
+        b = {"projects": [{"slug": "renamed", "repos": ["own/repo"], "tasks": [
+            {"key": key, "title": mark, "status": "doing", "url": url}]}]}
+        (home / f"board-{mark}.json").write_text(json.dumps(b))
+    (stubs / "kanzo").write_text('''#!/usr/bin/env python3
+import json, os, sys, time
+home = os.environ["HOME"]; mark = os.environ["MARK"]
+if sys.argv[1:] == ["export", "--format", "json"]:
+    sys.stdout.write(open(f"{home}/board-{mark}.json").read()); sys.exit(0)
+if sys.argv[1:] != ["mcp"]:
+    sys.exit(1)
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "kanzo", "version": "0"}}
+    if m["method"] == "tools/call":
+        a = m["params"]
+        if mark in ("A", "B") and a["name"] == "update_task":
+            open(f"{home}/writer-{mark}", "w").write("")
+            end = time.time() + 10
+            while not all(os.path.exists(f"{home}/writer-{w}") for w in ("A", "B")) and time.time() < end:
+                time.sleep(0.02)
+        result = {"content": [{"type": "text", "text": "ok"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}), flush=True)
+''')
+    (stubs / "kanzo").chmod(0o755)
+    (stubs / "gh").write_text("""#!/bin/sh
+case "$*" in
+  "auth status") echo "Logged in to example.invalid account fixture" ;;
+  *" user") echo '{"login":"fixture"}' ;;
+  *"/issues/1") echo '{"state":"closed"}' ;;
+  *"/issues/2") echo '{"state":"open","pull_request":{}}' ;;
+  *) echo '[]' ;;
+esac
+""")
+    (stubs / "gh").chmod(0o755)
+    writers = [subprocess.Popen([str(BIN / "kanzo-sync")], env={**env, "MARK": m}, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE) for m in ("A", "B")]
+    for p in writers:
+        o, e = p.communicate(timeout=20)
+        assert p.returncode == 0 and "Traceback" not in o + e, (o, e)
+    opened = subprocess.run([str(BIN / "kanzo-sync")], env={**env, "MARK": "open"}, text=True, capture_output=True)
+    assert opened.returncode == 0 and "test#22: doing -> review" in opened.stdout, (opened.stdout, opened.stderr)
+    recorded = json.loads(closed_state.read_text())
+    assert "test#20" in recorded and "test#21" in recorded and "test#22" not in recorded, recorded
+    # the brief's cards: "Card:" mid-line, a "Cards:" list, duplicates once, other `x#1` text ignored
+    brief = home / "cards.brief.md"
+    brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006; lonca#1555 / foo#9 (any separator)\nDiscard: bar#3\nCard: lonca#1554\nCard: baz#4 is NOT used\nCard: lonca#1554, then prose qux#5\nCard: ex#6 and ex#7\n")
+    assert run(BIN / "kanzo-sync", "cards", brief).split() == ["lonca#1554", "lonca#1006", "lonca#1555", "foo#9", "ex#6", "ex#7"], run(BIN / "kanzo-sync", "cards", brief)
+    brief.write_text("no card here\n")
+    assert run(BIN / "kanzo-sync", "cards", brief).strip() == ""
 
     # Read lanes on temp copies: watched when the copy's marker names a registered project, else not.
     (stubs / "hc").write_text("""#!/usr/bin/env python3
@@ -980,16 +1228,23 @@ with contextlib.ExitStack() as stack:
         path = rec["temp"] + "/lane.env"
         legacy = start(stack, ["sleep", "600"], dict(test_env, LONCA_LANE_ID="", LONCA_LANE_ENV=path))
         wait_for(legacy.pid, "LONCA_LANE_ENV=" + path, sleep=1)
+    lonca_registry.HELPER_GRACE_S = float(sys.argv[5]) if len(sys.argv) > 5 else 120
     print(json.dumps(lane_work(rec, agent.pid, shell_tools=sys.argv[3] != "direct")))
 """
     helper = "tail -f /dev/null & sleep 500 & "   # direct non-shell children
     tool = "sh -c 'tail -f /dev/null; true' mcp-server & "     # a tool shell's command, mentioning mcp-server
-    def probed(script, mode="shell", **expected):
-        return json.loads(run("python3", "-c", probe, str(BIN), script + "wait", mode, json.dumps(expected)))
+    def probed(script, mode="shell", grace="120", **expected):
+        return json.loads(run("python3", "-c", probe, str(BIN), script + "wait", mode, json.dumps(expected), grace))
     assert probed(helper, tail=1, sleep=1) == [], "a helper counted as work"
     assert probed(helper + tool, tail=2, sleep=1) == ["tail"], "tool command missed or helper counted"
     # an agent that runs its tool commands as direct children (no shell) is judged by start-up time instead
     assert probed("sleep 500 & ", "direct", sleep=1) == [], "start-up child counted"
+    # omp's own `omp __omp_worker_daemon_broker` child (started long after the agent) is not work; any other late direct child is
+    broker = home / "omp"; broker.write_text("#!/bin/sh\nsleep 500\n"); broker.chmod(0o755)
+    assert probed(f"sh {broker} __omp_worker_daemon_broker & ", "direct", "0", sleep=1) == [], "omp's broker daemon counted as work"
+    assert probed("sleep 500 & ", "direct", "0", sleep=1) == ["sleep"], "a late direct child is not a helper"
+    assert probed(f"sh {broker} -a -b __omp_worker_daemon_broker & ", "direct", "0", sleep=1) == [], "a flag before the broker name"
+    assert probed(f"sh {broker} --other-flag & ", "direct", "0", sleep=1) == ["sh", "sleep"], "only the broker is excluded"
     assert probed(helper, "detached") == ["sleep"], "a detached job missed"
     assert probed(helper, "legacy") == ["sleep"], "the legacy lane's private env path was missed"
     # stale_shells: a tool shell of the agent older than min_age (and what runs in it) is reported; helpers and young shells are not
@@ -1088,6 +1343,12 @@ finally:
                                          "extra": [{"address": "sess-1", "agent": "claude", "state": "live", "cwd": str(home)}]}))
             subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True)
             assert len(sent()) == 2, "the label did not silence the session"
+            # a lane may not run `hc label`: its message says to ask the lead; a lead session keeps the command
+            assert "silence this: hc label sess-1 lonca.keep-shells=1" in sent()[0], sent()[0]
+            terms.write_text(json.dumps({"lead-cwd": str(root), "sess-1": {"address": "sess-1", "foreground": {"pid": agent.pid}, "labels": {"lonca.run": "x"}},
+                                         "extra": [{"address": "sess-1", "agent": "claude", "state": "live", "cwd": str(home)}]}))
+            subprocess.run([str(BIN / "lane-watch")], env=lw_env, capture_output=True, text=True)
+            assert len(sent()) == 3 and "ask your lead to silence this" in sent()[2] and "a lane may not run hc label" in sent()[2], sent()
         finally:
             os.killpg(agent.pid, 9); agent.wait()
         terms.write_text(before)
@@ -1232,6 +1493,14 @@ finally:
         assert stat(state_of(ctemp))["closed_by"] == "lead"
         out = run(BIN / "lane-watch")   # its terminal finished (killed), no report: still never STALLED
         assert f"STALLED: close-{tag}" not in out, out
+    # no /proc (macOS): lane_work() cannot tell. The close still completes (marked closed, terminal stopped) and keeps worktree and temp
+    cwt, ctemp = new_lane("noproc")
+    terms.write_text(json.dumps({"lead-cwd": str(root), "close-noproc": {"state": "finished", "address": "t-np", "cwd": "x", "labels": {"lonca.run": str(ctemp)}, "exit_code": 129, "reason": "killed"}, "extra": []}))
+    noproc_close = ("import sys, runpy; sys.path.insert(0, %r); import lonca_registry; lonca_registry.lane_work = lambda *a, **k: None; "
+                    "sys.argv = ['lane-close', 'close-noproc', 'review round over']; runpy.run_path(%r, run_name='__main__')" % (str(BIN), str(BIN / "lane-close")))
+    r = subprocess.run(["python3", "-c", noproc_close], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and "closed close-noproc" in r.stdout and f"kept worktree {cwt} and lane temp: process scan unavailable" in r.stdout, r.stdout + r.stderr
+    assert cwt.is_dir() and ctemp.is_dir() and stat(state_of(ctemp))["closed_by"] == "lead", (r.stdout, stat(state_of(ctemp)))
     cwt, ctemp = new_lane("ignored")
     (cwt / ".env.local").touch()
     assert not run("git", "-C", cwt, "status", "--porcelain")
@@ -1263,12 +1532,12 @@ esac
     other.mkdir()
     ores = home / ".cache/ai-runs/test/other-twin/result"
     ores.parent.mkdir(parents=True)
-    twin_live_id = run(BIN / "lane-record", "close-twin", ended["gonedirty"][0], "", "fixture", "main", ores, "",
-                       "close/gonedirty", root, root, other).strip()
+    twin_live_id = run(BIN / "lane-record", "close-twin-other", ended["gonedirty"][0], "", "fixture", "main", ores, "",
+                       "close/twin-other", root, root, other).strip()   # another branch: the same one would retire the ended record
     with (home / "docker.volumes").open("a") as volumes:
         volumes.write(f"v-twin-live\tlonca-run-{twin_live_id}\nv-legacy\tlonca-lane-close-merged\n")
     f = Path(str(ores) + ".lane.json")
-    f.write_text(json.dumps(dict(json.loads(f.read_text()), started=time.time() - 3600)))
+    f.write_text(json.dumps(dict(json.loads(f.read_text()), name="close-twin", started=time.time() - 3600)))   # two records of one name, as an older `lane` left them (a new start retires the first)
     outsiders = []
     state = lambda: {tag: (cwt.is_dir(), ctemp.is_dir()) for tag, (cwt, ctemp) in ended.items()}
     removed_volumes = lambda: sorted(l.split()[-1] for l in docker_log.read_text().splitlines() if l.startswith("volume rm"))
@@ -1426,6 +1695,17 @@ print(r.lane_containers(rec), r.remove_lane_containers([rec]))
     r = subprocess.run([BIN / "lane", "--close", "close-stuck"], cwd=home, env={**env, "LONCA_CLOSE_WAIT": "1"}, text=True, capture_output=True)
     assert r.returncode == 1 and "still run" in r.stderr and cwt.is_dir() and "closed" not in stat(state_of(ctemp)), r.stdout + r.stderr
     (home / "kill.delay").unlink()
+    # a plain host process the lane started (a `sleep` from its shell, no container, no terminal) is running work: the close
+    # kills nothing, keeps worktree and temp, says what runs, and takes its mark back (lonca#1672)
+    cwt, ctemp = new_lane("hostjob")
+    job = subprocess.Popen(["sleep", "600"], cwd=cwt, env={**env, "LONCA_LANE_ID": close_id("hostjob")})
+    try:
+        r = closing("hostjob", ctemp=ctemp, LONCA_CLOSE_WAIT="1")
+        assert r.returncode == 1 and "worktree kept" in r.stderr and "still running for close-hostjob: sleep" in r.stderr, r.stdout + r.stderr
+        assert job.poll() is None and cwt.is_dir() and ctemp.is_dir() and "closed" not in stat(state_of(ctemp)), r.stdout + r.stderr
+    finally:
+        job.kill()
+        job.wait()
     # the undo takes back only this run's mark: a close lane-watch wrote meanwhile stays
     cwt, ctemp = new_lane(f"mark{LANE_N}")
     job = subprocess.Popen(["sleep", "600"], env={**env, "LONCA_LANE_ID": close_id(f"mark{LANE_N}")})
@@ -1585,7 +1865,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         assert checks[-1].is_dir() and checks[-1].parent == wt_base and checks[-1].name.startswith("read-check-") and checks[-1] != cwt, r.stdout
         assert run("git", "-C", path, "rev-parse", "HEAD").strip() == run("git", "-C", cwt, "rev-parse", "HEAD").strip()
         assert not run("git", "-C", path, "branch", "--show-current").strip(), "not detached"
-        assert r.stdout.split("\n")[2].startswith(f"cd {path} && ") and f"lonca-role {role} <brief-file>" in r.stdout, r.stdout
+        assert r.stdout.split("\n")[2].startswith(f"cd {shlex.quote(path)} && ") and f"{shlex.quote(str(BIN / 'lonca-role'))} {role} <brief-file>" in r.stdout, r.stdout
     # lonca-role refuses from a scratch folder (no project: the plugin's roles are invisible there); from a copy it passes that check
     scratch = home / "scratch-dir"; scratch.mkdir()
     (home / "brief.md").write_text("x")
@@ -1788,7 +2068,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     for f in BIN.iterdir():
         (home / "lonca/bin" / f.name).symlink_to(f)
     (home / "lonca/bin/lonca").unlink()
-    (home / "lonca/bin/lonca").write_text("#!/bin/sh\nexit 0\n"); (home / "lonca/bin/lonca").chmod(0o755)
+    (home / "lonca/bin/lonca").write_text('#!/bin/sh\n[ "$4" = codex ] && [ -e "$HOME/no-codex" ] && { echo "lane: ask your lead to run lonca init --agents codex" >&2; exit 1; }\nexit 0\n'); (home / "lonca/bin/lonca").chmod(0o755)
     (home / "lonca/shims").symlink_to(BIN.parent / "shims")
     # `lane --resume`: a new terminal in the same worktree with the same name, the same session, the fix request as its first prompt
     def resuming(tag, *a):
@@ -1817,6 +2097,12 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     ctemp_auto = temp / "lane-close-auto"
     cwt, ctemp = wt_base / "close-auto", ctemp_auto
     arrive("auto", cwt, ctemp)
+    rec_file = home / ".cache/ai-runs/test/close-auto/result.lane.json"   # a tampered record's tools never reach the launch line
+    good = rec_file.read_text(); tampered = json.loads(good); tampered.pop("plan", None); tampered["tools"] = "read;touch evil"
+    rec_file.write_text(json.dumps(tampered))
+    r = resuming("auto", str(fix))
+    assert r.returncode == 1 and "not one of the known sets" in r.stderr, (r.returncode, r.stderr)
+    rec_file.write_text(good)
     r = resuming("auto", str(fix))
     assert r.returncode == 0 and next(l for l in r.stdout.splitlines() if l.startswith("lane: resumed")).count(sid) == 1, (r.returncode, r.stderr[-600:], r.stdout[-300:])   # the id once
     run_line = calls.read_text()[calls.read_text().index("run --bg"):]   # the multi-line script is one logged call
@@ -1889,7 +2175,11 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     resumed_state = stat(state_of(ctemp_ot))
     upgraded_id = resumed_state["resumed_lane_id"]
     assert re.fullmatch(r"[0-9a-f]{32}", upgraded_id) and f"LONCA_LANE_ID={upgraded_id}" in run_line
-    assert "paused" not in resumed_state and json.loads(close_record("ot").read_text()) == old_record
+    # the record keeps every field the older run had; the resume adds the launch plan (written before the start, then confirmed)
+    after = json.loads(close_record("ot").read_text())
+    assert "paused" not in resumed_state and {k: after[k] for k in old_record} == old_record
+    assert after["agent"] == old_record["agent"] and after["slow"] == "" and after["tools"] == "", after
+    assert after["plan"]["state"] == "confirmed" and after["agent"] == old_record["agent"], after
     assert run("python3", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); "
                "from lonca_registry import lane_id; print(lane_id(json.load(open(sys.argv[2]))))",
                BIN, close_record("ot")).strip() == upgraded_id
@@ -2021,6 +2311,345 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     r = subprocess.run([BIN / "lane", "--resume", "close-nr", str(fix)], cwd=home, env={**env, "LONCA_READY_WAIT": "3"}, text=True, capture_output=True)
     assert r.returncode == 1 and "has not reported ready" in r.stderr and stat(state_of(ctemp))["paused"], r.stdout + r.stderr
     assert "send close-nr" not in calls.read_text()
+    # `lane --resume --agent`: another agent takes the lane over in the same worktree and branch (lonca#1555)
+    fake_secret = "AKIA" + "IOSFODNN7EXAMPLE"   # built at run time: a fake AWS key id in the old agent's transcript
+    def handing(tag, agent, *a):
+        return subprocess.run([BIN / "lane", "--resume", f"close-{tag}", "--agent", agent, *a], cwd=home, env=env, text=True, capture_output=True)
+    def handoff_run(tag, cwt, ctemp):
+        arrive(tag, cwt, ctemp); calls.write_text("")
+    def run_line_of():
+        return calls.read_text()[calls.read_text().index("run --bg"):]
+    # claude -> codex: a paused lane; the transcript holds a secret and the quota error
+    cwt, ctemp, res = paused_lane("hoc")
+    tlog = home / f".claude/projects/p/{sid}.jsonl"; tlog.parent.mkdir(parents=True, exist_ok=True)
+    tlog.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "user", "message": {"role": "user", "content": "please build the thing"}},
+        {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": f"I set aws_access_key_id={fake_secret} for the test"}]}},
+        {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "half way through the parser"}]}},
+        {"type": "assistant", "isApiErrorMessage": True, "apiError": "usage_limit_reached",
+         "message": {"role": "assistant", "content": [{"type": "text", "text": "You've hit your 5-hour limit"}]}}]) + "\n")
+    run("git", "-C", cwt, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "first slice of work")
+    (cwt / "half-done.txt").write_text("x")
+    put(**{"close-hoc": at("hoc", cwt, ctemp)})
+    assert pausing("hoc").returncode == 0
+    handoff_run("hoc", cwt, ctemp)
+    r = handing("hoc", "codex:gpt-5", str(fix))
+    assert r.returncode == 0 and "resumed close-hoc" in r.stdout and "NEW session" in r.stdout, r.stdout + r.stderr
+    rl = run_line_of()
+    assert f"--cwd {cwt}" in rl and "codex --no-daemon" in rl and "--resume" not in rl and "--session-id" not in rl and "handoff.md" in rl, rl
+    h = (ctemp / "handoff.md").read_text()
+    assert "first slice of work" in h and "half-done.txt" in h and "half way through the parser" in h and "5-hour limit" in h and "please build the thing" in h, h
+    assert fake_secret not in h and "withheld" in h and str(fix) in h and "Original brief" in h, h
+    assert (ctemp / "handoff.md").stat().st_mode & 0o777 == 0o600
+    rec = json.loads(close_record("hoc").read_text()); st = stat(state_of(ctemp))
+    assert rec["agent"] == "codex:gpt-5" and rec["session"] == "" and rec["handoffs"][0]["from"] == "claude:implementer" and rec["handoffs"][0]["to"] == "codex:gpt-5", (rec, r.stderr)
+    assert "paused" not in st and st.get("session") is None and st["round_items"] == ["1. fix it"], st
+    assert "could not clear" not in r.stderr and any("close-hoc" in l for l in run(BIN / "lanes", "--all").splitlines())   # the record is rewritten in place: the registry still knows the lane
+    assert "paused" not in st and rec["handoffs"][0]["state"] == "done", rec
+    # a handed-over lane has no stale claude session: the next watch reads the codex log, not the old transcript
+    # codex -> omp, the lane's terminal is gone and it was never paused (a stuck or dead agent)
+    cwt, ctemp, res = paused_lane("hoo", agent="codex:gpt", session="")
+    rollout = home / ".codex/sessions/2026/12/12/rollout-x.jsonl"; rollout.parent.mkdir(parents=True, exist_ok=True)
+    rollout.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "session_meta", "payload": {"id": "c-1", "cwd": str(cwt), "timestamp": "2026-12-12T00:00:00Z"}},
+        {"type": "event_msg", "payload": {"type": "agent_message", "message": "codex says: wiring the parser"}},
+        {"type": "event_msg", "payload": {"type": "task_complete", "error": {"message": "You've hit your usage limit"}}}]) + "\n")
+    put()
+    handoff_run("hoo", cwt, ctemp)
+    (cwt / "provider").mkdir(); (cwt / "provider/ma").write_text("x")   # a path the unquoted spec would expand to
+    r = handing("hoo", "omp:provider/m[ab]")
+    assert r.returncode == 0 and f"--cwd {cwt}" in run_line_of() and "omp --model 'provider/m[ab]'" in run_line_of(), r.stdout + r.stderr
+    h = (ctemp / "handoff.md").read_text()
+    assert "codex says: wiring the parser" in h and "No fix request" in h, h
+    assert json.loads(close_record("hoo").read_text())["agent"] == "omp:provider/m[ab]" and "paused" not in stat(state_of(ctemp))
+    assert json.loads(close_record("hoo").read_text())["handoffs"][-1]["state"] == "done"
+    # omp -> claude, the agent is live and idle (a limit message and a prompt): it is stopped first
+    cwt, ctemp, res = paused_lane("hol", agent="omp:provider/model", session="")
+    oplog = home / ".omp/agent/sessions/x/o.jsonl"; oplog.parent.mkdir(parents=True, exist_ok=True)
+    oplog.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "session", "id": "o-1", "cwd": str(cwt), "timestamp": "2026-12-12T00:00:00Z"},
+        {"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "omp says: parser tests next"}]}},
+        {"type": "message", "message": {"role": "assistant", "stopReason": "error", "errorStatus": 402, "errorMessage": "402 monthly quota exceeded"}}]) + "\n")
+    put(**{"close-hol": at("hol", cwt, ctemp)})
+    calls.write_text("")
+    (home / "run.py").write_text("(home / 'terms.json').write_text(json.dumps(%r))" % {"lead-cwd": str(root), "close-hol": at("hol", cwt, ctemp), "extra": [at("hol", cwt, ctemp)]})
+    (home / "killhook.py").write_text("(home / 'terms.json').write_text(json.dumps({'lead-cwd': %r})); (home / 'killed.json').unlink()" % str(root))   # the kill lands at once; the new terminal is not "killed"
+    r = handing("hol", "claude:implementer")
+    (home / "killhook.py").unlink()
+    assert r.returncode == 0 and "kill close-hol" in calls.read_text().splitlines(), r.stdout + r.stderr
+    rl = run_line_of()
+    assert f"--cwd {cwt}" in rl and "claude --agent" in rl and "--session-id" in rl and "--resume" not in rl, rl
+    h = (ctemp / "handoff.md").read_text()
+    assert "omp says: parser tests next" in h and "402 monthly quota exceeded" in h, h
+    new_sid = json.loads(close_record("hol").read_text())["session"]
+    assert re.fullmatch(r"[0-9a-f-]{36}", new_sid) and stat(state_of(ctemp))["session"] == new_sid
+    # a lane's omp helpers are lane state: a same-agent resume starts them again, not omp's own DeepSeek/GLM default
+    cwt, ctemp, res = paused_lane("oh", agent="omp:opencode-go/deepseek-v4.1-flash", session="")
+    edit("oh", slow="opencode-go/deepseek-v4.1-flash", smol="opencode-go/deepseek-v4.1-flash")
+    put(**{"close-oh": at("oh", cwt, ctemp)})
+    assert pausing("oh").returncode == 0
+    calls.write_text("")
+    arrive("oh", cwt, ctemp)
+    r = resuming("oh")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    rl = run_line_of()
+    assert "omp --model 'opencode-go/deepseek-v4.1-flash'" in rl and "--slow 'opencode-go/deepseek-v4.1-flash'" in rl and "--smol 'opencode-go/deepseek-v4.1-flash'" in rl, rl
+    # a restricted project fills an old record's unnamed helpers with the lane's own model when the resume plans the start
+    cwt, ctemp, res = paused_lane("on", agent="omp:opencode-go/deepseek-v4.1-flash", session="")
+    put(**{"close-on": at("on", cwt, ctemp)})
+    assert pausing("on").returncode == 0
+    marker = root / ".lonca.toml"; saved = marker.read_text()
+    marker.write_text('allowed_providers = ["opencode-go"]\n' + saved)
+    try:
+        calls.write_text(""); arrive("on", cwt, ctemp)
+        r = resuming("on")
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        rl = run_line_of()
+        assert "--slow 'opencode-go/deepseek-v4.1-flash'" in rl and "--smol 'opencode-go/deepseek-v4.1-flash'" in rl, rl
+        rec_on = json.loads(close_record("on").read_text())
+        assert rec_on["plan"]["state"] == "confirmed" and rec_on["slow"] == "opencode-go/deepseek-v4.1-flash", rec_on
+    finally:
+        marker.write_text(saved)
+    # a handoff to another omp provider rewrites the record's helpers, so the next plain resume starts the NEW ones
+    cwt, ctemp, res = paused_lane("oh2", agent="omp:github-copilot/test", session="")
+    edit("oh2", slow="github-copilot/claude-opus-5.5", smol="github-copilot/claude-sonnet-5.5")
+    put(**{"close-oh2": at("oh2", cwt, ctemp)})
+    arrive("oh2", cwt, ctemp)
+    r = handing("oh2", "omp:opencode-go/deepseek-v4.1-flash", "--slow", "opencode-go/deepseek-v4.1-flash",
+                "--smol", "opencode-go/deepseek-v4.1-flash")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    rec = json.loads(close_record("oh2").read_text())
+    assert rec["agent"] == "omp:opencode-go/deepseek-v4.1-flash" and rec["slow"] == "opencode-go/deepseek-v4.1-flash" \
+        and rec["smol"] == "opencode-go/deepseek-v4.1-flash", rec
+    rl = run_line_of()
+    assert "--slow 'opencode-go/deepseek-v4.1-flash'" in rl and "--smol 'opencode-go/deepseek-v4.1-flash'" in rl, rl
+    put(**{"close-oh2": at("oh2", cwt, ctemp)})
+    assert pausing("oh2").returncode == 0
+    arrive("oh2", cwt, ctemp)
+    r = resuming("oh2")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    rl = run_line_of()
+    assert "omp --model 'opencode-go/deepseek-v4.1-flash'" in rl and "--slow 'opencode-go/deepseek-v4.1-flash'" in rl \
+        and "github-copilot" not in rl, rl
+    # a plain resume re-checks the recorded agent too, and names the handoff command instead of starting outside the list
+    cwt, ctemp, res = paused_lane("orc", agent="claude:implementer", session=sid)
+    put(**{"close-orc": at("orc", cwt, ctemp)})
+    assert pausing("orc").returncode == 0
+    marker = root / ".lonca.toml"; saved = marker.read_text()
+    marker.write_text('allowed_providers = ["github-copilot"]\n' + saved)
+    try:
+        calls.write_text("")
+        r = resuming("orc")
+        assert r.returncode == 2 and "provider anthropic is not allowed" in r.stderr \
+            and "Hand it over with: lane --resume close-orc --agent" in r.stderr and "run --bg" not in calls.read_text(), (r.returncode, r.stderr)
+    finally:
+        marker.write_text(saved)
+    # a handoff to the same provider inherits the plan's helpers when none are named (the record itself has none)
+    cwt, ctemp, res = paused_lane("sp", agent="omp:opencode-go/deepseek-v4.1-flash", session="")
+    edit("sp", plan={"agent": "omp:opencode-go/deepseek-v4.1-flash", "slow": "opencode-go/deepseek-v4.1-flash",
+                     "smol": "opencode-go/deepseek-v4.1-flash", "tools": "", "state": "confirmed"})
+    put(**{"close-sp": at("sp", cwt, ctemp)})
+    arrive("sp", cwt, ctemp)
+    calls.write_text("")
+    r = handing("sp", "omp:opencode-go/other-model")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    rl = run_line_of()
+    assert "omp --model 'opencode-go/other-model'" in rl and "--slow 'opencode-go/deepseek-v4.1-flash'" in rl \
+        and "--smol 'opencode-go/deepseek-v4.1-flash'" in rl, rl
+    # a pending plan decides even with empty helpers: its "default" is never refilled from the old record's Copilot helpers
+    cwt, ctemp, res = paused_lane("med", agent="omp:github-copilot/test", session="")
+    edit("med", slow="github-copilot/claude-opus-5.5", smol="github-copilot/claude-sonnet-5.5",
+         plan={"agent": "omp:opencode-go/other-model", "slow": "", "smol": "", "tools": "", "state": "pending"})
+    put(**{"close-med": at("med", cwt, ctemp)})
+    assert pausing("med").returncode == 0
+    arrive("med", cwt, ctemp)
+    calls.write_text("")
+    r = resuming("med")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    rl = run_line_of()
+    assert "omp --model 'opencode-go/other-model'" in rl and "--slow" not in rl and "--smol" not in rl, rl
+    # a handoff across providers decides anew: in a restricted project both helpers become the new lane's model
+    cwt, ctemp, res = paused_lane("xp", agent="omp:github-copilot/test", session="")
+    edit("xp", slow="github-copilot/claude-opus-5.5", smol="github-copilot/claude-sonnet-5.5")
+    put(**{"close-xp": at("xp", cwt, ctemp)})
+    arrive("xp", cwt, ctemp)
+    marker = root / ".lonca.toml"; saved = marker.read_text()
+    marker.write_text('allowed_providers = ["github-copilot", "opencode-go"]\n' + saved)
+    try:
+        r = handing("xp", "omp:opencode-go/other-model")
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        rl = run_line_of()
+        assert "--slow 'opencode-go/other-model'" in rl and "--smol 'opencode-go/other-model'" in rl and "github-copilot" not in rl, rl
+    finally:
+        marker.write_text(saved)
+    # a stale-session retry reads the stored plan: the helpers named on this resume survive the re-exec
+    cwt, ctemp, _ = paused_lane("stale2", agent="omp:opencode-go/deepseek-v4.1-flash", session="")
+    oplog = home / ".omp/agent/sessions/y/s2.jsonl"; oplog.parent.mkdir(parents=True, exist_ok=True)
+    oplog.write_text(json.dumps({"type": "session", "id": "o-2", "cwd": str(cwt),
+                                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n")
+    put(**{"close-stale2": at("stale2", cwt, ctemp)})
+    assert pausing("stale2").returncode == 0
+    live_now = at("stale2", cwt, ctemp); dead = dict(live_now, state="finished")
+    # both the first start and the retry end at once: the point is what the retry launches, not that it becomes ready
+    (home / "run.py").write_text("(home / 'terms.json').write_text(json.dumps(%r))" % {"lead-cwd": str(root), "close-stale2": dead, "extra": [dead]})
+    calls.write_text("")
+    r = resuming("stale2", "--slow", "opencode-go/deepseek-v4.1-flash", "--smol", "opencode-go/deepseek-v4.1-flash")
+    assert "session o-2 could not be resumed" in r.stderr and "no session id" in r.stderr, (r.returncode, r.stderr)
+    retried = calls.read_text().rsplit("run --bg", 1)[1] if "run --bg" in calls.read_text() else ""
+    assert "--slow 'opencode-go/deepseek-v4.1-flash'" in retried and "--smol 'opencode-go/deepseek-v4.1-flash'" in retried, retried
+    rec_stale = json.loads(close_record("stale2").read_text())
+    assert rec_stale["plan"]["state"] == "pending" and rec_stale["plan"]["slow"] == "opencode-go/deepseek-v4.1-flash", rec_stale
+    # a lane whose agent is still working is refused, nothing changes
+    cwt, ctemp, res = paused_lane("how")
+    put(**{"close-how": at("how", cwt, ctemp, status="working")})
+    r = handing("how", "codex:gpt-5")
+    assert r.returncode == 1 and "not idle" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stdout + r.stderr
+    assert json.loads(close_record("how").read_text())["agent"] == "claude:implementer"
+    # an agent in hc state "error" whose session log ends in a provider limit can be handed over (lonca#1723); any other "error" cannot
+    sid2 = "22222222-2222-4222-8222-222222222222"
+    (home / f".claude/projects/p/{sid2}.jsonl").write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "hi"}}) + "\n")
+    for tag, session, ok in (("hel", sid, True), ("hen", sid2, False)):
+        cwt, ctemp, res = paused_lane(tag, session=session)
+        put(**{f"close-{tag}": at(tag, cwt, ctemp, status="error")})
+        if ok:
+            term = at(tag, cwt, ctemp)
+            (home / "run.py").write_text("(home / 'killed.json').unlink(missing_ok=True); (home / 'terms.json').write_text(json.dumps(%r))" % {"lead-cwd": str(root), f"close-{tag}": term, "extra": [term]})   # the new terminal lives after the kill
+        calls.write_text("")
+        r = handing(tag, "codex:gpt-5")
+        assert (r.returncode == 0) == ok and (ok or "not pausing" in r.stderr), (tag, r.stdout, r.stderr)
+        assert ok == (json.loads(close_record(tag).read_text())["agent"] == "codex:gpt-5"), tag
+    # a refused handoff stops nothing: every static refusal comes before the live idle agent is paused
+    def refused(tag, agent, why, **fields):
+        cwt, ctemp, res = paused_lane(tag)
+        edit(tag, **fields)
+        put(**{f"close-{tag}": at(tag, cwt, ctemp)})
+        calls.write_text("")
+        r = handing(tag, agent)
+        st = stat(state_of(ctemp))
+        assert r.returncode != 0 and why in r.stderr, (tag, r.stdout, r.stderr)
+        assert not any(l.startswith("kill") for l in calls.read_text().splitlines()) and "paused" not in st, (tag, calls.read_text(), st)
+        assert json.loads(close_record(tag).read_text())["agent"] == "claude:implementer" and not (ctemp / "handoff.md").exists()
+    refused("hob", "codex:gpt-5", "browser lane", browser=True)
+    refused("hom", "codex:gpt-5", "brief of close-hom is gone", brief=str(home / "no-such-brief.md"))
+    refused("hot", "codex:gpt-5", "temp folder of close-hot is gone", temp=str(home / "no-such-temp"))
+    refused("hor", "claude:no-such-role", "unknown Claude role")
+    refused("hog", "claude:implementer:bad/*", "bad agent spec")
+    refused("hoe", "omp:", "bad agent spec")
+    refused("hoq", "omp:a*", "bad agent spec")
+    (home / "no-codex").touch()   # the project is not set up for codex: refused before the live idle agent is touched
+    refused("hop", "codex:gpt-5", "ask your lead to run lonca init --agents codex")
+    assert "handoffs" not in json.loads(close_record("hop").read_text())
+    (home / "no-codex").unlink()
+    # an agent that never reports ready: the attempt is `failed`, the lane keeps its agent, the next attempt records `from` correctly
+    cwt, ctemp, res = paused_lane("hof")
+    put(**{"close-hof": at("hof", cwt, ctemp)})
+    assert pausing("hof").returncode == 0
+    silent = dict(at("hof", cwt, ctemp), status=None, agent="claude")
+    put()
+    (home / "run.py").write_text("(home / 'terms.json').write_text(json.dumps(%r))" % {"lead-cwd": str(root), "close-hof": silent, "extra": [silent]})
+    r = subprocess.run([BIN / "lane", "--resume", "close-hof", "--agent", "codex:gpt-5"], cwd=home, env={**env, "LONCA_READY_WAIT": "3"}, text=True, capture_output=True)
+    rec = json.loads(close_record("hof").read_text())
+    assert r.returncode == 1 and rec["agent"] == "claude:implementer" and [h["state"] for h in rec["handoffs"]] == ["failed"], (r.stderr, rec)
+    put(); handoff_run("hof", cwt, ctemp)
+    (ctemp / "handoff.md").chmod(0o644)
+    r = handing("hof", "omp:provider/model")
+    rec = json.loads(close_record("hof").read_text())
+    assert r.returncode == 0 and rec["agent"] == "omp:provider/model", r.stderr
+    assert [(h["from"], h["to"], h["state"]) for h in rec["handoffs"]] == [("claude:implementer", "codex:gpt-5", "failed"), ("claude:implementer", "omp:provider/model", "done")], rec
+    assert (ctemp / "handoff.md").stat().st_mode & 0o777 == 0o600   # the first attempt's file was loosened below; rewritten tight
+    # the record is rewritten atomically and stays registered; a crash mid-write leaves the old record
+    probe = """
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import lonca_registry as r
+def mine():
+    return [x for _, x in r.records(r.registered()) if x["name"] == "close-hof"]
+rec = mine()[0]
+f = Path(rec["result"] + ".lane.json"); before = f.read_bytes()
+real = os.replace
+def crash(a, b, *k):
+    if str(b) == str(f):
+        raise OSError("crash")
+    return real(a, b, *k)
+os.replace = crash
+try:
+    r.rewrite_record(rec, lambda o: {**o, "x": 1}); sys.exit("no crash")
+except OSError:
+    pass
+os.replace = real
+assert f.read_bytes() == before and mine(), "the old record and its registration survive a crash"
+assert not [p for p in f.parent.iterdir() if p.name.startswith(f.name + ".")], "no temp file left"
+r.rewrite_record(rec, lambda o: {**o, "x": 1})
+assert json.loads(f.read_bytes())["x"] == 1 and mine(), "rewritten and still registered"
+real_save = r.save
+def flaky(path, data, **k):   # a crash after the rename, before the receipt names only the new file
+    if "alt" not in data and "identity" in data and "path" in data:
+        raise OSError("crash")
+    return real_save(path, data, **k)
+r.save = flaky
+r.rewrite_record(rec, lambda o: {**o, "y": 2})
+r.save = real_save
+assert json.loads(f.read_bytes())["y"] == 2 and mine(), "between the rename and the second receipt write the lane is still registered"
+r.save = flaky   # a second crash right after the first: the receipt still names the file that is there
+(f.parent / (f.name + ".leftover")).write_text("x")
+r.rewrite_record(rec, lambda o: {**o, "z": 3})
+r.save = real_save
+assert json.loads(f.read_bytes())["z"] == 3 and mine(), "a chained crash keeps the lane registered"
+assert not (f.parent / (f.name + ".leftover")).exists(), "leftover temp files are removed by the next rewrite"
+print("record ok")
+"""
+    r = subprocess.run(["python3", "-c", probe, str(BIN)], env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and "record ok" in r.stdout, r.stdout + r.stderr
+    # a spec reaches the launch command as one quoted word (plain starts too): no raw ${agent#...} splice is left in bin/lane
+    assert not re.findall(r'cmd="[^"]*\$\{agent#', (BIN / "lane").read_text()), "unquoted agent spec in the launch command"
+    (home / "g").mkdir(exist_ok=True); (home / "g/ma").write_text("x")   # the unquoted spec would expand to this path
+    sq_line = re.search(r"^sq\(\) .*$", (BIN / "lane").read_text(), re.M).group(0)
+    sq = subprocess.run(["sh", "-c", sq_line + "\n" + 'eval "printf %s $(sq "g/m[ab] it")"'], cwd=home, text=True, capture_output=True)
+    assert sq.stdout == "g/m[ab] it", (sq.stdout, sq.stderr)
+    # roles come from the plugin's agents and the project's own `.claude/agents/<role>.md`: a spec that started before still starts
+    spec = lambda *a: subprocess.run(["python3", "-I", str(BIN / "lonca_agent.py"), *a], text=True, capture_output=True)
+    assert spec("claude:implementer:sonnet", str(root)).returncode == 0 and spec("claude:myrole", str(root)).returncode != 0
+    (root / ".claude/agents").mkdir(parents=True, exist_ok=True); (root / ".claude/agents/myrole.md").write_text("---\nname: myrole\n---\n")
+    assert spec("claude:myrole:opus", str(root)).returncode == 0 and spec("claude:myrole").returncode != 0
+    # the role resolves to the agent the lane starts: `lonca:<role>` for a plugin role while the plugin is on, a bare name for a project-local one
+    settings = root / ".claude/settings.local.json"; settings.parent.mkdir(exist_ok=True)
+    named = lambda role: subprocess.run([BIN / "lonca-project", "--claude-agent", role, str(root)], text=True, capture_output=True).stdout.strip()
+    for plugin, expect in ((True, ("lonca:implementer", "myrole")), (False, ("implementer", "myrole"))):
+        settings.write_text(json.dumps({"enabledPlugins": {"lonca@lonca": plugin}}))
+        assert (named("implementer"), named("myrole")) == expect, (plugin, named("implementer"), named("myrole"))
+    (root / ".claude/agents/implementer.md").write_text("---\nname: implementer\n---\n")   # a project agent that shares a plugin role's name wins
+    for plugin in (True, False):
+        settings.write_text(json.dumps({"enabledPlugins": {"lonca@lonca": plugin}}))
+        assert named("implementer") == "implementer", (plugin, named("implementer"))
+    (root / ".claude/agents/implementer.md").unlink()
+    settings.unlink()
+    # the lead is not a lane role, whatever the project has
+    (root / ".claude/agents/lead.md").write_text("---\nname: lead\n---\n")
+    assert spec("claude:lead", str(root)).returncode != 0 and spec("claude:lead:opus").returncode != 0
+    (root / ".claude/agents/lead.md").unlink()
+    # no /proc (macOS): "cannot tell" is not "nothing runs": a gone terminal's lane is not handed over
+    cwt, ctemp, res = paused_lane("hon")
+    put()
+    noproc = ("import sys, runpy; sys.path.insert(0, %r); import lonca_registry; lonca_registry.lane_work = lambda *a, **k: None; "
+              "sys.argv = ['lane-pause', 'prepare', 'close-hon']; runpy.run_path(%r, run_name='__main__')" % (str(BIN), str(BIN / "lane-pause")))
+    r = subprocess.run(["python3", "-c", noproc], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode != 0 and "cannot tell whether" in r.stderr and "paused" not in stat(state_of(ctemp)), r.stdout + r.stderr
+    r = subprocess.run([BIN / "lane-pause", "prepare", "close-hon"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and stat(state_of(ctemp))["paused"], r.stdout + r.stderr   # with /proc and nothing running it goes on
+    # an unknown agent is refused before anything is touched
+    r = handing("how", "nope:x")
+    assert r.returncode != 0 and "unknown agent" in r.stderr, r.stderr
+    # a provider the project does not allow is refused by the same parser `lane` uses, and names the list
+    marker = root / ".lonca.toml"
+    saved = marker.read_text()
+    marker.write_text('allowed_providers = ["github-copilot"]\n' + saved)
+    try:
+        refused("prov", "omp:openrouter/x", "provider openrouter is not allowed in this project (allowed_providers: github-copilot)")
+        r = handing("prov", "claude:implementer")
+        assert r.returncode != 0 and "provider anthropic is not allowed" in r.stderr, r.stderr
+    finally:
+        marker.write_text(saved)
     # round 2. ai-cleanup removing a merged paused lane's worktree takes the paused state with it
     cwt, ctemp, _ = paused_lane("mrg")
     put(**{"close-mrg": at("mrg", cwt, ctemp)})
@@ -2036,7 +2665,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     assert not cwt.exists() and "paused" not in stat(state_of(ctemp)), (cwt.exists(), stat(state_of(ctemp)))
     # 8. a pause that stopped halfway (mark set, agent alive): lane-watch finishes it when idle, takes the mark back when working,
     # and leaves a lane being resumed alone
-    for tag, status, extra_state in (("crash1", "done", {}), ("crash2", "working", {}), ("crash3", "done", {"resuming_at": time.time()})):
+    for tag, status, extra_state in (("crash1", "done", {}), ("crash2", "working", {}), ("crash3", "done", {"resuming_at": time.time()}), ("crash4", "error", {})):   # crash4: provider limit, lane-watch leaves it for the lead (pr92)
         cwt, ctemp, _ = paused_lane(tag, result=False)
         f = state_of(ctemp); f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps({"paused": True, "paused_at": time.time() - 900, "session": sid, **extra_state}))
@@ -2046,20 +2675,88 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         killed = f"kill close-{tag}" in calls.read_text().splitlines()
         assert killed == (tag == "crash1"), (tag, out, calls.read_text())
         assert bool(stat(f).get("paused")) == (tag != "crash2"), (tag, stat(f))
-        assert (f"{'close-' + tag}: paused mark but its agent runs" in out) == (tag != "crash3"), (tag, out)
+        assert (f"{'close-' + tag}: paused mark but its agent runs" in out) == (tag not in ("crash3", "crash4")), (tag, out)
     shutil.rmtree(home / "lonca")
     (home / "lonca").symlink_to(BIN.parent)
     # Receipts of files that are not lane records are skipped, not fatal, for every record reader.
     bad = home / ".cache/ai-runs/test/bad"
     bad.mkdir(parents=True)
-    for n, data in enumerate(({"repo": str(root), "base": "-", "project": str(home / "copies")}, ["not", "a", "record"])):
-        (bad / f"{n}.lane.json").write_text(json.dumps(data))
-        run("python3", "-c", "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
-            "from lonca_registry import remember; remember(Path(sys.argv[2]), 'lane', Path(sys.argv[3]))",
-            str(BIN), str(root), str(bad / f"{n}.lane.json"))
+    lane = {"name": "invalid-fixture", "repo": str(root), "worktree": str(root), "project": str(root),
+            "temp": str(temp), "base": "main", "branch": "main", "card": "test#2", "lead": ""}
+    for n, raw in enumerate(("{", "[]", json.dumps({"repo": str(root), "base": "-"}))):
+        (bad / f"{n}.lane.json").write_text(raw)
+    for field, value in (("branch", ["main"]), ("card", {}), ("started", "yesterday"), ("repo", "bad\u0000path")):
+        result = str(bad / field)
+        Path(result + ".lane.json").write_text(json.dumps({**lane, field: value, "result": result}))
+    result = str(bad / "nan")
+    Path(result + ".lane.json").write_text(json.dumps({**lane, "started": float("nan"), "result": result}))
+    for field in ("base", "temp"):
+        result = str(bad / ("missing-" + field))
+        incomplete = {**lane, "result": result, "name": "incomplete-fixture"}
+        del incomplete[field]
+        Path(result + ".lane.json").write_text(json.dumps(incomplete))
+    run("python3", "-c", "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+        "from lonca_registry import remember, STATE, key; root, folder = map(Path, sys.argv[2:]); "
+        "[remember(root, 'lane', p) for p in folder.glob('*.lane.json')]; "
+        "(STATE / 'activity' / key(root) / 'lane' / 'bad.json').write_text('[]')",
+        BIN, root, bad)
+    good_temp = temp / "lane-valid-record"
+    good_temp.mkdir()
+    run(BIN / "lane-record", "valid-fixture", root, "", "fixture", "main",
+        bad / "valid", "test#2", "main", root, root, good_temp)
+    # A lane of another registered project naming a card of this board never sets that card's url (isolation).
+    root_b = home / "project-b"
+    root_b.mkdir()
+    run("git", "-C", root_b, "init", "-q")
+    run("git", "-C", root_b, "remote", "add", "origin", "https://example.invalid/proj/b.git")
+    (root_b / ".lonca.toml").write_text('name = "projb"')
+    common_b = root_b / ".git"
+    st_b = common_b.stat()
+    (registry / (hashlib.sha256(os.fsencode(root_b)).hexdigest() + ".json")).write_text(json.dumps({"root": str(root_b), "repos": {str(root_b): {
+        "ready": True, "common": str(common_b), "identity": [st_b.st_dev, st_b.st_ino]}}}))
+    temp_b = temp / "lane-b-record"
+    temp_b.mkdir()
+    run(BIN / "lane-record", "b-fixture", root_b, "", "fixture", "main", bad / "b", "test#5", "main", root_b, root_b, temp_b)
+    # Older records may lack both the lead and the run folder identity needed for cleanup.
+    good_record = bad / "valid.lane.json"
+    good_data = json.loads(good_record.read_bytes())
+    del good_data["run_id"]
+    del good_data["lead"]
+    good_data["card"] = "test#2 test#3"   # a lane with several cards: the PR url goes on each
+    good_record.write_text(json.dumps(good_data))
+    board["projects"][0]["tasks"] += [{"key": "test#2", "status": "doing"}, {"key": "test#3", "status": "doing"}, {"key": "test#5", "status": "doing"}]
+    (stubs / "kanzo").write_text("#!/bin/sh\necho '" + json.dumps(board) + "'\n")
+    gh.write_text("""#!/bin/sh
+case "$*" in
+  "auth status") echo "Logged in to example.invalid account fixture" ;;
+  *" user") echo '{"login":"fixture"}' ;;
+  "pr list --head main "*) echo "https://example.invalid/own/repo/pull/2" ;;
+  *"/issues/1") echo '{"state":"closed"}' ;;
+  *"/issues/2") echo '{"state":"open","pull_request":{}}' ;;
+  *) echo '[]' ;;
+esac
+""")
     run(BIN / "lane-watch", "--dry-run")
-    run(BIN / "ai-cleanup", "--dry-run")   # the other record readers accept the mapped record
-    run(BIN / "kanzo-sync", "--dry-run")
+    run(BIN / "ai-cleanup", "--dry-run")
+    listed = run(BIN / "lanes", "--all")
+    assert "valid-fixture" in listed and "invalid-fixture" not in listed, listed
+    synced = run(BIN / "kanzo-sync", "--dry-run")
+    assert "test#2: url -> https://example.invalid/own/repo/pull/2 (lane valid-fixture)" in synced, synced
+    assert "test#2: doing -> review: PR open" in synced, synced
+    assert "test#3: url -> https://example.invalid/own/repo/pull/2 (lane valid-fixture)" in synced, synced
+    assert "test#5: not linked to a PR of lane b-fixture" in synced and "test#5: url ->" not in synced, synced
+    scanned = subprocess.run(["python3", "-c",
+                              "import sys; sys.path.insert(0, sys.argv[1]); from lonca_registry import records, registered; "
+                              "projects = registered(); list(records(projects)); list(records(projects))", BIN],
+                             cwd=home, env=env, capture_output=True, text=True, check=True)
+    for field in ("base", "temp"):
+        expected = f"skipped lane record {bad / ('missing-' + field + '.lane.json')}: missing {field}"
+        assert scanned.stderr.splitlines().count(expected) == 1, scanned.stderr
+    for name, why in (("1", "not a JSON object"), ("branch", "branch is not a string"), ("card", "card is not a string"),
+                      ("started", "started is not a finite number"), ("nan", "started is not a finite number"),
+                      ("repo", "repo holds a NUL byte"), ("0", "unreadable (JSONDecodeError")):
+        line = [l for l in scanned.stderr.splitlines() if l.startswith(f"skipped lane record {bad / (name + '.lane.json')}: ")]
+        assert len(line) == 1 and why in line[0], (name, scanned.stderr)
     (stubs / "kanzo").write_text("#!/bin/sh\nexec /bin/sleep 30\n")
     hung_kanzo = subprocess.run([BIN / "kanzo-sync", "--dry-run"], env={**env, "LONCA_KANZO_SYNC_TIMEOUT": "0.2"},
                                  capture_output=True, text=True, timeout=10)
@@ -2068,7 +2765,13 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     gone_result.parent.mkdir()
     Path(str(gone_result) + ".lane.json").write_text(json.dumps({
         "name": "gone-fixture", "lead": "lead-1", "result": str(gone_result), "worktree": str(home / "gone-worktree")}))
+    kept_result = home / ".cache/ai-runs/test/gone-kept/result"
+    kept_result.parent.mkdir()
+    Path(str(kept_result) + ".lane.json").write_text(json.dumps({   # gone, but its checkout is still there
+        "name": "gone-kept-fixture", "lead": "lead-1", "result": str(kept_result), "worktree": str(home)}))
     terms.write_text(json.dumps({"lead-cwd": str(root)}))
+    assert "gone-kept-fixture" not in run("env", "HC_TERMINAL_ID=lead-1", BIN / "lanes", "--mine")
+    assert "gone-kept-fixture" in run("env", "HC_TERMINAL_ID=lead-1", BIN / "lanes", "--mine", "--all")
     assert "gone-fixture" not in run("env", "HC_TERMINAL_ID=lead-1", BIN / "lanes", "--mine")
     assert "gone-fixture" in run("env", "HC_TERMINAL_ID=lead-1", BIN / "lanes", "--mine", "--all")
 

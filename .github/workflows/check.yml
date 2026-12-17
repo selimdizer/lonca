@@ -21,6 +21,8 @@ jobs:
         run: python3 .github/changelog-guard.py "$HEAD_REF" HEAD^1 HEAD
         env:
           HEAD_REF: ${{ github.head_ref }}
+      - name: Our skills match the format (vendored skills skipped)
+        run: python3 .github/skills-check.py
       - name: Changelog fragments of this repo are valid
         run: python3 bin/changelog-build --check
       - name: Changelog fragments build and guard
@@ -37,7 +39,9 @@ jobs:
           done
       # Owner-shell operations. Lane shims deliberately block init, migrate and remove.
       - name: Project setup, migration preview, migration and uninstall (disposable HOME)
-        run: python3 .github/per-project.py
+        run: |
+          python3 .github/per-project.py --smoke
+          python3 .github/per-project.py
       - name: lonca doctor (healthy and broken homes - tools, links, hooks, timers, checkout, plugin version)
         run: python3 .github/doctor.py
       - name: Survey fixes (card slug, memory group, rmtemp, lane memory cap)
@@ -50,6 +54,10 @@ jobs:
         run: python3 .github/lane-done.py
       - name: Stuck lanes (blocked status, session-log limit errors per harness, PR state, repeated NEEDS_WORK)
         run: python3 .github/stuck-lanes.py
+      - name: One registry record per lane name (start retires an ended lane, refuses a live one, repair, terminal pick)
+        run: python3 .github/lane-names.py
+      - name: lane --approve
+        run: python3 .github/lane-approve.py
       - name: Questions ledger (ids, answer, drop, concurrent adds)
         run: python3 .github/questions.py
       - name: leads --ask (fake hc)
@@ -166,7 +174,7 @@ jobs:
           mkdir -p $H/Work/Utf && printf '\377\376' > $H/Work/Utf/.lonca.toml
           test "$(rc $H/Work/Utf)" = 2 && if mcp $H/Work/Utf 2> $H/err; then exit 1; fi; grep -q "not starting deja" $H/err
           mkdir -p $H/Work/Empty && : > $H/Work/Empty/.lonca.toml && rc $H/Work/Empty | tail -1 | grep -qx 0
-          mkdir -p $H/fake && cp bin/deja-mcp bin/deja-scope bin/claude_session.py $H/fake/ && printf '#!/bin/sh\necho Traceback >&2\nexit 1\n' > $H/fake/lonca-project && chmod +x $H/fake/lonca-project
+          mkdir -p $H/fake && cp bin/deja-mcp bin/deja-scope bin/claude_session.py bin/lonca_registry.py $H/fake/ && printf '#!/bin/sh\necho Traceback >&2\nexit 1\n' > $H/fake/lonca-project && chmod +x $H/fake/lonca-project
           if (cd $O && env -u DEJA_POLICY_FILE HOME="$H" PATH="$H/bin:$PATH" $H/fake/deja-mcp 2> $H/err); then exit 1; fi; grep -q "not starting deja" $H/err
           # an unreadable marker (mode 000) and a broken [lane.env] read: exit 2, one line, no traceback
           mkdir -p $H/Work/Perm && touch $H/Work/Perm/.lonca.toml && chmod 000 $H/Work/Perm/.lonca.toml
@@ -191,7 +199,8 @@ jobs:
           sleep 1
           git -C $O/o-api init -q && git -C $O/o-api -c user.name=t -c user.email=t@t commit -q --allow-empty -m i && git -C $O/o-api worktree add -q $H/.herdr/worktrees/Other-o-api/br
           HOME="$H" python3 - <<PY
-          import runpy, pathlib
+          import runpy, pathlib, sys
+          sys.path.insert(0, 'bin')
           m = runpy.run_path('bin/lonca')
           p = m['unscoped_deja'](m['deja_servers'](), pathlib.Path('$R'), '$f')
           want = open('$H/pids').read().split()[:2]
@@ -228,7 +237,7 @@ jobs:
           test ! -e "$H/.local/bin/lane" && test ! -e "$H/.local/bin/lane-done"
   macos-smoke:
     runs-on: macos-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     name: macOS smoke (Python 3.9)
     steps:
       - uses: actions/checkout@v4

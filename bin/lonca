@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import base64
+from contextlib import nullcontext, redirect_stdout
 from datetime import datetime
 import fcntl
 import hashlib
@@ -17,6 +18,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from lonca_registry import PROJECT_MARKERS as MARKERS
+
 SRC = Path(__file__).resolve().parent.parent
 HOME = Path.home().resolve()
 REGISTRY = HOME / ".local/state/lonca/projects"
@@ -24,10 +27,10 @@ HOOKS = str(HOME / "lonca/git-hooks")
 PLUGIN = "lonca@lonca"
 SETTINGS = ".claude/settings.local.json"
 IMPORT = "@~/lonca/AGENTS.md"
-MARKERS = (".lonca.toml", "lonca.toml")
 RULES = "Read ~/lonca/AGENTS.md before you start: it holds the Lonca rules for this project."
 # Project MCP and rules files of the other agent CLIs, the paths their own docs name (lonca#361).
 # bin/lane copies the opencode, pi, grok and agy files into lane worktrees: keep both lists the same.
+# Grok reads Markdown files in each ancestor's .grok/rules/: https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/12-project-rules.md#rules-directories
 OTHER = {"opencode": (".opencode/opencode.json",),
          "copilot": (".github/mcp.json", ".github/instructions/lonca.instructions.md"),
          "pi": (".pi/mcp.json", ".pi/APPEND_SYSTEM.md"),
@@ -36,7 +39,9 @@ OTHER = {"opencode": (".opencode/opencode.json",),
 AGENTS = ("claude", "codex", *OTHER)
 # Copilot applies an .instructions.md file only to the paths in its applyTo header.
 APPLY_ALL = b'---\napplyTo: "**"\n---\n'
+ALWAYS_ON = b'---\ntrigger: always_on\n---\n'
 NOT_JSON = "has comments or is not plain JSON; edit it by hand or remove the comments"
+RULE_HEADERS = {"lonca.instructions.md": APPLY_ALL, "lonca.md": ALWAYS_ON}
 
 
 def loads(path, data):
@@ -246,8 +251,9 @@ def undo_file(path, before, installed, current):
                 raise ValueError(f"ambiguous edits in {path}; preserve your custom settings before removal")
     elif path.name in ("CLAUDE.local.md", "exclude", "AGENTS.md", "APPEND_SYSTEM.md", "lonca.md", "lonca.instructions.md"):
         cleaned = without_lines(original, installed or b"", current)
-        if path.name == "lonca.instructions.md" and before is None and cleaned.strip():
-            cleaned = APPLY_ALL + cleaned  # the owner's own lines stay applied
+        header = RULE_HEADERS.get(path.name)
+        if before is None and header and (installed or b"").startswith(header) and cleaned.strip():
+            cleaned = header + cleaned  # Keep the activation header with the owner's own lines.
     elif path.name == "lonca.rules" and installed:
         rules = (SRC / "config/codex-rules/default.rules").read_bytes()
         cleaned = current.replace(rules, b"", 1) if rules not in original else current
@@ -436,11 +442,7 @@ class Project:
         if IMPORT.encode() not in old.splitlines():
             self.write(path, append(old, IMPORT))
 
-    def init_repo(self, repo, common, agents, policy):
-        identity = [common.stat().st_dev, common.stat().st_ino]
-        rec = self.data["repos"].setdefault(str(repo), {"common": str(common), "identity": identity})
-        if rec["common"] != str(common) or rec["identity"] != identity:
-            raise ValueError(f"{repo} now points to a different git directory")
+    def repo_paths(self, repo, agents):
         names = []
         if (repo / ".lonca.toml").as_posix() in self.data["files"]:
             names.append(".lonca.toml")
@@ -449,9 +451,16 @@ class Project:
         if "codex" in agents:
             names.extend([".codex/config.toml", ".codex/hooks.json", ".codex/rules/lonca.rules"])
         names.extend(name for agent in agents for name in OTHER.get(agent, ()))
-        paths = {name: personal(repo, name) for name in names}
+        return {name: personal(repo, name) for name in names}
+
+    def init_repo(self, repo, common, agents, policy):
+        identity = [common.stat().st_dev, common.stat().st_ino]
+        rec = self.data["repos"].setdefault(str(repo), {"common": str(common), "identity": identity})
+        if rec["common"] != str(common) or rec["identity"] != identity:
+            raise ValueError(f"{repo} now points to a different git directory")
+        paths = self.repo_paths(repo, agents)
         # The questions ledger is the owner's data: hidden from Git here, kept by remove.
-        self.exclude(repo, common, names + [".lonca"] * (repo == self.root))
+        self.exclude(repo, common, list(paths) + [".lonca"] * (repo == self.root))
         plain(common / "config")
         # Older versions pointed core.hooksPath at Lonca's git-hooks (now removed): give the repo its own hooks back.
         # A hooksPath the repo set itself is never touched.
@@ -743,6 +752,14 @@ def other_config(name, old, policy):
             data["instructions"].append(str(HOME / "lonca/AGENTS.md"))
         return formatted(data)
     text = old or (APPLY_ALL if name.endswith(".instructions.md") else b"")
+    if name == ".agents/rules/lonca.md":
+        lines = text.splitlines()
+        if lines[:1] != [b"---"]:
+            text = ALWAYS_ON + text
+        elif b"---" not in lines[1:] or not any(
+                re.fullmatch(rb'''trigger:[ \t]*(?:always_on|"always_on"|'always_on')[ \t]*(?:#.*)?''', line)
+                for line in lines[1:lines.index(b"---", 1)]):
+            raise ValueError(f"{name} needs an always_on trigger for the Lonca rules")
     return text if RULES.encode() in text.splitlines() else append(text, RULES)
 
 
@@ -787,13 +804,14 @@ def deja_servers():
 def unscoped_deja(servers, root, policy):
     """Pids of those servers working in root's project (its folders and lane worktrees) without the project's deja policy:
     none, or another project's."""
+    from lonca_registry import WORKTREE_ROOT
     owners = {}   # lane worktree -> its project's root, one lonca-project call per folder
     out = []
     for pid, cwd, have in servers:
         if policy and have == policy:
             continue
         if not cwd.is_relative_to(root):
-            if not cwd.is_relative_to(HOME / ".herdr/worktrees"):
+            if not cwd.is_relative_to(WORKTREE_ROOT):
                 continue
             if cwd not in owners:
                 # a lane worktree's .git file names its repo: only a repo under root is worth a lonca-project call
@@ -835,7 +853,7 @@ def status(root, target=None):
         candidates = repos(root, worktrees)
     folder_root = not target and project.file.exists() and not (root / ".git").exists()
     if folder_root and "codex" in project.data["agents"]:
-        print(f"  warning: Codex lead guards are unavailable at {root}; start Codex in an initialized repository")
+        print(f"  {root}: Herdr can pass Lonca instructions to a Codex lead. Repository hooks and rules load inside an initialized repository.")
     if folder_root and "claude" in project.data["agents"]:
         enabled, configured = claude_status(root, project)
         if enabled and configured:
@@ -1000,7 +1018,7 @@ def migration_roots(explicit):
     return sorted(result)
 
 
-def migrate(args):
+def migrate(args, check_only=False):
     from lonca_legacy import Legacy
     roots = migration_roots(args.roots)
     if not roots:
@@ -1013,51 +1031,85 @@ def migrate(args):
         if top.returncode == 0 and Path(top.stdout.strip()).resolve() != root:
             raise ValueError(f"choose the repository root or its parent project directory: {root}")
         found[root] = list(repos(root))
-    legacy = Legacy(args.dry_run)
+    projects = [Project(root) for root in roots]
+    managed_claude = [folder for project in projects if "claude" in project.data["agents"]
+                      for folder in (project.root, *(repo for repo, _ in found[project.root]))]
+    # Check every project's inputs and the legacy edits before even pruning old backups.
+    with nullcontext() if args.dry_run else open(os.devnull, "w") as output:
+        with nullcontext() if args.dry_run else redirect_stdout(output):
+            preview = Legacy(dry=True)
+            preview.prune()
+            preview.marketplace()
+            for project in projects:
+                migration_preview(project, found[project.root])
+            preview.cleanup(upcoming=managed_claude)
+            preview.timers()
+    if args.dry_run or check_only:
+        return
+    legacy = Legacy()
     legacy.prune()
     legacy.marketplace()
-    managed_claude = []
-    for root in roots:
-        project = Project(root)
-        if "claude" in project.data["agents"]:
-            managed_claude.extend([root, *(repo for repo, _ in found[root])])
-        print(f"init {root}")
-        if args.dry_run:
-            if not marked(root):
-                print(f"  create {root / MARKERS[0]}")
-            if marked(root):
-                spec = json.loads(subprocess.check_output([SRC / "bin/deja-scope", "--policy", root]))
-                policy, data = Path(spec["file"]), json.dumps(spec["policy"], indent=0).encode()
-            else:
-                # init writes an empty marker and uses the folder name as the default project name.
-                import runpy
-                scope = runpy.run_path(str(SRC / "bin/deja-scope"))
-                policy = Path(scope["path_for"](os.environ.get("LONCA_PROJECT") or root.name.lower(), str(root)))
-                data = json.dumps(scope["policy"](str(root)), indent=0).encode()
-            for path, expected in ((policy, data), (policy.with_suffix(".root"), os.fsencode(root))):
-                if read(path) != expected:
-                    print(f"  write {path}")
-            print(f"  reconcile registration {project.file} and backups {project.backups}")
-            if not (root / ".git").exists() and "claude" in project.data["agents"]:
-                print(f"  install {PLUGIN} locally; merge {root / SETTINGS} and {root / 'CLAUDE.local.md'}")
-            if (not (root / ".git").exists() and "codex" in project.data["agents"]
-                    and RULES.encode() not in (read(root / "AGENTS.md") or b"").splitlines()):
-                print(f"  add the Lonca rules line to {root / 'AGENTS.md'}")
-            for repo, common in found[root]:
-                if git(repo, "config", "--local", "--get", "core.hooksPath", optional=True) == HOOKS:
-                    print(f"  unset core.hooksPath ({HOOKS}) in {common / 'config'}")
-                print(f"  reconcile exclusions in {common / 'info/exclude'}")
-                if "claude" in project.data["agents"]:
-                    print(f"  install {PLUGIN} locally; merge {repo / SETTINGS} and {repo / 'CLAUDE.local.md'}")
-                if "codex" in project.data["agents"]:
-                    for name in ("config.toml", "hooks.json", "rules/lonca.rules"):
-                        print(f"  reconcile {repo / '.codex' / name}")
-                for name in (name for agent in project.data["agents"] for name in OTHER.get(agent, ())):
-                    print(f"  reconcile {repo / name}")
-        else:
-            project.init(None)
+    for project in projects:
+        print(f"init {project.root}")
+        project.init(None)
     legacy.cleanup(upcoming=managed_claude)
     legacy.timers()
+
+
+def migration_preview(project, repositories):
+    root, agents = project.root, project.data["agents"]
+    print(f"init {root}")
+    if marked(root):
+        spec = json.loads(subprocess.check_output([SRC / "bin/deja-scope", "--policy", root]))
+        policy, data = Path(spec["file"]), json.dumps(spec["policy"], indent=0).encode()
+    else:
+        # init writes an empty marker and uses the folder name as the default project name.
+        import runpy
+        marker = root / MARKERS[0]
+        read(personal(root, MARKERS[0]) if (root / ".git").exists() else marker)
+        print(f"  create {marker}")
+        scope = runpy.run_path(str(SRC / "bin/deja-scope"))
+        policy = Path(scope["path_for"](os.environ.get("LONCA_PROJECT") or root.name.lower(), str(root)))
+        data = json.dumps(scope["policy"](str(root)), indent=0).encode()
+    for path, expected in ((policy, data), (policy.with_suffix(".root"), os.fsencode(root))):
+        if read(path) != expected:
+            print(f"  write {path}")
+    print(f"  reconcile registration {project.file} and backups {project.backups}")
+    if not (root / ".git").exists():
+        if "claude" in agents:
+            tracked = root / ".claude/settings.json"
+            if tracked.is_file():
+                loads(tracked, tracked.read_bytes())
+            path = root / SETTINGS
+            loads(path, read(path) or b"{}")
+            read(root / "CLAUDE.local.md")
+            print(f"  install {PLUGIN} locally; merge {root / SETTINGS} and {root / 'CLAUDE.local.md'}")
+        if "codex" in agents and RULES.encode() not in (read(root / "AGENTS.md") or b"").splitlines():
+            print(f"  add the Lonca rules line to {root / 'AGENTS.md'}")
+    for repo, common in repositories:
+        if git(repo, "config", "--local", "--get", "core.hooksPath", optional=True) == HOOKS:
+            print(f"  unset core.hooksPath ({HOOKS}) in {common / 'config'}")
+        read(common / "info/exclude")
+        plain(common / "config")
+        print(f"  reconcile exclusions in {common / 'info/exclude'}")
+        paths = project.repo_paths(repo, agents)
+        if "claude" in agents:
+            tracked = repo / ".claude/settings.json"
+            if tracked.is_file():
+                loads(tracked, tracked.read_bytes())
+            loads(paths[SETTINGS], read(paths[SETTINGS]) or b"{}")
+            read(paths["CLAUDE.local.md"])
+            print(f"  install {PLUGIN} locally; merge {repo / SETTINGS} and {repo / 'CLAUDE.local.md'}")
+        if "codex" in agents:
+            codex_mcp(read(paths[".codex/config.toml"]) or b"", policy)
+            hooks = paths[".codex/hooks.json"]
+            loads(hooks, read(hooks) or b"{}")
+            read(paths[".codex/rules/lonca.rules"])
+            for name in ("config.toml", "hooks.json", "rules/lonca.rules"):
+                print(f"  reconcile {repo / '.codex' / name}")
+        for name in (name for agent in agents for name in OTHER.get(agent, ())):
+            other_config(name, read(paths[name]), policy)
+            print(f"  reconcile {repo / name}")
 
 
 LEDGER = ".lonca/questions.md"
@@ -1100,8 +1152,8 @@ def state(block):
 
 def questions(argv):
     """lonca questions [dir] [--all] | add [dir] --by WHO --title Q [--context T] --option A ... [--recommend A]
-    | answer [dir] Q-N WORDS | drop [dir] Q-N WHY"""
-    action = argv.pop(0) if argv and argv[0] in ("add", "answer", "drop") else "list"
+    | answer [dir] Q-N WORDS | amend [dir] Q-N WORDS (adds to an answered question) | drop [dir] Q-N WHY"""
+    action = argv.pop(0) if argv and argv[0] in ("add", "answer", "amend", "drop") else "list"
     parser = argparse.ArgumentParser(prog=f"lonca questions{'' if action == 'list' else ' ' + action}",
                                      description="The project's ledger of questions for the owner.")
     if action == "list":
@@ -1123,7 +1175,7 @@ def questions(argv):
         parser.add_argument("--option", action="append", default=[])
         parser.add_argument("--recommend")
     args = parser.parse_args(argv)
-    if action in ("answer", "drop"):
+    if action in ("answer", "amend", "drop"):
         from lonca_registry import in_lane
         if in_lane():
             parser.error("only the lead records the owner's answers")
@@ -1182,10 +1234,18 @@ def questions(argv):
             if len(hit) != 1:
                 parser.error(f"{args.id} appears {len(hit)} times in {ledger}")
             start, n, block = hit[0]
-            if state(block) != "open":
-                parser.error(f"Q-{n} is not open: {state(block)}")
+            if state(block) != ("answered" if action == "amend" else "open"):
+                parser.error(f"Q-{n} is not {'answered' if action == 'amend' else 'open'}: {state(block)}")
             end = start + len(block)
             block = list(block)
+            if action == "amend":   # the answer and earlier amendments stay; this one is added below them
+                while not block[-1].strip():
+                    block.pop()
+                block.append(f"Amended: {now} · {indented(' '.join(args.words))}")
+                lines[start:end] = block + ([""] if end < len(lines) else [])
+                atomic(ledger, ("\n".join(lines) + "\n").encode())
+                print(f"Q-{n}")
+                return
             new = "answered" if action == "answer" else "dropped"
             i = asked(block)
             if i is None:
@@ -1254,8 +1314,20 @@ def main():
     status_cmd.add_argument("--agent", help=argparse.SUPPRESS)
     status_cmd.add_argument("--lane", action="store_true", help=argparse.SUPPRESS)
     status_cmd.add_argument("dir", type=Path, nargs="?")
+    merged = commands.add_parser("cleanup-merged", help="remove the lanes' worktrees whose PR is merged now (ai-cleanup's checks)")
+    merged.add_argument("--dry-run", action="store_true")
+    merged.add_argument("dir", type=Path, nargs="?", default=Path.cwd(), help="default: the project containing the current folder")
     commands.add_parser("outside-session", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.command == "cleanup-merged":
+        p = subprocess.run([SRC / "bin/lonca-project", args.dir], capture_output=True, text=True)
+        if p.returncode:
+            sys.exit(p.stderr.strip() or f"lonca: not in a Lonca project: {args.dir.resolve()}")
+        root = p.stdout.rstrip("\n").split("\t")[1]
+        from lonca_registry import registered
+        if Path(root).resolve() not in registered():
+            sys.exit(f"lonca cleanup-merged: {root} is not a registered Lonca project (run lonca init there); nothing was checked")
+        os.execv(SRC / "bin/ai-cleanup", [str(SRC / "bin/ai-cleanup"), "--merged-only", "--project", root, *(["--dry-run"] * args.dry_run)])
     if args.command == "doctor":
         from lonca_doctor import doctor as report
         return sys.exit(report())
@@ -1309,6 +1381,8 @@ def main():
     agents = args.agents.split(",") if getattr(args, "agents", None) is not None else None
     if agents is not None and set(agents) - set(AGENTS):
         parser.error("--agents accepts " + ",".join(AGENTS))
+    if args.command == "migrate":
+        migrate(args, check_only=True)   # a refused run leaves nothing behind, not even the registry folder; the locked run checks again
     # Serialize overlapping init/remove calls without leaving a stale lock after interruption.
     REGISTRY.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(REGISTRY, os.O_RDONLY)

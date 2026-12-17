@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory() as tmp:
     q("answer", root, "Q-1", "A", ok=False, env=dict(os.environ, LONCA_LANE="1"))
     (h / "shim").mkdir()
     os.symlink(BIN.parent / "shims/guard", h / "shim/lonca")
-    for verb in ("answer", "drop"):
+    for verb in ("answer", "amend", "drop"):
         guard = subprocess.run([h / "shim/lonca", "questions", verb, "Q-1", "x"], capture_output=True, text=True)
         assert guard.returncode == 126 and "only the lead" in guard.stderr, guard
 
@@ -88,6 +88,14 @@ with tempfile.TemporaryDirectory() as tmp:
 
     assert q("answer", root, "Q-1", "Down,\n## Q-7. not a question") == "Q-1"
     q("answer", root, "Q-1", "again", ok=False)   # only open questions take an answer
+    # amend: only an answered question; the answer stays and the amendment is added below it
+    q("amend", root, "Q-3", "x", ok=False)   # still open
+    assert q("amend", root, "Q-1", "but", "only", "on", "Sundays") == "Q-1"
+    assert q("amend", root, "Q-1", "and Mondays") == "Q-1"
+    amended = ledger.read_text()
+    assert "[Answer]: Down,\n  ## Q-7. not a question\nAnswered: " in amended and "Status: answered" in amended
+    assert amended.count("Amended: ") == 2 and "· but only on Sundays\nAmended: " in amended and "· and Mondays\n" in amended, amended
+    q("amend", root, "Q-1", "x", env=dict(os.environ, LONCA_LANE="1"), ok=False)
     q("drop", root, "Q-5x", "why", ok=False)
     q("drop", root, "Q-99", "why", ok=False)
     assert q("answer", "Q-2", "port", "8080", "please", cwd=root / "sub") == "Q-2"   # unquoted words, no dir

@@ -1,4 +1,5 @@
 # Vendored skills (copied, not plugins)
+Ideas and standards adapted from [ozstack](https://github.com/selimozten/ozstack) (MIT, Copyright (c) 2026 Selim Özten; licence in `standards/LICENSE-ozstack`): `standards/engineering.md` and `standards/signal.md` (read by path), the Focus and Risks slots in author and reviewer briefs, review rounds that repeat until one finds nothing new, the PR self-review record, merge ordering (independent, chained, blocked), the reviewer reading the repo's `REVIEW.md`, and the skill format check (`.github/skills-check.py`).
 Checked monthly against upstream; update by re-copying and diffing.
 
 | skills | source | version |

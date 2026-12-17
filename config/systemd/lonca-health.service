@@ -1,0 +1,7 @@
+[Unit]
+Description=Check Lonca host health and notify leads about pressure
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+ExecStart=%h/lonca/bin/lonca_health.py

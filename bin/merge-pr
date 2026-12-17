@@ -3,7 +3,8 @@
 #
 # Checks, always: the PR is open, not a draft, mergeable; CI is green (with `wait_for_ci = false` in the project's
 #   .lonca.toml, checks still running don't block; a failed one always does); the lane's evidence files fit the PR's
-#   risk tier (bin/merge-tier) for its current head commit (bin/merge-evidence).
+#   risk tier (bin/merge-tier) for its current head commit (bin/merge-evidence); no review requested changes and no review
+#   thread is unresolved (bin/merge-reviews lists them).
 # Approval is not checked here: merge only when the owner approved this PR in the conversation or the project's
 #   `auto_merge` (.lonca.toml: off | low | medium | all; default from ~/.config/lonca/config.toml, else off) covers
 #   its tier (AGENTS.md). The result line shows the tier and whether auto_merge covers it.
@@ -52,7 +53,7 @@ REALPATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -v "lonca/shims" | paste -sd
 GIT=$(PATH=$REALPATH command -v git)   # the pre-merge checkout turns the repo's hooks off
 
 # A dry run is allowed in a lane. Real merges and changes to the hold belong in the lead's checkout.
-lane_wt=$(realpath "$HOME/.herdr/worktrees" 2>/dev/null || echo "$HOME/.herdr/worktrees")
+lane_wt=$(python3 -I "$L/lonca_registry.py" --path worktrees) && [ -n "$lane_wt" ] || { echo "$me: refused: cannot tell where Lonca's lane worktrees are ($L/lonca_registry.py --path worktrees failed); nothing merged" >&2; exit 1; }
 case $(pwd -P):$repo in "$lane_wt"/*|*:"$lane_wt"/*) in_lane=1 ;; *) in_lane=${LONCA_LANE:+1} ;; esac
 if [ -n "$in_lane" ] && [ "$dry" = 0 ]; then
   main=$("$GIT" -C "$repo" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
@@ -170,6 +171,7 @@ if p["state"] != "OPEN" or p["isDraft"]: sys.exit("not open, or draft")
 if p["mergeable"] != "MERGEABLE": sys.exit("not mergeable: "+p["mergeable"])
 ' 2>&1) || no "$ci"
 ci=$(ci_check 0 2>&1) || no "$ci"
+rv=$(python3 -I "$L/merge-reviews" "$GH" "$nwo" "$pr" 2>&1) || no "$rv"
 evd=$("$L/merge-evidence" "$run" "$lane" "$head" "$tier" -R "$repo" --base "$base" --pr "$pr" 2>&1) || no "$evd"
 auto=no
 LEVEL=$level TIER=$tier python3 -I -c 'import os,sys; r={"low":0,"medium":1,"high":2,"all":2}; sys.exit(0 if r.get(os.environ["LEVEL"],-1) >= r[os.environ["TIER"]] else 1)' && auto=yes
@@ -222,13 +224,15 @@ removal_safe() {
       echo "$me: left $1 (local commits outside the merged head $short)"
       return 1
     }
-  reason=$(python3 "$L/lonca_registry.py" "$1") && return 0
+  reason=$(python3 -I "$L/lonca_registry.py" "$1") && return 0
   echo "$me: left $1 (${reason:-worktree safety check failed}); ai-cleanup takes it once clean"
   return 1
 }
 [ -z "$branch" ] || git -C "$repo" worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0=="branch "b{print w}' |
 while read -r wt; do
-  case $wt in "$HOME"/.herdr/worktrees/*) ;; *) continue ;; esac   # only Lonca's lane worktrees
+  [ ! -L "$wt" ] || continue
+  wt=$(realpath "$wt" 2>/dev/null) || continue
+  case $wt in "$lane_wt"/*) ;; *) continue ;; esac   # only Lonca's lane worktrees
   if ! remote=$(git -C "$repo" ls-remote --heads origin "refs/heads/$branch" 2>/dev/null); then
     echo "$me: left $wt (could not read remote branch $branch)"
     continue

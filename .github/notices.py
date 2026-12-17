@@ -31,7 +31,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         (d / "bin").mkdir()
-        for n in ("leads", "tell", "lonca_registry.py", "lonca-project", "lonca_test_resource.py"):
+        for n in ("leads", "tell", "lonca_registry.py", "lonca_notices.py", "lonca-project", "lonca_test_resource.py"):
             shutil.copy(BIN / n, d / "bin" / n)
         (d / "hc").write_text(HC)
         for f in (d / "bin" / "lonca-project", d / "hc"):
@@ -118,6 +118,16 @@ def main():
         # an act notice for a project without a live lead: recorded, nothing typed
         p, sent = run("--notice", "x", "--affects", "idle", "--act", "--id", "noone")
         assert p.returncode == 0 and not sent and "no live lead" in p.stdout
+        # The health timer has no terminal identity. Its machine notice reaches every project as an FYI.
+        p, sent = run("--notice", "memory 98%", "--affects", "machine", "--from-health", "--id", "health", me="")
+        assert p.returncode == 0 and not sent, (p, sent)
+        for project in marks:
+            e = entries(project)[-1]
+            assert e["id"] == "health" and e["from"] == "Lonca health timer" and not e["act"], e
+        p, sent = run("--notice", "x", "--affects", "machine", "--from-health", "--act", me="")
+        assert p.returncode != 0 and not sent
+        p, sent = run("--notice", "x", "--affects", "machine", "--from-health", me="", LONCA_LANE="x")
+        assert p.returncode != 0 and not sent
         # an unknown name: nothing recorded, exit 1
         p, sent = run("--notice", "x", "--affects", "nope")
         assert p.returncode == 1 and "no project or resource nope" in p.stdout and not sent
@@ -328,12 +338,13 @@ def main():
         slog.write_text(good)
         # Python 3.9 without tomllib: a resources form it cannot read is refused, not silently missed
         proj_dir = W / "ganbitera"
-        code = "import sys; sys.modules['tomllib'] = None; sys.argv = ['lonca-project', '--resources', sys.argv[1]]; exec(open(sys.argv[0] if False else '%s').read())" % (d / "bin" / "lonca-project")
+        code = "import runpy, sys; sys.modules['tomllib'] = None; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+        resources = [sys.executable, "-I", "-c", code, d / "bin" / "lonca-project", "--resources", W / "inline"]
         (W / "inline" / ".lonca.toml").write_text('name = "inline"\n[resources]\nsolo = { prefixes = [] }\n')
-        low = subprocess.run([sys.executable, "-c", code, str(W / "inline")], capture_output=True, text=True)
+        low = subprocess.run(resources, capture_output=True, text=True)
         assert low.returncode != 0 and "Python 3.11" in low.stderr, low
         (W / "inline" / ".lonca.toml").write_text('name = "inline"\n[resources.solo]\ncommands = ["x"]\n')
-        low = subprocess.run([sys.executable, "-c", code, str(W / "inline")], capture_output=True, text=True)
+        low = subprocess.run(resources, capture_output=True, text=True)
         assert low.stdout.split() == ["solo"], low
         # entries older than a week are dropped at the next write
         (nd / "tebli.log").write_text(json.dumps({"id": "old", "at": 1, "from": "x", "text": "old", "state": "open"}) + "\n")

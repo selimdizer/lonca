@@ -6,11 +6,12 @@ import secrets
 import subprocess
 import sys
 import time
-from lonca_registry import WORKTREE_OWNER, identity, names, read_state, records, registered, remember, save, state_lock
+from lonca_approve import outer_config
+from lonca_registry import WORKTREE_OWNER, identity, launch_file, names, read_state, records, registered, remember, retire_duplicates, save, state_lock
 
 
 def worktree_owner(rec):
-    return {"name": rec["name"], "lead": rec["lead"], "run_dir": str(Path(rec["result"]).parent)}
+    return {"name": rec["name"], "lead": rec.get("lead", ""), "run_dir": str(Path(rec["result"]).parent)}
 
 
 def record_worktree(rec, projects, created):
@@ -50,6 +51,10 @@ if len(extra) > 1:
     rec["brief"] = extra[1]   # the brief's path: `lane-done` reads its Paths: and Push: lines
 if len(extra) > 2:   # `lane --resume`: the Claude session id and whether the lane has a browser
     rec["session"], rec["browser"] = extra[2], extra[3] == "1" if len(extra) > 3 else False
+if len(extra) > 4:   # the launch plan's agent, helper models and tools: pending until the agent reports ready
+    rec["slow"], rec["smol"] = extra[4], extra[5] if len(extra) > 5 else ""
+    rec["tools"] = extra[6] if len(extra) > 6 else ""
+    rec["plan"] = {"agent": rec["agent"], "slow": rec["slow"], "smol": rec["smol"], "tools": rec["tools"], "state": "pending"}
 if rec["worktree"] != rec["repo"] and rec["base"] != "-":
     start = subprocess.run(["git", "-C", rec["worktree"], "rev-parse", "HEAD"], capture_output=True, text=True)
     if start.returncode == 0:
@@ -61,6 +66,12 @@ projects = registered()
 if extra and rec["worktree"] != rec["repo"]:
     record_worktree(rec, projects, extra[0] == "1")
 save(path, rec)
+if rec["base"] != "-":
+    ask = lambda *args: subprocess.run(["git", "-C", rec["worktree"], *args], capture_output=True, text=True).stdout.strip()
+    save(launch_file(rec["name"]), {**{k: rec[k] for k in ("name", "worktree", "branch", "base", "repo", "project", "temp", "result", "agent")},
+                                    "base_commit": ask("rev-parse", "--verify", "-q", f"origin/{rec['base']}^{{commit}}") or rec.get("start_head", ""),
+                                    "origin": ask("config", "--get-all", "remote.origin.url").split("\n"),
+                                    "outer": outer_config(rec["worktree"])})
 owner = root
 if rec["base"] == "-" and root not in projects:
     # A read lane on a temp copy: its marker names the registered project it belongs to.
@@ -70,4 +81,5 @@ if rec["base"] == "-" and root not in projects:
         owner = match[0]
 remember(owner, "lane", path)
 remember(owner, "temp", temp)
+retire_duplicates(str(owner), new=path)   # an earlier, ended lane of this name leaves the registry
 print(rec["lane_id"])

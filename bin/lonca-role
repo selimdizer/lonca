@@ -14,7 +14,17 @@ rc=0; agent=$("$(dirname "$(realpath "$0")")/lonca-project" --claude-agent "$rol
 [ "$rc" != 3 ] || agent=
 [ "$rc" = 0 ] || [ "$rc" = 3 ] || { echo "lonca-role: could not tell which project $PWD belongs to (lonca-project exit $rc)" >&2; exit 1; }
 [ -n "$agent" ] || { echo "lonca-role: agent not found: the roles are only visible from a Lonca project folder; run from the project's repo or a \`lane --check\` copy, not from $PWD" >&2; exit 1; }
+# A client project may send code only to the providers it lists: the checkers are Claude-only (anthropic), so a list that
+# leaves anthropic out means no checker exists here. Say that, with the way out, instead of a bare refusal.
+if ! err=$(python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" --provider "claude:$role" "$PWD" 2>&1 >/dev/null); then
+  case $err in
+    *"is not allowed in this project"*)
+      echo "lonca-role: no checker can run here: the checkers ($role and the other Claude roles) spend quota on anthropic, which this project's allowed_providers leaves out. Widen the list, or have an agent the project allows do the check (a review lane: lane --review)" >&2 ;;
+    *) echo "lonca-role: $err" >&2 ;;
+  esac
+  exit 2
+fi
 # nobody can answer a prompt in a headless run (dispatch skill); the deny rules still apply. Your own --permission-mode wins.
 case " $* " in *" --permission-mode"*) ;; *) set -- --permission-mode bypassPermissions "$@" ;; esac
-[ -z "$api" ] || exec python3 "$(dirname "$(realpath "$0")")/lane-api" run "$PWD" --perms check -- --agent "$agent" "$@" "Read the brief at $(realpath "$brief") and do it. Your final answer is the report."
+[ -z "$api" ] || exec python3 "$(dirname "$(realpath "$0")")/lane-api" run "$PWD" -- --agent "$agent" "$@" "Read the brief at $(realpath "$brief") and do it. Your final answer is the report."
 exec claude -p --agent "$agent" "$@" "Read the brief at $(realpath "$brief") and do it. Your final answer is the report."

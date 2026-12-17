@@ -36,6 +36,7 @@ def main():
         (d / "bin").mkdir()
         shutil.copy(SRC, d / "bin" / "leads")
         shutil.copy(SRC.parent / "lonca_registry.py", d / "bin")
+        shutil.copy(SRC.parent / "lonca_notices.py", d / "bin")
         (d / "bin" / "lonca-project").write_text('#!/bin/sh\nprintf "%s\\t\\n" "$(basename "$1")"\n')
         (d / "hc").write_text(HC)
         for f in (d / "bin" / "lonca-project", d / "hc"):

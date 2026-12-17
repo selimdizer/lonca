@@ -3,7 +3,8 @@
 Checks the required tools and versions, the command links install.sh makes, the plugin hooks and each
 registered project's Codex hooks, the timer manager's jobs (lane-watch, ai-cleanup, kanzo-sync), the state of
 the ~/lonca checkout (clean, on main, equal to origin/main) and each project folder's installed plugin
-version against ~/lonca/.claude-plugin/plugin.json. Exit 0 when healthy, 1 when anything is wrong.
+version against ~/lonca/.claude-plugin/plugin.json. It also lists which agent providers are logged in and the last quota notice
+lane-watch recorded per provider (information only, asked of the CLIs' own status commands: no quota is spent). Exit 0 when healthy, 1 when anything is wrong.
 
 Never changes anything: no fetch, no plugin command that writes, no timer command that is not a read.
 """
@@ -16,6 +17,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+import lonca_agent
 
 HOME = Path.home().resolve()
 LIVE = HOME / "lonca"          # the installed checkout: install.sh links and the timers point here
@@ -36,7 +39,8 @@ def fail(message, fix):
     global problems
     problems += 1
     print(f"FAIL   {message}")
-    print(f"       fix: {fix}")
+    for line in [fix] if isinstance(fix, str) else fix:
+        print(f"       {line if line.startswith('by hand: ') else 'fix: ' + line}")
 
 
 def q(path):
@@ -190,6 +194,38 @@ def hooks_check():
                 break
 
 
+def global_cli_check():
+    from lonca_legacy import HARNESS_LINKS, MCP, Legacy, lonca_mcp_command
+
+    print("global CLI configuration")
+    migrate = "preview the removal with lonca migrate --dry-run"
+    state = HOME / ".local/state/lonca/mcp-added"
+    try:
+        recorded = set(state.read_text().splitlines()) if state.is_file() else set()
+    except (OSError, UnicodeError):
+        info(f"could not read {state}; check the migration record by hand")
+        recorded = set()
+    for harness, name in MCP.items():
+        path = HOME / name
+        try:
+            entries = Legacy.mcp_entries(harness, inspect_only=True)
+        except (OSError, ValueError):
+            info(f"could not inspect {harness} user MCP in {path}; check this file by hand")
+            continue
+        for server in ("kanzo", "deja"):
+            if not lonca_mcp_command(entries.get(server), server):
+                continue
+            message = f"{harness} still has global {server} MCP in {path}"
+            if f"{harness} {server}" in recorded:
+                fail(message, migrate)
+            else:
+                info(f"{message} (unrecorded user entry)")
+    for name, target in HARNESS_LINKS.items():
+        path = HOME / name
+        if path.is_symlink() and path.resolve() == (LIVE / target).resolve():
+            fail(f"global Lonca link still installed at {path}", migrate)
+
+
 def timers_check():
     print("timers")
     names = listed("--list-timers", "timer")
@@ -207,6 +243,7 @@ def timers_check():
 
     if sys.platform == "darwin":
         import plistlib
+        from lonca_service import directives, launchd_path
         agents, uid = HOME / "Library/LaunchAgents", str(os.getuid())
 
         def program(name):
@@ -225,15 +262,25 @@ def timers_check():
                 fail(f"launchd job {label} is not installed", f"{INSTALL} --yes --timers")
                 continue
             try:
-                args = plistlib.loads(plist.read_bytes()).get("ProgramArguments", [])
+                job = plistlib.loads(plist.read_bytes())
+                args = job.get("ProgramArguments", [])
             except Exception:   # any unreadable plist: reported as pointing nowhere
-                args = []
+                job, args = {}, []
             args = [str(Path(x).resolve()) if x.startswith("/") else x for x in args]   # macOS /var -> /private/var
             wanted = program(name)
             if not wanted or args != wanted:
                 fail(f"launchd job {label} runs {args or 'nothing'}, not the installer's {wanted}",
                      f"rm {q(plist)} && {INSTALL} --yes --timers")
                 continue
+            if name in ("lonca-go-cache", "lonca-health"):
+                env = job.get("EnvironmentVariables", {})
+                desired_path = launchd_path(directives(LIVE / f"config/systemd/{name}.service"), str(HOME))
+                actual_path = env.get("PATH") if isinstance(env, dict) else None
+                if (not isinstance(actual_path, str)
+                        or [Path(part).resolve() for part in actual_path.split(":")]
+                        != [Path(part).resolve() for part in desired_path.split(":")]):
+                    fail(f"launchd job {label} has an outdated PATH", f"{INSTALL} --yes --timers")
+                    continue
             loaded = run("launchctl", "print", f"gui/{uid}/{label}")
             if loaded is None or loaded.returncode:
                 fail(f"launchd job {label} is not loaded", f"launchctl bootstrap gui/{uid} {q(plist)}")
@@ -290,14 +337,6 @@ def checkout_check():
     if dirty is None or branch is None or head is None:
         fail(f"cannot read the state of {LIVE}", f"check the checkout by hand: git -C {q(LIVE)} status")
         return
-    count = len(dirty.splitlines())
-    if count:
-        fail(f"~/lonca has {count} uncommitted change(s): agents load its rules from here",
-             "commit or discard them in ~/lonca so every agent reads the same rules")
-    if branch == "HEAD":
-        fail("~/lonca is on a detached HEAD, not main", f"git -C {q(LIVE)} switch main")
-    elif branch != "main":
-        fail(f"~/lonca is on branch {branch}, not main", f"git -C {q(LIVE)} switch main")
     gitdir = stdout("git", "-C", LIVE, "rev-parse", "--absolute-git-dir")
     fetched = Path(gitdir) / "FETCH_HEAD" if gitdir else None
     if fetched and fetched.is_file():
@@ -305,22 +344,69 @@ def checkout_check():
         info(f"last fetch {f'{days} day(s) ago' if days else 'today'}; run git fetch to compare with origin/main")
     else:
         info("no fetch recorded; run git fetch to compare with origin/main")
-    if origin is None:
-        fail("~/lonca has no origin/main", f"git -C {q(LIVE)} remote add origin https://github.com/selimdizer/lonca && git -C {q(LIVE)} fetch origin")
-    elif head != origin:
-        counts = stdout("git", "-C", LIVE, "rev-list", "--left-right", "--count", "origin/main...HEAD")
-        behind, ahead = (counts or "0\t0").split()
-        state = ", ".join(part for part in (f"{behind} behind" if behind != "0" else "",
-                                            f"{ahead} ahead of" if ahead != "0" else "") if part) or "differs from"
-        if ahead == "0":
-            fix = f"git -C {q(LIVE)} pull --ff-only"
-        else:
-            saved = f"local-install-{time.strftime('%Y-%m-%d')}-{head[:7]}"
-            fix = (f"git -C {q(LIVE)} switch -c {saved} && git -C {q(LIVE)} branch -f main origin/main "
-                   f"&& git -C {q(LIVE)} switch main")
-        fail(f"~/lonca is {state} origin/main", fix)
-    if not count and branch == "main" and head == origin:
+    counts = (stdout("git", "-C", LIVE, "rev-list", "--left-right", "--count", "origin/main...HEAD") or "").split() if origin else []
+    behind, ahead = (int(n) for n in counts) if len(counts) == 2 and all(n.isdigit() for n in counts) else (None, None)
+    main = stdout("git", "-C", LIVE, "rev-parse", "--verify", "refs/heads/main")
+    where = "detached" if branch == "HEAD" else "main" if branch == "main" else "other"
+    found = checkout_finding(q(LIVE), where, branch, ahead, behind, origin, len(dirty.splitlines()), time.strftime("%Y-%m-%d"), head, main)
+    if found:
+        fail(*found)
+    else:
         ok("~/lonca is clean, on main and equal to origin/main")
+
+
+def checkout_finding(live, where, branch, ahead, behind, origin, dirty, stamp, head, main):
+    """The one finding for the state of ~/lonca, or None when it is clean, on main and equal to origin/main.
+
+    where: main | other (a branch) | detached; ahead/behind: commits vs origin/main, None when unknown (never 0);
+    origin: origin/main's sha or None; dirty: number of uncommitted changes; main: local main's sha or None.
+    Returns (message, remedies): the remedies are run in order; a remedy that starts with "by hand: " is not a command.
+    A remedy never drops a commit: HEAD (when detached or ahead) and local main are saved to branches first."""
+    git = f"git -C {live}"
+    known = ahead is not None and behind is not None
+    parts, fixes = [], []
+    if dirty:
+        parts.append(f"has {dirty} uncommitted change(s)")
+        fixes.append("by hand: commit or discard them in ~/lonca so every agent reads the same rules")
+    if where == "detached":
+        parts.append("is on a detached HEAD")
+    elif where == "other":
+        parts.append(f"is on branch {branch} (not main)")
+    # -C: a rerun after a partial failure finds the branch again (the name holds 12 hex digits of the commit it saves)
+    save_head = f"{git} switch -C local-install-{stamp}-{head[:12]}"
+    to_main = f"{git} switch main" if main else f"{git} switch -c main origin/main"   # no local main yet: make it
+    if origin is None:
+        parts.append("has no origin/main")
+        if where == "detached":
+            fixes.append(save_head)
+        fixes.append(f"{git} remote set-url origin https://github.com/selimdizer/lonca 2>/dev/null || {git} remote add origin https://github.com/selimdizer/lonca; {git} fetch origin")
+    elif not known:
+        parts.append("cannot compare with origin/main")
+        if where == "detached":
+            fixes.append(save_head)
+        fixes.append(f"by hand: find out why this fails: {git} rev-list --left-right --count origin/main...HEAD")
+    else:
+        if ahead:
+            parts.append(f"is {f'{behind} behind and ' if behind else ''}{ahead} ahead of origin/main")
+        elif behind:
+            parts.append(f"is {behind} behind origin/main")
+        keep_main = (f"{git} branch -f local-main-{stamp}-{main[:12]} main" if where != "main" and ahead and main and main not in (head, origin) else None)
+        if where == "main" and ahead:
+            fixes += [save_head, f"{git} branch -f main origin/main", to_main]
+        elif where == "main" and behind:
+            fixes.append(f"{git} merge --ff-only origin/main")
+        elif where == "other":
+            fixes.append(to_main)   # the branch keeps its commits; the next run looks at main
+        elif where == "detached":
+            if ahead:
+                fixes += [save_head] + ([keep_main] if keep_main else []) + [f"{git} branch -f main origin/main", f"{git} switch main"]
+            else:
+                fixes.append(to_main)   # HEAD is already inside origin/main
+    if not parts:
+        return None
+    if dirty:   # committing changes what the other remedies would do: they are worked out again on the next run
+        fixes = fixes[:1]
+    return "~/lonca " + ", ".join(parts), fixes
 
 
 def plugin_check():
@@ -373,13 +459,141 @@ def plugin_check():
         info(f"plugin {want}: no registered project uses it")
 
 
+def providers_check():
+    """Provider availability for routing a lane (lane --resume --agent): login status and the last limit notice; never a FAIL.
+    Then the routing of the project the caller stands in: which of the specs its `[routing]` names can answer now, from what this
+    report already knows (never a probe: no quota is spent)."""
+    print("providers")
+    seen = {}
+    try:
+        seen = json.loads((REGISTRY.parent / "provider-limits.json").read_text())
+        if not isinstance(seen, dict):
+            raise ValueError("not a JSON object")
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        info(f"provider-limits.json is unreadable ({e}): last limit notices not shown")
+        seen = {}
+    state = {}   # harness -> "ready", or the short reason it is not (for the routing lines below)
+    omp_home = Path(os.environ.get("PI_CODING_AGENT_DIR") or HOME / ".omp/agent")
+    for name, cmd in (("claude", ("claude", "auth", "status")), ("codex", ("codex", "login", "status"))):
+        if not tool(name):
+            status, state[name] = "not installed", "not installed"
+        else:
+            p = run(*cmd)
+            first = next((l.strip() for l in ((p.stdout + "\n" + p.stderr) if p else "").splitlines() if l.strip()), "")[:80]
+            try:
+                logged = json.loads(p.stdout).get("loggedIn") if name == "claude" and p else None   # whenever it parses, whatever the exit code
+            except (ValueError, AttributeError):
+                logged = None
+            if logged is not None:
+                status, state[name] = ("logged in", "ready") if logged else ("NOT logged in", "NOT logged in")
+            elif name == "claude" and p and p.returncode == 0:
+                status, state[name] = "status unreadable", "status unreadable"
+            elif name == "claude" and p and re.search(r"unknown|unrecognized|invalid|unexpected|usage", first, re.I):
+                status, state[name] = f"auth status unsupported (update Claude Code): {first}", "status unsupported"
+            elif p and p.returncode == 0 and first:
+                status, state[name] = first, "ready"
+            else:
+                status, state[name] = f"NOT logged in or status unavailable: {first or 'no output'}", "NOT logged in"
+        info(f"{name}: {status}")
+    omp_ready = tool("omp") and (omp_home / "agent.db").exists()
+    state["omp"] = "ready" if omp_ready else "not configured"
+    info(f"omp: {'provider config found' if omp_ready else 'not configured or not installed'}")
+    for name, d in sorted(seen.items()):
+        try:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(d["at"])))
+            info(f"last limit notice for {name}: {when} (lane {d.get('lane', '?')}): {str(d.get('message', ''))[:120]}")
+        except (TypeError, ValueError, KeyError, OverflowError, OSError):
+            info(f"provider-limits.json: the entry for {name} has the wrong shape: skipped")
+    routing_check(state, seen)
+
+
+def spec_state(spec, allowed, state, limits):
+    """What this report knows about one routing spec without asking a provider: whether the project allows its provider, whether
+    its harness is installed and logged in, and its last recorded limit notice."""
+    kind = str(spec).split(":", 1)[0]
+    spent = lonca_agent.provider(spec)
+    if allowed is not None and spent not in allowed:
+        return f"provider {spent or 'unknown'} not allowed here"
+    known = state.get(kind, "harness not checked here")
+    if known != "ready":
+        return known
+    if kind in limits:
+        try:
+            return "last limit notice " + time.strftime("%Y-%m-%d %H:%M", time.localtime(float(limits[kind]["at"])))
+        except (TypeError, ValueError, KeyError, OverflowError, OSError):
+            return "a limit notice was recorded"
+    return "no known blocker"
+
+
+def routing_check(state, limits):
+    """The project around the caller: its `allowed_providers` and each `[routing]` role's fallbacks, each spec marked with what
+    this report knows about it. A marker or routing it cannot read is information here, never a FAIL."""
+    try:
+        allowed, routes = lonca_agent.routing(os.getcwd())
+    except ValueError as e:
+        info(f"routing: {e}")
+        return
+    if allowed is None and not routes:
+        return   # not in a project, or one that names no routing: nothing to route here
+    info(f"allowed providers here: {' '.join(allowed) if allowed is not None else 'every provider (none listed)'}")
+    if not routes:
+        info("routing: the project names no [routing] fallback (one agent per lane)")
+        return
+    for role in sorted(routes):
+        info(f"routing {role}: " + ", then ".join(f"{spec} ({spec_state(spec, allowed, state, limits)})" for spec in routes[role]))
+
+
+def boards_check():
+    """kanzo-sync set refuses a board with no linked repos: list the ones a registered project uses (matched by name)."""
+    print("kanzo boards")
+    if not shutil.which("kanzo"):
+        return
+    from lonca_registry import names, registered
+    exported = run("kanzo", "export", "--format", "json", timeout=30)
+    try:
+        boards = json.loads(exported.stdout)["projects"] if exported and exported.returncode == 0 else []
+        used = names(registered())
+        bare = sorted(b["slug"] for b in boards if not b.get("repos") and b["slug"] in used)
+    except (ValueError, KeyError, TypeError):
+        return
+    for slug in bare:
+        fail(f"kanzo board {slug} has no linked repos: lanes cannot set its cards", f"link the project's repo on the {slug} board in Kanzo")
+    if not bare:
+        ok("every board a registered project uses has linked repos")
+
+
+def lane_approve_check():
+    """The `lane_approve` setting of each registered project (lane --approve: on unless the marker says false)."""
+    from lonca_registry import PROJECT_MARKERS, registered
+    print("lane --approve")
+    for root in sorted(registered()):
+        marker = next((root / m for m in PROJECT_MARKERS if (root / m).is_file()), None)
+        text = marker.read_text(errors="replace").split("\n[")[0] if marker else ""
+        value = re.search(r"^lane_approve[ \t]*=[ \t]*([^#\n]*)", text, re.M)
+        word = value[1].strip() if value else "true"
+        info(f"{root}: {'on' if word == 'true' else 'off' if word == 'false' else f'broken: lane_approve = {word} (every approval is refused)'}")
+
+
 def doctor():
     tools_check()
+    providers_check()
     links_check()
     hooks_check()
+    global_cli_check()
     timers_check()
+    boards_check()
+    lane_approve_check()
     checkout_check()
     plugin_check()
+    from lonca_health import report as health_report
+    summary, metrics, limits = health_report()
+    print("machine health")
+    info(summary)
+    for metric in metrics:
+        if metric.exceeded(limits):
+            info(f"health threshold reached: {metric.display()}")
     print()
     if problems:
         print(f"{problems} problem(s): each FAIL line has its fix above.")

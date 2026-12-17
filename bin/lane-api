@@ -2,25 +2,21 @@
 """lane-api: run `claude -p` headless on the project's API credit (a `claude-api:<role>[:<model>]` lane, or a checker via `lonca-role --api`).
 
   lane-api check <dir>                                    the project's API settings, key file and claude version are usable
-  lane-api run <dir> [--lead T] [--lane N] [--mark] [--perms full|check|read] [--log F] [--answer F] -- <claude args...>
+  lane-api run <dir> [--lead T] [--lane N] [--mark] [--log F] [--answer F] -- <claude args...>
   lane-api key <key-file> <NAME>                          prints the key: Claude's `apiKeyHelper` (not for you)
 
-The key lives only in ~/.config/lonca/secrets/<project>.env (mode 600, line `NAME=value`, NAME = `api_key_env` of .lonca.toml). It reaches only
-Claude's own API calls, through `apiKeyHelper` (--settings) that runs `lane-api key` and reads the file when Claude needs the key. Claude
-passes it to its hooks as ANTHROPIC_API_KEY; CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 removes it from hook, Bash and MCP child environments. Credential
-variables that would win over the helper are removed from Claude's environment, and the run is stopped at once unless the stream's first (init) event
-says apiKeySource is apiKeyHelper. Claude 2.1.110 or newer (api_error_status, the no-credit stop). The key value is redacted from every line this writes.
+The key lives only in ~/.config/lonca/secrets/<project>.env (mode 600, line `NAME=value`, NAME = `api_key_env` of .lonca.toml). It reaches
+Claude's own API calls through `apiKeyHelper` (--settings) that runs `lane-api key` and reads the file when Claude needs the key. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
+is set to 0 (1 forces Claude's default permission mode and its Bash sandbox, which a headless lane cannot use), so hook, Bash and MCP children may see the key.
+Credential variables that would win over the helper are removed from Claude's environment, and the run is stopped at once unless the stream's first (init)
+event says apiKeySource is apiKeyHelper. Claude 2.1.110 or newer (api_error_status). The key value is redacted from every line this writes.
 The run is stream-json, copied to --log. Limits: `--max-budget-usd` (api_max_usd) and `--max-turns` (api_max_turns). A real stop (an error
 result: budget, turns, 402 no credit, or a failed run) sends one notice to --lead (else stderr), exits 3 (budget/turns), 4 (credit) or 1, and with
 --mark pauses the lane in lane-watch's state with its session, so `lane --resume` continues it. A finished run is never a stop, whatever it cost.
---perms: the allow rules the run gets (see ALLOW): full = a normal lane, check = a checker (no Edit/Write), read (default) = a read lane; MCP servers
-(every one `claude mcp list` shows) for full and check.
 --answer F: the final answer is written there (a read lane's report; on a stop the reason). Otherwise the answer goes to stdout, the cost to stderr."""
 import json, os, re, shlex, stat, subprocess, sys
 
 BIN = os.path.dirname(os.path.realpath(__file__))
-sys.path.insert(0, BIN)
-from lonca_registry import SANDBOX_PLACEHOLDERS   # one list with lane-done
 MIN_CLAUDE = (2, 1, 110)   # api_error_status (the 402 credit stop) is in the result from here; apiKeyHelper in -p mode needs 2.1.83
 REFUSED_ENV = ("ANTHROPIC_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
                "CLAUDE_CODE_USE_ANTHROPIC_AWS")   # another provider or account
@@ -93,51 +89,22 @@ def notice(lead, lane, text, key, mark):
     return msg
 
 
-# CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 makes Claude force permission mode `default`, whatever --permission-mode says (checked with 2.1.346): a lane
-# would not run Bash or Edit, nor read the brief outside its worktree. The settings file's allow rules still apply: --perms full = the tools of a
-# bypassPermissions lane, check = the same without Edit/Write (a checker), read (default) = reading anywhere only (a read lane, whose --tools also limit it).
-READ = ["Read", "Grep", "Glob"]
-ALLOW = {"read": READ, "check": [*READ, "Bash", "WebFetch", "WebSearch", "Agent", "Skill"], "full": [*READ, "Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Skill"]}
-
-
-def mcp_servers(env, cwd=None):
-    """Rule names (mcp__<server>) of every MCP server `claude mcp list` shows here: user, local, project and plugin scope. Output lines: `<name>: <target> - <status>`."""
-    try:
-        out = subprocess.run(["claude", "mcp", "list"], capture_output=True, text=True, timeout=120, env=env, cwd=cwd).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    return ["mcp__" + re.sub(r"[^A-Za-z0-9_-]", "_", l.split(": ", 1)[0]) for l in out.splitlines() if ": " in l and re.search(r" - \S", l)]
-
-
-def with_helper(args, helper, perms="read", servers=()):
-    """Claude's own --settings JSON (the lane's) gets apiKeyHelper and the allow rules of `perms` added; one --settings only."""
+def with_helper(args, helper):
+    """Claude's own --settings JSON (the lane's) gets apiKeyHelper added; one --settings only."""
     args = list(args)
     i = args.index("--settings") + 1 if "--settings" in args else None
     try:
         cfg = json.loads(args[i]) if i is not None else {}
     except (IndexError, ValueError):
         die("--settings is not JSON")
-    held = cfg.get("permissions") or {}
-    extra = {"apiKeyHelper": helper, "permissions": {**held, "allow": [*held.get("allow", []), *ALLOW[perms], *(servers if perms != "read" else [])]}}
     if i is None:
-        return ["--settings", json.dumps({**cfg, **extra}), *args]
-    args[i] = json.dumps({**cfg, **extra})
+        return ["--settings", json.dumps({**cfg, "apiKeyHelper": helper}), *args]
+    args[i] = json.dumps({**cfg, "apiKeyHelper": helper})
     return args
 
 
 def run(directory, argv):
-    """Runs claude; the empty placeholder files its Bash sandbox leaves in the folder (SCRUB turns the sandbox on) are removed afterwards."""
-    before = {n for n in SANDBOX_PLACEHOLDERS if os.path.lexists(n)}
-    try:
-        return _run(directory, argv)
-    finally:
-        for n in SANDBOX_PLACEHOLDERS:
-            if n not in before and os.path.isfile(n) and not os.path.islink(n) and os.path.getsize(n) == 0:   # never a file that was there, or has content
-                os.unlink(n)
-
-
-def _run(directory, argv):
-    opts = {"--lead": None, "--lane": None, "--log": None, "--answer": None, "--mark": False, "--perms": "read"}
+    opts = {"--lead": None, "--lane": None, "--log": None, "--answer": None, "--mark": False}
     while argv and argv[0] in opts:
         if argv[0] == "--mark":
             opts["--mark"], argv = True, argv[1:]
@@ -145,7 +112,7 @@ def _run(directory, argv):
             die(f"{argv[0]} needs a value: " + USAGE_RUN, 2)
         else:
             opts[argv[0]], argv = argv[1], argv[2:]
-    if argv[:1] != ["--"] or len(argv) < 2 or opts["--perms"] not in ALLOW:
+    if argv[:1] != ["--"] or len(argv) < 2:
         die("usage: " + USAGE_RUN, 2)
     key = None
 
@@ -165,17 +132,16 @@ def _run(directory, argv):
     except Refuse as e:   # the lane is up: tell the lead once, mark it resumable, like any stop
         return stop(1, f"not started: {e.args[0]}; fix it, then lane --resume.")
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV}
-    env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"
-    servers = [] if opts["--perms"] == "read" else mcp_servers(env)
+    env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "0"   # 1 forces Claude's default permission mode and its Bash sandbox: a lane could not run Bash or Edit headless
     helper = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.join(BIN, 'lane-api'))} key {shlex.quote(keyfile)} {shlex.quote(var)}"
-    cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(usd), "--max-turns", str(turns), *with_helper(argv[1:], helper, opts["--perms"], servers)]
+    cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(usd), "--max-turns", str(turns), *with_helper(argv[1:], helper)]
     clean = lambda t: str(t).replace(key, "[REDACTED]")
     log = open(opts["--log"], "a", encoding="utf-8") if opts["--log"] else None
     if log:
         os.fchmod(log.fileno(), 0o600)
     proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     result = None
-    inited = False
+    inited = billing = False
     for line in proc.stdout:
         if log:
             log.write(clean(line))
@@ -190,6 +156,8 @@ def _run(directory, argv):
                 proc.kill()
                 proc.wait()
                 return stop(1, f"lane did not authenticate with the project API key: source {clean(str(d.get('apiKeySource')))[:40]}; nothing was run; check the lane's environment, then lane --resume.")
+        if isinstance(d, dict) and d.get("type") == "assistant" and d.get("error") == "billing_error":
+            billing = True   # recorded from a real run on an account without credit: the result itself says only status 400 and the text
         if isinstance(d, dict) and d.get("type") == "result":
             if not inited:   # no auth proof: fail closed
                 proc.kill()
@@ -204,8 +172,8 @@ def _run(directory, argv):
     text = clean(r["result"]) if isinstance(r.get("result"), str) else ""
     # a read lane has no lead here: its launcher reports the failed run itself, and the reason is in its answer file
 
-    if r.get("is_error") and r.get("api_error_status") == 402:
-        return stop(4, f"the provider reports no API credit (HTTP 402); top up the account, then lane --resume. Spent ${cost:.2f}.")
+    if r.get("is_error") and (r.get("api_error_status") == 402 or billing):
+        return stop(4, f"the provider reports no API credit (billing error); top up the account, then lane --resume. Spent ${cost:.2f}.")
     if r.get("subtype") == "error_max_budget_usd":
         return stop(3, f"cost ${cost:.2f} reached the cap ${usd:.2f} (api_max_usd); raise it, then lane --resume.")
     if r.get("subtype") == "error_max_turns":
@@ -222,7 +190,7 @@ def _run(directory, argv):
     return 0
 
 
-USAGE_RUN = "lane-api run <dir> [--lead T] [--lane N] [--mark] [--perms full|check|read] [--log F] [--answer F] -- <claude args...>"
+USAGE_RUN = "lane-api run <dir> [--lead T] [--lane N] [--mark] [--log F] [--answer F] -- <claude args...>"
 
 
 def main(a):

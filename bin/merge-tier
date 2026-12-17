@@ -7,7 +7,7 @@
           install.sh, Makefile, Lonca's own gate and agent config (bin/merge-*, lonca*, bin/lane,
           .claude-plugin/, config/codex-rules|omp-guard|omp-lane|opencode/), prompts for timer-started model runs
           (config/*.prompt.md, config/monthly-card.md), AGENTS.md/AGENT.md/CLAUDE.md in any folder or case,
-          .opencode/agent/*.md, .lonca.toml, the project's own `high_paths`; a file that is renamed, copied or deleted (deleting a changelog.d/ fragment, as every release PR does, is docs); or a file list
+          .opencode/agent/*.md, .lonca.toml, the project's own `high_paths`; mobile/Firebase config (firestore.rules, storage.rules, firebase.json, pubspec.yaml, build.gradle*, AndroidManifest.xml, Info.plist, *.entitlements, codemagic.yaml, fastlane/); a PR whose base branch is in the project's `protected_branches`; a file that is renamed, copied or deleted (deleting a changelog.d/ fragment, as every release PR does, is docs); or a file list
           shorter than the PR's file count (GitHub lists at most 3000)
   low     every path is plain docs (*.md, *.txt, docs/; not SECURITY or INSTALL docs) or a test file (not
           conftest.py, which runs for every test), at most 10 files and 100 changed lines
@@ -32,10 +32,20 @@ HIGH = [".github/*", ".gitlab-ci*", ".circleci/*", "Jenkinsfile", "Dockerfile*",
         "hooks/hooks.json", "shims/*", "install.sh", "Makefile", "lonca.toml", ".lonca.toml",
         "bin/merge-*", "bin/lonca*", "bin/lane", ".claude-plugin/*",
         "config/codex-rules/*", "config/omp-guard/*", "config/omp-lane/*", "config/opencode/*",
-        "config/*.prompt.md", "config/monthly-card.md", ".opencode/agent/*.md", "*/.opencode/agent/*.md"]
+        "config/*.prompt.md", "config/monthly-card.md", ".opencode/agent/*.md", "*/.opencode/agent/*.md",
+        "firestore.rules", "storage.rules", "firebase.json", "pubspec.yaml", "build.gradle*", "AndroidManifest.xml",
+        "Info.plist", "*.entitlements", "codemagic.yaml", "fastlane/*", "*/fastlane/*"]
 # agent instruction files in any folder and any case: never plain docs
 INSTRUCTIONS = {"agents.md", "agent.md", "claude.md", "gemini.md", "agents.override.md", "claude.local.md"}
 RISKY_WORDS = re.compile(r"auth|login|session|permission|rbac|acl|payment|billing|checkout|crypto|token|password", re.I)
+# ban|role|claims|admin|moderation only as whole words of a path (split at non-letters and camelCase: AdminDashboard.tsx,
+# user_roles.go; not roleplay, urban, administrator): in a diff's text they hit ~1 in 4 of this repo's commits
+# Rule for compounds (lonca#1741), measured on every path of this repo's history (429 paths, all branches): a word ENDING in
+# admin/admins is a hit (no English word ends so: siteadmin, sysadmin, superadmin, webadmin; 0 extra hits here); a suffix match on
+# ban/role/claim/user is not (urban, bank, band, abuser, refuser), so those stay named: banlist, superuser.
+WORD_SET = {"ban", "bans", "role", "roles", "claim", "claims", "banlist", "superuser", "superusers", "moderation"}
+def path_words(p):
+    return {w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", p)}
 TEST = re.compile(r"(^|/)(tests?|__tests__|spec)/|(_test\.go|\.test\.[jt]sx?|\.spec\.[jt]sx?|(^|/)test_[^/]+\.py|_test\.py)$")
 DOCS = re.compile(r"(^|/)docs/|\.(md|txt)$", re.I)
 
@@ -110,7 +120,7 @@ def tier_of(files, cfg):
         name = os.path.basename(p)
         if name.lower() in INSTRUCTIONS or any(fnmatch.fnmatch(p, g) or fnmatch.fnmatch(name, g) for g in HIGH + extra):
             risky.append(f"{p} is a high-risk path"); continue
-        if RISKY_WORDS.search(p) and not DOCS.search(p) and not TEST.search(p):
+        if (RISKY_WORDS.search(p) or any(w in WORD_SET or w.endswith(("admin", "admins")) for w in path_words(p))) and not DOCS.search(p) and not TEST.search(p):
             risky.append(f"{p} looks like auth/payment/secrets code"); continue
         if f.get("changeType") in ("RENAMED", "DELETED", "COPIED") and not (f["changeType"] == "DELETED" and p.startswith("changelog.d/")):
             risky.append(f"{p} is {f['changeType'].lower()}")
@@ -143,6 +153,8 @@ if __name__ == "__main__":
               "changeType": change.get(f["status"], "MODIFIED")} for f in map(json.loads, r.stdout.splitlines())]
     cfg = project_config(repo, base)
     tier, why = tier_of(files, cfg)
+    if base in (cfg.get("protected_branches") or []):   # extra branches only: nothing is implied for main/master
+        tier, why = "high", f"base {base} is a protected branch ({why})"
     if len(files) != info["changedFiles"]:   # the REST list stops at 3000 files: what it left out is unknown
         tier, why = "high", f"the file list has {len(files)} of the PR's {info['changedFiles']} files"
     floor = cfg.get("min_tier")

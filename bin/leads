@@ -18,71 +18,22 @@ entry). `leads --notices` prints the entries of the project of the current folde
 older than 7 days go. Lanes cannot send notices.
 `leads --json` prints the same rows as a JSON list (lane-watch uses it to find a project's current lead).
 """
-import fcntl, json, os, re, shutil, subprocess, sys, tempfile, time
+import json, os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-from lonca_registry import framed, in_lane, registered
-LANES = os.path.expanduser("~/.herdr/worktrees") + "/"
-NOTICES = os.path.expanduser("~/.local/state/lonca/notices")
-WEEK = 7 * 86400
+from lonca_registry import WORKTREE_ROOT, framed, in_lane, registered
+from lonca_notices import NOTICES, WEEK, notice_edit, notice_file, notice_load
+LANES = str(WORKTREE_ROOT) + "/"
 NOTICE_MAX = 500   # characters of one notice shown at a time
 BLOCK_MAX = 2000   # characters of all notices one hook prints
 cli = sys.argv[1:]
-
-
-def notice_file(project):
-    return os.path.join(NOTICES, re.sub(r"[^A-Za-z0-9._-]", "_", project) + ".log")
-
-
-def notice_load(path):
-    """The usable entries of a log: a line that is not an object with a numeric `at`, or a log that cannot be read, is skipped."""
-    out = []
-    try:
-        lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
-    except OSError:
-        return out
-    for l in lines:
-        try:
-            e = json.loads(l)
-        except ValueError:
-            continue
-        if isinstance(e, dict) and isinstance(e.get("at"), (int, float)) and not isinstance(e["at"], bool) and 0 <= e["at"] < 4e9:
-            for k in ("id", "from", "state", "text"):
-                e[k] = str(e.get(k, ""))
-            if "projects" in e and not (isinstance(e["projects"], list) and all(isinstance(x, str) and x not in ("", "-") for x in e["projects"])):
-                continue   # not a list of project names: the entry is not ours
-            e["seen"] = [x for x in e["seen"] if isinstance(x, str)] if isinstance(e.get("seen"), list) else []
-            out.append(e)
-    return out
-
-
-def notice_edit(project, change):
-    """change(entries) -> entries, under a lock; entries older than a week are dropped."""
-    if project in ("", "-"):
-        raise ValueError("no notices for a session outside every project")
-    os.makedirs(NOTICES, exist_ok=True)
-    with open(os.path.join(NOTICES, ".lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        path = notice_file(project)
-        entries = notice_load(path)
-        entries = [e for e in change(entries) if time.time() - e["at"] < WEEK]
-        fd, tmp = tempfile.mkstemp(dir=NOTICES)
-        with os.fdopen(fd, "w") as f:
-            f.write("".join(json.dumps(e) + "\n" for e in entries))
-        os.replace(tmp, path)
-        seen = os.path.join(NOTICES, ".seen")   # a mark older than a notice can live is of no use; an odd entry is left alone
-        try:
-            for t in os.listdir(seen):
-                folder = os.path.join(seen, t)
-                if os.path.islink(folder) or not os.path.isdir(folder):
-                    continue
-                for f in os.listdir(folder):
-                    mark = os.path.join(folder, f)
-                    if os.path.isfile(mark) and not os.path.islink(mark) and time.time() - os.lstat(mark).st_mtime > WEEK:
-                        os.unlink(mark)
-        except OSError:
-            pass
+health_sender = "--from-health" in cli
+if health_sender:
+    cli.remove("--from-health")
+    if ("--notice" not in cli or "--act" in cli or "--done" in cli or "--affects" not in cli
+            or cli[cli.index("--affects") + 1:cli.index("--affects") + 2] != ["machine"]):
+        sys.exit("leads: --from-health requires a machine health FYI notice")
 
 
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")   # keeps \n and \t; escape sequences and \r cannot act on a terminal
@@ -178,7 +129,7 @@ try:
 except FileNotFoundError:
     sys.exit("leads: herdr-core (hc) is not installed")
 terms = json.loads(ls.stdout).get("terminals", []) if ls.returncode == 0 and ls.stdout.strip() else []
-me = os.environ.get("HC_TERMINAL_ID", "")
+me = "" if health_sender else os.environ.get("HC_TERMINAL_ID", "")
 rows, roots, unresolved = [], {}, set()
 for t in terms:
     agent = t.get("agent") or ""
@@ -188,7 +139,7 @@ for t in terms:
     info = json.loads(g.stdout) if g.returncode == 0 and g.stdout.strip() else {}
     fg, labels = info.get("foreground") or {}, info.get("labels") or {}
     cwd, argv = fg.get("cwd") or t.get("cwd", ""), fg.get("argv") or []   # the agent's own folder, not its shell's
-    if cwd.startswith(LANES):
+    if cwd and os.path.realpath(cwd).startswith(LANES):
         continue
     roles = ("lead", "lonca:lead")
     role = labels.get("lonca.role") or ("lead" if any("--agent=" + r in argv for r in roles) or any(
@@ -247,12 +198,16 @@ if "--notice" in args or "--done" in args:
         sys.exit(f"leads: unknown option {(args + wanted)[0]}" if args else f"leads: unknown option {next(w for w in wanted if w.startswith('-'))}")
     if text is not None and not text.strip():
         sys.exit("leads: the notice is empty")
-    if not me:
+    if not me and not health_sender:
         sys.exit("leads: HC_TERMINAL_ID is not set; a notice must say who sent it")
     if me in unresolved:
         sys.exit("leads: cannot send notices from a terminal whose project lookup failed")
     me_row = next((r for r in rows if r[1] == me + " (you)"), None)
     who = "the owner's setup session" if not me_row or me_row[0] == "-" else f"the {me_row[0]} " + ("lead" if me_row[3] == "lead" else "session")
+    if health_sender:
+        if wanted != ["machine"]:
+            sys.exit("leads: --from-health requires a machine health FYI notice")
+        who = "Lonca health timer"
     if done is not None:   # the end of an operation: the same entry, not a second message
         mine = []   # read only: the logs of the notice's own projects are the only ones rewritten below
         for f in os.listdir(NOTICES) if os.path.isdir(NOTICES) else []:
@@ -303,7 +258,7 @@ if "--notice" in args or "--done" in args:
     for w in dict.fromkeys(wanted):
         if w not in known:
             print(f"no project or resource {w}")
-    sender = me
+    sender = "lonca-health" if health_sender else me
     for proj in hit:
         entry = {"id": nid, "at": time.time(), "from": who, "sender": sender, "text": text.strip(), "state": "open",
                  "act": act, "projects": hit, "seen": []}

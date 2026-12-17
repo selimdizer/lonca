@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""lane --approve <lane> [--once]: the lead answers a Claude lane's permission prompt, when it is in an allowed category.
+
+The pending call comes from the lane's PermissionRequest hook (`bin/permission-record`), must be the one `hc` reports and the
+screen shows, and every part of it must pass `lonca_approve`: reads and edits inside the lane worktree, the project's test,
+build and lint commands (`approve_commands` in .lonca.toml replaces the default list), git on the lane's own branch.
+The answer is always key 1 (Yes, this once), never an "always allow"; --once says the same and is accepted.
+It guards against mistakes and ordinary agent errors, not against a lane that forges its own state (README: "What this guards").
+Off per project with `lane_approve = false`. Every answer and refusal goes to ~/.local/state/lonca/approve/<lane>.log and the
+project's notices. Worktree, branch and base come from what the lead's `lane` stored there at start, never from the run folder.
+Exit 0: answered and the dialog is gone. Exit 1: refused or not confirmed; ask the owner."""
+import json, os, re, secrets, stat, subprocess, sys, time
+from pathlib import Path
+import lonca_approve as a
+import lonca_secrets, lonca_stuck
+from lonca_notices import notice_edit
+from lonca_registry import APPROVE, hc_call, hc_term, in_lane, launch_file, read_state
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+PROMPT_SLACK_MS = 3000  # the hook runs as the dialog opens (seen 18-68 ms after hc's status): anything older is another call
+# Claude Code's and the Lonca guard's own block messages; a failing command whose output merely says "hook" is not one
+BLOCKED = re.compile(r"(?i)lonca guard: blocked|\b(PreToolUse|PermissionRequest)(:\w+)? hook\b|blocked by (a |the )?hook")
+WAIT = float(os.environ.get("LONCA_APPROVE_WAIT", 10))   # seconds the answer may take to close the dialog
+OTHER = {"codex": "Codex asks 'Would you like to run the following command?' with '› 1. Yes, proceed (y)'; its dialog is not read",
+         "omp": "omp's permission dialog has not been captured; it is not read"}
+
+
+def lonca_project(*args):
+    p = subprocess.run([os.path.join(BIN, "lonca-project"), *args], capture_output=True, text=True)
+    if p.returncode not in (0, 3):
+        a.refuse(f"cannot read the project: {p.stderr.strip() or p.returncode}")
+    return p.stdout.strip()
+
+
+def settings(repo):
+    """The project marker's lane_approve, approve_commands, protected_branches and secrets; anything unreadable refuses."""
+    marker = lonca_project("--marker", repo)
+    if not marker:
+        return {}
+    try:
+        text = Path(marker).read_text()
+    except (OSError, UnicodeDecodeError) as e:
+        a.refuse(f"cannot read {marker}: {type(e).__name__}")
+    try:
+        import tomllib
+        cfg = tomllib.loads(text)
+    except ImportError:   # Python < 3.11 (macOS 3.9): one-line values of the four keys
+        cfg = {}
+        for key, value in re.findall(r"^(lane_approve|approve_commands|protected_branches|secrets)[ \t]*=[ \t]*(.*)$", text.split("\n[")[0], re.M):
+            try:
+                cfg[key] = json.loads(value.split(" #")[0].strip())
+            except ValueError:
+                a.refuse(f"this Python cannot read {key} in {marker}: write it on one line in JSON form")
+    except ValueError as e:
+        a.refuse(f"{marker}: {e}")
+    if not isinstance(cfg.get("lane_approve", True), bool):
+        a.refuse(f"lane_approve in {marker} must be true or false")
+    for key in ("approve_commands", "protected_branches", "secrets"):
+        v = cfg.get(key, [])
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            a.refuse(f"{key} in {marker} must be a list of strings")
+    cfg["root"] = str(Path(marker).parent)
+    return cfg
+
+
+def find(name):
+    """The lane as the lead started it."""
+    rec = read_state(launch_file(name)) if re.fullmatch(r"[A-Za-z0-9_-]+", name) else {}
+    if not {"name", "worktree", "branch", "base", "repo", "temp", "agent"} <= rec.keys() or rec["name"] != name:
+        sys.exit(f"lane --approve: no lane named {name} to answer for: a read lane, or one started before this command existed (answer it yourself)")
+    caller = lonca_project(os.getcwd()).split("\t")[0]
+    if caller and caller != lonca_project(rec["repo"]).split("\t")[0]:
+        sys.exit(f"lane --approve: {name} belongs to another project than {caller}")
+    return rec
+
+
+def blocked(name, rec):
+    """(hc status message, when it began, terminal width) of the lane's own terminal while a permission dialog is up."""
+    term, known = hc_term(name)
+    if not known or not term or term.get("state") != "live":
+        a.refuse("the lane's terminal is not running")
+    if (term.get("labels") or {}).get("lonca.run") != rec["temp"]:
+        a.refuse("the terminal of that name is not this lane's (its lonca.run label differs)")
+    st = term.get("status")
+    if not isinstance(st, dict) or st.get("state") != "blocked" or st.get("kind") != "permission":
+        a.refuse("the lane is not waiting at a permission prompt")
+    return str(st.get("msg") or ""), term.get("status_ms"), term.get("cols")
+
+
+def screen_of(name):
+    code, out, err = hc_call("read", name)
+    if code != 0:
+        a.refuse("hc could not read the lane's screen")
+    return a.dialog(out)
+
+
+def pending(rec, msg, since):
+    """The call hc names, as the hook recorded it for this very prompt."""
+    tool, named = a.hc_names(msg)
+    file = Path(rec["temp"]) / "permissions.jsonl"
+    try:
+        st = os.lstat(file)
+    except OSError:
+        st = None
+    if not st or not stat.S_ISREG(st.st_mode) or not st.st_mode & stat.S_IWUSR:
+        a.refuse("no writable record of the lane's calls: the hook cannot note the call at this prompt")
+    if not isinstance(since, (int, float)):
+        a.refuse("hc does not tell when the prompt began")
+    key = "command" if tool == "Bash" else "file_path"
+    for row in reversed(lonca_stuck.tail_entries(file, 4 << 20)):
+        data = row.get("input") if isinstance(row, dict) else None
+        if not isinstance(data, dict) or row.get("tool") != tool:
+            continue
+        value, at = data.get(key), row.get("at")
+        if not isinstance(value, str) or not isinstance(row.get("cwd"), str) or not isinstance(at, (int, float)):
+            a.refuse("the record of this call is malformed")
+        # hc shows a command on one line; a file's path it shows as it is
+        if (" ".join(value.split()) == " ".join(named.split())) if tool == "Bash" else value == named:
+            if at * 1000 < since - PROMPT_SLACK_MS:
+                break   # an older call, not the one at this prompt
+            return row
+    a.refuse("no record of this call (a lane started before `lane --approve` existed has none: resume it, or ask the owner)")
+
+
+def hook_blocked(rec, row):
+    """A call a hook or the guard already stopped in this lane is never approved."""
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    logs = (root / re.sub("[^A-Za-z0-9]", "-", os.path.realpath(rec["worktree"]))).glob("*.jsonl")   # every session of the worktree
+    calls, stopped = {}, set()
+    for e in (e for log in logs for e in lonca_stuck.tail_entries(log, 4 << 20)):
+        content = (e.get("message") or {}).get("content")
+        for c in content if isinstance(content, list) else []:
+            if c.get("type") == "tool_use":
+                calls[c.get("id")] = (c.get("name"), a.target(c.get("input") or {}))
+            elif c.get("type") == "tool_result" and c.get("is_error") and BLOCKED.search(json.dumps(c.get("content"))):
+                stopped.add(c.get("tool_use_id"))
+    if (row["tool"], a.target(row["input"])) in [calls.get(i) for i in stopped]:
+        a.refuse("a hook already blocked this call")
+
+
+def open_log(name):
+    """The lane's approvals log, opened before any key is sent: nothing is answered that cannot be logged."""
+    try:
+        APPROVE.mkdir(parents=True, mode=0o700, exist_ok=True)
+        # O_NONBLOCK: a FIFO in its place fails instead of waiting for a reader
+        fd = os.open(APPROVE / f"{name}.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError as e:
+        a.refuse(f"cannot write the approval log: {e.strerror}")
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        a.refuse("cannot write the approval log: it is not a plain file")
+    return fd
+
+
+def record(rec, project, verdict, rule, command, literals, log=None):
+    """One line in the lane's approvals log (`log`: the handle opened before the key was sent) and one in the project's notices; secrets withheld."""
+    who = os.environ.get("HC_TERMINAL_ID") or os.environ.get("USER") or "?"
+    shown = "\n".join("(withheld: looks like a secret)" if lonca_secrets.scan_line(l, literals) else l for l in command.split("\n"))
+    line = json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "verdict": verdict, "rule": rule, "by": who, "command": shown}, ensure_ascii=False)
+    if log:
+        log.write(line + "\n")
+        log.flush()
+    else:
+        with os.fdopen(open_log(rec["name"]), "a") as f:
+            f.write(line + "\n")
+    if project:
+        entry = {"id": secrets.token_hex(3), "at": time.time(), "from": "lane --approve", "sender": who, "projects": [project], "act": False,
+                 "state": "open", "seen": [re.sub(r"[^A-Za-z0-9._-]", "_", who)], "text": f"{rec['name']}: {verdict} ({rule}): {shown[:200]}"}
+        try:
+            notice_edit(project, lambda es: [*es, entry])
+        except OSError as e:
+            print(f"lane --approve: the project notice was not written: {e.strerror}", file=sys.stderr)
+
+
+def approve(name, rec, cfg, seen):
+    if cfg.get("lane_approve") is False:
+        a.refuse("lane_approve = false in this project")
+    kind = str(rec["agent"]).split(":")[0]
+    if kind != "claude":
+        a.refuse(f"Claude lanes only: {OTHER.get(kind, f'the {kind} dialog is not read')}; answer it yourself or ask the owner")
+    msg, since, cols = blocked(name, rec)
+    row = pending(rec, msg, since)
+    seen["command"] = a.target(row["input"])
+    tool, body = screen_of(name)
+    if row["tool"] != tool:
+        a.refuse("the screen shows another tool than the recorded one")
+    calls = a.shows(tool, body, row["input"], rec["worktree"], cols)
+    hook_blocked(rec, row)
+    files = [os.path.join(cfg.get("root", "/"), os.path.expanduser(f)) for f in cfg.get("secrets", []) if not re.fullmatch(r"[A-Za-z_]\w*", f)]
+    lane = a.Lane(rec["worktree"], rec["branch"], rec["base"], cfg.get("protected_branches", []),
+                  cfg.get("approve_commands"), files, rec.get("base_commit"), rec.get("origin", []), rec.get("outer", ""))
+    try:
+        rules = sorted({r for data in calls for r in a.classify(tool, data, row["cwd"], lane)})
+    except a.Refused as e:
+        if len(calls) == 1:
+            raise
+        a.refuse(f"a line break is ambiguous (the line before it is full: a wrap or a new line) and not every reading is allowed: look at the screen ({e})")
+    # the dialog must still be the one that was judged when the key lands
+    if blocked(name, rec) != (msg, since, cols) or screen_of(name) != (tool, body):
+        a.refuse("the dialog changed while it was checked: run the command again")
+    return rules, msg, since
+
+
+def main():
+    args = [x for x in sys.argv[1:] if x != "--once"]
+    if len(args) != 1 or args[0].startswith("-"):
+        sys.exit("usage: lane --approve <lane> [--once]")
+    if in_lane():
+        sys.exit("lane --approve: only the lead answers a lane's prompt, never a lane")
+    name = args[0]
+    rec, seen, project, literals = None, {"command": "-"}, "", []
+
+    def no(why):
+        print(f"lane --approve: refused: {why}. Ask the owner (hc read {name}).", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        rec = find(name)
+        project = lonca_project(rec["repo"]).split("\t")[0]
+        literals = lonca_secrets.declared(rec.get("project", ""))
+        rules, msg, since = approve(name, rec, settings(rec["repo"]), seen)
+        with os.fdopen(open_log(name), "a") as log:   # logged before the key goes: no unlogged answer
+            record(rec, project, "approved", ", ".join(rules), seen["command"], literals, log)
+            if hc_call("keys", name, "1")[0] != 0:
+                record(rec, project, "send-failed", "hc could not send the key: nothing was answered", seen["command"], literals, log)
+                sys.exit(f"lane --approve: hc could not send the key to {name}: nothing was answered")
+    except (a.Refused, OSError, ValueError) as e:   # anything unreadable is a refusal, not a traceback
+        if rec:
+            try:
+                record(rec, project, "refused", str(e), seen["command"], literals)
+            except (a.Refused, OSError) as unlogged:
+                no(f"{e}; {unlogged}")
+        no(e)
+    end = time.monotonic() + WAIT
+    while time.monotonic() < end:
+        term, known = hc_term(name)
+        st = term.get("status") if term else None
+        if known and isinstance(st, dict) and (st.get("state") != "blocked" or (str(st.get("msg") or ""), term.get("status_ms")) != (msg, since)):
+            more = "; it is now at another prompt" if st.get("state") == "blocked" else ""
+            print(f"approved for {name}: {', '.join(rules)}{more}")
+            return
+        time.sleep(0.2)
+    record(rec, project, "unconfirmed", "the dialog is still up", seen["command"], literals)
+    print(f"lane --approve: sent Yes to {name} but the dialog is still up: look at it (hc read {name})", file=sys.stderr)
+    sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

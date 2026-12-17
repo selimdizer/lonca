@@ -1,30 +1,43 @@
 #!/usr/bin/env python3
 """Remove idle temporary directories, backed-up linked worktrees of registered projects and old recorded runs,
 and trims Go's build cache (`go env GOCACHE`) to `go_cache_max_gb`.
-Use --dry-run to preview, or --tmp-age-hours N to change the default 48-hour temp age.
+Use --go-cache-only to check and trim only the cache, --dry-run to preview, or --tmp-age-hours N
+to change the default 48-hour temp age.
+--merged-only [--project ROOT] (`lonca cleanup-merged`): only the linked worktrees whose PR is merged, now (no activity-age
+wait), with every other check. Of the lanes it removes it also clears containers, lane branch, temp folder and check copies;
+nothing of lanes it keeps, and no network, temp, run or Go cache sweep.
 """
 import fcntl, json, os, re, shutil, stat, subprocess, sys, time
+from collections import deque
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
+from lonca_go_cache import go_cache_trim
+from lonca_walk import tree_entries
 from lonca_disk import btrfs_warning
 from lonca_legacy import Legacy
-from lonca_registry import STATE, registered, records, resources, identity, names, forget_resource
-from lonca_registry import read_state, save, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
+from lonca_registry import DEFAULT_TMPDIR, RUN_ROOT, STATE, registered, records, resources, identity, names, forget_resource
+from lonca_registry import read_state, save, state_lock, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
-from lonca_registry import remove_check_copies, path_busy, legacy_lane_resources, stale_networks, lane_id
+from lonca_registry import remove_check_copies, path_busy, legacy_lane_resources, stale_networks, lane_id, read_worktree
 
 DRY = "--dry-run" in sys.argv
+CACHE_ONLY = "--go-cache-only" in sys.argv
 AGE_H = float(sys.argv[sys.argv.index("--tmp-age-hours") + 1]) if "--tmp-age-hours" in sys.argv else 48.0
-HOME, UID = Path.home(), os.getuid()
+MERGED_ONLY = "--merged-only" in sys.argv
+if CACHE_ONLY and MERGED_ONLY:
+    sys.exit("ai-cleanup: --go-cache-only and --merged-only are separate modes")
+ONLY_PROJECT = sys.argv[sys.argv.index("--project") + 1] if "--project" in sys.argv else None
+UID = os.getuid()
 # never hand an agent session's variables to hc (it could start the core with them)
 for k in [k for k in os.environ if k == "CLAUDECODE" or k.startswith(("CLAUDE_", "CODEX_COMPANION_", "IMPECCABLE_"))]:
     del os.environ[k]
 os.environ["GIT_TERMINAL_PROMPT"] = "0"
 os.environ["GH_PROMPT_DISABLED"] = "1"
 os.environ.pop("GH_REPO", None)   # each PR lookup belongs to the repository being scanned
-LOG = HOME / ".cache/ai-runs/setup/cleanup.log"
-if not DRY:
-    # one run at a time (timer and a manual run); the kernel drops the lock when we exit
+LOG = RUN_ROOT / "setup/cleanup.log"
+if not DRY and not CACHE_ONLY:
+    # one full sweep at a time; the kernel drops the lock when we exit
     LOG.parent.mkdir(parents=True, exist_ok=True)
     lock = open(LOG.parent / "cleanup.flock", "a")
     try:
@@ -33,33 +46,90 @@ if not DRY:
         print("ai-cleanup: another run is in progress; this one does nothing")
         sys.exit(0)
 now = time.time()
-out = []
+SUMMARY_LINES = 500
+out = deque(maxlen=SUMMARY_LINES - 1)
+removed_count = warning_count = error_count = 0
+error_examples = []
 
 def say(msg):
-    out.append(msg); print(msg)
+    global removed_count, warning_count, error_count
+    out.append(msg)
+    removed_count += msg.startswith(("removed ", "deleted "))
+    warning_count += msg.startswith("warning")
+    if msg.startswith(("could not", "Git is unavailable", "skipped ", "temp dir ")) or "not trimmed" in msg:
+        error_count += 1
+        if len(error_examples) < 3:
+            error_examples.append(msg.replace("\n", " ")[:160])
+    print(msg)
 
 def run(*a, cwd=None):
     return subprocess.run(a, cwd=cwd, capture_output=True, text=True)
 
-def log(messages):
-    if not DRY and messages:
-        with open(LOG, "a") as f:
-            f.write(f"# {time.strftime('%Y-%m-%d %H:%M')}\n" + "\n".join(messages) + "\n")
+SUMMARY = STATE / "cleanup.log"
 
-raw = run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(HOME / ".cache/lonca/tmp")).stdout.strip()
+def keep_last(path):
+    """Cut a log to its last SUMMARY_LINES lines."""
+    try:
+        with path.open() as stream:
+            lines = deque(stream, maxlen=SUMMARY_LINES + 1)
+        if len(lines) > SUMMARY_LINES:
+            lines.popleft()
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text("".join(lines))
+            os.replace(tmp, path)
+    except OSError as e:
+        print(f"ai-cleanup: cannot trim {path}: {e}", file=sys.stderr)
+
+def log(go="n/a", summary=True):
+    if DRY or CACHE_ONLY and not out:
+        return
+    # Cache-only and full cleanup can both finish at once. Serialize the short log update.
+    with state_lock(LOG):
+        write_log(go, summary)
+
+def write_log(go, summary):
+    if out:
+        with open(LOG, "a") as f:
+            f.write(f"# {time.strftime('%Y-%m-%d %H:%M')}\n" + "\n".join(out) + "\n")
+        keep_last(LOG)
+    if not summary:   # outside any Lonca project the timer leaves no state behind
+        return
+    # One line per run, kept short, so a later look can tell what the timer did (lonca#1173).
+    line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} removed {removed_count}, go cache {go}, warnings {warning_count}, errors {error_count}"
+            + "".join("; " + error for error in error_examples))
+    try:
+        SUMMARY.parent.mkdir(parents=True, exist_ok=True)
+        old = deque(maxlen=SUMMARY_LINES)
+        if SUMMARY.exists():
+            with SUMMARY.open() as stream:
+                old.extend(stream)
+        old.append(line + "\n")
+        tmp = SUMMARY.with_name(SUMMARY.name + ".tmp")
+        tmp.write_text("".join(old))
+        os.replace(tmp, SUMMARY)
+    except OSError as e:
+        print(f"ai-cleanup: cannot write {SUMMARY}: {e}", file=sys.stderr)
+
+if CACHE_ONLY:
+    if registered():
+        log(go_cache_trim(say, DRY, cache_only=True))
+    sys.exit(0)
+
+raw = run(str(Path(__file__).resolve().parent / "lonca-config"), "tmpdir", str(DEFAULT_TMPDIR)).stdout.strip()
 if warning := btrfs_warning(raw):
     say(f"warning: {warning}")
 
-Legacy(DRY).prune()
-projects = registered()
+if not MERGED_ONLY:
+    Legacy(DRY).prune()
+projects = {r: p for r, p in registered().items() if ONLY_PROJECT in (None, str(r))}
 prunable_state = STATE / "cleanup-prunable.json"
 previous_prunable = read_state(prunable_state)
 if not isinstance(previous_prunable, dict):
     previous_prunable = {}
 if not projects:
-    if not DRY and previous_prunable:
+    if not DRY and previous_prunable and not MERGED_ONLY:
         save(prunable_state, {})
-    log(out)
+    log(summary=False)
     sys.exit(0)
 UNREAD = object()
 USED = UNREAD
@@ -89,26 +159,19 @@ def touched_within(path, hours, *, keep_linked=False):
     real = os.path.realpath(path)
     if mounts() is None or any(m == real or m.startswith(real.rstrip("/") + "/") for m in mounts()):
         return True   # it is or holds a mount point (or the table is unknown): never judge or delete across it
-    if not os.path.isdir(path) or os.path.islink(path):   # a file or symlink: only itself
-        try:
-            st = os.lstat(path)
-            return max(st.st_mtime, st.st_ctime) > limit
-        except OSError:
+    try:
+        root = os.lstat(path)
+        if max(root.st_mtime, root.st_ctime) > limit:
             return True
-    unreadable = []
-    dev = None
-    for root, dirs, files in os.walk(path, onerror=unreadable.append):
-        if unreadable or keep_linked and ".git" in files:
-            return True
-        for n in [""] + dirs + files:
-            try:
-                st = os.lstat(os.path.join(root, n) if n else root)
-            except OSError:
-                return True
-            dev = st.st_dev if dev is None else dev
-            if max(st.st_mtime, st.st_ctime) > limit or st.st_dev != dev:
-                return True
-    return bool(unreadable)
+        if stat.S_ISDIR(root.st_mode):
+            with closing(tree_entries(path, root)) as entries:
+                for entry, st in entries:
+                    if (max(st.st_mtime, st.st_ctime) > limit or st.st_dev != root.st_dev
+                            or keep_linked and entry.name == ".git" and not stat.S_ISDIR(st.st_mode)):
+                        return True
+    except (OSError, RecursionError):
+        return True
+    return False
 
 def remove(path, why):
     if not DRY:
@@ -248,12 +311,12 @@ lanes = list(records(projects))
 runs, lanes_by_tree = {}, {}
 for file, rec in sorted(lanes, key=lambda pair: pair[1].get("started", 0)):
     runs.setdefault(file.parent, []).append(rec)
-    lanes_by_tree[rec["repo"], rec["worktree"]] = rec
+    lanes_by_tree[rec["repo"], os.path.realpath(rec["worktree"])] = rec
 
 bin_dir = Path(__file__).resolve().parent
 raw_age = run(str(bin_dir / "lonca-config"), "worktree_age_hours", "24")
 try:
-    worktree_age = float(raw_age.stdout)
+    worktree_age = 0.0 if MERGED_ONLY else float(raw_age.stdout)   # a merge is the signal; busy, terminal and clean checks still apply
     if raw_age.returncode or not 0 <= worktree_age < float("inf"):
         raise ValueError
 except ValueError:
@@ -282,6 +345,7 @@ def safe_to_sweep(path, hours):
 
 seen_prunable = {repo: paths for repo, paths in previous_prunable.items() if repo in registered_paths}
 ended = set()   # dry run: lanes this run would close
+removed_now = set()   # --merged-only: temps of the lanes whose worktree this run removes (the only ones it follows up)
 for repo, entries in inventories.items():
     if not entries:
         say(f"could not list worktrees of {repo}")
@@ -303,9 +367,12 @@ for repo, entries in inventories.items():
         if not DRY and "prunable" in entry and entry["worktree"] in already_seen:
             continue
         wt = Path(entry["worktree"])
+        physical = Path(os.path.realpath(wt))
+        lane = lanes_by_tree.get((str(repo), str(physical)))
+        if wt != physical and not wt.is_symlink() and lane and read_worktree(lane) == physical:
+            wt = physical   # older read copies could be recorded through a symlinked home or Herdr directory
         owner = read_worktree_owner(wt)
         unowned = "" if owner else "; owner record missing"
-        lane = lanes_by_tree.get((str(repo), str(wt)))
         reason = None
         if lane and lane.get("check_of"):
             reason = "checker copy is cleaned up with its lane"
@@ -337,7 +404,9 @@ for repo, entries in inventories.items():
             if remotes is None:
                 remotes = list(remote_branches(repo))
             backup, merged = backed_up(repo, entry, lane, prs, remotes)
-            if not backup:
+            if MERGED_ONLY and not merged:
+                reason = "its PR is not merged"
+            elif not backup:
                 reason = "no merged PR, remote base containing the commit, or matching remote branch"
             elif lane and lane_paused(lane) and not merged:
                 reason = "paused lane: kept until its PR is merged (lane --resume or lane --close it)"
@@ -355,6 +424,8 @@ for repo, entries in inventories.items():
             say(f"kept worktree {wt}: {reason}{unowned}")
             continue
         say(f"{'would remove' if DRY else 'removed'} worktree {wt} ({backup}{unowned})")
+        if lane:
+            removed_now.add(lane["temp"])
         ref = entry.get("branch")
         same_lane = lane and lane.get("worktree_id") == worktree_id
         own_branch = (same_lane and lane.get("branch_created") is True
@@ -383,16 +454,39 @@ for repo, entries in inventories.items():
                 say(line)
 
 # A run's containers go once its worktree is gone (or would be removed in this dry run).
-closed = [rec for _, rec in lanes if rec["temp"] in ended or rec.get("base") != "-" and not Path(rec["worktree"]).exists()]
-for msg in remove_lane_containers(closed, DRY) + legacy_lane_resources({rec["name"] for rec in closed}):
+closed = [rec for _, rec in lanes if (rec["temp"] in removed_now if MERGED_ONLY else
+                                      rec["temp"] in ended or rec.get("base") != "-" and not Path(rec["worktree"]).exists())]
+for msg in remove_lane_containers(closed, DRY) + ([] if MERGED_ONLY else legacy_lane_resources({rec["name"] for rec in closed})):
     say(msg)
-for msg in stale_networks({i for _, rec in lanes if rec["temp"] not in ended and (i := lane_id(rec))}, AGE_H):
+for msg in [] if MERGED_ONLY else stale_networks({i for _, rec in lanes if rec["temp"] not in ended and (i := lane_id(rec))}, AGE_H):
     say(msg)
 # Checker receipts still refer to their parent by project and name. Keep them if that name has a current worktree.
 live = {(rec["name"], rec["project"]) for _, rec in lanes if rec["temp"] not in ended and Path(rec["worktree"]).exists()}
 for lane, project in sorted({(rec["name"], rec["project"]) for rec in closed} - live):
     for msg in remove_check_copies(lane, project, DRY):
         say(msg)
+
+if MERGED_ONLY:
+    log()
+    sys.exit(0)
+
+# Stale lane-start kanzo temp files (a killed lane start can leave a waiter copy or lock behind).
+setup = RUN_ROOT / "setup"
+try:
+    with os.scandir(setup) as entries:
+        for entry in entries:
+            if not entry.name.startswith("kanzo-sync.log."):
+                continue
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if st.st_uid == UID and now - st.st_mtime >= 86400:
+                remove(Path(entry.path), "stale kanzo-sync temp")
+except OSError:
+    pass
+
+
 
 paused_temps = {os.path.realpath(rec["temp"]) for _, rec in lanes if lane_paused(rec)}   # a paused lane's env file is what its resume needs
 for root in projects:
@@ -426,24 +520,24 @@ if not reason:
         reason = "hc is missing or did not answer, so live lanes' temp dirs are unknown"
 if reason:
     say(f"temp dir {tmpdir or raw!r} not swept: {reason}; set `tmpdir` to a dedicated folder")
-try:
-    entries = [] if reason else sorted(tmpdir.iterdir())
-except OSError:   # the folder itself vanished
-    entries = []
-for entry in entries:
+if not reason:
     try:
-        owned = entry.lstat().st_uid == UID   # it may vanish mid-run
-    except OSError:
-        continue
-    if (owned and entry.name not in (f"claude-{UID}", ".lonca-tmpdir") and str(entry) not in keep
-            and safe_to_sweep(entry, AGE_H)):
-        remove(entry, f"unused for {AGE_H:g}h in the temp dir")
+        with os.scandir(tmpdir) as entries:
+            for entry in entries:
+                try:
+                    owned = entry.stat(follow_symlinks=False).st_uid == UID
+                except OSError:
+                    continue
+                if (owned and entry.name not in (f"claude-{UID}", ".lonca-tmpdir") and entry.path not in keep
+                        and safe_to_sweep(entry.path, AGE_H)):
+                    remove(Path(entry.path), f"unused for {AGE_H:g}h in the temp dir")
+    except OSError as error:
+        say(f"could not scan {tmpdir}: {error}")
 
-base = HOME / ".cache/ai-runs"
 slugs = {str(root): names([root]) for root in projects}
 for folder, members in runs.items():
-    if (any(folder.parent.name not in slugs[rec["project"]] for rec in members) or folder.parent.parent != base or folder.parent.name == "setup"
-            or any(rec["run_id"] != identity(folder) or rec.get("base") != "-" and Path(rec["worktree"]).exists() for rec in members)
+    if (any(folder.parent.name not in slugs[rec["project"]] for rec in members) or folder.parent.parent != RUN_ROOT or folder.parent.name == "setup"
+            or any(rec.get("run_id") != identity(folder) or rec.get("base") != "-" and Path(rec["worktree"]).exists() for rec in members)
             or set(folder.glob("*.lane.json")) != {Path(rec["result"] + ".lane.json") for rec in members}):
         continue
     if safe_to_sweep(folder, 30 * 24):
@@ -452,121 +546,7 @@ for folder, members in runs.items():
                 forget_resource(rec["project"], "lane", rec["result"] + ".lane.json")
                 forget_resource(rec["project"], "watch", rec["temp"])
 
-# Go's build cache has no size limit (it drops only entries unused for 5 days), so parallel lanes can fill the disk.
-# Trim it to a cap: remove only cache entries (<hex>-a / <hex>-d in the 256 two-hex subdirs, the files Go's own trim
-# removes), least recently used first; mtime is the recency signal (Go refreshes it when it uses an entry older than 1 h).
-# Go's contract is "do not trim what was used in the last day", so entries newer than 24 h stay, unless the cache is
-# still above twice the cap: then this run drops to a 2 h floor (an emergency trim; disk safety beats a rebuild).
-# A running build copes: a missing entry is a cache miss and is rebuilt, an opened file survives unlink, and writes are
-# temp file + rename. Go's trim.txt is left alone.
-ENTRY = re.compile(r"[0-9a-f]{64}-[ad]")   # exactly Go's entry names
 
-def go_cache_trim():
-    started, hour = time.time(), 3600
-    bin_dir = Path(__file__).resolve().parent
-    raw_cap = run(str(bin_dir / "lonca-config"), "go_cache_max_gb", "50").stdout.strip()
-    try:
-        cap_gb = float(raw_cap or 0)
-        assert 0 <= cap_gb < float("inf")
-    except (ValueError, AssertionError):
-        say(f"Go build cache not trimmed: go_cache_max_gb in ~/.config/lonca/config.toml is not a number: {raw_cap!r}")
-        return
-    if cap_gb == 0 or not shutil.which("go"):
-        return
-    # the timer's environment lacks the user's shell exports: a `gocache` config key wins, then `go env` (honours `go env -w`)
-    configured = run(str(bin_dir / "lonca-config"), "gocache").stdout.strip()
-    raw = configured or run("go", "env", "GOCACHE").stdout.strip()
-    if not os.path.isabs(raw) or not os.path.isfile(os.path.join(raw, "README")):   # "off", unset or not a Go cache
-        say(f"Go build cache not trimmed: {raw!r} ({'gocache config key' if configured else 'go env GOCACHE'}) is not an existing Go cache")
-        return
-    cache = Path(os.path.realpath(raw))
-    os.nice(10)
-    if shutil.which("ionice"):
-        run("ionice", "-c3", "-p", str(os.getpid()))   # lower I/O priority too (Linux)
-    def entries(dirs=range(256)):
-        for i in dirs:
-            sub = cache / f"{i:02x}"
-            try:
-                if not stat.S_ISDIR(os.lstat(sub).st_mode):   # a symlinked subdir must not lead out of the cache
-                    continue
-                with os.scandir(sub) as it:
-                    for e in it:
-                        if ENTRY.fullmatch(e.name):
-                            yield e
-            except OSError:
-                pass
-    def lst(e):
-        try:
-            return e.stat(follow_symlinks=False)
-        except OSError:
-            return None
-    def size(e, st):   # allocated bytes (uncompressed on btrfs-zstd); an executable entry is a directory
-        n = st.st_blocks * 512
-        if e.is_dir(follow_symlinks=False):
-            for r, d, f in os.walk(e.path):
-                for name in d + f:
-                    try:
-                        n += os.lstat(os.path.join(r, name)).st_blocks * 512
-                    except OSError:
-                        pass
-        return n
-    cap = cap_gb * 2**30
-    # cheap probe: names are hashes, so 8 of the 256 dirs estimate the whole; clearly under the cap costs 1/32 of a scan
-    probe = 0
-    for e in entries(range(0, 256, 32)):
-        st = lst(e)
-        probe += size(e, st) if st else 0
-    if probe * 32 < cap / 2:
-        return
-    # one stat per entry: allocated bytes per hour of last use, no per-file memory
-    by_hour, total = {}, 0
-    for e in entries():
-        st = lst(e)
-        if st:
-            n = size(e, st)
-            h = int(st.st_mtime // hour)
-            by_hour[h] = by_hour.get(h, 0) + n
-            total += n
-    if total <= cap:
-        return
-    nowh = int(started // hour)
-    def cutoff_for(floor_h):   # newest hour to remove so the cache ends at 80 % of the cap, and what that leaves
-        excess, cutoff = total - cap * 0.8, None
-        for h in sorted(by_hour):
-            if excess <= 0 or h > nowh - floor_h:
-                break
-            excess -= by_hour[h]
-            cutoff = h
-        return cutoff, excess
-    cutoff, excess = cutoff_for(24)
-    emergency = excess > cap * 1.2   # even every entry older than 24 h goes and more than 2x the cap remains
-    if emergency:
-        cutoff, excess = cutoff_for(2)
-    if cutoff is None:
-        say(f"Go build cache {cache}: {total / 2**30:.1f} GB is over the {cap_gb:g} GB cap but nothing is older than 24 h; left alone")
-        return
-    freed, files, deadline = 0, 0, time.time() + 600   # only the deletion is bounded: the rest waits for the next run
-    for e in entries():
-        if time.time() > deadline:
-            break
-        st = lst(e)
-        if st and int(st.st_mtime // hour) <= cutoff:
-            n = size(e, st)
-            if not DRY:
-                try:
-                    again = e.stat(follow_symlinks=False)   # used just now (mtime refreshed)? leave it: narrows the race
-                    if int(again.st_mtime // hour) > cutoff:
-                        continue
-                    shutil.rmtree(e.path) if e.is_dir(follow_symlinks=False) else os.unlink(e.path)
-                except OSError:
-                    continue
-            freed, files = freed + n, files + 1
-    say(f"{'would trim' if DRY else 'trimmed'} Go build cache {cache}: {total / 2**30:.1f} GB over the {cap_gb:g} GB cap, "
-        f"{'would remove' if DRY else 'removed'} {files} least recently used entries, {freed / 2**30:.1f} GB"
-        + ("; EMERGENCY trim: the cache stayed above twice the cap, so entries used in the last 24 h went too (floor 2 h)" if emergency else ""))
-
-go_cache_trim()
-
-log(out)
+log(go_cache_trim(say, DRY))
 if not DRY and seen_prunable != previous_prunable:
     save(prunable_state, seen_prunable)

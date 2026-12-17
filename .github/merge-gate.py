@@ -4,7 +4,7 @@ refuses, a PR that passes merges without any approval code (approval is a writte
 holder does not block, the base's settings are fetched (fail closed), only a worktree at the merged head is removed,
 and the tier reads every page of the PR's files and rates a short list high. required_checks and pre_merge_check come
 from the base's .lonca.toml."""
-import json, os, re, subprocess, sys, tempfile, time
+import json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 from lead_shell import lead_shell  # noqa: E402
@@ -37,6 +37,9 @@ PY
     ;;
   api*"repos/{owner}/{repo}/pulls/$pr/files"*)   # GitHub sends 100 files per page; later pages only with --paginate
     case " $* " in *" --paginate "*) cat "$HOME/files_$pr" ;; *) head -100 "$HOME/files_$pr" ;; esac ;;
+  "api graphql --paginate "*"-F pr="*)
+    a=$*; a=${a#*-F pr=}; a=${a%% *}
+    cat "$HOME/reviews_$a" 2>/dev/null || echo '{"reviewDecision":null,"reviewThreads":{"nodes":[]}}' ;;
   "api graphql --paginate "*)
     python3 -I - "$@" <<'PY'
 import json, os, sys
@@ -150,6 +153,15 @@ def main(home):
     r = merge(1, lane_env=dict(env, LONCA_LANE="fixture-x"))
     assert r.returncode == 1 and "refused in a lane" in r.stderr, r.stderr
 
+    # A7b: when the registry cannot say where lane worktrees are, the refusal says so (not "refused in a lane")
+    broken = home / "broken-home"
+    (broken / "lonca/bin").mkdir(parents=True)
+    shutil.copy(SRC / "bin/merge-pr", broken / "lonca/bin/merge-pr")
+    (broken / "lonca/bin/lonca_registry.py").write_text("import sys; sys.exit(1)\n")
+    r = subprocess.run([broken / "lonca/bin/merge-pr", "--dry-run", repo, "1", run, "x1"], env=dict(env, HOME=str(broken)),
+                       cwd=home, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and "cannot tell where Lonca's lane worktrees are" in r.stderr and "in a lane" not in r.stderr, r.stderr
+
     # A3: every page of the PR's files counts (a high-risk file after the first 100)
     (home / "files_1").write_text(DOC * 120 + '{"filename":".github/workflows/ci.yml","additions":1,"deletions":0,"status":"modified"}\n')
     r = merge(1, "--dry-run")
@@ -160,6 +172,26 @@ def main(home):
     r = merge(1, "--dry-run")
     assert r.returncode == 0 and "tier high" in r.stdout and "1 of the PR's 3001" in r.stdout, r.stdout + r.stderr
     (home / "changed_1").unlink()
+
+    # A6: mobile/Firebase config and whole-word risky words in a path are high; a lookalike word is not
+    import importlib.machinery, importlib.util   # in process: each merge-pr dry run costs seconds on the macOS runner
+    loader = importlib.machinery.SourceFileLoader("merge_tier", str(SRC / "bin/merge-tier"))
+    mt = importlib.util.module_from_spec(importlib.util.spec_from_loader("merge_tier", loader)); loader.exec_module(mt)
+    tier_of = mt.tier_of
+    for name, high in (("firestore.rules", 1), ("android/app/build.gradle.kts", 1), ("ios/Runner/Info.plist", 1),
+                       ("fastlane/Fastfile", 1), ("lib/admin/page.dart", 1), ("src/user_roles.ts", 1),
+                       ("src/AdminDashboard.tsx", 1), ("src/UserRoles.ts", 1), ("src/adminPanel.ts", 1), ("pkg/user_roles.go", 1),
+                       ("src/HTTPAdmin.go", 1), ("src/claim.ts", 1), ("src/sysadmin.go", 1), ("src/siteadmin.go", 1), ("src/superuser.go", 1), ("src/WebAdmins.ts", 1), ("src/abuser.ts", 0), ("src/refuser.ts", 0), ("src/banlist.go", 1), ("src/urban.ts", 0), ("src/bank.ts", 0), ("src/roleplay.ts", 0), ("src/Administrator.ts", 0)):
+        got = tier_of([dict(path=name, additions=1, deletions=0)], {})[0]
+        assert (got == "high") == bool(high), (name, got)
+
+    # A3: a CHANGES_REQUESTED decision or an unresolved review thread refuses, and lists the thread
+    (home / "reviews_1").write_text(json.dumps(dict(reviewDecision="CHANGES_REQUESTED", reviewThreads=dict(nodes=[
+        dict(isResolved=False, path="a.py", line=3, comments=dict(nodes=[dict(url="https://x/c1")])),
+        dict(isResolved=True, path="b.py", line=4, comments=dict(nodes=[]))]))))
+    r = merge(1, "--dry-run")
+    assert r.returncode == 1 and "requested changes" in r.stderr and "a.py:3 https://x/c1" in r.stderr and "b.py" not in r.stderr, (r.returncode, r.stdout, r.stderr)
+    (home / "reviews_1").unlink()
 
     # B2: the base's settings come from a fetched origin/<base>; when that fails, refuse (no looser fallback)
     (home / "base_1").write_text("gone")
@@ -331,6 +363,13 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
             git("add", name, cwd=repo)
         git("commit", "-q", "-am", "config", cwd=repo)
         git("fetch", "-q", repo, "+main:main", cwd=home / "origin.git")   # into the bare origin, no push
+    # A4: a PR to a branch in the base's protected_branches is high tier even when it is plain docs
+    pr(29, worktree=False)
+    base_config('name = "fixture"\nprotected_branches = ["main", "release"]\n')
+    r = merge(29, "--dry-run")
+    assert r.returncode == 0 and "tier high (base main is a protected branch" in r.stdout, r.stdout + r.stderr
+    base_config('name = "fixture"\n')
+    assert mt.tier_of([dict(path="README.md", additions=1, deletions=0)], {})[0] == "low"   # main is not protected by default
     # --wait: polls the project's required_checks by name (all checks when none are set); time running out is exit 75
     # and "nothing merged"; a check that finishes red is refused by the normal checks; a push during the wait refuses
     env["LONCA_WAIT_INTERVAL"] = "0.2"

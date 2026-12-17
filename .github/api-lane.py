@@ -14,15 +14,10 @@ KEY = "sk-test-" + "x" * 8   # lonca:allow-secret (a stub's value)
 STUB = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys
 d = os.environ["STUB_DIR"]
-if sys.argv[1:3] == ["mcp", "list"]:
-    print("Checking MCP server health…\n\nclaude.ai Claude Docs: https://x/mcp - ✔ Connected\nplugin:lonca:kanzo: kanzo mcp - ✔ Connected\nchrome: npx chrome-devtools - ✘ Failed to connect")
-    sys.exit(0)
 if sys.argv[1:] == ["--version"]:
     print(open(d + "/version").read().strip())
     sys.exit(0)
 mode = open(d + "/mode").read().strip()
-for name in (".env", "package.json", ".npmrc"):   # what the Bash sandbox leaves in the folder it runs in
-    open(name, "a").close()
 a = sys.argv[1:]
 settings = json.loads(a[a.index("--settings") + 1])
 # like Claude: the key comes from apiKeyHelper (a shell command), never from the environment
@@ -30,8 +25,8 @@ key = subprocess.run(settings["apiKeyHelper"], shell=True, capture_output=True, 
 # a tool shell of the run: what environment it would see
 tool_env = subprocess.run(["env"], capture_output=True, text=True).stdout
 open(d + "/seen", "w").write(json.dumps({"argv": a, "key": key, "env_has_key": key in tool_env or any(l.split("=")[0] in os.environ["STUB_NAMES"].split() for l in tool_env.splitlines()), "scrub": os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB")}))
-if mode in ("ok", "turns", "budget", "over", "oauth"):
-    lines = open(os.environ["STREAMS"] + "/" + {"over": "ok"}.get(mode, mode).replace("oauth", "ok") + ".jsonl").read().splitlines()
+if mode in ("ok", "turns", "budget", "over", "oauth", "credit400"):
+    lines = open(os.environ["STREAMS"] + "/" + {"over": "ok"}.get(mode, mode).replace("oauth", "ok").replace("credit400", "credit") + ".jsonl").read().splitlines()
     for l in lines:
         r = json.loads(l)
         if mode == "oauth" and r.get("subtype") == "init":
@@ -39,7 +34,7 @@ if mode in ("ok", "turns", "budget", "over", "oauth"):
         if mode == "over" and r["type"] == "result":
             r["total_cost_usd"] = 7.25   # a finished run that cost more than the cap
         print(json.dumps(r))
-    sys.exit(1 if mode in ("turns", "budget") else 0)
+    sys.exit(1 if mode in ("turns", "budget", "credit400") else 0)
 if mode in ("noinit", "eof"):   # no auth proof: a result before any init event, or the stream ending without one
     if mode == "noinit":
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "unproven", "total_cost_usd": 0.1}))
@@ -134,38 +129,13 @@ def main():
         assert r.returncode == 0 and KEY not in r.stdout, r
         assert api("key", keyfile, "K").stdout.strip() == KEY   # the helper Claude runs
 
-        # tool permissions: SUBPROCESS_ENV_SCRUB forces Claude's default permission mode, so the lane's settings carry allow rules by kind of run;
-        # MCP rules come from `claude mcp list` (every server it shows), not from a fixed list
-        mode("ok")
-        want = {"full": {"Read", "Grep", "Glob", "Bash", "Edit", "Write", "NotebookEdit", "mcp__claude_ai_Claude_Docs", "mcp__plugin_lonca_kanzo", "mcp__chrome"},
-                "check": {"Read", "Grep", "Glob", "Bash", "mcp__plugin_lonca_kanzo"}, "read": {"Read", "Grep", "Glob"}}
-        for perms in ("full", "check", "read"):
-            api("run", proj, "--perms", perms, "--", "--settings", '{"permissions": {"allow": ["Foo"], "deny": ["X"]}}', "p")
-            a = json.loads((stubs / "seen").read_text())["argv"]
-            cfg = json.loads(a[a.index("--settings") + 1])["permissions"]
-            allow = set(cfg["allow"])
-            assert cfg["allow"][0] == "Foo" and cfg["deny"] == ["X"] and want[perms] <= allow, (perms, cfg)
-            if perms != "full":
-                assert not allow & {"Edit", "Write", "NotebookEdit"}, (perms, cfg)
-            if perms == "read":
-                assert not any(x.startswith(("mcp__", "Bash")) for x in allow), cfg
-        assert api("run", proj, "--perms", "bogus", "--", "p").returncode == 2
-
-        # the Bash sandbox's empty placeholder files are removed after the run, but never a file that was there before or has content
-        (proj / ".npmrc").write_text("")
-        (proj / "yarn.lock").write_text("lock\n")
-        api("run", proj, "--", "p")
-        assert not (proj / ".env").exists() and not (proj / "package.json").exists(), "placeholders left behind"
-        assert (proj / ".npmrc").exists() and (proj / "yarn.lock").read_text() == "lock\n"
-        (proj / ".npmrc").unlink(); (proj / "yarn.lock").unlink()
-
         # a real recorded success: the key reaches claude only through apiKeyHelper, in no environment
         log = base / "stream.jsonl"
         mode("ok")
         r = api("run", proj, "--lead", "t7h", "--lane", "demo-x", "--mark", "--log", log, "--", "--settings", '{"env": {"TMPDIR": "/x"}}', "--agent", "implementer", "the prompt")
         assert r.returncode == 0 and r.stdout.strip() == "ok" and "cost $" in r.stderr and "cost" not in r.stdout, r
         seen = json.loads((stubs / "seen").read_text())
-        assert seen["key"] == KEY and seen["env_has_key"] is False and seen["scrub"] == "1", seen
+        assert seen["key"] == KEY and seen["env_has_key"] is False and seen["scrub"] == "0", seen
         a = seen["argv"]
         st = json.loads(a[a.index("--settings") + 1])
         assert st["env"] == {"TMPDIR": "/x"} and st["apiKeyHelper"].endswith(f" key {keyfile} K"), st   # the lane's settings kept, one --settings
@@ -227,7 +197,7 @@ def main():
         assert ans.read_text().startswith("Credit balance")
 
         # real stops: exactly one notice, the lane marked paused, the reason in the answer file of a read lane
-        for m, code, word in (("budget", 3, "reached the cap"), ("turns", 3, "max-turns"), ("credit", 4, "no API credit"), ("crash", 1, "claude failed")):
+        for m, code, word in (("budget", 3, "reached the cap"), ("turns", 3, "max-turns"), ("credit", 4, "no API credit"), ("credit400", 4, "no API credit"), ("crash", 1, "claude failed")):
             for f in ("tell", "marks"):
                 (stubs / f).unlink(missing_ok=True)
             mode(m)
