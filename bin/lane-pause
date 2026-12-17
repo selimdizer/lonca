@@ -23,7 +23,7 @@ tens of milliseconds between that look and `hc kill`; `tell` queues what is sent
 import contextlib, datetime, json, os, secrets, shlex, subprocess, sys, time
 from pathlib import Path
 import lonca_agent, lonca_secrets, lonca_stuck
-from lonca_registry import (find_lane, rewrite_record, save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
+from lonca_registry import (find_lane, lane_key, rewrite_record, save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
                             hc_terminals, lane_worktree, launch_file, stop_lane_terminal, lane_watch_path as state_path)
 
 BIN = os.path.dirname(os.path.realpath(__file__))
@@ -438,9 +438,20 @@ def held(repo, branch):
 
 def live(name):
     """Exit 1 when an hc terminal named `name` runs: a lane start must not add a second one next to it."""
-    term, _ = hc_term(name)
+    term, known = hc_term(name)
+    if not known:
+        sys.exit(f"lane: hc did not answer about terminal {name}; not starting a lane that may run twice (try again)")
     if term.get("state") == "live":
         sys.exit(f"lane: hc terminal {name} already runs in {term.get('cwd')} (address {term.get('address')}); not starting a second one: close it first with lane --close {name}")
+
+
+def taken(name, project, repo, branch, read):
+    """Exit 0 when a registered lane of another project, repo or branch already has this name: the start takes the hashed one."""
+    probe = {"name": name, "project": project, "repo": repo, "branch": branch, "base": "-" if read == "1" else "main"}
+    for _, rec in records(registered()):
+        if rec["name"] == name and lane_key(rec) != lane_key(probe):
+            return
+    sys.exit(1)
 
 
 args = sys.argv[1:]
@@ -458,6 +469,8 @@ elif len(args) == 2 and args[0] == "forget":
     forget(args[1])
 elif len(args) == 2 and args[0] == "abort":
     abort(args[1])
+elif len(args) == 6 and args[0] == "taken":
+    taken(*args[1:])
 elif len(args) == 2 and args[0] == "live":
     live(args[1])
 elif len(args) == 3 and args[0] == "held":

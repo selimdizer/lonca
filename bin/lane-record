@@ -81,5 +81,5 @@ if rec["base"] == "-" and root not in projects:
         owner = match[0]
 remember(owner, "lane", path)
 remember(owner, "temp", temp)
-retire_duplicates(rec["name"], new=path)   # an earlier, ended lane of this name leaves the registry
+retire_duplicates(str(owner), new=path)   # an earlier, ended lane of this name leaves the registry
 print(rec["lane_id"])

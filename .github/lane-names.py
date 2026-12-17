@@ -47,8 +47,12 @@ stub.mkdir()
 import json, os, sys
 from pathlib import Path
 a = sys.argv[1:]
+if (Path(os.environ["STUB"]) / "down").exists():
+    sys.exit(1)
 terms = json.loads((Path(os.environ["STUB"]) / "terms.json").read_text())
-assert a[0] == "get", a
+if a[0] != "get":   # kill and the like: no such terminal
+    print(json.dumps({"error": {"kind": "not_found", "message": "no terminal"}}), file=sys.stderr)
+    sys.exit(3)
 for t in terms:
     if a[1] in (t["name"], t["address"]):
         print(json.dumps(t))
@@ -68,12 +72,12 @@ def terminals(*live):
         {"name": NAME, "address": addr, "state": "live", "cwd": str(wt), "argv": ["env", f"LONCA_LANE_ID={lid}", "sh"]} for addr, lid in live]))
 
 
-def start(tag):
+def start(tag, where=wt, in_repo=repo, in_project=project, branch="feat-x"):
     """What `lane` does at the start: the record of a new run; returns (lane id, stderr)."""
     temp = base / f"temp-{tag}"
     temp.mkdir()
-    p = subprocess.run([BIN / "lane-record", NAME, str(wt), "t0", "claude:implementer", "main", str(runs / f"{tag}.result.md"), "", "feat-x",
-                        str(repo), str(project), str(temp)], capture_output=True, text=True)
+    p = subprocess.run([BIN / "lane-record", NAME, str(where), "t0", "claude:implementer", "main", str(runs / f"{tag}.result.md"), "", branch,
+                        str(in_repo), str(in_project), str(temp)], capture_output=True, text=True)
     assert p.returncode == 0, p.stderr
     return p.stdout.strip(), p.stderr
 
@@ -82,8 +86,9 @@ def named():
     return sorted(Path(rec["result"]).name for _, rec in r.records(r.registered()) if rec["name"] == NAME)
 
 
-def cmd(*argv):
-    return subprocess.run(argv, capture_output=True, text=True, cwd=base)
+def cmd(*argv, cwd=None):
+    """A lead's command, run from inside the project (lane commands scope their repair to the caller's project)."""
+    return subprocess.run(argv, capture_output=True, text=True, cwd=cwd or project, env={**os.environ, "LONCA_CLOSE_WAIT": "1"})
 
 
 # 1. the same branch again after an ended lane (its terminal is gone): the old record is moved aside, not deleted
@@ -148,7 +153,87 @@ fix.write_text("1. x\n")
 p = cmd(BIN / "tell", "--fix", NAME, str(fix))
 assert p.returncode != 0 and "several" in p.stderr and "t4xy" in p.stderr, p.stderr
 pick = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import lonca_registry as r; print(r.find_lane(sys.argv[2], 'x')['result'])",
-                       str(BIN), "t4xy"], capture_output=True, text=True)
+                       str(BIN), "t4xy"], capture_output=True, text=True, cwd=project)
 assert pick.returncode == 0 and pick.stdout.strip() == rows["c.result.md"]["result"], pick.stderr
+
+
+def record_ids(project_root, repo_dir):
+    return {"identity": r.identity(repo_dir / ".git"), "ready": True}
+
+
+def new_project(tag):
+    """A second project with one repo and one worktree on branch feat-x."""
+    proj = base / tag
+    rp = proj / "repo"
+    rp.mkdir(parents=True)
+    git(rp, "init", "-q", "-b", "main")
+    (rp / "a").write_text("1\n")
+    git(rp, "add", "a")
+    git(rp, "commit", "-qm", "start")
+    w = base / f"wt-{tag}"
+    git(rp, "worktree", "add", "-q", "-b", "feat-x", w)
+    (proj / ".lonca.toml").write_text(f'name = "{tag}"\n')
+    r.save(r.REGISTRY / (r.key(proj) + ".json"), {"root": str(proj), "repos": {str(rp): record_ids(proj, rp)}})
+    return proj, rp, w
+
+
+def find(name, where):
+    """find_lane as a lane command run in `where` would call it: (exit code, result path or message)."""
+    q = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import lonca_registry as r; print(r.find_lane(sys.argv[2], 'x')['result'])",
+                        str(BIN), name], capture_output=True, text=True, cwd=where)
+    return q.returncode, q.stdout.strip() or q.stderr
+
+
+# 6. the same name in another repo of the project: not the reused branch, so no record is retired, and the start takes another name
+terminals()
+repo2 = project / "repo2"
+repo2.mkdir()
+git(repo2, "init", "-q", "-b", "main")
+(repo2 / "a").write_text("1\n")
+git(repo2, "add", "a")
+git(repo2, "commit", "-qm", "start")
+wt2 = base / "wt2"
+git(repo2, "worktree", "add", "-q", "-b", "feat-x", wt2)
+r.save(r.REGISTRY / (r.key(project) + ".json"), {"root": str(project), "repos": {str(repo): record_ids(project, repo), str(repo2): record_ids(project, repo2)}})
+lp = BIN / "lane-pause"
+assert cmd(lp, "taken", NAME, str(project), str(repo2), "feat-x", "0").returncode == 0   # repo's lane has the name: repo2 takes the hashed one
+assert cmd(lp, "taken", NAME, str(project), str(repo), "feat-x", "0").returncode == 1    # the same lane again: the same name
+before = named()
+start("e", wt2, repo2)
+assert named() == sorted([*before, "e.result.md"]), named()   # nothing of the first repo's lane moved
+
+# 7. the same name in another project: its start and its repair never touch (or show) this project's records
+proj2, repo3, wt3 = new_project("demo2")
+before = named()
+start("f", wt3, repo3, proj2)
+assert named() == sorted([*before, "f.result.md"]), named()
+code, out = find(NAME, proj2)
+assert code == 0 and out.endswith("f.result.md"), (code, out)   # the caller's own lane, not "several"
+assert named() == sorted([*before, "f.result.md"]), named()
+
+# 8. a later run of that lane: the ended record goes aside and its run id stays reachable for cleanup
+fid = json.loads((runs / "f.result.md.lane.json").read_text())["lane_id"]
+start("g", wt3, repo3, proj2)
+grec = json.loads((runs / "g.result.md.lane.json").read_text())
+assert [x["lane_id"] for x in grec["earlier_runs"]] == [fid], grec.get("earlier_runs")
+assert [x["lane_id"] for x in r.with_earlier_runs([grec])] == [grec["lane_id"], fid]
+assert not (runs / "f.result.md.lane.json").exists() and list(runs.glob("f.result.md.superseded-*.json"))
+
+# 9. hc not answering: nothing is moved, nothing says "no live terminal", and a start is refused
+next(runs.glob("f.result.md.superseded-*.json")).rename(runs / "f.result.md.lane.json")
+r.remember(proj2, "lane", runs / "f.result.md.lane.json")
+(stub / "down").write_text("")
+p = cmd(lp, "info", NAME, cwd=proj2)
+assert p.returncode == 1 and "hc did not answer" in p.stderr and "no live terminal" not in p.stderr, p.stderr
+assert (runs / "f.result.md.lane.json").exists() and (runs / "g.result.md.lane.json").exists()
+p = cmd(lp, "live", NAME)
+assert p.returncode == 1 and "did not answer" in p.stderr, p.stderr
+(stub / "down").unlink()
+
+# 10. a real `lane --close` on the duplicated name repairs it first, then closes the one lane
+p = cmd(BIN / "lane-close", NAME, cwd=proj2)
+assert p.returncode == 0 and f"closed {NAME}" in p.stdout, (p.returncode, p.stdout, p.stderr)
+assert "moved aside" in p.stderr and "f.result.md" in p.stderr, p.stderr
+assert not (runs / "f.result.md.lane.json").exists() and (runs / "g.result.md.lane.json").exists()
 
 print("lane names: ok")
