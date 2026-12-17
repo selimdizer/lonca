@@ -20,7 +20,7 @@ The text goes after `--`, so a message that starts with `-` is text, not a flag.
 """
 import json, os, re, subprocess, sys, time, uuid
 from pathlib import Path
-from lonca_registry import find_lane, framed, hc_call, hc_term, records, registered
+from lonca_registry import find_lane, framed, live_address, hc_call, hc_term, records, registered
 
 QUEUE = Path.home() / ".cache/ai-runs/setup/tell-queue"
 WAIT, STEP = float(os.environ.get("LONCA_TELL_WAIT", 120)), float(os.environ.get("LONCA_TELL_STEP", 5))
@@ -68,14 +68,14 @@ def fix_request(name, fix):
     fix = os.path.realpath(fix)
     return (f"Your lead sent you a fix request. Read {fix} and fix what it lists in this worktree. "
             f"Then update your report at {rec['result']} and send DONE as before.",
-            {"fix": fix, "result": rec["result"], "temp": rec["temp"]})
+            {"fix": fix, "result": rec["result"], "temp": rec["temp"]}, live_address(rec)[0] or rec["name"])
 
 
 def mark_fix_round(to, request):
     """Mark a delivered request against the original lane, even when delivery came from a later flush."""
     from lonca_done import fix_items
     result, fix = request["result"], request["fix"]
-    if not any(r["name"] == to and r["result"] == result and r["temp"] == request["temp"] for _, r in records(registered())):
+    if not any(r["result"] == result and r["temp"] == request["temp"] for _, r in records(registered())):
         print(f"tell --fix: original lane {to} is no longer registered; the round was not marked", file=sys.stderr)
         return 1
     try:
@@ -203,8 +203,8 @@ def main():
             sys.exit("usage: tell --fix <lane> <fix-file>")
         if os.environ.get("LONCA_LANE"):
             sys.exit("tell --fix: for the lead, not for a lane")
-        text, request = fix_request(sys.argv[2], sys.argv[3])
-        sys.argv[1:] = [sys.argv[2], text]
+        text, request, target = fix_request(sys.argv[2], sys.argv[3])   # the record's terminal, however the lane was named
+        sys.argv[1:] = [target, text]
     lane = os.environ.get("LONCA_LANE")
     as_ = os.environ.get("LONCA_TELL_AS")   # a Lonca tool that sends through tell names itself
     to, text = sys.argv[1], framed(as_ or (f"lane {lane} via tell" if lane else f"terminal {os.environ.get('HC_TERMINAL_ID', '?')} via tell"), " ".join(sys.argv[2:]))

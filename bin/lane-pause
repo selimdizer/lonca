@@ -133,6 +133,7 @@ def transcript_tail(rec, literals):
 def handoff(name, fix, new_agent):
     """Write the handoff file for the agent that takes the lane over; print its path."""
     rec = find(name)
+    name = rec["name"]   # a terminal address or lane id was only the way to find it
     wt, base = rec["worktree"], rec.get("base") or "main"
     literals = lonca_secrets.declared(rec.get("project", ""))
     def git(*a):
@@ -227,6 +228,7 @@ def pause(name, auto):
     for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.startswith(("CLAUDE_", "CODEX_COMPANION_"))]:
         del os.environ[k]   # hc must not start a core with an agent's variables
     rec = find(name)
+    name = rec["name"]   # a terminal address or lane id was only the way to find it
     caller = project_of(os.getcwd())
     if caller and caller != project_of(rec["repo"]):
         sys.exit(f"lane --pause: {name} belongs to another project than {caller}")
@@ -314,6 +316,7 @@ def handoff_checks(name, rec, agent):
 def handoff_prepare(name):
     """The old agent must not be working. An idle live one is paused (pause()'s own refusals apply), a gone one is marked paused unless its processes still run."""
     rec = find(name)
+    name = rec["name"]   # a terminal address or lane id was only the way to find it
     path = state_path(rec)
     term, known = hc_term(name)
     if not known:
@@ -338,6 +341,7 @@ def handoff_prepare(name):
 
 def info(name, handoff=None):
     rec = find(name)
+    name = rec["name"]   # a terminal address or lane id was only the way to find it
     path = state_path(rec)
     if handoff:
         handoff_checks(name, rec, handoff)
@@ -370,6 +374,7 @@ def resumed(name, sid=None, new=False, agent=None):
     """The resumed agent runs: not paused any more. `new`: a fresh session replaced the old one (its id is sid, or found at the next pause).
     `agent`: another agent took the lane over: the record names it and keeps the history."""
     rec = find(name)
+    name = rec["name"]   # a terminal address or lane id was only the way to find it
     path = state_path(rec)
     with state_lock(path):
         cur = read_state(path)
@@ -388,6 +393,7 @@ def plan(name, agent, slow, smol, tools):
     The record's own `agent`/`slow`/`smol` stay what last confirmed, so a start that never gets ready does not rewrite the lane's
     identity; every relaunch or retry reads this plan instead of deciding again."""
     rec = find_any(name)
+    name = rec["name"]   # a terminal address or lane id was only the way to find it
     rewrite_record(rec, lambda old: {**old, "plan": {"agent": agent, "slow": slow, "smol": smol, "tools": tools,
                                                      "state": "pending", "at": time.time()}})
     file = launch_file(name)
@@ -398,6 +404,7 @@ def plan(name, agent, slow, smol, tools):
 def confirmed(name):
     """The plan reached its start: it becomes the lane's record (agent, helpers, tools) and the plan is marked confirmed."""
     rec = find_any(name)
+    name = rec["name"]   # a terminal address or lane id was only the way to find it
     plan = rec.get("plan") or {}
     if plan.get("state") == "confirmed":
         return
@@ -418,6 +425,7 @@ def forget(name):
 def abort(name):
     """The resumed agent ended before it was ready: it stays paused, and lane-watch need not wait for it."""
     rec = find(name)
+    name = rec["name"]   # a terminal address or lane id was only the way to find it
     path = state_path(rec)
     with state_lock(path):
         cur = read_state(path)
@@ -446,12 +454,10 @@ def live(name):
 
 
 def taken(name, project, repo, branch, read):
-    """Exit 0 when a registered lane of another project, repo or branch already has this name: the start takes the hashed one."""
+    """Print `taken` when a registered lane of another project, repo or branch already has this name (the start takes the hashed one), else `free`."""
     probe = {"name": name, "project": project, "repo": repo, "branch": branch, "base": "-" if read == "1" else "main"}
-    for _, rec in records(registered()):
-        if rec["name"] == name and lane_key(rec) != lane_key(probe):
-            return
-    sys.exit(1)
+    other = any(rec["name"] == name and lane_key(rec) != lane_key(probe) for _, rec in records(registered()))
+    print("taken" if other else "free")
 
 
 args = sys.argv[1:]

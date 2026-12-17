@@ -47,6 +47,7 @@ stub.mkdir()
 import json, os, sys
 from pathlib import Path
 a = sys.argv[1:]
+(Path(os.environ["STUB"]) / "calls").open("a").write(" ".join(a) + "\\n")
 if (Path(os.environ["STUB"]) / "down").exists():
     sys.exit(1)
 terms = json.loads((Path(os.environ["STUB"]) / "terms.json").read_text())
@@ -196,8 +197,8 @@ wt2 = base / "wt2"
 git(repo2, "worktree", "add", "-q", "-b", "feat-x", wt2)
 r.save(r.REGISTRY / (r.key(project) + ".json"), {"root": str(project), "repos": {str(repo): record_ids(project, repo), str(repo2): record_ids(project, repo2)}})
 lp = BIN / "lane-pause"
-assert cmd(lp, "taken", NAME, str(project), str(repo2), "feat-x", "0").returncode == 0   # repo's lane has the name: repo2 takes the hashed one
-assert cmd(lp, "taken", NAME, str(project), str(repo), "feat-x", "0").returncode == 1    # the same lane again: the same name
+assert cmd(lp, "taken", NAME, str(project), str(repo2), "feat-x", "0").stdout.strip() == "taken"   # repo's lane has the name: repo2 takes the hashed one
+assert cmd(lp, "taken", NAME, str(project), str(repo), "feat-x", "0").stdout.strip() == "free"     # the same lane again: the same name
 before = named()
 start("e", wt2, repo2)
 assert named() == sorted([*before, "e.result.md"]), named()   # nothing of the first repo's lane moved
@@ -230,10 +231,50 @@ p = cmd(lp, "live", NAME)
 assert p.returncode == 1 and "did not answer" in p.stderr, p.stderr
 (stub / "down").unlink()
 
+# 11. pause and tell by lane id or address reach hc under the record's NAME, never under what was typed
+gid = grec["lane_id"]
+(stub / "calls").write_text("")
+cmd(lp, "prepare", gid, cwd=proj2)   # the pause path itself stops earlier here: a fixture worktree is not one of the lane worktrees
+assert f"get {NAME} --json" in (stub / "calls").read_text() and f"get {gid}" not in (stub / "calls").read_text(), (stub / "calls").read_text()
+fix2 = base / "fix2.md"
+fix2.write_text("1. x\n")
+(stub / "calls").write_text("")
+env = {**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_STEP": "0", "LONCA_TELL_WORKING_WAIT": "0"}
+subprocess.run([BIN / "tell", "--fix", gid, str(fix2)], capture_output=True, text=True, cwd=proj2, env=env)
+calls = (stub / "calls").read_text()
+assert NAME in calls and gid not in calls, calls
+
+
+# 12. a malformed earlier_runs does not crash a lookup; ids go into the survivor BEFORE a record moves aside
+rf = runs / "g.result.md.lane.json"
+good = json.loads(rf.read_text())
+for bad in ("x", [1, {"a": 1}, {"lane_id": 5}]):
+    rf.write_text(json.dumps({**good, "earlier_runs": bad}))
+    code, out = find(NAME, proj2)
+    assert code == 0 and out.endswith("g.result.md"), (bad, code, out)
+    assert [x["lane_id"] for x in r.with_earlier_runs([json.loads(rf.read_text())])][0] == good["lane_id"]   # no crash; bad entries are dropped
+rf.write_text(json.dumps({k: v for k, v in good.items() if k != "earlier_runs"}))
+fside = next(runs.glob("f.result.md.superseded-*.json"))
+fside.rename(runs / "f.result.md.lane.json")
+r.remember(proj2, "lane", runs / "f.result.md.lane.json")
+os.chmod(runs, 0o500)   # the survivor cannot be rewritten: the old record must stay, and nothing is lost
+try:
+    code, out = find(NAME, proj2)
+finally:
+    os.chmod(runs, 0o700)
+assert code == 1 and "left the record" in out, (code, out)
+assert (runs / "f.result.md.lane.json").exists() and not json.loads(rf.read_text()).get("earlier_runs"), "ids written or record moved despite the failure"
+code, out = find(NAME, proj2)   # writable again: carried, then moved
+assert code == 0 and fid in [x["lane_id"] for x in json.loads(rf.read_text())["earlier_runs"]], (code, out)
+assert not (runs / "f.result.md.lane.json").exists()
+
 # 10. a real `lane --close` on the duplicated name repairs it first, then closes the one lane
+next(runs.glob("f.result.md.superseded-*.json")).rename(runs / "f.result.md.lane.json")
+r.remember(proj2, "lane", runs / "f.result.md.lane.json")
 p = cmd(BIN / "lane-close", NAME, cwd=proj2)
 assert p.returncode == 0 and f"closed {NAME}" in p.stdout, (p.returncode, p.stdout, p.stderr)
 assert "moved aside" in p.stderr and "f.result.md" in p.stderr, p.stderr
 assert not (runs / "f.result.md.lane.json").exists() and (runs / "g.result.md.lane.json").exists()
+
 
 print("lane names: ok")

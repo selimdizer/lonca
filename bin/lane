@@ -417,7 +417,8 @@ fi
 # the folder of the live terminal holding a name, if any
 live_cwd() { hc get "$1" --json 2>/dev/null | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d.get("state") == "live" and print(d["cwd"])' 2>/dev/null || true; }
 # Another repo or project has the same name (a registered lane of any state): the hashed name keeps the two apart, so one name is one lane (lonca#1949)
-[ $resume = 1 ] || case $name in *-"$h") ;; *) ! python3 "$(dirname "$(realpath "$0")")/lane-pause" taken "$name" "$proot" "$repo" "$branch" "$ro" || name="$(printf '%s' "$name" | cut -c1-25)-$h" ;; esac
+[ $resume = 1 ] || case $name in *-"$h") ;; *) t=$(python3 "$(dirname "$(realpath "$0")")/lane-pause" taken "$name" "$proot" "$repo" "$branch" "$ro") || { echo "lane: could not check whether the name $name is taken; not starting" >&2; exit 1; }
+     [ "$t" != taken ] || name="$(printf '%s' "$name" | cut -c1-25)-$h" ;; esac
 # Another repo of this project runs the same branch: its hash keeps the two apart (lonca#410)
 c=$(live_cwd "$name"); [ $resume = 0 ] && [ -n "$c" ] && [ "$c" != "$wt" ] && name="$(printf '%s' "$name" | cut -c1-25)-$h" && c=$(live_cwd "$name")
 python3 "$(dirname "$(realpath "$0")")/lane-pause" live "$name" || exit 1   # a live terminal: names it and says to close it first; hc silent: refuse, never start blind
