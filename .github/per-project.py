@@ -8,6 +8,7 @@ import re
 import runpy
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -1493,7 +1494,7 @@ path.write_text(json.dumps(data))
             raise AssertionError("lane start made no waiter temp file")
         proc.terminate()
         proc.wait(timeout=10)
-        assert not list(klog.parent.glob(f"kanzo-sync.log.{proc.pid}.*")), list(klog.parent.iterdir())
+        assert not [p for p in klog.parent.glob(f"kanzo-sync.log.{proc.pid}.*") if p.suffix != ".o"], list(klog.parent.iterdir())   # only the waiter's mark may stay, until the job ends
         for _ in range(600):  # a deadline of 30 s, not a guess at how long a loaded runner needs
             if "term-late-text" in klog.read_text() and not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")]:
                 break
@@ -1520,6 +1521,32 @@ path.write_text(json.dumps(data))
         seen += mine
     assert len(set(seen)) == 6, seen
     assert not list(klog.parent.glob("kanzo-sync.log.lock*")), list(klog.parent.iterdir())
+    # lonca#1786: a job killed after the waiter gave up leaves no mark behind
+    kanzo.write_text('#!/bin/sh\necho "$$ $PPID" > "$HOME/kjob"\nsleep 60\n')
+    kanzo.chmod(0o755)
+    try:
+        gave_up = subprocess.run([SRC / "bin/lane", repo, "feat/jobkill", "omp:example/small", carded,
+                                  home / ".cache/ai-runs/fixture/run/jobkill.result", main],
+                                 capture_output=True, text=True, env={**os.environ, "LONCA_KANZO_WAIT": "0"}, timeout=60)
+        assert gave_up.returncode == 0, gave_up
+        for _ in range(200):
+            if (home / "kjob").exists() and (home / "kjob").read_text().strip():
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("kanzo stub never ran")
+        stub_pid, py_pid = map(int, (home / "kjob").read_text().split())
+        job_pid = int(Path(f"/proc/{py_pid}/stat").read_text().rsplit(")", 1)[1].split()[1])   # the background subshell
+        os.kill(job_pid, signal.SIGTERM)   # its trap runs once the foreground command ends
+        os.kill(py_pid, signal.SIGKILL)
+        os.kill(stub_pid, signal.SIGKILL)
+        for _ in range(200):
+            if not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")]:
+                break
+            time.sleep(0.05)
+        assert not [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")], list(klog.parent.iterdir())
+    finally:
+        kanzo.unlink()
     # lonca#1750: a lane start killed during the wait leaves at most a stale temp file, which the next cleanup removes
     kanzo.write_text('#!/bin/sh\nsleep 2; echo killed-late-text >&2; exit 1\n')
     kanzo.chmod(0o755)

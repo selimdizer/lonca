@@ -616,7 +616,7 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
     # the job creates $kout with `ln` (fails if it exists) and the waiter, when it gives up (timeout, kill), creates it empty with `set -C` (noclobber: an exclusive create)
     # (fails if it exists). Whoever creates it first wins; the loser cleans up, so no file outlives both (lonca#1786).
     ksw=$(mktemp "$setup/kanzo-sync.log.$$.XXXXXX") || ksw="$setup/kanzo-sync.log.$$.x"
-    kout="$setup/kanzo-sync.log.o.${ksw##*.}"; kdone=0; kran=0
+    kout="$ksw.o"; kdone=0; kran=0
     kfin() {   # runs once: the INT/TERM trap's `exit` runs the EXIT trap again, which would remove the mark just made
       [ "$kran" != 1 ] || return 0; kran=1
       rm -f "$ksw"
@@ -630,7 +630,7 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
     trap 'kfin; exit 130' INT TERM
     ( tmp=
       trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
-      trap '[ -z "$tmp" ] || rm -f "$tmp"; exit 143' INT TERM HUP
+      trap '[ -z "$tmp" ] || rm -f "$tmp"; ( set -C; : >"$kout" ) 2>/dev/null || rm -f "$kout"; exit 143' INT TERM HUP   # killed: claim $kout like the waiter, so no mark outlives both
       tmp=$(mktemp "$setup/kanzo-sync.log.XXXXXX") || exit 0
       "$HOME/lonca/bin/kanzo-sync" set-all doing "$repo" $card </dev/null >"$tmp" 2>&1 || :
       cat "$tmp" >>"$ksl"
