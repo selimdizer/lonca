@@ -403,6 +403,151 @@ def clear_paused(rec):
             save(path, cur)
 
 
+def lane_key(rec):
+    """What a lane IS: its project, repo and branch (a read lane: its project and name). The name is only a lookup key, and
+    it can repeat across repos and projects."""
+    if rec.get("base") == "-":
+        return (rec["project"], "-", rec["name"])
+    return (rec["project"], os.path.realpath(rec["repo"]), rec.get("branch", ""))
+
+
+def live_address(rec):
+    """(address of the live hc terminal this record's lane runs in, else None; whether hc could say). The terminal is the one
+    named like the lane that carries the record's lane id in its environment (a record without an id: that runs in its worktree)."""
+    term, known = hc_term(rec["name"])
+    if not known or term.get("state") != "live":
+        return None, known
+    run_id = lane_id(rec)
+    mine = (f"LONCA_LANE_ID={run_id}" in term.get("argv", []) if run_id
+            else os.path.realpath(term.get("cwd", "")) == os.path.realpath(rec["worktree"]))
+    return (term.get("address") if mine else None), True
+
+
+def _keeps(rec):
+    """A record that is not an ended lane's: its terminal runs (or hc cannot say), or it is paused for `lane --resume`."""
+    address, known = live_address(rec)
+    st = read_state(lane_watch_path(rec))
+    return bool(address) or not known or bool(st.get("paused") and not st.get("closed"))
+
+
+_warned_runs = set()
+
+
+def _runs_of(rec):
+    """The retired runs a record carries: dicts with a lane id. A malformed `earlier_runs` (a lane can write its own record) is
+    empty, or loses the bad entries, with one warning."""
+    runs = rec.get("earlier_runs", [])
+    good = [x for x in runs if isinstance(x, dict) and isinstance(x.get("lane_id"), str)] if isinstance(runs, list) else []
+    if (not isinstance(runs, list) or len(good) != len(runs)) and rec.get("result") not in _warned_runs:
+        _warned_runs.add(rec.get("result"))
+        print(f"lane {rec.get('name')}: ignoring malformed earlier_runs in {rec.get('result')}.lane.json", file=sys.stderr)
+    return good
+
+
+def _earlier(rec):
+    """The run ids a record answers for: its own and the retired ones it carries (their containers and volumes stay reachable)."""
+    return [{"lane_id": lane_id(rec), "name": rec["name"], "worktree": rec["worktree"], "temp": rec["temp"]}, *_runs_of(rec)]
+
+
+def with_earlier_runs(recs):
+    """Each record, then one stand-in per run it carries from retired records: cleanup is by lane id."""
+    for rec in recs:
+        yield rec
+        for run in _runs_of(rec):
+            yield {**rec, **{k: run[k] for k in ("lane_id", "name", "worktree", "temp") if isinstance(run.get(k), str) and run[k]}, "earlier_runs": []}
+
+
+def _carry(rec, runs):
+    """Write the retired runs' ids into the surviving record (merged with what it already carries)."""
+    def change(old):
+        have = {x["lane_id"] for x in _runs_of(old)} | {old.get("lane_id")}
+        return {**old, "earlier_runs": [*_runs_of(old), *[x for x in runs if x["lane_id"] not in have]]}
+    rewrite_record(rec, change)
+
+
+def _retire_group(rows, new):
+    """rows: (file, record) of ONE lane (same lane_key). Ended ones go aside, but only after their run ids are in the record that stays."""
+    keep = {f for f, r in rows if f == new or _keeps(r)}
+    if not keep:
+        keep = {max(rows, key=lambda row: row[1].get("started", 0))[0]}
+    survivor = max(((f, r) for f, r in rows if f in keep), key=lambda row: (row[0] == new, row[1].get("started", 0)))
+    for file, rec in rows:
+        if file in keep:
+            continue
+        aside = Path(f"{rec['result']}.superseded-{int(time.time())}-{str(rec.get('lane_id', ''))[:8]}.json")
+        try:
+            _carry(survivor[1], [run for run in _earlier(rec) if run["lane_id"]])   # first: a failure leaves both records
+            with state_lock(file):
+                os.replace(file, aside)
+        except (OSError, ValueError) as e:   # another command moved it first, or a folder is not writable: leave it, say so
+            print(f"lane {rec['name']}: left the record {file} in place: {getattr(e, 'strerror', None) or e}", file=sys.stderr)
+            continue
+        forget_resource(rec["project"], "lane", file)
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(rec.get("started", 0)))
+        print(f"lane {rec['name']}: moved aside the record of the ended lane started {when}: {file} -> {aside}", file=sys.stderr)
+
+
+def retire_duplicates(project, name=None, new=None):
+    """One record per lane (project + repo + branch), under a lock. Records of an ended lane (terminal gone, closed, merged) go
+    aside to <result>.superseded-<time>-<id>.json, never deleted, one stderr line each; their run ids are carried in the record
+    that stays (`earlier_runs`), so cleanup still finds their containers. `new`: the record file a lane start has just written
+    (it stays, and only ITS lane is looked at). Without it (the repair of records an older `lane` left): only this project's
+    records named `name`; a record that is live or paused stays, and when none is, the newest one."""
+    with state_lock(STATE / "activity" / key(project) / "lane-retire"):
+        groups = {}
+        for f, r in records(registered()):
+            if r["project"] == project and (name is None or r["name"] == name):
+                groups.setdefault(lane_key(r), []).append((f, r))
+        if new is not None:
+            groups = {k: v for k, v in groups.items() if any(f == new for f, _ in v)}
+        for rows in groups.values():
+            if len(rows) > 1:
+                _retire_group(rows, new)
+
+
+def caller_project():
+    """The root of the project of the working folder ("" outside every project)."""
+    env = {k: v for k, v in os.environ.items() if k != "LONCA_PROJECT"}
+    p = subprocess.run([BIN / "lonca-project", os.getcwd()], capture_output=True, text=True, env=env)
+    if p.returncode == 3:
+        return ""
+    if p.returncode != 0:
+        sys.exit(f"lane: cannot tell the project of {os.getcwd()}: {p.stderr.strip() or f'lonca-project exit {p.returncode}'}")
+    return p.stdout.rstrip("\n").split("\t")[1]   # the project's root, as the lane records name it
+
+
+def find_lane(name, tool):
+    """The one registered lane `name` names. `name` may also be the address of its live terminal or a run's lane id: the choice
+    when several records share a name (it never picks the newest by itself). Records of an earlier ended run of the same lane
+    (same project, repo and branch) are repaired first, only for the caller's own project."""
+    caller = caller_project()
+    if caller:
+        retire_duplicates(caller, name=name)
+    rows = [rec for _, rec in records(registered()) if rec["name"] == name]
+    if not rows:
+        rows = [rec for _, rec in records(registered()) if lane_id(rec) == name]
+    if len(rows) > 1:   # another project's records are neither chosen between nor listed
+        rows = [rec for rec in rows if rec["project"] == caller] if caller else []
+        if not rows:
+            sys.exit(f"{tool}: several registered lanes named {name}; run this from inside the project of the lane")
+    if not rows:
+        term, _ = hc_term(name)
+        if term.get("state") == "live" and term.get("address") == name:
+            rows = [rec for _, rec in records(registered()) if rec["name"] == term.get("name") and live_address(rec)[0] == name]
+    if len(rows) == 1:
+        return rows[0]
+    if not rows:
+        sys.exit(f"{tool}: no registered lane named {name}")
+    def pick(rec):
+        address, known = live_address(rec)
+        if address:
+            return f"{address} (terminal address)"
+        return f"{lane_id(rec) or rec['result']} (lane id; " + ("paused or ended)" if known else "hc did not answer)")
+    silent = any(not live_address(rec)[1] for rec in rows)
+    why = "hc did not answer, so none could be told apart or repaired; try again, or give one of" if silent else "project, repo or branch differ; give one of"
+    sys.exit(f"{tool}: several registered lanes named {name} ({why}): " + ", ".join(pick(rec) for rec in rows))
+
+
 def worktree_dir(repo):
     repo = repo.resolve()
     return (WORKTREE_ROOT / f"{repo.parent.name}-{repo.name}").resolve()
@@ -737,7 +882,7 @@ def _docker(*args):
 def stop_lane_containers(rec):
     """Stop (keep) a lane's running containers. Returns log lines; "could not ..." ones mean some may still run."""
     name = rec["name"]
-    containers, error = running_lane_containers(rec)
+    containers, error = running_lane_containers(rec, earlier=True)
     if error:
         return [f"could not list containers ({error}) for lane {name}"]
     out = []
@@ -876,6 +1021,7 @@ def remove_lane_containers(closed, dry=False):
     """Remove closed runs' containers and their Compose volumes and networks. Legacy name-only resources stay:
     Docker has no information that can tell two runs with the same name apart. Each recorded stack is cleaned on the daemon
     its run's calls used. Returns log lines."""
+    closed = list(with_earlier_runs(closed))   # a retired run of the same lane is cleaned with it
     roots = {run_id: [os.path.realpath(rec[k]) for k in ("worktree", "temp") if rec.get(k)] for rec in closed if (run_id := lane_id(rec))}
     closed = {run_id: rec["name"] for rec in closed if (run_id := lane_id(rec))}
     if not closed or docker_absent():
@@ -1148,9 +1294,11 @@ def stale_shells(agent_pids, min_age, proc=Path("/proc")):
     return out
 
 
-def running_lane_containers(rec):
-    run_id = lane_id(rec)
-    if not run_id or docker_absent():
+def running_lane_containers(rec, earlier=False):
+    """The lane's running containers. earlier: also those of its retired runs (only `lane --close` stops them; the busy check
+    must not count an ended run's leftovers as the lane's work)."""
+    run_ids = {run_id for run in (with_earlier_runs([rec]) if earlier else [rec]) if (run_id := lane_id(run))}
+    if not run_ids or docker_absent():
         return [], None
     try:
         ps = _docker("ps", "--no-trunc", "--format", CONTAINER_FORMAT)
@@ -1159,7 +1307,7 @@ def running_lane_containers(rec):
     if ps.returncode:
         reason = ps.stderr if ps.returncode == 124 else "docker ps failed"
         return [], f"{reason}: containers unknown"   # the caller must not close on it
-    return [(cid, name) for cid, name, owners, _, _ in container_rows(ps, recorded_projects()) if run_id in owners], None
+    return [(cid, name) for cid, name, owners, _, _ in container_rows(ps, recorded_projects()) if run_ids & set(owners)], None
 
 
 def lane_containers(rec):
