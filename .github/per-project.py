@@ -726,7 +726,7 @@ else:
     codex = tools / "codex"
     codex.write_text('''#!/usr/bin/env python3
 import json, os, sys
-print(json.dumps([sys.argv[1:], os.environ.get("DEJA_POLICY_FILE")]))
+print(json.dumps([sys.argv[1:], os.environ.get("DEJA_POLICY_FILE"), os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")]))
 ''')
     herdr.chmod(0o755)
     codex.chmod(0o755)
@@ -737,7 +737,8 @@ print(json.dumps([sys.argv[1:], os.environ.get("DEJA_POLICY_FILE")]))
         env["HERDR_PLUGIN_CONTEXT_JSON"] = json.dumps({"focused_pane_cwd": str(folder)})
         length, output = run("sh", SRC / "herdr/lead.sh", env=env).splitlines()
         lengths.append(int(length))
-        args, policy = json.loads(output)
+        args, policy, window = json.loads(output)
+        assert window is None   # a Codex lead gets no Claude window
         assert args[:2] == ["--disable", "apps"]
         if marker:
             assert args[2] == "-c" and len(args) == 4
@@ -750,11 +751,20 @@ print(json.dumps([sys.argv[1:], os.environ.get("DEJA_POLICY_FILE")]))
     env["PATH"] = str(tools) + os.pathsep + env["PATH"]
     length, output = run("sh", SRC / "herdr/lead.sh", env=env).splitlines()
     lengths.append(int(length))
-    args, policy = json.loads(output)
-    assert args[0::2] == ["--settings", "--append-system-prompt"] and policy is None
+    args, policy, window = json.loads(output)
+    assert args[0::2] == ["--settings", "--append-system-prompt"] and policy is None and window is None
     hook = json.loads(args[1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
     assert hook == '"$HOME/lonca/bin/lonca" outside-session'
     assert str(home / "lonca/skills/lonca/SKILL.md") in args[3]
+    # lonca#1960: a Claude lead in a project compacts at the project's window (default 400000, claude_context_window overrides)
+    env["HERDR_PLUGIN_CONTEXT_JSON"] = json.dumps({"focused_pane_cwd": str(root)})
+    assert json.loads(run("sh", SRC / "herdr/lead.sh", env=env).splitlines()[1])[2] == "400000"
+    (root / ".lonca.toml").write_text('name = "lead-fixture"\nclaude_context_window = 250000\n')
+    assert json.loads(run("sh", SRC / "herdr/lead.sh", env=env).splitlines()[1])[2] == "250000"
+    (root / ".lonca.toml").write_text('name = "lead-fixture"\nclaude_context_window = 5\n')   # a bad value stops the lead with a message
+    refused = subprocess.run(["sh", SRC / "herdr/lead.sh"], env=env, capture_output=True, text=True)
+    assert refused.returncode and "claude_context_window" in refused.stderr, (refused.returncode, refused.stderr)
+    (root / ".lonca.toml").write_text('name = "lead-fixture"\n')
     assert max(lengths) < 512, lengths
     print(f"Herdr lead command: at most {max(lengths)} bytes in fixtures")
 
@@ -1288,6 +1298,38 @@ path.write_text(json.dumps(data))
         assert any("MemoryMax=8G" in arg for arg in argv) and not any("MemoryMax=16G" in arg for arg in argv), argv
     finally:
         marker.write_text(saved_marker)
+    # lonca#1960: a Claude lane compacts at the project's window (default 400000); Codex/omp lanes get none
+    assert not any("CLAUDE_CODE_AUTO_COMPACT_WINDOW" in arg for arg in argv), argv
+    marker.write_text(saved_marker + ("" if saved_marker.endswith("\n") else "\n") + "claude_context_window = 250000\n")
+    try:
+        run(SRC / "bin/lane", repo, "feat/ctx", "claude:implementer", brief, home / ".cache/ai-runs/fixture/run/ctx.result", main)
+        assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW=250000" in json.loads((home / "terminal.json").read_bytes())
+        marker.write_text(saved_marker + "\nclaude_context_window = 0\n")   # 0: leave the window to Claude
+        run(SRC / "bin/lane", repo, "feat/ctx0", "claude:implementer", brief, home / ".cache/ai-runs/fixture/run/ctx0.result", main)
+        assert not any("CLAUDE_CODE_AUTO_COMPACT_WINDOW" in arg for arg in json.loads((home / "terminal.json").read_bytes()))
+        marker.write_text(saved_marker + "\nclaude_context_window = 50000\n")
+        refused = subprocess.run([SRC / "bin/lane", repo, "feat/ctx2", "claude:implementer", brief, home / ".cache/ai-runs/fixture/run/ctx2.result", main], capture_output=True, text=True)
+        assert refused.returncode and "claude_context_window" in refused.stderr and "at least 100000" in refused.stderr, refused.stderr
+    finally:
+        marker.write_text(saved_marker)
+    # `lonca init` writes the window into the project's Claude settings (a lead typed by hand gets it) and refreshes it
+    settings_file = repo / ".claude/settings.local.json"
+    def window_in_settings(text):
+        marker.write_text(saved_marker + text)
+        run(script, "init", repo)
+        return json.loads(settings_file.read_bytes()).get("autoCompactWindow")
+    try:
+        assert window_in_settings("") == 400000
+        assert window_in_settings("\nclaude_context_window = 250000\n") == 250000
+        assert window_in_settings("\nclaude_context_window = 0\n") is None
+        marker.write_text(saved_marker + "\nclaude_context_window = 5\n")
+        bad = subprocess.run([script, "init", repo], capture_output=True, text=True)
+        assert bad.returncode and "claude_context_window" in bad.stderr + bad.stdout, (bad.stdout, bad.stderr)
+    finally:
+        marker.write_text(saved_marker)
+        run(script, "init", repo)
+    run(SRC / "bin/lane", repo, "feat/ctx3", "claude:implementer", brief, home / ".cache/ai-runs/fixture/run/ctx3.result", main)
+    assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000" in json.loads((home / "terminal.json").read_bytes())
     # A read lane's DONE line: the report path and the report's first line are data, never shell code.
     evil = home / ".cache/ai-runs/fixture/run" / f"it's $(touch {home}/pwned) `touch {home}/pwned2`.result"
     os.environ["HC_TERMINAL_ID"] = "t1"

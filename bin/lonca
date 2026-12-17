@@ -434,6 +434,14 @@ class Project:
             if rule not in deny:
                 deny.append(rule)
         values.setdefault("env", {})["DEJA_POLICY_FILE"] = str(policy)
+        # The project's compact window for every Claude session started here, a lead typed by hand included (lonca#1960); init and migrate refresh it
+        window = subprocess.run([str(SRC / "bin/lonca-project"), "--context-window", str(repo)], capture_output=True, text=True)
+        if window.returncode:
+            raise ValueError(window.stderr.strip() or "lonca-project --context-window failed")
+        if window.stdout.strip():
+            values["autoCompactWindow"] = int(window.stdout)
+        else:
+            values.pop("autoCompactWindow", None)
         # No co-author or "Generated with" lines in this project's commits and PRs.
         values.update(attribution={"commit": "", "pr": ""}, includeCoAuthoredBy=False)
         self.write(path, formatted(values))
