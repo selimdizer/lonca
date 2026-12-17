@@ -1537,12 +1537,12 @@ esac
     other.mkdir()
     ores = home / ".cache/ai-runs/test/other-twin/result"
     ores.parent.mkdir(parents=True)
-    twin_live_id = run(BIN / "lane-record", "close-twin", ended["gonedirty"][0], "", "fixture", "main", ores, "",
-                       "close/gonedirty", root, root, other).strip()
+    twin_live_id = run(BIN / "lane-record", "close-twin-other", ended["gonedirty"][0], "", "fixture", "main", ores, "",
+                       "close/twin-other", root, root, other).strip()   # another branch: the same one would retire the ended record
     with (home / "docker.volumes").open("a") as volumes:
         volumes.write(f"v-twin-live\tlonca-run-{twin_live_id}\nv-legacy\tlonca-lane-close-merged\n")
     f = Path(str(ores) + ".lane.json")
-    f.write_text(json.dumps(dict(json.loads(f.read_text()), started=time.time() - 3600)))
+    f.write_text(json.dumps(dict(json.loads(f.read_text()), name="close-twin", started=time.time() - 3600)))   # two records of one name, as an older `lane` left them (a new start retires the first)
     outsiders = []
     state = lambda: {tag: (cwt.is_dir(), ctemp.is_dir()) for tag, (cwt, ctemp) in ended.items()}
     removed_volumes = lambda: sorted(l.split()[-1] for l in docker_log.read_text().splitlines() if l.startswith("volume rm"))
