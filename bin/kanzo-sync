@@ -71,7 +71,7 @@ def stored_closed():
         try:
             os.replace(CLOSED_STATE, aside)
             log(f"{CLOSED_STATE} was not readable: kept as {aside}; rebuilding it from the card comments")
-            for old in sorted(CLOSED_STATE.parent.glob(f"{CLOSED_STATE.name}.bad.*"), key=os.path.getmtime)[:-3]:   # only the newest 3 stay
+            for old in sorted(CLOSED_STATE.parent.glob(f"{CLOSED_STATE.name}.bad.[0-9]*"), key=lambda f: int(f.name.rsplit(".", 1)[1]) if f.suffix[1:].isdigit() else 0)[:-3]:   # only the newest 3 stay
                 old.unlink()
         except OSError:
             pass
@@ -91,19 +91,17 @@ def rebuild_closed(board):
 
 
 def load_closed(board):
-    """Cards this script closed (key -> marker list). A record lives as long as its card is on the board, so a card reopened
-    at any time stays open (lonca#1751); records of cards gone from the board are dropped, so the file stops growing."""
+    """Cards this script closed (key -> marker list). Never pruned: the file is shared by every board, a run sees only the boards
+    it could match to a checkout, and no partial view can tell that a record is dead (a card reopened at any time stays open, lonca#1751)."""
     if DRY:
         stored = stored_closed()
         return rebuild_closed(board) if stored is None else stored
     with state_lock(CLOSED_STATE):
         stored = stored_closed()
-        closed = rebuild_closed(board) if stored is None else stored
-        keys = {t["key"] for proj in board["projects"] for t in proj.get("tasks", [])}
-        if keys:   # an empty export is no proof that every card is gone
-            closed = {k: v for k, v in closed.items() if k in keys}
-        if stored is None or closed != stored:
-            save(CLOSED_STATE, closed)
+        if stored is not None:
+            return stored
+        closed = rebuild_closed(board)
+        save(CLOSED_STATE, closed)
         return closed
 
 

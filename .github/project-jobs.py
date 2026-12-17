@@ -923,12 +923,11 @@ esac
     assert len(list(closed_state.parent.glob("kanzo-sync-closed.json.bad.*"))) == 3, list(closed_state.parent.iterdir())
     for stale in closed_state.parent.glob("kanzo-sync-closed.json.bad.*"):
         stale.unlink()
-    # a record of a card that is gone from the board is dropped, so the file stops growing; one of a card still on the board
-    # stays however old it is (a card reopened long after it was closed stays open, lonca#1751)
-    closed_state.write_text(json.dumps({**json.loads(good), "old#1": ["PR merged (x/y#1)"]}))
+    # records are never pruned: a record of a card this run does not see stays (the file is shared by every board)
+    closed_state.write_text(json.dumps({**json.loads(good), "other-board#1": ["PR merged (x/y#1)"]}))
     run(BIN / "kanzo-sync")
     kept = json.loads(closed_state.read_text())
-    assert "old#1" not in kept and "test#0" in kept and "test#10" in kept, kept
+    assert "other-board#1" in kept and "test#0" in kept and "test#10" in kept, kept
     board = json.loads((home / "board.json").read_text())
     tasks = board["projects"][1]["tasks"]
     for t in tasks:
@@ -992,7 +991,7 @@ esac
     opened = subprocess.run([str(BIN / "kanzo-sync")], env={**env, "MARK": "open"}, text=True, capture_output=True)
     assert opened.returncode == 0 and "test#22: doing -> review" in opened.stdout, (opened.stdout, opened.stderr)
     recorded = json.loads(closed_state.read_text())
-    assert "test#22" not in recorded and "test#20" not in recorded, recorded   # this board lacks A and B: their records are dropped
+    assert "test#22" not in recorded and "test#20" in recorded and "test#21" in recorded, recorded   # a run that sees only this board leaves A's and B's records alone
     # the brief's cards: "Card:" mid-line, a "Cards:" list, duplicates once, other `x#1` text ignored
     brief = home / "cards.brief.md"
     brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006; lonca#1555 / foo#9 (any separator)\nDiscard: bar#3\nCard: lonca#1554\nCard: baz#4 is NOT used\nCard: lonca#1554, then prose qux#5\nCard: ex#6 and ex#7\n")

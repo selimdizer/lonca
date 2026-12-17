@@ -612,24 +612,30 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
   # those ready in time are told here too (a card left alone because its board has no linked repos must not pass unseen). Its exit status never ends the lane.
   if [ -n "$card" ]; then
     setup="$HOME/.cache/ai-runs/setup"; ksl="$setup/kanzo-sync.log"; mkdir -p "$setup"
-    # No lock: the background job writes its output once into its own file ($ksw, a per-lane name) with an atomic rename, and the waiter
-    # reads only that file; the shared log is only appended to (lonca#1786).
-    ksw=$(mktemp "$setup/kanzo-sync.log.$$.XXXXXX") || ksw=
+    # No lock: the background job hands its output over once, into $kout, and the waiter reads only that. The hand-off is exclusive:
+    # the job creates $kout with `ln` (fails if it exists) and the waiter, when it gives up (timeout, kill), creates it empty with `set -C` (noclobber: an exclusive create)
+    # (fails if it exists). Whoever creates it first wins; the loser cleans up, so no file outlives both (lonca#1786).
+    ksw=$(mktemp "$setup/kanzo-sync.log.$$.XXXXXX") || ksw="$setup/kanzo-sync.log.$$.x"
+    kout="$setup/kanzo-sync.log.o.${ksw##*.}"; kdone=0; kran=0
+    kfin() {   # runs once: the INT/TERM trap's `exit` runs the EXIT trap again, which would remove the mark just made
+      [ "$kran" != 1 ] || return 0; kran=1
+      rm -f "$ksw"
+      if [ $kdone = 1 ]; then rm -f "$kout"; else ( set -C; : >"$kout" ) 2>/dev/null || rm -f "$kout"; fi
+    }
     if [ $resume = 1 ]; then
-      trap 'rc=$?; rm -f "$ksw"; [ $rc = 0 ] || python3 "$(dirname "$(realpath "$0")")/lane-pause" abort "$r_name" 2>/dev/null' EXIT
+      trap 'rc=$?; kfin; [ $rc = 0 ] || python3 "$(dirname "$(realpath "$0")")/lane-pause" abort "$r_name" 2>/dev/null' EXIT
     else
-      trap 'rm -f "$ksw"' EXIT
+      trap kfin EXIT
     fi
-    trap 'rm -f "$ksw"; exit 130' INT TERM
-    lanepid=$$
+    trap 'kfin; exit 130' INT TERM
     ( tmp=
       trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
       trap '[ -z "$tmp" ] || rm -f "$tmp"; exit 143' INT TERM HUP
       tmp=$(mktemp "$setup/kanzo-sync.log.XXXXXX") || exit 0
       "$HOME/lonca/bin/kanzo-sync" set-all doing "$repo" $card </dev/null >"$tmp" 2>&1 || :
       cat "$tmp" >>"$ksl"
-      # hand the output over only to a waiter that is still there (a killed one removed its file); the rename is atomic
-      if [ -n "$ksw" ] && kill -0 "$lanepid" 2>/dev/null; then mv "$tmp" "$ksw" 2>/dev/null || rm -f "$tmp"; else rm -f "$tmp"; fi
+      ln "$tmp" "$kout" 2>/dev/null || rm -f "$kout"   # lost to a waiter that gave up: remove its mark
+      rm -f "$tmp"
     ) >/dev/null 2>&1 </dev/null &
     ksp=$!; j=0
     while kill -0 "$ksp" 2>/dev/null && [ $j -lt $(( ${LONCA_KANZO_WAIT:-5} * 10 )) ]; do sleep 0.1; j=$((j+1)); done
@@ -637,8 +643,8 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
       echo "lane: kanzo-sync is still running after ${LONCA_KANZO_WAIT:-5} s: the cards may move later (log: $ksl)" >&2
     else
       wait "$ksp" || :
-      [ ! -s "$ksw" ] || sed 's/^/lane: /' "$ksw" >&2
-      rm -f "$ksw"
+      kdone=1
+      [ ! -s "$kout" ] || sed 's/^/lane: /' "$kout" >&2
     fi
   fi
   [ $ro = 1 ] && { echo "lane: read-only $name in $wt (hc terminal $name) -> $result"; exit 0; }
