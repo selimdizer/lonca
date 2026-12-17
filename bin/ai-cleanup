@@ -470,7 +470,7 @@ if MERGED_ONLY:
     log()
     sys.exit(0)
 
-# Stale lane-start kanzo temp files (a killed lane start can leave a waiter copy or lock behind).
+# Stale lane-start kanzo temp files (a killed lane start can leave a waiter copy or a job's temp file behind).
 setup = RUN_ROOT / "setup"
 try:
     with os.scandir(setup) as entries:

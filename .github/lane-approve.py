@@ -518,6 +518,7 @@ def write_and_build(command):
 for command in ["printf 'test:\\n\\tfalse\\n' > Makefile && make test", "cp src/a.py conftest.py && pytest -q", "make test > out.txt",
                 "mkdir build && make test", "git merge --no-edit origin/main && make test", "make test && rm -rf build"]:
     case(f"2 {command}", lambda: write_and_build(command))
+case("2 git -C <worktree> merge && build (lonca#1796)", lambda: write_and_build(f"git -C {wt} merge --no-edit origin/main && make test"))
 case("N1 non-ASCII characters", ascii_only)
 case("N3 a link inside the worktree", lambda: linked("cat in-link/a.py"))
 case("N3 a link as the last part", lambda: linked("rm in-link"))

@@ -907,6 +907,27 @@ esac
     # lonca#1751: the record of closed cards is state, not comments; a reopened card stays open whatever anyone comments
     closed_state = home / ".local/state/lonca/kanzo-sync-closed.json"
     assert "test#0" in json.loads(closed_state.read_text()), closed_state
+    # lonca#1787: an unreadable record is kept aside and rebuilt from the marker comments, not read as `{}`
+    good = closed_state.read_text()
+    closed_state.write_text('{"test#0": ["PR merged (x/y#1)"')
+    run(BIN / "kanzo-sync", "--dry-run")
+    assert closed_state.read_text().startswith('{"test#0": ["PR merged'), "a dry run must not touch the file"
+    out = run(BIN / "kanzo-sync")
+    aside = list(closed_state.parent.glob("kanzo-sync-closed.json.bad.*"))
+    assert len(aside) == 1 and aside[0].read_text().startswith('{"test#0": ["PR merged') and "kept as" in out, (aside, out)
+    assert "test#0" in json.loads(closed_state.read_text()), closed_state.read_text()
+    for n in range(5):   # only the newest 3 kept files stay
+        closed_state.write_text("{broken")
+        run(BIN / "kanzo-sync")
+        time.sleep(1.1)
+    assert len(list(closed_state.parent.glob("kanzo-sync-closed.json.bad.*"))) == 3, list(closed_state.parent.iterdir())
+    for stale in closed_state.parent.glob("kanzo-sync-closed.json.bad.*"):
+        stale.unlink()
+    # records are never pruned: a record of a card this run does not see stays (the file is shared by every board)
+    closed_state.write_text(json.dumps({**json.loads(good), "other-board#1": ["PR merged (x/y#1)"]}))
+    run(BIN / "kanzo-sync")
+    kept = json.loads(closed_state.read_text())
+    assert "other-board#1" in kept and "test#0" in kept and "test#10" in kept, kept
     board = json.loads((home / "board.json").read_text())
     tasks = board["projects"][1]["tasks"]
     for t in tasks:
@@ -965,10 +986,12 @@ esac
     for p in writers:
         o, e = p.communicate(timeout=20)
         assert p.returncode == 0 and "Traceback" not in o + e, (o, e)
+    recorded = json.loads(closed_state.read_text())
+    assert "test#20" in recorded and "test#21" in recorded, recorded
     opened = subprocess.run([str(BIN / "kanzo-sync")], env={**env, "MARK": "open"}, text=True, capture_output=True)
     assert opened.returncode == 0 and "test#22: doing -> review" in opened.stdout, (opened.stdout, opened.stderr)
     recorded = json.loads(closed_state.read_text())
-    assert "test#20" in recorded and "test#21" in recorded and "test#22" not in recorded, recorded
+    assert "test#22" not in recorded and "test#20" in recorded and "test#21" in recorded, recorded   # a run that sees only this board leaves A's and B's records alone
     # the brief's cards: "Card:" mid-line, a "Cards:" list, duplicates once, other `x#1` text ignored
     brief = home / "cards.brief.md"
     brief.write_text("# Lane\nDo it first. Card: lonca#1554.\nCards: lonca#1006; lonca#1555 / foo#9 (any separator)\nDiscard: bar#3\nCard: lonca#1554\nCard: baz#4 is NOT used\nCard: lonca#1554, then prose qux#5\nCard: ex#6 and ex#7\n")
