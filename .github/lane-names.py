@@ -268,6 +268,19 @@ code, out = find(NAME, proj2)   # writable again: carried, then moved
 assert code == 0 and fid in [x["lane_id"] for x in json.loads(rf.read_text())["earlier_runs"]], (code, out)
 assert not (runs / "f.result.md.lane.json").exists()
 
+# 13. an earlier run's leftover container: not the lane's work for the busy check, but `lane --close` stops it
+gnow = json.loads((runs / "g.result.md.lane.json").read_text())
+assert [x["lane_id"] for x in gnow["earlier_runs"]] == [fid], gnow.get("earlier_runs")
+(stub / "docker").write_text(f"#!/bin/sh\ncase \"$1\" in ps) printf 'c-old\\tleft-over\\t{fid}\\t\\t\\n' ;; stop) echo \"$2\" >> \"$STUB/stopped\" ;; esac\nexit 0\n")
+(stub / "docker").chmod(0o755)
+probe = ("import sys, json; sys.path.insert(0, sys.argv[1]); import lonca_registry as r; rec = json.load(open(sys.argv[2])); "
+         "print(r.running_lane_containers(rec)[0], r.lane_containers(rec)); print(r.stop_lane_containers(rec))")
+out = subprocess.run([sys.executable, "-c", probe, str(BIN), str(runs / "g.result.md.lane.json")], capture_output=True, text=True, cwd=proj2)
+busy, stopped = out.stdout.splitlines()
+assert busy == "[] []", (busy, out.stderr)   # the busy check does not see it
+assert "stopped container left-over" in stopped and (stub / "stopped").read_text().strip() == "c-old", (stopped, out.stderr)
+(stub / "docker").unlink()
+
 # 10. a real `lane --close` on the duplicated name repairs it first, then closes the one lane
 next(runs.glob("f.result.md.superseded-*.json")).rename(runs / "f.result.md.lane.json")
 r.remember(proj2, "lane", runs / "f.result.md.lane.json")

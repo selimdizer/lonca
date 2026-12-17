@@ -882,7 +882,7 @@ def _docker(*args):
 def stop_lane_containers(rec):
     """Stop (keep) a lane's running containers. Returns log lines; "could not ..." ones mean some may still run."""
     name = rec["name"]
-    containers, error = running_lane_containers(rec)
+    containers, error = running_lane_containers(rec, earlier=True)
     if error:
         return [f"could not list containers ({error}) for lane {name}"]
     out = []
@@ -1294,8 +1294,10 @@ def stale_shells(agent_pids, min_age, proc=Path("/proc")):
     return out
 
 
-def running_lane_containers(rec):
-    run_ids = {run_id for run in with_earlier_runs([rec]) if (run_id := lane_id(run))}   # the retired runs of the same lane too
+def running_lane_containers(rec, earlier=False):
+    """The lane's running containers. earlier: also those of its retired runs (only `lane --close` stops them; the busy check
+    must not count an ended run's leftovers as the lane's work)."""
+    run_ids = {run_id for run in (with_earlier_runs([rec]) if earlier else [rec]) if (run_id := lane_id(run))}
     if not run_ids or docker_absent():
         return [], None
     try:
