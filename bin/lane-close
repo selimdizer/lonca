@@ -13,7 +13,7 @@ containers and temp folder of the lanes that ran there.
 """
 import json, os, subprocess, sys, time
 from pathlib import Path
-from lonca_registry import (save, read_state, state_lock, registered, records, remove_lane_containers,
+from lonca_registry import (find_lane, save, read_state, state_lock, registered, records, remove_lane_containers,
                             lane_work, in_lane, stop_lane_containers, stop_lane_terminal, clear_paused, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use, HC_TIMEOUT, hc_call, hc_term, hc_terminals, worktree_removal_reason,
                             remove_check_copies, path_busy, busy_reason, legacy_lane_resources, lane_watch_path, read_worktree)
@@ -91,10 +91,8 @@ if merged:
         print(line)
     sys.exit(0)
 
-found = [rec for _, rec in records(registered()) if rec["name"] == name]
-if len(found) != 1:
-    sys.exit(f"lane --close: {'no' if not found else 'several'} registered lane named {name}")
-rec = found[0]
+rec = find_lane(name, "lane --close")
+name = rec["name"]   # `name` may have been its terminal's address
 project = project_of(rec["repo"])
 if caller and caller != project:
     sys.exit(f"lane --close: {name} belongs to another project than {caller}")

@@ -20,7 +20,7 @@ The text goes after `--`, so a message that starts with `-` is text, not a flag.
 """
 import json, os, re, subprocess, sys, time, uuid
 from pathlib import Path
-from lonca_registry import framed, hc_call, hc_term, records, registered
+from lonca_registry import find_lane, framed, hc_call, hc_term, records, registered
 
 QUEUE = Path.home() / ".cache/ai-runs/setup/tell-queue"
 WAIT, STEP = float(os.environ.get("LONCA_TELL_WAIT", 120)), float(os.environ.get("LONCA_TELL_STEP", 5))
@@ -62,13 +62,10 @@ def working(to):
 
 def fix_request(name, fix):
     """The message and the lane receipt needed to mark the round on delivery."""
-    found = [r for _, r in records(registered()) if r["name"] == name]
-    if len(found) != 1:
-        sys.exit(f"tell --fix: {'no' if not found else 'several'} registered lane named {name}")
+    rec = find_lane(name, "tell --fix")
     if not os.path.isfile(fix):
         sys.exit(f"tell --fix: no fix file {fix}")
     fix = os.path.realpath(fix)
-    rec = found[0]
     return (f"Your lead sent you a fix request. Read {fix} and fix what it lists in this worktree. "
             f"Then update your report at {rec['result']} and send DONE as before.",
             {"fix": fix, "result": rec["result"], "temp": rec["temp"]})

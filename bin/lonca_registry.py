@@ -403,6 +403,63 @@ def clear_paused(rec):
             save(path, cur)
 
 
+def live_address(rec):
+    """(address of the live hc terminal this record's lane runs in, else None; whether hc could say). The terminal is the one
+    named like the lane that carries the record's lane id in its environment (older records: that runs in its worktree)."""
+    term, known = hc_term(rec["name"])
+    if not known or term.get("state") != "live":
+        return None, known
+    mine = (f"LONCA_LANE_ID={rec['lane_id']}" in term.get("argv", []) if rec.get("lane_id")
+            else os.path.realpath(term.get("cwd", "")) == os.path.realpath(rec["worktree"]))
+    return (term.get("address") if mine else None), True
+
+
+def _keeps(rec):
+    """A record that is not an ended lane's: its terminal runs (or hc cannot say), or it is paused for `lane --resume`."""
+    address, known = live_address(rec)
+    st = read_state(lane_watch_path(rec))
+    return bool(address) or not known or bool(st.get("paused") and not st.get("closed"))
+
+
+def retire_duplicates(name, new=None):
+    """One record per lane name. Records of ended lanes (terminal gone, closed, merged) are moved aside to
+    <result>.superseded-<time>.json, never deleted, and one line each says so. `new`: the record file a lane start has just written
+    (it stays). Without it (the repair of records an older `lane` left): a record that is live or paused stays, and when none is,
+    the newest one."""
+    rows = [(f, r) for f, r in records(registered()) if r["name"] == name]
+    if len(rows) < 2:
+        return
+    keep = {f for f, r in rows if f == new or _keeps(r)}
+    if not keep:
+        keep = {max(rows, key=lambda row: row[1].get("started", 0))[0]}
+    for file, rec in rows:
+        if file in keep:
+            continue
+        aside = Path(f"{rec['result']}.superseded-{int(time.time())}-{str(rec.get('lane_id', ''))[:8]}.json")
+        with state_lock(file):
+            os.replace(file, aside)
+        forget_resource(rec["project"], "lane", file)
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(rec.get("started", 0)))
+        print(f"lane {name}: moved aside the record of the ended lane started {when}: {file} -> {aside}", file=sys.stderr)
+
+
+def find_lane(name, tool):
+    """The one registered lane `name` names. `name` may also be the address of its live terminal: the choice when several
+    live lanes share a name (it never picks the newest by itself)."""
+    retire_duplicates(name)
+    rows = [rec for _, rec in records(registered()) if rec["name"] == name]
+    if not rows:
+        term, _ = hc_term(name)
+        if term.get("state") == "live" and term.get("address") == name:
+            rows = [rec for _, rec in records(registered()) if rec["name"] == term.get("name") and live_address(rec)[0] == name]
+    if len(rows) == 1:
+        return rows[0]
+    if not rows:
+        sys.exit(f"{tool}: no registered lane named {name}")
+    where = ", ".join(live_address(rec)[0] or f"{rec['result']} (no live terminal)" for rec in rows)
+    sys.exit(f"{tool}: several registered lanes named {name}; name the terminal instead (its address): {where}")
+
+
 def worktree_dir(repo):
     repo = repo.resolve()
     return (WORKTREE_ROOT / f"{repo.parent.name}-{repo.name}").resolve()
