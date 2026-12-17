@@ -1,9 +1,11 @@
 #!/bin/sh
-# lonca-role <role> <brief-file> [claude args...]: run (with --permission-mode bypassPermissions unless you pass one) a checker role (verifier|reviewer|security-auditor) headless from the
+# lonca-role [--api] <role> <brief-file> [claude args...]: run (with --permission-mode bypassPermissions unless you pass one) a checker role (verifier|reviewer|security-auditor) headless from the
 # current folder. The plugin that holds the roles is enabled per project, so the folder must be the project's repo or a
 # `lane --check` copy of it: from a scratch folder Claude cannot see `lonca:<role>` and the run is lost.
+# --api: on the project's API key and budget (lane-api), like a `claude-api:` lane
 set -eu
-[ $# -ge 2 ] || { echo "usage: lonca-role <verifier|reviewer|security-auditor> <brief-file> [claude args...]" >&2; exit 2; }
+api=; [ "${1:-}" != --api ] || { api=1; shift; }
+[ $# -ge 2 ] || { echo "usage: lonca-role [--api] <verifier|reviewer|security-auditor> <brief-file> [claude args...]" >&2; exit 2; }
 role=$1 brief=$2; shift 2
 case $role in verifier|reviewer|security-auditor) ;; *) echo "lonca-role: unknown role $role" >&2; exit 2 ;; esac
 [ -f "$brief" ] || { echo "lonca-role: no brief file $brief" >&2; exit 2; }
@@ -24,4 +26,5 @@ if ! err=$(python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" --provider 
 fi
 # nobody can answer a prompt in a headless run (dispatch skill); the deny rules still apply. Your own --permission-mode wins.
 case " $* " in *" --permission-mode"*) ;; *) set -- --permission-mode bypassPermissions "$@" ;; esac
+[ -z "$api" ] || exec python3 "$(dirname "$(realpath "$0")")/lane-api" run "$PWD" -- --agent "$agent" "$@" "Read the brief at $(realpath "$brief") and do it. Your final answer is the report."
 exec claude -p --agent "$agent" "$@" "Read the brief at $(realpath "$brief") and do it. Your final answer is the report."

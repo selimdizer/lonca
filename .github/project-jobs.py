@@ -1152,6 +1152,15 @@ runpy.run_path(sys.argv[1], run_name="__main__")
     terms.write_text(json.dumps({"lead-cwd": str(root), LANE: working}))
     assert "STALLED: dead-read" not in run(BIN / "lane-watch")
 
+    # a read lane whose launcher already sent its failure DONE (and left `<result>.failed`) is not STALLED a second time; one without is
+    for tag, agent, failed_by_launcher in (("failed-read", "claude-api:x", True), ("failed-omp", "omp:fixture", True), ("silent-read", "omp:fixture", False)):
+        res_f = home / f".cache/ai-runs/test/{tag}/result"; res_f.parent.mkdir(parents=True)
+        tmp_f = temp / f"lane-{tag}"; tmp_f.mkdir()
+        run(BIN / "lane-record", tag, root, "lead-1", agent, "-", res_f, "", "", root, root, tmp_f)
+        if failed_by_launcher:
+            Path(str(res_f) + ".failed").write_text("1\n")
+        terms.write_text(json.dumps({"lead-cwd": str(root), tag: {"state": "finished", "address": f"t-{tag}", "cwd": str(root), "labels": {"lonca.run": str(tmp_f)}, "exit_code": 1}, LANE: working}))
+        assert (f"STALLED: {tag}" in run(BIN / "lane-watch")) == (not failed_by_launcher), tag
     reported_copy = wt_base / "read-reported-mac"
     run("git", "-C", root, "worktree", "add", "-q", "--detach", reported_copy)
     reported = home / ".cache/ai-runs/test/reported-mac/result"
@@ -2065,6 +2074,25 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     def resuming(tag, *a):
         return subprocess.run([BIN / "lane", "--resume", f"close-{tag}", *a], cwd=home, env=env, text=True, capture_output=True)
     fix = home / "fix.md"; fix.write_text("1. fix it\n")
+    # a headless API lane that hit a cap or ran out of credit is marked paused with its session by lane-api: `lane --resume` continues that session
+    cwt_api, ctemp_api, _ = paused_lane("api", agent="claude-api:implementer")
+    put(**{"close-api": at("api", cwt_api, ctemp_api)})
+    r = subprocess.run([BIN / "lane-pause", "mark", "close-api"], cwd=home, env=env, text=True, capture_output=True)
+    ms = stat(state_of(ctemp_api))
+    assert r.returncode == 0 and ms["paused"] is True and ms["session"] == sid, (r.stderr, ms)
+    # the mark is owned by the lane-api that wrote it (here this test process): lane-watch leaves the live lane alone while it runs
+    put(**{"close-api": at("api", cwt_api, ctemp_api)}); calls.write_text("")
+    out = run(BIN / "lane-watch")
+    assert "paused mark but its agent runs" not in out and "kill close-api" not in calls.read_text() and stat(state_of(ctemp_api))["paused"], out
+    dead = subprocess.Popen(["true"]); dead.wait()   # the owner is gone: the ordinary repair of a paused mark with a live agent
+    state_of(ctemp_api).write_text(json.dumps({**stat(state_of(ctemp_api)), "paused_owner": {"pid": dead.pid, "start": "1"}}))
+    assert "paused mark but its agent runs" in run(BIN / "lane-watch")
+    put(); calls.write_text("")
+    arrive("api", cwt_api, ctemp_api)
+    r = resuming("api", str(fix))
+    run_line = calls.read_text()[calls.read_text().index("run --bg"):]
+    assert r.returncode == 0 and "lane-api' run" in run_line and f"-- --agent" in run_line and f"--resume '{sid}'" in run_line and "--session-id" not in run_line, (r.stderr[-400:], run_line)
+    assert "paused" not in stat(state_of(ctemp_api))
     calls.write_text("")
     ctemp_auto = temp / "lane-close-auto"
     cwt, ctemp = wt_base / "close-auto", ctemp_auto

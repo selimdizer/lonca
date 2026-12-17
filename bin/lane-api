@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""lane-api: run `claude -p` headless on the project's API credit (a `claude-api:<role>[:<model>]` lane, or a checker via `lonca-role --api`).
+
+  lane-api check <dir>                                    the project's API settings, key file and claude version are usable
+  lane-api run <dir> [--lead T] [--lane N] [--mark] [--log F] [--answer F] -- <claude args...>
+  lane-api key <key-file> <NAME>                          prints the key: Claude's `apiKeyHelper` (not for you)
+
+The key lives only in ~/.config/lonca/secrets/<project>.env (mode 600, line `NAME=value`, NAME = `api_key_env` of .lonca.toml). It reaches
+Claude's own API calls through `apiKeyHelper` (--settings) that runs `lane-api key` and reads the file when Claude needs the key. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
+is set to 0 (1 forces Claude's default permission mode and its Bash sandbox, which a headless lane cannot use), so hook, Bash and MCP children may see the key.
+Credential variables that would win over the helper are removed from Claude's environment, and the run is stopped at once unless the stream's first (init)
+event says apiKeySource is apiKeyHelper. Claude 2.1.110 or newer (api_error_status). The key value is redacted from every line this writes.
+The run is stream-json, copied to --log. Limits: `--max-budget-usd` (api_max_usd) and `--max-turns` (api_max_turns). A real stop (an error
+result: budget, turns, 402 no credit, or a failed run) sends one notice to --lead (else stderr), exits 3 (budget/turns), 4 (credit) or 1, and with
+--mark pauses the lane in lane-watch's state with its session, so `lane --resume` continues it. A finished run is never a stop, whatever it cost.
+--answer F: the final answer is written there (a read lane's report; on a stop the reason). Otherwise the answer goes to stdout, the cost to stderr."""
+import json, os, re, shlex, stat, subprocess, sys
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+MIN_CLAUDE = (2, 1, 110)   # api_error_status (the 402 credit stop) is in the result from here; apiKeyHelper in -p mode needs 2.1.83
+REFUSED_ENV = ("ANTHROPIC_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+               "CLAUDE_CODE_USE_ANTHROPIC_AWS")   # another provider or account
+# every credential variable Claude reads (names found in its binary) that would win over, or replace, apiKeyHelper; the init event proves the outcome
+SCRUBBED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+                "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "ANTHROPIC_IDENTITY_TOKEN", "ANTHROPIC_IDENTITY_TOKEN_FILE",
+                "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN")
+
+
+class Refuse(Exception):
+    """A start that must not happen; `run` turns it into the one notice, `main` into a message."""
+
+
+def die(msg, code=1):
+    raise Refuse(msg, code)
+
+
+def settings(directory):
+    p = subprocess.run([os.path.join(BIN, "lonca-project"), "--api", directory], capture_output=True, text=True)
+    if p.returncode == 3:
+        die(f"{directory} is not inside a Lonca project")
+    if p.returncode:
+        die(p.stderr.strip() or "cannot read the project's API settings")
+    keyfile, var, usd, turns = p.stdout.rstrip("\n").split("\t")
+    return keyfile, var, float(usd), int(turns)
+
+
+def read_key(keyfile, var):
+    folder = os.path.dirname(keyfile)
+    try:
+        d = os.lstat(folder)
+    except OSError:
+        die(f"no key folder {folder}: mkdir -m 700 it and put {var}=<key> in {os.path.basename(keyfile)} (mode 600)")
+    if not stat.S_ISDIR(d.st_mode) or d.st_uid != os.getuid() or d.st_mode & 0o077:
+        die(f"{folder} must be a folder of yours that only you can enter (mode 700); not starting")
+    try:
+        fd = os.open(keyfile, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        die(f"no key file {keyfile} (a link is refused too): create it with mode 600 and a line {var}=<key>")
+    with os.fdopen(fd, encoding="utf-8") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o600:
+            die(f"{keyfile} must be a regular file of yours with mode 600 exactly (now {stat.S_IMODE(st.st_mode):o}); not starting")
+        for line in f:
+            m = re.fullmatch(r"\s*(?:export\s+)?" + re.escape(var) + r"\s*=\s*(.*?)\s*", line.rstrip("\n"))
+            if m and m[1].strip("'\""):
+                return m[1].strip("'\"")
+    die(f"{var} is not set in {keyfile}")
+
+
+def check_version():
+    try:
+        out = subprocess.run(["claude", "--version"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        die("cannot run `claude --version`")
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", out.strip())
+    if not m or tuple(map(int, m.groups())) < MIN_CLAUDE:
+        die(f"claude {out.strip() or '(unknown version)'} is older than {'.'.join(map(str, MIN_CLAUDE))}: older ones lack api_error_status in the result (the no-credit stop) and apiKeyHelper in -p mode; update claude")
+
+
+def notice(lead, lane, text, key, mark):
+    msg = f"API lane {lane or 'headless'} stopped: {text}"
+    if key:
+        msg = msg.replace(key, "[REDACTED]")
+    print(msg, file=sys.stderr)
+    if mark and lane:
+        subprocess.run([os.path.join(BIN, "lane-pause"), "mark", lane], check=False)
+    if lead:
+        subprocess.run([os.path.join(BIN, "tell"), lead, msg], check=False)
+    return msg
+
+
+def with_helper(args, helper):
+    """Claude's own --settings JSON (the lane's) gets apiKeyHelper added; one --settings only."""
+    args = list(args)
+    i = args.index("--settings") + 1 if "--settings" in args else None
+    try:
+        cfg = json.loads(args[i]) if i is not None else {}
+    except (IndexError, ValueError):
+        die("--settings is not JSON")
+    if i is None:
+        return ["--settings", json.dumps({**cfg, "apiKeyHelper": helper}), *args]
+    args[i] = json.dumps({**cfg, "apiKeyHelper": helper})
+    return args
+
+
+def run(directory, argv):
+    opts = {"--lead": None, "--lane": None, "--log": None, "--answer": None, "--mark": False}
+    while argv and argv[0] in opts:
+        if argv[0] == "--mark":
+            opts["--mark"], argv = True, argv[1:]
+        elif len(argv) < 2 or argv[1] == "--":
+            die(f"{argv[0]} needs a value: " + USAGE_RUN, 2)
+        else:
+            opts[argv[0]], argv = argv[1], argv[2:]
+    if argv[:1] != ["--"] or len(argv) < 2:
+        die("usage: " + USAGE_RUN, 2)
+    key = None
+
+    def stop(code, why):
+        msg = notice(opts["--lead"], opts["--lane"], why, key, opts["--mark"])
+        if opts["--answer"]:
+            with open(opts["--answer"], "w", encoding="utf-8") as f:
+                f.write(msg + "\n")
+        return code
+
+    try:
+        keyfile, var, usd, turns = settings(directory)
+        key = read_key(keyfile, var)   # checked now; Claude's helper reads it again when it needs it
+        check_version()
+        if bad := [v for v in REFUSED_ENV if os.environ.get(v)]:
+            die(f"{', '.join(bad)} is set: the run could go to another provider or account than this project's API key; unset it (lane.env or the lane's environment)")
+    except Refuse as e:   # the lane is up: tell the lead once, mark it resumable, like any stop
+        return stop(1, f"not started: {e.args[0]}; fix it, then lane --resume.")
+    env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV}
+    env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "0"   # 1 forces Claude's default permission mode and its Bash sandbox: a lane could not run Bash or Edit headless
+    helper = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.join(BIN, 'lane-api'))} key {shlex.quote(keyfile)} {shlex.quote(var)}"
+    cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(usd), "--max-turns", str(turns), *with_helper(argv[1:], helper)]
+    clean = lambda t: str(t).replace(key, "[REDACTED]")
+    log = open(opts["--log"], "a", encoding="utf-8") if opts["--log"] else None
+    if log:
+        os.fchmod(log.fileno(), 0o600)
+    proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    result = None
+    inited = billing = False
+    for line in proc.stdout:
+        if log:
+            log.write(clean(line))
+            log.flush()
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("type") == "system" and d.get("subtype") == "init" and not inited:
+            inited = True
+            if d.get("apiKeySource") != "apiKeyHelper":   # the lane would spend another account's credit (a subscription, a token)
+                proc.kill()
+                proc.wait()
+                return stop(1, f"lane did not authenticate with the project API key: source {clean(str(d.get('apiKeySource')))[:40]}; nothing was run; check the lane's environment, then lane --resume.")
+        if isinstance(d, dict) and d.get("type") == "assistant" and d.get("error") == "billing_error":
+            billing = True   # recorded from a real run on an account without credit: the result itself says only status 400 and the text
+        if isinstance(d, dict) and d.get("type") == "result":
+            if not inited:   # no auth proof: fail closed
+                proc.kill()
+                proc.wait()
+                return stop(1, "lane did not authenticate with the project API key: the stream gave a result before any init event; check the lane's environment, then lane --resume.")
+            result = d
+    rc = proc.wait()
+    if not inited:
+        return stop(1, "lane did not authenticate with the project API key: the stream ended without an init event; check the lane's environment, then lane --resume.")
+    r = result or {}
+    cost = r.get("total_cost_usd") or 0
+    text = clean(r["result"]) if isinstance(r.get("result"), str) else ""
+    # a read lane has no lead here: its launcher reports the failed run itself, and the reason is in its answer file
+
+    if r.get("is_error") and (r.get("api_error_status") == 402 or billing):
+        return stop(4, f"the provider reports no API credit (billing error); top up the account, then lane --resume. Spent ${cost:.2f}.")
+    if r.get("subtype") == "error_max_budget_usd":
+        return stop(3, f"cost ${cost:.2f} reached the cap ${usd:.2f} (api_max_usd); raise it, then lane --resume.")
+    if r.get("subtype") == "error_max_turns":
+        return stop(3, f"hit --max-turns {turns} (api_max_turns); raise it, then lane --resume.")
+    if rc or not result or r.get("is_error"):
+        why = clean("; ".join(map(str, r.get("errors") or [])) or text[:200])
+        return stop(1, f"claude failed (exit {rc}){': ' + why if why else ''}; the stream is in {opts['--log'] or 'nowhere (no --log)'}; then lane --resume.")
+    if opts["--answer"]:
+        with open(opts["--answer"], "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+    else:
+        print(text)   # a checker's report goes to stdout
+    print(f"lane-api: done, cost ${cost:.2f} of ${usd:.2f}" + (" (over the cap)" if cost >= usd else ""), file=sys.stderr)
+    return 0
+
+
+USAGE_RUN = "lane-api run <dir> [--lead T] [--lane N] [--mark] [--log F] [--answer F] -- <claude args...>"
+
+
+def main(a):
+    if len(a) == 2 and a[0] == "check":
+        keyfile, var, usd, turns = settings(a[1])
+        read_key(keyfile, var)
+        check_version()
+        print(f"lane-api: ok (key {var} in {keyfile}, cap ${usd:.2f}, {turns} turns)")
+    elif len(a) == 3 and a[0] == "key":
+        print(read_key(a[1], a[2]))
+    elif len(a) >= 2 and a[0] == "run":
+        sys.exit(run(a[1], a[2:]))
+    else:
+        die("usage: lane-api check <dir> | " + USAGE_RUN + " | key <key-file> <NAME>", 2)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Refuse as e:
+        print(f"lane-api: {e.args[0]}", file=sys.stderr)
+        sys.exit(e.args[1])

@@ -13,10 +13,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-KINDS = ("claude", "codex", "omp", "opencode", "copilot", "agy", "pi", "grok")
+KINDS = ("claude", "claude-api", "codex", "omp", "opencode", "copilot", "agy", "pi", "grok")
 SAFE = re.compile(r"[A-Za-z0-9._:/@+=\[\]-]+")   # no space, quote, `$`, backtick or glob character `*?`: the spec goes into a launch command
 # The provider a harness logs into and spends its quota on. omp, opencode and pi name the provider in the spec itself.
-KIND_PROVIDER = {"claude": "anthropic", "codex": "openai", "copilot": "github-copilot", "agy": "google", "grok": "x-ai"}
+KIND_PROVIDER = {"claude": "anthropic", "claude-api": "anthropic", "codex": "openai", "copilot": "github-copilot", "agy": "google", "grok": "x-ai"}
 PROVIDER = re.compile(r"[A-Za-z0-9._-]+")
 
 
@@ -178,7 +178,7 @@ def parse(spec, repo=None, check_allowed=True):
     parts = rest.split(":")
     if "" in parts:
         raise ValueError(f"bad agent spec '{spec}': empty part")
-    if kind == "claude":
+    if kind in ("claude", "claude-api"):   # claude-api: the same roles, run headless on the project's API key
         if len(parts) > 2 or parts[0] not in roles(repo):
             raise ValueError(f"unknown Claude role in '{spec}' (roles: {' '.join(roles(repo))}; claude:<role>[:<model>])")
     elif kind == "codex" and len(parts) > 2:

@@ -34,7 +34,7 @@ from functools import lru_cache
 from pathlib import Path
 import lonca_done, lonca_stuck, lonca_secrets
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
-                            in_use_paths, path_in_use,
+                            in_use_paths, path_in_use, owner_alive,
                             lane_work, hc_call, hc_term, hc_terminals, stale_shells, worktree_removal_reason,
                             lane_watch_path, legacy_lane_resources, timeout_from_env, read_worktree, RUN_ROOT, WORKTREE_ROOT)
 
@@ -64,7 +64,7 @@ def work_of(term, rec):
     """What the lane still runs (lane_work) plus the hc terminals it started; None when that cannot be told (no /proc)."""
     if (term.get("labels") or {}).get("lonca.run") != rec["temp"]:
         term = {}   # a reused terminal name does not own this run's scope or child terminals
-    work = lane_work(rec, (term.get("foreground") or {}).get("pid"), shell_tools=str(rec.get("agent", "")).startswith("claude:"))
+    work = lane_work(rec, (term.get("foreground") or {}).get("pid"), shell_tools=str(rec.get("agent", "")).startswith(("claude:", "claude-api:")))
     if work is None:
         return None
     rows, known = hc_terminals()
@@ -356,8 +356,8 @@ def close_if_empty(rec):
 def repair_paused(rec):
     """A paused mark with a live agent: a pause that stopped halfway (crash) or an agent that runs again. `lane-pause pause` decides
     again (finishes the stop of an idle one, takes the mark back from a working one). A lane being resumed is left alone for 5 min."""
-    if time.time() - rec.get("resuming_at", 0) < 300:
-        return
+    if time.time() - rec.get("resuming_at", 0) < 300 or rec.get("paused_owner") and owner_alive(rec["paused_owner"]):
+        return   # being resumed, or `lane-api` marked it and is still sending its notice
     term, known = hc_term(rec["name"])
     if not (known and term and term.get("state") == "live" and (term.get("labels") or {}).get("lonca.run") == rec["temp"]):
         return
@@ -658,6 +658,9 @@ for _, rec in lanes:
             rec.update(current)   # a mark written while we looked (`lane --close`) wins over ours, closed_at and all
             cause = None
         notified = notified_causes(current)
+        if cause and rec.get("base") == "-" and os.path.exists(rec["result"] + ".failed"):
+            notified.add(cause)   # `.failed`: the launcher's failure DONE was delivered or queued by tell; no second message for the same stop
+            rec["notified_causes"] = sorted(notified)
         lead = lead_of(rec) if cause and cause not in notified else None
         delivery = None
         if lead:
@@ -680,7 +683,7 @@ for _, rec in lanes:
         if delivery:
             log([delivery])
         if (not DRY and cause in ("terminal-gone", "terminal-finished") and cause in notified_causes(previous)
-                and rec.get("base") == "-" and str(rec.get("agent", "")).startswith(("omp:", "codex:"))
+                and rec.get("base") == "-" and str(rec.get("agent", "")).startswith(("omp:", "codex:", "claude-api:"))
                 and running == [] and close_dead_read(rec)):
             closed = {"closed": True, "closed_by": "lane-watch", "closed_at": time.time()}
             rec.update(closed)

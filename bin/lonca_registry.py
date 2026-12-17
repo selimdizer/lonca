@@ -387,6 +387,27 @@ def lane_watch_path(rec):
     return STATE / "activity" / key(rec["project"]) / "watch" / (key(rec["temp"]) + ".json")
 
 
+def proc_start(pid, proc=Path("/proc")):
+    """Start tick of a process (field 22 of /proc/<pid>/stat), None where /proc has none (macOS)."""
+    try:
+        return (proc / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def owner_alive(owner, proc=Path("/proc")):
+    """The pause mark's owner ({pid, start}: the `lane-api` that wrote it) still runs. shortcut: without /proc a reused pid counts as alive, never when it is gone."""
+    try:
+        os.kill(int(owner["pid"]), 0)
+    except ProcessLookupError:
+        return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    except PermissionError:
+        pass
+    return owner.get("start") is None or proc_start(owner["pid"], proc) in (None, owner["start"])
+
+
 def lane_paused(rec):
     """True while `lane --pause` has the lane's agent stopped (its worktree and record stay for `lane --resume`)."""
     return bool(read_state(lane_watch_path(rec)).get("paused"))
@@ -398,7 +419,7 @@ def clear_paused(rec):
     with state_lock(path):
         cur = read_state(path)
         if cur.get("paused"):
-            for k in ("paused", "paused_at", "resuming_at"):
+            for k in ("paused", "paused_at", "resuming_at", "paused_owner"):
                 cur.pop(k, None)
             save(path, cur)
 

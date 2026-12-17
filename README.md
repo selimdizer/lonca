@@ -373,6 +373,8 @@ min_tier = "medium"        # optional: nothing in this project counts as low
 high_paths = ["src/pay/*"] # optional: more paths that make a PR high tier
 protected_branches = ["release"] # optional: EXTRA base branches whose PRs are high tier; main/master/default are not implied (a PR to main is tiered as usual unless listed)
 lane_memory_max = "8G"     # optional: this project's lanes get their own systemd memory scope (lower or higher); default 16G
+api_key_env = "ANTHROPIC_API_KEY_DEMO" # claude-api: lanes only: the variable in ~/.config/lonca/secrets/<project>.env that holds the key
+api_max_usd = 5            # optional: cost cap of one claude-api: lane run (default 5); api_max_turns = 200 caps its turns
 allowed_providers = ["github-copilot"]   # optional: every lane spec and helper must spend its quota here (client work)
 
 [routing]                  # optional: the specs a lead tries in order for a lane role, so one provider's limit moves the lane on
@@ -447,6 +449,14 @@ refilled from an older record; only a record from before plans existed falls bac
 `lane --resume` they may come before or after `--agent`; a plain resume starts the same helpers, a same-provider handoff
 inherits them, a cross-provider handoff decides anew, and a retry after a failed launch reads the stored plan. A review lane
 needs `lonca init` like a writer lane (it has a shell inside the project); a `--read` lane does not (read/grep/glob only).
+
+**Headless API lanes:** `claude-api:<role>[:<model>]` runs `claude -p` (stream-json, saved to `api-stream.jsonl` in the lane's temp folder) on the
+project's own API credit instead of your subscription: use it when the subscription is near its limit, or for a night queue. It is a lane like any other
+(Herdr terminal, `lanes`, `lane-watch`, `lane --resume`, `merge-pr`); `lane --read` and `lonca-role --api` take it too (a read lane's or checker's answer is the report).
+Create the folder with `mkdir -m 700 -p ~/.config/lonca/secrets`, put the key in `~/.config/lonca/secrets/<project>.env` (mode 600 exactly: 700 is refused too; a line `ANTHROPIC_API_KEY_DEMO=<key>`) and name the variable with `api_key_env` in `.lonca.toml`.
+`lane` refuses to start when the folder or file is missing or has a wider mode, the file is a link or not yours, the variable is missing, or `claude` is older than 2.1.110 (the result's `api_error_status`, which names the no-credit stop, comes with it; `apiKeyHelper` in `-p` mode needs 2.1.83). A run also refuses to start (with one notice, the lane paused) when `ANTHROPIC_BASE_URL` or a `CLAUDE_CODE_USE_*` provider variable (Bedrock, Vertex, Foundry, Anthropic AWS; the list is in `bin/lane-api`) is set, so it cannot run on another provider or account by accident.
+The lane runs with `--permission-mode bypassPermissions` like any lane, and `lane-api` sets `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0`: with `1` Claude forces its `default` permission mode and turns on its Bash sandbox, so a headless lane could not run Bash or Edit. The key reaches Claude's own API calls through an `apiKeyHelper` that reads the file: `lane-api` removes every Anthropic credential variable from Claude's environment (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` and the others listed in `bin/lane-api`; they would win over the helper) and puts nothing in its place. The run is also stopped at once, with one notice, unless the stream's first `init` event says `apiKeySource` is `apiKeyHelper` (a subscription login reports `none`); a result or the end of the stream before any `init` counts as no proof. With the scrub off, Claude may hand the key to the processes it starts (its hooks get it as `ANTHROPIC_API_KEY`; a lane's Bash and MCP children inherit Claude's environment): treat the lane as holding the key. The value is redacted from every line `lane-api` writes (stream log, answer, notices). A run stops at `api_max_usd` (Claude's `--max-budget-usd`)
+or `api_max_turns`, or when the provider reports no credit (a billing error: status 402, or the `billing_error` Claude's stream shows for an account without credit), with one notice to the lead; the lane is then paused with its session, so `lane --resume` continues the same session after you raise the cap or top up. A run that finishes is never a stop, whatever it cost. `api_max_usd` must be a positive number (a negative or invalid one is refused).
 
 ## Test slots and shared resources
 

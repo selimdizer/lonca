@@ -24,7 +24,7 @@ import contextlib, datetime, json, os, secrets, shlex, subprocess, sys, time
 from pathlib import Path
 import lonca_agent, lonca_secrets, lonca_stuck
 from lonca_registry import (find_lane, lane_key, rewrite_record, save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
-                            hc_terminals, lane_worktree, launch_file, stop_lane_terminal, lane_watch_path as state_path)
+                            hc_terminals, lane_worktree, launch_file, stop_lane_terminal, proc_start, lane_watch_path as state_path)
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 WAIT = float(os.environ.get("LONCA_CLOSE_WAIT", 20))   # seconds a stop may take to land
@@ -62,7 +62,7 @@ def discover(rec, st):
     """The agent's session ids for this lane's worktree, newest first. Claude: the id set at start. Codex and omp have no way to
     set one: the sessions that began after the lane started (after its last new session) in the worktree; the id kept from an
     earlier pause when that session was resumed. More than one: the caller decides."""
-    kind, wt = str(rec.get("agent", "")).split(":")[0], os.path.realpath(rec["worktree"])
+    kind, wt = lonca_stuck.harness_of(rec.get("agent")), os.path.realpath(rec["worktree"])
     if kind == "claude":
         return [x for x in [st.get("session") or rec.get("session")] if x]
     if st.get("session") and not st.get("session_since"):
@@ -213,7 +213,7 @@ def unmark(path, paused_at=None, prior=None):
     with state_lock(path):
         cur = read_state(path)
         if paused_at is None or cur.get("paused_at") == paused_at:
-            for k in ("paused", "paused_at", "resuming_at"):
+            for k in ("paused", "paused_at", "resuming_at", "paused_owner"):
                 cur.pop(k, None)
             if prior is not None:
                 cur.pop("session", None)
@@ -253,7 +253,7 @@ def pause(name, auto):
             unmark(path)
             sys.exit(f"lane --pause: {name} runs again ({status_of(term) or 'no status'}): paused mark taken back")
         sys.exit(f"lane --pause: {name} is {status_of(term) or 'without a status'}, not idle: not pausing (work would be lost)")
-    kind = str(rec.get("agent", "")).split(":")[0]
+    kind = lonca_stuck.harness_of(rec.get("agent"))
     work = lane_work(rec, (term.get("foreground") or {}).get("pid"), shell_tools=kind == "claude")
     rows, ok = hc_terminals()
     if not ok:
@@ -291,6 +291,19 @@ def pause(name, auto):
     print(f"paused {name}: worktree {rec['worktree']} kept; {how}{note}")
 
 
+def mark(name):
+    """lane-api's own call when a headless run stops (cap, credit, failure): the lane is paused with its session, so `lane --resume` continues it
+    and lane-watch does not report it STALLED. No terminal is stopped: the run ends by itself."""
+    rec = find(name)
+    path = state_path(rec)
+    with state_lock(path):
+        cur = read_state(path)
+        ids = discover(rec, cur)
+        # lane-watch leaves the mark alone while its owner (the lane-api that is still sending its notice) runs
+        save(path, {**cur, "paused": True, "paused_at": time.time(), "session": ids[0] if ids else None,
+                    "paused_owner": {"pid": os.getppid(), "start": proc_start(os.getppid())}})
+
+
 def handoff_checks(name, rec, agent):
     """Everything that can refuse `lane --resume --agent` and is known from the record, with no side effect: the lane stops nothing before it passes."""
     try:
@@ -322,12 +335,12 @@ def handoff_prepare(name):
     if not known:
         sys.exit(f"lane --resume: hc did not answer about terminal {name}: cannot tell whether it runs")
     if alive(term):
-        if lane_work(rec, None, shell_tools=str(rec.get("agent", "")).split(":")[0] == "claude") is None:   # pause() alone would go on unchecked
+        if lane_work(rec, None, shell_tools=lonca_stuck.harness_of(rec.get("agent")) == "claude") is None:   # pause() alone would go on unchecked
             sys.exit(f"lane --resume: cannot tell whether {name} runs a job of its own (no /proc here): not handing over")
         with contextlib.redirect_stdout(sys.stderr):
             pause(name, False)
         return
-    kind = str(rec.get("agent", "")).split(":")[0]
+    kind = lonca_stuck.harness_of(rec.get("agent"))
     work = lane_work(rec, None, shell_tools=kind == "claude")
     if work is None:   # no /proc (macOS): "cannot tell" is not "nothing runs"
         sys.exit(f"lane --resume: cannot tell whether {name}'s old agent still runs something (no /proc here): not handing over")
@@ -381,7 +394,7 @@ def resumed(name, sid=None, new=False, agent=None):
         if agent:
             rewrite_record(rec, lambda old: {**old, "agent": agent, "session": sid or "", "handoffs": [
                 {**h, "state": "done"} if h.get("state") == "starting" and h.get("to") == agent else h for h in old.get("handoffs", [])]})
-        for k in ("paused", "paused_at", "resuming_at"):
+        for k in ("paused", "paused_at", "resuming_at", "paused_owner"):
             cur.pop(k, None)
         if new:
             cur["session"], cur["session_since"] = sid, time.time()
@@ -465,6 +478,8 @@ if len(args) == 3 and args[:2] == ["pause", "--auto"]:
     pause(args[2], True)
 elif len(args) == 2 and args[0] == "pause":
     pause(args[1], False)
+elif len(args) == 2 and args[0] == "mark":
+    mark(args[1])
 elif len(args) in (2, 4) and args[0] == "info" and (len(args) == 2 or args[2] == "--handoff"):
     info(args[1], args[3] if len(args) == 4 else None)
 elif len(args) == 2 and args[0] == "prepare":

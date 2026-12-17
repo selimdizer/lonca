@@ -8,6 +8,8 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
 
   lonca-project --lane-env <dir>   the marker's [lane.env] table as shell `export` lines (`lane` gives them to every
                                    lane); exits with an error rather than skip an entry it cannot apply.
+  lonca-project --api <dir>        the marker's API-lane settings for `claude-api:` lanes, tab separated: key file, name of the
+                                   variable inside it (`api_key_env`), `api_max_usd` (default 5), `api_max_turns` (default 200).
   lonca-project --resources <dir>  the names of the marker's `[resources.<name>]` tables, one per line (test-slot resources).
   lonca-project --memory-max <dir> the marker's `lane_memory_max` (e.g. "8G"); exit 0 with no output without a marker
                                    or a configured cap. `lane` uses it
@@ -89,6 +91,30 @@ def lane_memory_max(path):
     if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*[KMGTP]?", value):
         fail(f"lonca-project: lane_memory_max in {path}: {value!r} is not a systemd size such as \"8G\" (a positive number, optional K/M/G/T/P)")
     return value
+
+
+def api_config(path, name):
+    def number(key, default, kind):
+        try:
+            import tomllib  # noqa: F401  (3.11+: marker_value reads any TOML value)
+            v = marker_value(path, key)
+        except ImportError:   # Python < 3.11: marker_value reads only quoted strings and fails on a number
+            v = None
+        if v is None:
+            m = re.search(r"^\s*" + key + r"\s*=\s*([^\s#]+)\s*(?:#.*)?$", open(path).read(), re.M)
+            v = m.group(1) if m else default
+        try:
+            v = 0 if isinstance(v, bool) else kind(v)
+        except (TypeError, ValueError):
+            v = 0
+        if not v > 0 or v == float("inf"):   # also NaN
+            fail(f"lonca-project: {key} in {path} must be a positive number")
+        return v
+    var = marker_value(path, "api_key_env")
+    if not isinstance(var, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", var):
+        fail(f"lonca-project: claude-api lanes need api_key_env = \"NAME\" in {path}: the variable in ~/.config/lonca/secrets/{name}.env that holds the key")
+    keyfile = os.path.join(os.path.expanduser("~"), ".config/lonca/secrets", name + ".env")
+    return f"{keyfile}\t{var}\t{number('api_max_usd', 5, float)}\t{number('api_max_turns', 200, int)}"
 
 
 def resource_names(path):
@@ -231,13 +257,14 @@ role = None
 want_env = args[:1] == ["--lane-env"]
 want_mem = args[:1] == ["--memory-max"]
 want_res = args[:1] == ["--resources"]
+want_api = args[:1] == ["--api"]
 want_marker = args[:1] == ["--marker"]
 shims = None
 if args[:1] == ["--resource-shims"]:
     if len(args) != 3:
         sys.exit("usage: lonca-project --resource-shims <folder> <dir>")
     shims, args = Path(args[1]), args[2:]
-if want_env or want_mem or want_res or want_marker:
+if want_env or want_mem or want_res or want_api or want_marker:
     args = args[1:]
 if args[:1] == ["--claude-agent"] and len(args) >= 2:
     role, args = args[1], args[2:]
@@ -275,6 +302,9 @@ while True:
             sys.exit(0)
         if want_res:
             print("\n".join(resource_names(os.path.join(d, n))))
+            sys.exit(0)
+        if want_api:
+            print(api_config(os.path.join(d, n), name))
             sys.exit(0)
         if want_mem:
             value = lane_memory_max(os.path.join(d, n))
