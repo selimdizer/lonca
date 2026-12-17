@@ -13,8 +13,8 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
                                    or a configured cap. `lane` uses it
                                    for its systemd scope instead of 16G.
   lonca-project --context-window <dir> the Claude auto-compact window in tokens: the marker's `claude_context_window`
-                                   (integer, at least 100000; default 400000); no output without a marker. `lane` and the
-                                   Herdr lead start set CLAUDE_CODE_AUTO_COMPACT_WINDOW to it.
+                                   (integer, at least 100000; default 400000; 0 = leave it to Claude); exit 0 with no
+                                   output without a marker or for 0. `lane`, the Herdr lead start and `lonca init` use it.
   lonca-project --resource-shims <folder> <dir> makes PATH shims for the marker's [resources.<name>] commands.
   lonca-project --marker <dir>     the path of the marker that decides this directory's project; exit 3 outside any project.
                                    `lonca_agent` uses it so the routing keys (`allowed_providers`, `[routing]`) follow the
@@ -71,9 +71,11 @@ def marker_value(path, key):
                 match = re.match(r"[ \t]*" + re.escape(key) + r"[ \t]*=[ \t]*", line)
                 if match:
                     raw = line[match.end():].rstrip("\r\n")
-                    plain_int = re.fullmatch(r"([0-9]+)[ \t]*(?:#.*)?", raw)
+                    plain_int = re.fullmatch(r"([+-]?(?:0|[1-9](?:_?[0-9])*))[ \t]*(?:#.*)?", raw)   # TOML integers: 400_000 and +5 yes, 0400 no
                     if plain_int:
-                        return int(plain_int.group(1))
+                        return int(plain_int.group(1).replace("_", ""))
+                    if re.fullmatch(r"[+-]?[0-9][0-9_]*[ \t]*(?:#.*)?", raw):
+                        fail(f"lonca-project: {key} in {path}: {raw.split('#')[0].strip()!r} is not a valid TOML integer (no leading zeros, underscores only between digits)")
                     quoted = re.fullmatch(r"""(?:"((?:[^"\\]|\\.)*)"|'([^']*)')[ \t]*(?:#.*)?""", raw)
                     if quoted and quoted.group(2) is not None:
                         return quoted.group(2)
@@ -100,8 +102,8 @@ def claude_context_window(path):
     value = marker_value(path, "claude_context_window")
     if value is None:
         return 400000
-    if isinstance(value, bool) or not isinstance(value, int) or value < 100000:
-        fail(f"lonca-project: claude_context_window in {path}: {value!r} is not an integer token count of at least 100000")
+    if isinstance(value, bool) or not isinstance(value, int) or (value != 0 and value < 100000):
+        fail(f"lonca-project: claude_context_window in {path}: {value!r} is not an integer token count of at least 100000 (or 0 to leave the window to Claude)")
     return value
 
 
@@ -297,7 +299,9 @@ while True:
                 print(value)
             sys.exit(0)
         if want_ctx:
-            print(claude_context_window(os.path.join(d, n)))
+            value = claude_context_window(os.path.join(d, n))
+            if value:   # 0: leave the window to Claude
+                print(value)
             sys.exit(0)
         if shims is not None:
             resource_shims(os.path.join(d, n), shims)
@@ -326,4 +330,4 @@ while True:
     if d == "/":
         break
     d = os.path.dirname(d)
-sys.exit(0 if want_env or want_mem or want_res else NONE)   # --marker and the plain lookup: exit 3 matches "no project"
+sys.exit(0 if want_env or want_mem or want_ctx or want_res else NONE)   # --marker and the plain lookup: exit 3 matches "no project"

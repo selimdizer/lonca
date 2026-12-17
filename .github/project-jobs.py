@@ -2103,6 +2103,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     run_line = calls.read_text()[calls.read_text().index("run --bg"):]   # the multi-line script is one logged call
     assert "--name close-auto" in run_line and f"--cwd {cwt}" in run_line and f"--resume '{sid}'" in run_line and "--session-id" not in run_line, run_line
     assert f"LONCA_LANE_ID={close_id('auto')}" in run_line
+    assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000" in run_line, run_line   # lonca#1960: a resumed Claude lane compacts at the project's window too
     # the fix request is the CLI's first prompt, right after its resume id; nothing is typed into the box (lonca#1557)
     assert run_line.index(f"--resume '{sid}'") < run_line.index(f"'Your lead resumed you for a fix round. Read {fix} and fix"), run_line
     assert "send close-auto" not in calls.read_text(), calls.read_text()
