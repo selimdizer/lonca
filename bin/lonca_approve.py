@@ -514,6 +514,7 @@ def git_command(lane, cwd, args):
             refuse(f"the push would run changed CI configuration ({found})")
     else:
         refuse(f"`git {sub}` is not on the list")
+    return sub   # after `-C <dir>` is taken off, so the caller sees the real subcommand
 
 
 def runner_check(lane, cwd, command):
@@ -602,9 +603,9 @@ def shell(lane, command, cwd):
                 refuse(f"`cd {args[0]}`: no such folder")
             rules.append("read")
         elif name == "git":
-            git_command(lane, cwd, args)
+            sub = git_command(lane, cwd, args)
             rules.append("git-own-branch")
-            if args[:1] == ["merge"]:
+            if sub == "merge":
                 rules.append("edit")   # a merge rewrites files in the worktree
         elif (found := runner(lane, cwd, [name, *args])):
             runner_check(lane, cwd, found)
