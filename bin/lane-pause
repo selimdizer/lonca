@@ -440,7 +440,7 @@ def live(name):
     """Exit 1 when an hc terminal named `name` runs: a lane start must not add a second one next to it."""
     term, _ = hc_term(name)
     if term.get("state") == "live":
-        sys.exit(f"lane: hc terminal {name} (address {term.get('address')}) already runs in {term.get('cwd')}; not starting a second one: close it first with lane --close {name}")
+        sys.exit(f"lane: hc terminal {name} already runs in {term.get('cwd')} (address {term.get('address')}); not starting a second one: close it first with lane --close {name}")
 
 
 args = sys.argv[1:]
