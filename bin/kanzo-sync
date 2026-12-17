@@ -13,7 +13,7 @@ Human cards are left alone. Writes go through `kanzo mcp`; reads use `kanzo expo
 from pathlib import Path
 from urllib.parse import urlsplit
 from kanzo_mcp import Kanzo
-from lonca_registry import names, registered, records, identity, timeout_from_env, STATE, read_state, save, state_lock
+from lonca_registry import names, registered, records, identity, timeout_from_env, STATE, save, state_lock
 import datetime, json, os, re, subprocess, sys, time
 
 DRY = "--dry-run" in sys.argv
@@ -51,28 +51,60 @@ def gh(path, host="github.com"):
     return json.loads(r.stdout)
 
 
+CLOSED_KEEP_DAYS = 90   # a record older than this is dropped, so the file stops growing; a card reopened later than that is closed again
+
+
 def clean_closed(raw):
-    return {k: [w for w in v if isinstance(w, str)] for k, v in raw.items() if isinstance(v, list)} if isinstance(raw, dict) else {}
+    """key -> {marker: epoch it was recorded}; an older file kept a marker list, which counts as recorded now."""
+    now, out = time.time(), {}
+    for k, v in (raw.items() if isinstance(raw, dict) else ()):
+        marks = {w: now for w in v} if isinstance(v, list) else v if isinstance(v, dict) else {}
+        marks = {w: t for w, t in marks.items() if isinstance(w, str) and isinstance(t, (int, float)) and now - t < CLOSED_KEEP_DAYS * 86400}
+        if marks:
+            out[k] = marks
+    return out
+
+
+def stored_closed():
+    """The state file's records; None when it is missing or unreadable. An unreadable file is kept aside (not read as `{}`)
+    so the caller rebuilds the record from the marker comments."""
+    try:
+        raw = json.loads(CLOSED_STATE.read_bytes())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raw = None
+    if isinstance(raw, dict):
+        return clean_closed(raw)
+    if not DRY:
+        aside = CLOSED_STATE.with_name(f"{CLOSED_STATE.name}.bad.{int(time.time())}")
+        try:
+            os.replace(CLOSED_STATE, aside)
+            log(f"{CLOSED_STATE} was not readable: kept as {aside}; rebuilding it from the card comments")
+        except OSError:
+            pass
+    return None
 
 
 def load_closed(board):
-    """Cards this script closed (key -> marker list). Existing marker comments are read once as the initial record."""
-    if CLOSED_STATE.exists():
-        return clean_closed(read_state(CLOSED_STATE))
+    """Cards this script closed (key -> {marker: epoch}). Existing marker comments are read once as the initial record."""
+    stored = stored_closed()
+    if stored is not None:
+        return stored
+    now = time.time()
     closed = {}
     for proj in board["projects"]:
         for t in proj.get("tasks", []):
             for c in t.get("comments", []):
                 m = MARKER.match(c.get("body") or "") if c.get("author") == "kanzo-sync" else None
                 if m:
-                    closed.setdefault(t["key"], [])
-                    if m[1] not in closed[t["key"]]:
-                        closed[t["key"]].append(m[1])
+                    closed.setdefault(t["key"], {}).setdefault(m[1], now)
     if DRY:
         return closed
     with state_lock(CLOSED_STATE):
-        if CLOSED_STATE.exists():
-            return clean_closed(read_state(CLOSED_STATE))
+        stored = stored_closed()
+        if stored is not None:
+            return stored
         save(CLOSED_STATE, closed)
         return closed
 
@@ -80,10 +112,8 @@ def load_closed(board):
 def record_closed(key, why):
     """Merge one closed card into the state file under the lock, reloading it so an overlapping run keeps its records."""
     with state_lock(CLOSED_STATE):
-        closed = clean_closed(read_state(CLOSED_STATE))
-        closed.setdefault(key, [])
-        if why not in closed[key]:
-            closed[key].append(why)
+        closed = stored_closed() or {}
+        closed.setdefault(key, {}).setdefault(why, time.time())
         save(CLOSED_STATE, closed)
         return closed
 
