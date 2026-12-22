@@ -284,6 +284,38 @@ def lane_routing(home, base, repo, brief, main):
                  run_dir / "allowed-helper.result", main)
         assert r.returncode == 2 and "use <provider>/<model>" in r.stderr, r.stderr
         assert not (run_dir / "allowed-claude.result").exists()
+        r = lane(repo, "feat/allowed-effort", "claude:implementer::high", brief, run_dir / "allowed-effort.result", main)
+        assert r.returncode == 2 and "provider anthropic is not allowed in this project" in r.stderr, r.stderr
+        marker.write_bytes(original)
+        # claude:<role>[:<model>[:<effort>]]: model and effort reach the launch as separate words; an empty model keeps the role's.
+        # Without an effort in the spec, the role file's own is passed: `claude --agent` does not apply it itself.
+        plugin_effort = re.search(r"^effort: (\w+)$", (SRC / "agents/implementer.md").read_text(), re.M).group(1)
+        for i, (spec, flags) in enumerate({"": f"--effort '{plugin_effort}' ", ":sonnet": f"--model 'sonnet' --effort '{plugin_effort}' ", ":opus:high": "--model 'opus' --effort 'high' ",
+                                           "::low": "--effort 'low' ", ":opus:xhigh": "--model 'opus' --effort 'xhigh' "}.items()):
+            run(SRC / "bin/lane", repo, f"feat/effort{i}", "claude:implementer" + spec, brief, run_dir / f"effort{i}.result", main)
+            launch = json.loads((home / "terminal.json").read_bytes())[-1]
+            assert f"implementer {flags}--permission-mode" in launch, (spec, launch)
+        for spec, why in ((":opus:max", "effort 'max'"), ("::turbo", "effort 'turbo'"), (":opus:HIGH", "effort 'HIGH'"), (":opus:", "empty part"),
+                          (":", "empty part"), ("::", "empty part"), (":opus:high:x", "claude:<role>[:<model>[:<effort>]]")):
+            r = lane(repo, "feat/effort-bad", "claude:implementer" + spec, brief, run_dir / "effort-bad.result", main)
+            assert r.returncode == 2 and why in r.stderr, (spec, r.returncode, r.stderr)
+        # the project's own role file wins over the plugin's, as it does for `claude --agent`
+        own = repo / ".claude/agents/implementer.md"
+        own.parent.mkdir(parents=True)
+        try:
+            for i, (line, spec, flags) in enumerate((("effort: xhigh\n", "", "--effort 'xhigh' "), ("effort: 'low'  # cheap\n", ":opus", "--model 'opus' --effort 'low' "),
+                                                     ("effort: low\n", "::high", "--effort 'high' "), ("effort: max\n", "::high", "--effort 'high' "),
+                                                     ("", "", ""), ("", ":opus", "--model 'opus' "))):
+                own.write_text(f"---\nname: implementer\n{line}---\neffort: high\n")   # the body is prose, not a setting
+                run(SRC / "bin/lane", repo, f"feat/role-effort{i}", "claude:implementer" + spec, brief, run_dir / f"role-effort{i}.result", main)
+                launch = json.loads((home / "terminal.json").read_bytes())[-1]
+                assert f"claude --agent implementer {flags}--permission-mode" in launch, (line, spec, launch)
+            own.write_text("---\nname: implementer\neffort: max\n---\n")
+            r = lane(repo, "feat/role-max", "claude:implementer", brief, run_dir / "role-max.result", main)
+            assert r.returncode == 2 and f"{own}: effort 'max' is not one of low medium high xhigh" in r.stderr, (r.returncode, r.stderr)
+            assert not git(repo, "branch", "--list", "feat/role-max"), "a refused start created a branch"
+        finally:
+            shutil.rmtree(own.parent)
         # `[routing]`: one list per lane role; a spec must start a lane, a role must be a lane role
         marker.write_bytes(original + b'\n[routing]\nimplementer = ["claude:implementer:sonnet", "omp:github-copilot/claude-opus-5.5"]\n')
         out = probe("print(lonca_agent.routing(sys.argv[2]))", repo)
@@ -299,9 +331,9 @@ def lane_routing(home, base, repo, brief, main):
         assert out.returncode != 0 and "allowed_providers must be a nonempty list" in out.stderr, out.stderr
         # the provider each spec spends: harness kinds and omp/opencode/pi's own provider part
         assert [(s, probe("print(lonca_agent.provider(sys.argv[2]))", s).stdout.strip())
-                for s in ("claude:implementer", "codex:gpt-5:xhigh", "copilot:claude-sonnet", "agy:gemini-3", "grok:grok-4",
+                for s in ("claude:implementer", "claude:implementer::high", "codex:gpt-5:xhigh", "copilot:claude-sonnet", "agy:gemini-3", "grok:grok-4",
                           "omp:github-copilot/x", "opencode:zai/glm", "pi:openrouter/m", "omp:x")] == [
-                ("claude:implementer", "anthropic"), ("codex:gpt-5:xhigh", "openai"), ("copilot:claude-sonnet", "github-copilot"),
+                ("claude:implementer", "anthropic"), ("claude:implementer::high", "anthropic"), ("codex:gpt-5:xhigh", "openai"), ("copilot:claude-sonnet", "github-copilot"),
                 ("agy:gemini-3", "google"), ("grok:grok-4", "x-ai"), ("omp:github-copilot/x", "github-copilot"),
                 ("opencode:zai/glm", "zai"), ("pi:openrouter/m", "openrouter"), ("omp:x", "None")]
         # an omp lane outside Copilot: each unnamed helper becomes the lane's own model in a restricting project, never omp's default
@@ -765,6 +797,18 @@ print(json.dumps([sys.argv[1:], os.environ.get("DEJA_POLICY_FILE"), os.environ.g
     refused = subprocess.run(["sh", SRC / "herdr/lead.sh"], env=env, capture_output=True, text=True)
     assert refused.returncode and "claude_context_window" in refused.stderr, (refused.returncode, refused.stderr)
     (root / ".lonca.toml").write_text('name = "lead-fixture"\n')
+    # the lead starts at its role file's effort; LONCA_LEAD_CMD is the user's whole command and stays as it is
+    lead_args = lambda **e: json.loads(run("sh", SRC / "herdr/lead.sh", env={**env, **e}).splitlines()[1])[0]
+    own = root / ".claude/agents/lead.md"
+    own.parent.mkdir(parents=True)
+    for line, flags in (("effort: high\n", ["--effort", "high"]), ("", [])):
+        own.write_text(f"---\nname: lead\n{line}---\n")
+        assert lead_args() == ["--agent", "lead", *flags], (line, lead_args())
+    own.write_text("---\nname: lead\neffort: max\n---\n")
+    refused = subprocess.run(["sh", SRC / "herdr/lead.sh"], env=env, capture_output=True, text=True)
+    assert refused.returncode == 2 and not refused.stdout and f"{own}: effort 'max'" in refused.stderr, (refused.returncode, refused.stdout, refused.stderr)
+    assert lead_args(LONCA_LEAD_CMD=f"{tools / 'claude'} --agent lead --effort low") == ["--agent", "lead", "--effort", "low"]
+    shutil.rmtree(root / ".claude")
     assert max(lengths) < 512, lengths
     print(f"Herdr lead command: at most {max(lengths)} bytes in fixtures")
 

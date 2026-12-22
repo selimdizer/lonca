@@ -1,4 +1,4 @@
-"""The one parser for a lane agent spec (`claude:<role>[:<model>]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, ...), used by `lane`
+"""The one parser for a lane agent spec (`claude:<role>[:<model>[:<effort>]]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, ...), used by `lane`
 and `lane-pause` (the handoff). `python3 lonca_agent.py <spec> [<project folder>]` exits 2 with the reason when the spec is not valid.
 
 It also reads the project marker's routing: `allowed_providers` (client work: no lane spec may spend quota on another provider)
@@ -17,6 +17,7 @@ KINDS = ("claude", "codex", "omp", "opencode", "copilot", "agy", "pi", "grok")
 SAFE = re.compile(r"[A-Za-z0-9._:/@+=\[\]-]+")   # no space, quote, `$`, backtick or glob character `*?`: the spec goes into a launch command
 # The provider a harness logs into and spends its quota on. omp, opencode and pi name the provider in the spec itself.
 KIND_PROVIDER = {"claude": "anthropic", "codex": "openai", "copilot": "github-copilot", "agy": "google", "grok": "x-ai"}
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh")   # `claude --effort` also knows max: routing.md rules it out
 PROVIDER = re.compile(r"[A-Za-z0-9._-]+")
 
 
@@ -31,6 +32,35 @@ def claude_name(role, plugin_on, repo=None):
     if repo and (Path(repo) / ".claude/agents" / f"{role}.md").is_file():
         return role
     return f"lonca:{role}" if plugin_on and role in plugin_roles() else role
+
+
+def check_effort(effort, where):
+    if effort not in CLAUDE_EFFORTS:
+        raise ValueError(f"{where}: effort '{effort}' is not one of {' '.join(CLAUDE_EFFORTS)}")
+
+
+def role_effort(name, repo):
+    """The `effort:` in the frontmatter of the agent file `name` (from claude_name) stands for, or None. A `claude --agent`
+    session does not apply that key and runs at Claude's default effort, so every launcher passes it as `--effort`."""
+    folder = Path(__file__).resolve().parent.parent / "agents" if name.startswith("lonca:") else Path(repo) / ".claude/agents"
+    path = folder / f"{name.split(':')[-1]}.md"
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except FileNotFoundError:   # the plugin is off and the project has no such agent
+        return None
+    except OSError as e:
+        raise ValueError(f"cannot read {path}: {e.strerror or e}")
+    if not lines or lines[0].rstrip() != "---":
+        return None
+    for line in lines[1:]:
+        if line.rstrip() == "---":
+            break
+        m = re.match(r"effort:\s*(.*?)\s*(?:#.*)?$", line)
+        if m and m.group(1):
+            effort = m.group(1).strip("\"'")
+            check_effort(effort, path)
+            return effort
+    return None
 
 
 def roles(repo=None):
@@ -176,11 +206,14 @@ def parse(spec, repo=None, check_allowed=True):
     if not rest or not SAFE.fullmatch(rest):
         raise ValueError(f"bad agent spec '{spec}': after '{kind}:' use letters, digits and . _ : / @ + = [ ] - only")
     parts = rest.split(":")
-    if "" in parts:
+    # `claude:<role>::<effort>`: the empty model keeps the role's own
+    if "" in (parts[:1] + parts[2:] if kind == "claude" and len(parts) == 3 else parts):
         raise ValueError(f"bad agent spec '{spec}': empty part")
     if kind == "claude":
-        if len(parts) > 2 or parts[0] not in roles(repo):
-            raise ValueError(f"unknown Claude role in '{spec}' (roles: {' '.join(roles(repo))}; claude:<role>[:<model>])")
+        if len(parts) > 3 or parts[0] not in roles(repo):
+            raise ValueError(f"unknown Claude role in '{spec}' (roles: {' '.join(roles(repo))}; claude:<role>[:<model>[:<effort>]])")
+        if len(parts) == 3:
+            check_effort(parts[2], f"bad agent spec '{spec}'")
     elif kind == "codex" and len(parts) > 2:
         raise ValueError(f"bad agent spec '{spec}': codex:<model>[:<effort>]")
     permitted = allowed(repo) if repo and check_allowed else None

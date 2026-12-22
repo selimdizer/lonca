@@ -1874,6 +1874,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     for role in ("verifier", "security-auditor"):
         r = subprocess.run([BIN / "lane", "--check", "close-chk", role], cwd=home, env=env, text=True, capture_output=True)
         assert r.returncode == 0, r.stderr
+        r_check = r
         path, agent = r.stdout.split("\n")[:2]
         checks.append(Path(path))
         assert checks[-1].is_dir() and checks[-1].parent == wt_base and checks[-1].name.startswith("read-check-") and checks[-1] != cwt, r.stdout
@@ -1909,6 +1910,21 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     assert "-p --agent " in args and "verifier" in args and "--permission-mode bypassPermissions" in args and "brief.md" in args, (r.stderr, args)
     r = subprocess.run([BIN / "lonca-role", "verifier", home / "brief.md", "--permission-mode", "plan"], cwd=checks[0], env=env, text=True, capture_output=True)
     assert "bypassPermissions" not in (home / "claude.args").read_text() and "--permission-mode plan" in (home / "claude.args").read_text()
+    # a checker runs at its role file's effort: by lonca-role, and by the command `lane --check` printed
+    own = root / ".claude/agents/security-auditor.md"   # roles resolve in the project's main checkout, not in the copy under review
+    own.parent.mkdir(parents=True)
+    printed = r_check.stdout.split("\n")[2].replace("<brief-file>", shlex.quote(str(home / "brief.md")))
+    for line, extra, want in (("effort: high\n", "", "--effort high"), ("effort: high\n", " --effort low", "--effort low"), ("effort: high\n", " --effort=low", "--effort=low"),
+                              ("effort: max\n", " --effort low", "--effort low"), ("", "", None)):
+        own.write_text(f"---\nname: security-auditor\n{line}---\n")
+        r = subprocess.run(["sh", "-c", printed + extra], cwd=home, env=env, text=True, capture_output=True)
+        args = (home / "claude.args").read_text()
+        assert r.returncode == 0 and args.count("--effort") == (want is not None) and (want or "") in args, (line, extra, r.stderr, args)
+    own.write_text("---\nname: security-auditor\neffort: max\n---\n")
+    (home / "claude.args").unlink()
+    r = subprocess.run(["sh", "-c", printed], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 2 and f"{own}: effort 'max'" in r.stderr and not (home / "claude.args").exists(), (r.returncode, r.stderr)
+    shutil.rmtree(own.parent)
     (stubs / "claude").unlink()
     # the agent name follows Claude's precedence: the personal settings decide when they name the plugin, else the tracked file
     rr = home / "role-repo"; (rr / ".claude").mkdir(parents=True)
@@ -2440,6 +2456,24 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
             and "Hand it over with: lane --resume close-orc --agent" in r.stderr and "run --bg" not in calls.read_text(), (r.returncode, r.stderr)
     finally:
         marker.write_text(saved)
+    # a resume starts the recorded model and effort again; a handoff takes the new spec's
+    cwt, ctemp, res = paused_lane("eff", agent="claude:implementer:opus:high", session=sid)
+    put(**{"close-eff": at("eff", cwt, ctemp)})
+    assert pausing("eff").returncode == 0
+    calls.write_text("")
+    arrive("eff", cwt, ctemp)
+    r = resuming("eff")
+    assert r.returncode == 0, r.stderr
+    rl = run_line_of()
+    assert "--model 'opus' --effort 'high'" in rl and f"--resume '{sid}'" in rl, rl
+    assert pausing("eff").returncode == 0
+    calls.write_text("")
+    arrive("eff", cwt, ctemp)
+    r = handing("eff", "claude:implementer::low")
+    assert r.returncode == 0, r.stderr
+    rl = run_line_of()
+    assert "--effort 'low'" in rl and "--model" not in rl, rl
+    assert json.loads(close_record("eff").read_text())["agent"] == "claude:implementer::low"
     # a handoff to the same provider inherits the plan's helpers when none are named (the record itself has none)
     cwt, ctemp, res = paused_lane("sp", agent="omp:opencode-go/deepseek-v4.1-flash", session="")
     edit("sp", plan={"agent": "omp:opencode-go/deepseek-v4.1-flash", "slow": "opencode-go/deepseek-v4.1-flash",
@@ -2530,6 +2564,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     refused("hot", "codex:gpt-5", "temp folder of close-hot is gone", temp=str(home / "no-such-temp"))
     refused("hor", "claude:no-such-role", "unknown Claude role")
     refused("hog", "claude:implementer:bad/*", "bad agent spec")
+    refused("hox", "claude:implementer:opus:max", "effort 'max'")
     refused("hoe", "omp:", "bad agent spec")
     refused("hoq", "omp:a*", "bad agent spec")
     (home / "no-codex").touch()   # the project is not set up for codex: refused before the live idle agent is touched

@@ -24,4 +24,9 @@ if ! err=$(python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" --provider 
 fi
 # nobody can answer a prompt in a headless run (dispatch skill); the deny rules still apply. Your own --permission-mode wins.
 case " $* " in *" --permission-mode"*) ;; *) set -- --permission-mode bypassPermissions "$@" ;; esac
+# `claude --agent` does not apply the role file's `effort:` itself. Your own --effort wins.
+case " $* " in *" --effort"*) ;; *)
+  effort=$("$(dirname "$(realpath "$0")")/lonca-project" --claude-effort "$role" "$PWD") || exit 2
+  [ -z "$effort" ] || set -- --effort "$effort" "$@" ;;
+esac
 exec claude -p --agent "$agent" "$@" "Read the brief at $(realpath "$brief") and do it. Your final answer is the report."
