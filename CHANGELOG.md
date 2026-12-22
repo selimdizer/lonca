@@ -7,6 +7,14 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 Pending changes are in `changelog.d/` (one fragment per PR); the release step folds them in.
 
+## [0.9.2] - 2026-12-22
+
+Claude lanes and launchers now really run at their effort: lane specs take `claude:<role>[:<model>[:<effort>]]`, and every launcher passes the role file's `effort:` as `--effort` (Claude ignores it in frontmatter), so reviewer and security-auditor run at high.
+
+### Added
+
+- A Claude lane spec takes an effort: `claude:<role>[:<model>[:<effort>]]` (low, medium, high or xhigh, passed as `claude --effort`), e.g. `claude:implementer:opus:high`; `claude:verifier::low` keeps the role's model. Without one, the role file's `effort:` is passed, which `claude --agent` does not apply itself; `lonca-role` (the command `lane --check` prints) and Herdr's "start a lead" pass it too. `max` is refused in a spec and in a role file.
+
 ## [0.9.1] - 2026-12-22
 
 Claude roles move to Opus 5.6 (lead and security auditor off Fable, implementer at medium effort); sessions compact at a 400k-token window by default; lane registry and kanzo hand-off fixes.
@@ -549,7 +557,8 @@ First public release.
 - `kanzo-sync`, `lane-watch`, `ai-cleanup` and their timers.
 - `install.sh` (with `--uninstall`) and the Herdr plugin.
 
-[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/selimdizer/lonca/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/selimdizer/lonca/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/selimdizer/lonca/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/selimdizer/lonca/compare/v0.7.1...v0.8.0
