@@ -7,6 +7,26 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 Pending changes are in `changelog.d/` (one fragment per PR); the release step folds them in.
 
+## [0.9.1] - 2026-12-22
+
+Claude roles move to Opus 5.6 (lead and security auditor off Fable, implementer at medium effort); sessions compact at a 400k-token window by default; lane registry and kanzo hand-off fixes.
+
+### Added
+
+- `claude_context_window` in `.lonca.toml` (default 400000, an integer of at least 100000): `lane` (Claude lanes, resume and handoff too) and the Herdr lead start set `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to it, so sessions compact at 400k tokens instead of growing to 1M; `lonca-project --context-window` prints it and a bad value is refused with a message.
+
+### Changed
+
+- README: one "Guards, not boundaries" section lists the review lane shim and hook, `lane --approve` and the kanzo-sync closed-cards file.
+- Claude roles on Opus 5.6: the lead and the security auditor move from `fable` to `opus` (effort medium and high), the implementer runs `opus` at medium instead of high; the routing example takes the 2026-12-22 Artificial Analysis data and GPT-6.3 Astra.
+
+### Fixed
+
+- Simultaneous lane starts no longer share a kanzo lock: each start reads only its own kanzo-sync output (written once, renamed into place).
+- `kanzo-sync-closed.json`: an unreadable file is kept aside (the newest 3 stay) and rebuilt from the card comments instead of read as empty.
+- `lane --approve`: `git -C <dir> merge ... && make test` is now seen as a write plus a build and refused, like `git merge ... && make test`.
+- A lane start retires the registry record of an earlier, ended lane of the same name (moved aside as `<result>.superseded-*.json`, with one line saying so), and refuses while that lane's terminal still runs (it names the terminal and says to `lane --close` it first). Records two lanes already share are repaired the same way on the next `lane --close`, `--pause`, `--resume` or `tell --fix`, which no longer refuse with "several registered lane named X"; when several live lanes do share a name, those commands take the terminal address instead and the refusal lists the addresses.
+
 ## [0.9.0] - 2026-12-15
 
 New: review lanes (`lane --review`, read-only `gh`, pushes refused); `protected_branches`; a Go build cache cap with LRU eviction and a host health check timer; `allowed_providers` and role fallbacks in `[routing]`; skills that stand alone without Lonca and a review loop that runs until a round finds nothing new; per-project MCP and rules for other CLIs (Codex leads outside a Git checkout); `kanzo-sync` keeps its own record so a reopened card stays open; a lane start that never waits long on Kanzo; `lane --resume --agent` handoff after a provider limit; and `lane --approve` (the lead answers a lane's permission prompt by category, a guard against mistakes, not a boundary) with the rule to edit files with the edit tools.
@@ -529,7 +549,8 @@ First public release.
 - `kanzo-sync`, `lane-watch`, `ai-cleanup` and their timers.
 - `install.sh` (with `--uninstall`) and the Herdr plugin.
 
-[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/selimdizer/lonca/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/selimdizer/lonca/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/selimdizer/lonca/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/selimdizer/lonca/compare/v0.7.0...v0.7.1
