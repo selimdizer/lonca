@@ -287,8 +287,10 @@ def lane_routing(home, base, repo, brief, main):
         r = lane(repo, "feat/allowed-effort", "claude:implementer::high", brief, run_dir / "allowed-effort.result", main)
         assert r.returncode == 2 and "provider anthropic is not allowed in this project" in r.stderr, r.stderr
         marker.write_bytes(original)
-        # claude:<role>[:<model>[:<effort>]]: model and effort reach the launch as separate words; an empty model keeps the role's
-        for i, (spec, flags) in enumerate({":sonnet": "--model 'sonnet' ", ":opus:high": "--model 'opus' --effort 'high' ",
+        # claude:<role>[:<model>[:<effort>]]: model and effort reach the launch as separate words; an empty model keeps the role's.
+        # Without an effort in the spec, the role file's own is passed: `claude --agent` does not apply it itself.
+        plugin_effort = re.search(r"^effort: (\w+)$", (SRC / "agents/implementer.md").read_text(), re.M).group(1)
+        for i, (spec, flags) in enumerate({"": f"--effort '{plugin_effort}' ", ":sonnet": f"--model 'sonnet' --effort '{plugin_effort}' ", ":opus:high": "--model 'opus' --effort 'high' ",
                                            "::low": "--effort 'low' ", ":opus:xhigh": "--model 'opus' --effort 'xhigh' "}.items()):
             run(SRC / "bin/lane", repo, f"feat/effort{i}", "claude:implementer" + spec, brief, run_dir / f"effort{i}.result", main)
             launch = json.loads((home / "terminal.json").read_bytes())[-1]
@@ -297,6 +299,23 @@ def lane_routing(home, base, repo, brief, main):
                           (":", "empty part"), ("::", "empty part"), (":opus:high:x", "claude:<role>[:<model>[:<effort>]]")):
             r = lane(repo, "feat/effort-bad", "claude:implementer" + spec, brief, run_dir / "effort-bad.result", main)
             assert r.returncode == 2 and why in r.stderr, (spec, r.returncode, r.stderr)
+        # the project's own role file wins over the plugin's, as it does for `claude --agent`
+        own = repo / ".claude/agents/implementer.md"
+        own.parent.mkdir(parents=True)
+        try:
+            for i, (line, spec, flags) in enumerate((("effort: xhigh\n", "", "--effort 'xhigh' "), ("effort: 'low'  # cheap\n", ":opus", "--model 'opus' --effort 'low' "),
+                                                     ("effort: low\n", "::high", "--effort 'high' "), ("effort: max\n", "::high", "--effort 'high' "),
+                                                     ("", "", ""), ("", ":opus", "--model 'opus' "))):
+                own.write_text(f"---\nname: implementer\n{line}---\neffort: high\n")   # the body is prose, not a setting
+                run(SRC / "bin/lane", repo, f"feat/role-effort{i}", "claude:implementer" + spec, brief, run_dir / f"role-effort{i}.result", main)
+                launch = json.loads((home / "terminal.json").read_bytes())[-1]
+                assert f"claude --agent implementer {flags}--permission-mode" in launch, (line, spec, launch)
+            own.write_text("---\nname: implementer\neffort: max\n---\n")
+            r = lane(repo, "feat/role-max", "claude:implementer", brief, run_dir / "role-max.result", main)
+            assert r.returncode == 2 and f"{own}: effort 'max' is not one of low medium high xhigh" in r.stderr, (r.returncode, r.stderr)
+            assert not git(repo, "branch", "--list", "feat/role-max"), "a refused start created a branch"
+        finally:
+            shutil.rmtree(own.parent)
         # `[routing]`: one list per lane role; a spec must start a lane, a role must be a lane role
         marker.write_bytes(original + b'\n[routing]\nimplementer = ["claude:implementer:sonnet", "omp:github-copilot/claude-opus-5.5"]\n')
         out = probe("print(lonca_agent.routing(sys.argv[2]))", repo)

@@ -15,6 +15,8 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
   lonca-project --context-window <dir> the Claude auto-compact window in tokens: the marker's `claude_context_window`
                                    (integer, at least 100000; default 400000; 0 = leave it to Claude); exit 0 with no
                                    output without a marker or for 0. `lane`, the Herdr lead start and `lonca init` use it.
+  lonca-project --claude-effort <role> <dir> the `effort:` of the agent file `--claude-agent` names; exit 0 with no output
+                                   when it sets none, exit 2 when it is not low, medium, high or xhigh. `lane` uses it.
   lonca-project --resource-shims <folder> <dir> makes PATH shims for the marker's [resources.<name>] commands.
   lonca-project --marker <dir>     the path of the marker that decides this directory's project; exit 3 outside any project.
                                    `lonca_agent` uses it so the routing keys (`allowed_providers`, `[routing]`) follow the
@@ -256,7 +258,8 @@ if args[:1] == ["--resource-shims"]:
     shims, args = Path(args[1]), args[2:]
 if want_env or want_mem or want_ctx or want_res or want_marker:
     args = args[1:]
-if args[:1] == ["--claude-agent"] and len(args) >= 2:
+want_effort = args[:1] == ["--claude-effort"]
+if args[:1] in (["--claude-agent"], ["--claude-effort"]) and len(args) >= 2:
     role, args = args[1], args[2:]
 start = os.path.realpath(args[0] if args else os.getcwd())
 NONE = 3   # no project; every other nonzero exit is "can't tell" and must not be read as "no project"
@@ -323,7 +326,14 @@ while True:
                     enabled = plugins["lonca@lonca"]
                     break
             import lonca_agent
-            print(lonca_agent.claude_name(role, enabled, repo or start))
+            agent = lonca_agent.claude_name(role, enabled, repo or start)
+            if want_effort:
+                try:
+                    agent = lonca_agent.role_effort(agent, repo or start)
+                except ValueError as e:
+                    fail(f"lonca-project: {e}")
+            if agent:
+                print(agent)
             sys.exit(0)
         print(f"{name}\t{d}")
         sys.exit(0)

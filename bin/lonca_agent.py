@@ -34,6 +34,35 @@ def claude_name(role, plugin_on, repo=None):
     return f"lonca:{role}" if plugin_on and role in plugin_roles() else role
 
 
+def check_effort(effort, where):
+    if effort not in CLAUDE_EFFORTS:
+        raise ValueError(f"{where}: effort '{effort}' is not one of {' '.join(CLAUDE_EFFORTS)}")
+
+
+def role_effort(name, repo):
+    """The `effort:` in the frontmatter of the agent file `name` (from claude_name) stands for, or None. A `claude --agent`
+    session does not apply that key and runs at Claude's default effort, so `lane` passes it as `--effort`."""
+    folder = Path(__file__).resolve().parent.parent / "agents" if name.startswith("lonca:") else Path(repo) / ".claude/agents"
+    path = folder / f"{name.split(':')[-1]}.md"
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except FileNotFoundError:   # the plugin is off and the project has no such agent
+        return None
+    except OSError as e:
+        raise ValueError(f"cannot read {path}: {e.strerror or e}")
+    if not lines or lines[0].rstrip() != "---":
+        return None
+    for line in lines[1:]:
+        if line.rstrip() == "---":
+            break
+        m = re.match(r"effort:\s*(.*?)\s*(?:#.*)?$", line)
+        if m and m.group(1):
+            effort = m.group(1).strip("\"'")
+            check_effort(effort, path)
+            return effort
+    return None
+
+
 def roles(repo=None):
     """The roles a lane can start: the plugin's agents and the project's own `.claude/agents/<role>.md`; the lead is not a lane role."""
     return sorted((set(plugin_roles()) | ({p.stem for p in (Path(repo) / ".claude/agents").glob("*.md")} if repo else set())) - {"lead"})
@@ -183,8 +212,8 @@ def parse(spec, repo=None, check_allowed=True):
     if kind == "claude":
         if len(parts) > 3 or parts[0] not in roles(repo):
             raise ValueError(f"unknown Claude role in '{spec}' (roles: {' '.join(roles(repo))}; claude:<role>[:<model>[:<effort>]])")
-        if len(parts) == 3 and parts[2] not in CLAUDE_EFFORTS:
-            raise ValueError(f"bad agent spec '{spec}': effort '{parts[2]}' is not one of {' '.join(CLAUDE_EFFORTS)}")
+        if len(parts) == 3:
+            check_effort(parts[2], f"bad agent spec '{spec}'")
     elif kind == "codex" and len(parts) > 2:
         raise ValueError(f"bad agent spec '{spec}': codex:<model>[:<effort>]")
     permitted = allowed(repo) if repo and check_allowed else None

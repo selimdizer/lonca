@@ -45,7 +45,7 @@
 #     a Claude lane with a browser: chrome-devtools MCP from ~/lonca-local/mcp/chrome-devtools.json (Codex/omp: not needed now)
 #   agent: claude:<role>[:<model>[:<effort>]] (role: implementer|reviewer|verifier|security-auditor; model: e.g. sonnet, opus;
 #          default: the role's own model; passed as `claude --model`, it does not change your settings;
-#          effort: low|medium|high|xhigh, passed as `claude --effort`; an empty model keeps the role's: claude:verifier::low) | codex:<model>[:<effort>] (default xhigh) | omp:<provider/model>
+#          effort: low|medium|high|xhigh, default: the role file's `effort:`; passed as `claude --effort`; an empty model keeps the role's: claude:verifier::low) | codex:<model>[:<effort>] (default xhigh) | omp:<provider/model>
 #          | opencode:<provider/model> | copilot:<model> | agy:<model> (Antigravity) | pi:<provider/model> | grok:<model>
 #          (Crush and Amp take no starting prompt: not lane agents)
 #   lane --check <lane|pr-number> <verifier|reviewer|security-auditor>
@@ -245,6 +245,8 @@ case $agent in
   claude:*) r=${agent#claude:}; cm=; ce=; case $r in *:*) cm=${r#*:}; r=${r%%:*} ;; esac
             case $cm in *:*) ce=${cm#*:}; cm=${cm%%:*} ;; esac   # claude:<role>[:<model>[:<effort>]], checked by lonca_agent.py
             role=$("$HOME/lonca/bin/lonca-project" --claude-agent "$r" "$repo")
+            # Claude ignores the role file's own effort in an --agent session, so it is passed here; the spec's wins
+            [ -n "$ce" ] || ce=$("$HOME/lonca/bin/lonca-project" --claude-effort "$r" "$repo") || exit 2
             cmd="claude --agent $role${cm:+ --model $(sq "$cm")}${ce:+ --effort $(sq "$ce")} --permission-mode bypassPermissions"
             # a session id we choose: a paused lane is resumed by it (claude --resume)
             if [ $resume = 1 ] && [ -n "$r_session" ]; then sid=$r_session; cmd="$cmd --resume '$sid'"
