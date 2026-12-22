@@ -15,7 +15,7 @@
 lane --read <repo-dir> <short-name> omp:opencode-go/deepseek-v4.1-flash $RUN/<name>.brief.md $RUN/<name>.md
 lane <repo-dir> review/<lane> omp:opencode-go/deepseek-v4.1-flash $RUN/<lane>.review-brief.md $RUN/<lane>.review.md <pr-branch>
 codex exec -C $WT --dangerously-bypass-approvals-and-sandbox --disable apps -m gpt-6.2-sol -c model_reasoning_effort=xhigh --ephemeral -o $RUN/$L.md - < brief.md
-codex exec -C $WT -s read-only --disable apps -m gpt-6.2-astra -c model_reasoning_effort=high --ephemeral -o $RUN/$L.review.md - < review-brief.md
+codex exec -C $WT -s read-only --disable apps -m gpt-6.3-astra -c model_reasoning_effort=high --ephemeral -o $RUN/$L.review.md - < review-brief.md
 ```
 
 ## Tested

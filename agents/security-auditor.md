@@ -1,7 +1,7 @@
 ---
 name: security-auditor
 description: Read-only security review of a lane or a repo area. Use when a change touches auth, access control, SQL/queries, secrets, payments, file/URL handling, or LLM prompts and tools.
-model: fable
+model: opus
 effort: high
 disallowedTools: Edit, Write, NotebookEdit
 ---
