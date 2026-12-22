@@ -1,4 +1,4 @@
-"""The one parser for a lane agent spec (`claude:<role>[:<model>]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, ...), used by `lane`
+"""The one parser for a lane agent spec (`claude:<role>[:<model>[:<effort>]]`, `codex:<model>[:<effort>]`, `omp:<provider/model>`, ...), used by `lane`
 and `lane-pause` (the handoff). `python3 lonca_agent.py <spec> [<project folder>]` exits 2 with the reason when the spec is not valid.
 
 It also reads the project marker's routing: `allowed_providers` (client work: no lane spec may spend quota on another provider)
@@ -17,6 +17,7 @@ KINDS = ("claude", "codex", "omp", "opencode", "copilot", "agy", "pi", "grok")
 SAFE = re.compile(r"[A-Za-z0-9._:/@+=\[\]-]+")   # no space, quote, `$`, backtick or glob character `*?`: the spec goes into a launch command
 # The provider a harness logs into and spends its quota on. omp, opencode and pi name the provider in the spec itself.
 KIND_PROVIDER = {"claude": "anthropic", "codex": "openai", "copilot": "github-copilot", "agy": "google", "grok": "x-ai"}
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh")   # `claude --effort` also knows max: routing.md rules it out
 PROVIDER = re.compile(r"[A-Za-z0-9._-]+")
 
 
@@ -176,11 +177,14 @@ def parse(spec, repo=None, check_allowed=True):
     if not rest or not SAFE.fullmatch(rest):
         raise ValueError(f"bad agent spec '{spec}': after '{kind}:' use letters, digits and . _ : / @ + = [ ] - only")
     parts = rest.split(":")
-    if "" in parts:
+    # `claude:<role>::<effort>`: the empty model keeps the role's own
+    if "" in (parts[:1] + parts[2:] if kind == "claude" and len(parts) == 3 else parts):
         raise ValueError(f"bad agent spec '{spec}': empty part")
     if kind == "claude":
-        if len(parts) > 2 or parts[0] not in roles(repo):
-            raise ValueError(f"unknown Claude role in '{spec}' (roles: {' '.join(roles(repo))}; claude:<role>[:<model>])")
+        if len(parts) > 3 or parts[0] not in roles(repo):
+            raise ValueError(f"unknown Claude role in '{spec}' (roles: {' '.join(roles(repo))}; claude:<role>[:<model>[:<effort>]])")
+        if len(parts) == 3 and parts[2] not in CLAUDE_EFFORTS:
+            raise ValueError(f"bad agent spec '{spec}': effort '{parts[2]}' is not one of {' '.join(CLAUDE_EFFORTS)}")
     elif kind == "codex" and len(parts) > 2:
         raise ValueError(f"bad agent spec '{spec}': codex:<model>[:<effort>]")
     permitted = allowed(repo) if repo and check_allowed else None

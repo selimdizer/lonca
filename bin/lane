@@ -43,8 +43,9 @@
 #     decided. After an account switch alone, `lane --resume <name>` (same agent, new login) is enough.
 #   lane --browser <repo-dir> <branch> claude:<role> <brief-file> <result-file> [base-branch]
 #     a Claude lane with a browser: chrome-devtools MCP from ~/lonca-local/mcp/chrome-devtools.json (Codex/omp: not needed now)
-#   agent: claude:<role>[:<model>] (role: implementer|reviewer|verifier|security-auditor; model: e.g. sonnet, opus;
-#          default: the role's own model; passed as `claude --model`, it does not change your settings) | codex:<model>[:<effort>] (default xhigh) | omp:<provider/model>
+#   agent: claude:<role>[:<model>[:<effort>]] (role: implementer|reviewer|verifier|security-auditor; model: e.g. sonnet, opus;
+#          default: the role's own model; passed as `claude --model`, it does not change your settings;
+#          effort: low|medium|high|xhigh, passed as `claude --effort`; an empty model keeps the role's: claude:verifier::low) | codex:<model>[:<effort>] (default xhigh) | omp:<provider/model>
 #          | opencode:<provider/model> | copilot:<model> | agy:<model> (Antigravity) | pi:<provider/model> | grok:<model>
 #          (Crush and Amp take no starting prompt: not lane agents)
 #   lane --check <lane|pr-number> <verifier|reviewer|security-auditor>
@@ -241,9 +242,10 @@ override() {
   python3 -I -c 'import json,shlex,sys; print(shlex.quote(sys.argv[1] + "=" + json.dumps(sys.argv[2], ensure_ascii=False)))' "$1" "$2"
 }
 case $agent in
-  claude:*) r=${agent#claude:}; cm=; case $r in *:*) cm=${r#*:}; r=${r%%:*} ;; esac
+  claude:*) r=${agent#claude:}; cm=; ce=; case $r in *:*) cm=${r#*:}; r=${r%%:*} ;; esac
+            case $cm in *:*) ce=${cm#*:}; cm=${cm%%:*} ;; esac   # claude:<role>[:<model>[:<effort>]], checked by lonca_agent.py
             role=$("$HOME/lonca/bin/lonca-project" --claude-agent "$r" "$repo")
-            cmd="claude --agent $role${cm:+ --model '$cm'} --permission-mode bypassPermissions"
+            cmd="claude --agent $role${cm:+ --model $(sq "$cm")}${ce:+ --effort $(sq "$ce")} --permission-mode bypassPermissions"
             # a session id we choose: a paused lane is resumed by it (claude --resume)
             if [ $resume = 1 ] && [ -n "$r_session" ]; then sid=$r_session; cmd="$cmd --resume '$sid'"
             else sid=$(python3 -I -c 'import uuid; print(uuid.uuid4())'); cmd="$cmd --session-id $sid"; fi

@@ -25,7 +25,7 @@ Without `lane` (skills-only use): put the writer in its own git worktree (`git w
 Done when each worker has its own checkout or folder, its brief, and a result file you will read.
 
 Lane agents:
-- `claude:<role>[:<model>]` — Claude Code with a role from `agents/` (implementer, reviewer, verifier, security-auditor). The role's own model runs unless you add one, e.g. `claude:implementer:sonnet` (`claude --model`: for this lane only, your settings stay as they are).
+- `claude:<role>[:<model>[:<effort>]]` — Claude Code with a role from `agents/` (implementer, reviewer, verifier, security-auditor). The role's own model runs unless you add one, e.g. `claude:implementer:sonnet` (`claude --model`: for this lane only, your settings stay as they are). Effort is `low`, `medium`, `high` or `xhigh` (`claude --effort`), e.g. `claude:implementer:opus:high`; `claude:verifier::low` keeps the role's model and sets only the effort.
 - A branch that exists only on origin (a Dependabot or teammate PR head) is checked out as it is; `lane --read <repo> <name> omp:<model> <brief> <result> [branch-or-sha]` reads a fresh detached copy of origin's head (default branch unless named), never your checkout.
 - `codex:<model>[:<effort>]` — Codex, interactive so the app shows its status; effort default xhigh.
 - `omp:<provider/model>` — oh-my-pi, any provider it knows; `omp:github-copilot/<model>` keeps its helper models on Copilot too.

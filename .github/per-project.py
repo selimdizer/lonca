@@ -284,6 +284,19 @@ def lane_routing(home, base, repo, brief, main):
                  run_dir / "allowed-helper.result", main)
         assert r.returncode == 2 and "use <provider>/<model>" in r.stderr, r.stderr
         assert not (run_dir / "allowed-claude.result").exists()
+        r = lane(repo, "feat/allowed-effort", "claude:implementer::high", brief, run_dir / "allowed-effort.result", main)
+        assert r.returncode == 2 and "provider anthropic is not allowed in this project" in r.stderr, r.stderr
+        marker.write_bytes(original)
+        # claude:<role>[:<model>[:<effort>]]: model and effort reach the launch as separate words; an empty model keeps the role's
+        for i, (spec, flags) in enumerate({":sonnet": "--model 'sonnet' ", ":opus:high": "--model 'opus' --effort 'high' ",
+                                           "::low": "--effort 'low' ", ":opus:xhigh": "--model 'opus' --effort 'xhigh' "}.items()):
+            run(SRC / "bin/lane", repo, f"feat/effort{i}", "claude:implementer" + spec, brief, run_dir / f"effort{i}.result", main)
+            launch = json.loads((home / "terminal.json").read_bytes())[-1]
+            assert f"implementer {flags}--permission-mode" in launch, (spec, launch)
+        for spec, why in ((":opus:max", "effort 'max'"), ("::turbo", "effort 'turbo'"), (":opus:HIGH", "effort 'HIGH'"), (":opus:", "empty part"),
+                          (":", "empty part"), ("::", "empty part"), (":opus:high:x", "claude:<role>[:<model>[:<effort>]]")):
+            r = lane(repo, "feat/effort-bad", "claude:implementer" + spec, brief, run_dir / "effort-bad.result", main)
+            assert r.returncode == 2 and why in r.stderr, (spec, r.returncode, r.stderr)
         # `[routing]`: one list per lane role; a spec must start a lane, a role must be a lane role
         marker.write_bytes(original + b'\n[routing]\nimplementer = ["claude:implementer:sonnet", "omp:github-copilot/claude-opus-5.5"]\n')
         out = probe("print(lonca_agent.routing(sys.argv[2]))", repo)
@@ -299,9 +312,9 @@ def lane_routing(home, base, repo, brief, main):
         assert out.returncode != 0 and "allowed_providers must be a nonempty list" in out.stderr, out.stderr
         # the provider each spec spends: harness kinds and omp/opencode/pi's own provider part
         assert [(s, probe("print(lonca_agent.provider(sys.argv[2]))", s).stdout.strip())
-                for s in ("claude:implementer", "codex:gpt-5:xhigh", "copilot:claude-sonnet", "agy:gemini-3", "grok:grok-4",
+                for s in ("claude:implementer", "claude:implementer::high", "codex:gpt-5:xhigh", "copilot:claude-sonnet", "agy:gemini-3", "grok:grok-4",
                           "omp:github-copilot/x", "opencode:zai/glm", "pi:openrouter/m", "omp:x")] == [
-                ("claude:implementer", "anthropic"), ("codex:gpt-5:xhigh", "openai"), ("copilot:claude-sonnet", "github-copilot"),
+                ("claude:implementer", "anthropic"), ("claude:implementer::high", "anthropic"), ("codex:gpt-5:xhigh", "openai"), ("copilot:claude-sonnet", "github-copilot"),
                 ("agy:gemini-3", "google"), ("grok:grok-4", "x-ai"), ("omp:github-copilot/x", "github-copilot"),
                 ("opencode:zai/glm", "zai"), ("pi:openrouter/m", "openrouter"), ("omp:x", "None")]
         # an omp lane outside Copilot: each unnamed helper becomes the lane's own model in a restricting project, never omp's default

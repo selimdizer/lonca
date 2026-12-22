@@ -288,12 +288,12 @@ def healthy(base):
     marker.write_text('name = "routed"\nauto_merge = "low"\nrequired_checks = ["build"]\nhigh_paths = ["src/pay/*"]  # a comment\n'
                       'allowed_providers = ["github-copilot", "anthropic"]\n\n[lane.env]\nDATABASE_URL = "postgres://lane@db.invalid/none"\n\n'
                       '[resources.demo]\ncommands = ["gh workflow run deploy.yml"]\n\n[routing]\n'
-                      'implementer = ["claude:implementer:sonnet", "codex:gpt-5.2:high"]\nreviewer = ["omp:github-copilot/claude-opus-5.5"]\n')
+                      'implementer = ["claude:implementer:sonnet:medium", "codex:gpt-5.2:high"]\nreviewer = ["omp:github-copilot/claude-opus-5.5"]\n')
     result = doctor(home, env, cwd=project)
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "allowed providers here: github-copilot anthropic" in result.stdout, result.stdout
     routing = [line for line in result.stdout.splitlines() if "routing " in line]
-    assert routing == ["info   routing implementer: claude:implementer:sonnet (no known blocker), then codex:gpt-5.2:high (provider openai not allowed here)",
+    assert routing == ["info   routing implementer: claude:implementer:sonnet:medium (no known blocker), then codex:gpt-5.2:high (provider openai not allowed here)",
                        "info   routing reviewer: omp:github-copilot/claude-opus-5.5 (not configured)"], "\n".join(routing)
     marker.write_text('name = "routed"\n\n[routing]\nimplementerr = ["claude:implementer"]\n')
     result = doctor(home, env, cwd=project)

@@ -2440,6 +2440,24 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
             and "Hand it over with: lane --resume close-orc --agent" in r.stderr and "run --bg" not in calls.read_text(), (r.returncode, r.stderr)
     finally:
         marker.write_text(saved)
+    # a resume starts the recorded model and effort again; a handoff takes the new spec's
+    cwt, ctemp, res = paused_lane("eff", agent="claude:implementer:opus:high", session=sid)
+    put(**{"close-eff": at("eff", cwt, ctemp)})
+    assert pausing("eff").returncode == 0
+    calls.write_text("")
+    arrive("eff", cwt, ctemp)
+    r = resuming("eff")
+    assert r.returncode == 0, r.stderr
+    rl = run_line_of()
+    assert "--model 'opus' --effort 'high'" in rl and f"--resume '{sid}'" in rl, rl
+    assert pausing("eff").returncode == 0
+    calls.write_text("")
+    arrive("eff", cwt, ctemp)
+    r = handing("eff", "claude:implementer::low")
+    assert r.returncode == 0, r.stderr
+    rl = run_line_of()
+    assert "--effort 'low'" in rl and "--model" not in rl, rl
+    assert json.loads(close_record("eff").read_text())["agent"] == "claude:implementer::low"
     # a handoff to the same provider inherits the plan's helpers when none are named (the record itself has none)
     cwt, ctemp, res = paused_lane("sp", agent="omp:opencode-go/deepseek-v4.1-flash", session="")
     edit("sp", plan={"agent": "omp:opencode-go/deepseek-v4.1-flash", "slow": "opencode-go/deepseek-v4.1-flash",
@@ -2530,6 +2548,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     refused("hot", "codex:gpt-5", "temp folder of close-hot is gone", temp=str(home / "no-such-temp"))
     refused("hor", "claude:no-such-role", "unknown Claude role")
     refused("hog", "claude:implementer:bad/*", "bad agent spec")
+    refused("hox", "claude:implementer:opus:max", "effort 'max'")
     refused("hoe", "omp:", "bad agent spec")
     refused("hoq", "omp:a*", "bad agent spec")
     (home / "no-codex").touch()   # the project is not set up for codex: refused before the live idle agent is touched
