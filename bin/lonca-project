@@ -16,7 +16,7 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
                                    (integer, at least 100000; default 400000; 0 = leave it to Claude); exit 0 with no
                                    output without a marker or for 0. `lane`, the Herdr lead start and `lonca init` use it.
   lonca-project --claude-effort <role> <dir> the `effort:` of the agent file `--claude-agent` names; exit 0 with no output
-                                   when it sets none, exit 2 when it is not low, medium, high or xhigh. `lane` uses it.
+                                   when it sets none, exit 2 when it is not low, medium, high or xhigh. `lane`, `lonca-role` and the Herdr lead start use it.
   lonca-project --resource-shims <folder> <dir> makes PATH shims for the marker's [resources.<name>] commands.
   lonca-project --marker <dir>     the path of the marker that decides this directory's project; exit 3 outside any project.
                                    `lonca_agent` uses it so the routing keys (`allowed_providers`, `[routing]`) follow the

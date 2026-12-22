@@ -41,7 +41,7 @@ def check_effort(effort, where):
 
 def role_effort(name, repo):
     """The `effort:` in the frontmatter of the agent file `name` (from claude_name) stands for, or None. A `claude --agent`
-    session does not apply that key and runs at Claude's default effort, so `lane` passes it as `--effort`."""
+    session does not apply that key and runs at Claude's default effort, so every launcher passes it as `--effort`."""
     folder = Path(__file__).resolve().parent.parent / "agents" if name.startswith("lonca:") else Path(repo) / ".claude/agents"
     path = folder / f"{name.split(':')[-1]}.md"
     try:

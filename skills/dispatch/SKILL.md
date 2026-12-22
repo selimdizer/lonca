@@ -48,7 +48,8 @@ Review or second opinion, outside hc. Always prefix them with `PATH=$HOME/lonca/
 ```bash
 # Resolve the role in the checkout where the command runs.
 role=$(lonca-project --claude-agent reviewer "$PWD") || exit 1
-claude -p --agent "$role" --permission-mode bypassPermissions < brief.md > $RUN/$L.md   # roles: implementer, reviewer, verifier, security-auditor
+effort=$(lonca-project --claude-effort reviewer "$PWD") || exit 1   # the role file's `effort:`; `claude --agent` does not apply it
+claude -p --agent "$role" ${effort:+--effort=$effort} --permission-mode bypassPermissions < brief.md > $RUN/$L.md   # roles: implementer, reviewer, verifier, security-auditor
 # plain model, no role
 claude -p --model <model> --effort medium < brief.md > $RUN/$L.md
 ```

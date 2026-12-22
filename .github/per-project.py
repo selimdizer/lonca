@@ -797,6 +797,18 @@ print(json.dumps([sys.argv[1:], os.environ.get("DEJA_POLICY_FILE"), os.environ.g
     refused = subprocess.run(["sh", SRC / "herdr/lead.sh"], env=env, capture_output=True, text=True)
     assert refused.returncode and "claude_context_window" in refused.stderr, (refused.returncode, refused.stderr)
     (root / ".lonca.toml").write_text('name = "lead-fixture"\n')
+    # the lead starts at its role file's effort; LONCA_LEAD_CMD is the user's whole command and stays as it is
+    lead_args = lambda **e: json.loads(run("sh", SRC / "herdr/lead.sh", env={**env, **e}).splitlines()[1])[0]
+    own = root / ".claude/agents/lead.md"
+    own.parent.mkdir(parents=True)
+    for line, flags in (("effort: high\n", ["--effort", "high"]), ("", [])):
+        own.write_text(f"---\nname: lead\n{line}---\n")
+        assert lead_args() == ["--agent", "lead", *flags], (line, lead_args())
+    own.write_text("---\nname: lead\neffort: max\n---\n")
+    refused = subprocess.run(["sh", SRC / "herdr/lead.sh"], env=env, capture_output=True, text=True)
+    assert refused.returncode == 2 and not refused.stdout and f"{own}: effort 'max'" in refused.stderr, (refused.returncode, refused.stdout, refused.stderr)
+    assert lead_args(LONCA_LEAD_CMD=f"{tools / 'claude'} --agent lead --effort low") == ["--agent", "lead", "--effort", "low"]
+    shutil.rmtree(root / ".claude")
     assert max(lengths) < 512, lengths
     print(f"Herdr lead command: at most {max(lengths)} bytes in fixtures")
 
