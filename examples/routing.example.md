@@ -8,7 +8,7 @@ Review is always done by the family that did NOT write the code (Claude ↔ Open
 
 | Work | Primary | Fallback |
 |---|---|---|
-| Lead, plan, hard calls | Claude `fable` effort medium (Opus high was tried as lead; Fable plans better per token) | Codex `gpt-6.2-sol` xhigh |
+| Lead, plan, hard calls | Claude `opus` effort medium (Opus 5.6; Fable 5.2 led before it) | Codex `gpt-6.2-sol` xhigh |
 | Plan second opinion (big or architectural) | Codex `gpt-6.2-astra` high | Claude `opus` high |
 | Implementation: frontend/UI, user-facing product features, anything the owner will look at | Claude `implementer` (`opus` high) — Opus's visible work is the strongest | Codex `gpt-6.2-sol` xhigh |
 | Implementation: backend plumbing, scripts, infra, tests, migrations | Codex `gpt-6.2-sol` xhigh | Claude `implementer` |
