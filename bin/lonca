@@ -390,6 +390,11 @@ class Project:
             raise ValueError(f"{PLUGIN} disabled in {path}")
         installed = plugin_installed(repo)
         if installed and values.get("enabledPlugins", {}).get(PLUGIN):
+            try:
+                plugin_cmd(repo, "update", PLUGIN, "--scope", "local")   # to ~/lonca's version; leaves the settings alone
+            except subprocess.CalledProcessError:   # the installed version keeps working
+                print(f"warning: the Lonca plugin in {repo} was not updated and stays at its version; retry with: "
+                      f"cd {shlex.quote(str(repo))} && claude plugin update {PLUGIN} --scope local", file=sys.stderr)
             return
         entry = self.remember(path)
         if not installed:
@@ -1107,7 +1112,7 @@ def migration_preview(project, repositories):
             path = root / SETTINGS
             loads(path, read(path) or b"{}")
             read(root / "CLAUDE.local.md")
-            print(f"  install {PLUGIN} locally; merge {root / SETTINGS} and {root / 'CLAUDE.local.md'}")
+            print(f"  install or update {PLUGIN} locally; merge {root / SETTINGS} and {root / 'CLAUDE.local.md'}")
         if "codex" in agents and RULES.encode() not in (read(root / "AGENTS.md") or b"").splitlines():
             print(f"  add the Lonca rules line to {root / 'AGENTS.md'}")
     for repo, common in repositories:
@@ -1123,7 +1128,7 @@ def migration_preview(project, repositories):
                 loads(tracked, tracked.read_bytes())
             loads(paths[SETTINGS], read(paths[SETTINGS]) or b"{}")
             read(paths["CLAUDE.local.md"])
-            print(f"  install {PLUGIN} locally; merge {repo / SETTINGS} and {repo / 'CLAUDE.local.md'}")
+            print(f"  install or update {PLUGIN} locally; merge {repo / SETTINGS} and {repo / 'CLAUDE.local.md'}")
         if "codex" in agents:
             codex_mcp(read(paths[".codex/config.toml"]) or b"", policy)
             hooks = paths[".codex/hooks.json"]

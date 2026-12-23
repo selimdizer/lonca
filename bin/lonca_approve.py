@@ -469,6 +469,12 @@ def git_command(lane, cwd, args):
     if sub in ("add", "commit", "merge", "push") and (branch != lane.branch or branch in lane.protected):
         refuse(f"the checkout is on `{branch or 'no branch'}`, not the lane's own branch {lane.branch}")
 
+    def rewrites(what):   # replaces commits: only where the project allows it, and never on the remote's default branch
+        if not lane.lease:
+            refuse(f"`{what}`: the project does not set allow_force_with_lease = true")
+        if git_output(cwd, "symbolic-ref", "refs/remotes/origin/HEAD") == f"refs/remotes/origin/{lane.branch}":
+            refuse(f"{lane.branch} is the remote's default branch")
+
     def revs(rest):   # revisions and paths: both stay inside, neither names a secret
         for a in rest:
             lane.path(a, cwd)
@@ -494,7 +500,11 @@ def git_command(lane, cwd, args):
                 refuse("git pathspec magic")
             lane.tree(p, cwd)
     elif sub == "commit":
-        flags, rest = split(args, "aq", "mF", long=("--no-edit",), long_valued=("--message",))
+        flags, rest = split(args, "aq", "mF", long=("--no-edit", "--amend"), long_valued=("--message",))
+        if "--amend" in flags:
+            rewrites("git commit --amend")
+            if not git_output(cwd, "rev-list", "-1", "HEAD", "--not", f"refs/remotes/origin/{lane.base}"):
+                refuse(f"`git commit --amend`: HEAD is a commit of origin/{lane.base}, not the lane's own")
         if rest:
             refuse("git commit with paths")
         if "-F" in flags and flags["-F"] != "-":
@@ -509,13 +519,10 @@ def git_command(lane, cwd, args):
             refuse(f"only `git merge origin/{lane.base}`")
     elif sub == "push":
         if args and args[0].startswith("--force-with-lease"):
-            if not lane.lease:
-                refuse("`git push --force-with-lease`: the project does not set allow_force_with_lease = true")
+            rewrites("git push --force-with-lease")
             expected = args[0].removeprefix(f"--force-with-lease={lane.branch}:")
             if args[1:] != ["origin", lane.branch] or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", expected):
                 refuse(f"only `git push --force-with-lease={lane.branch}:<full sha> origin {lane.branch}`")
-            if git_output(cwd, "symbolic-ref", "refs/remotes/origin/HEAD") == f"refs/remotes/origin/{lane.branch}":
-                refuse(f"{lane.branch} is the remote's default branch")
         elif split(args, "uq", long=("--set-upstream",))[1] not in (["origin", lane.branch], ["origin", "HEAD"]):
             refuse(f"only `git push [-u] origin {lane.branch}`: no force, no other branch, ref or remote")
         if found := differing(lane, lambda rel, full: ci_config(rel)):

@@ -714,10 +714,24 @@ for c in ["git push --force origin feat-x", "git push -f origin feat-x", "git pu
           "git push origin main", "git reset --hard", "git rebase main"]:
     refused(c, using=leased)
 allowed("git push origin feat-x", using=leased)
+# ... and with it an amend, of a commit the lane made
+amends = ["git commit --amend --no-edit", "git commit -a --amend -m x", "git add src/a.py && git commit --amend -m \"$(cat <<'EOF'\nfix: x\nEOF\n)\""]
+for c in amends:
+    refused(c, using=leased)   # HEAD is still the base's commit
+git(wt, "commit", "-q", "--allow-empty", "-m", "the lane's own")
+for c in amends:
+    assert "git-own-branch" in allowed(c, using=leased)
+    refused(c)   # the setting is off
+    refused(c, using=Lane(wt, "feat-other", lease=True))
+    refused(c, using=Lane(wt, "feat-x", "main", ["feat-x"], lease=True))
+for c in ["git commit --amend --no-verify", "git commit --amend --reset-author", "git commit --amend src/a.py", "git commit --amend=x"]:
+    refused(c, using=leased)
 refused(lease, using=Lane(wt, "feat-x", "main", ["feat-x"], lease=True))   # a protected branch
 git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feat-x")   # the remote's default branch, whatever the lane's base is
 refused(lease, using=leased)
+refused(amends[0], using=leased)
 git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+git(wt, "reset", "-q", "--soft", "HEAD~1")
 # the lane must be on its own branch, and that branch must not be a protected one
 refused("git add src/a.py", using=Lane(wt, "feat-other"))
 refused("git push origin feat-x", using=Lane(wt, "feat-x", protected=["feat-x"]))
