@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from fixture_home import temporary_home
@@ -80,6 +81,53 @@ def main(home):
     assert r.returncode == 1 and "lock" in r.stderr and "Traceback" not in r.stderr and lock.is_dir() and file.read_bytes() == before, (r.stdout, r.stderr)
     assert "kept" in forget(gone) and file.read_bytes() == before
     lock.rmdir()
+
+    # a holder that was killed blocks nobody for good: like Claude, a lock folder untouched for 10 s is taken over
+    holder = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.path.insert(0, sys.argv[1]); import lonca_plugins as p\n"
+                               "with p.claude_lock(p.records_file()): print('held', flush=True); time.sleep(60)", SRC / "bin"],
+                              env=env, stdout=subprocess.PIPE, text=True)
+    assert holder.stdout.readline() == "held\n"
+    holder.kill()
+    holder.wait()
+    holder.stdout.close()
+    assert lock.is_dir()   # nothing released it
+    r = lonca()
+    assert r.returncode == 1 and lock.is_dir() and file.read_bytes() == before, (r.stdout, r.stderr)   # too young to tell from a live one
+    aged = time.time() - 9
+    os.utime(lock, (aged, aged))
+    r = lonca(LONCA_PLUGIN_LOCK_WAIT="5")   # turns 10 s old while the prune waits
+    assert r.returncode == 0 and "removed 3 " in r.stdout and not lock.exists(), (r.stdout, r.stderr)
+
+    # a record written while the new file was being built is kept: the build starts over on the file as it is then
+    reset()
+    r = subprocess.run([sys.executable, "-c", '''import json, sys
+sys.path.insert(0, sys.argv[1])
+import lonca_plugins as p
+split, calls, row = p.split, [], json.loads(sys.argv[2])
+def racing(data, below):
+    out = split(data, below)
+    calls.append(1)
+    if len(calls) == 1:
+        data["plugins"]["p@m"].append(row)
+        p.records_file().write_text(json.dumps(data))
+    return out
+p.split = racing
+print(len(p.prune()[0]), len(calls))
+''', SRC / "bin", json.dumps(record(here, "2.0.0"))], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.split() == ["3", "2"], (r.stdout, r.stderr)
+    assert read()["plugins"]["p@m"] == [*kept, record(here, "2.0.0")], read()
+    assert not [f.name for f in plugins.iterdir() if f.name not in (file.name, file.name + ".lonca.bak")]
+
+    # a linked file: Claude's lock sits beside the link, not beside its target, and the link stays
+    reset()
+    target = home / "target.json"
+    file.rename(target)
+    file.symlink_to(target)
+    lock.mkdir()
+    assert lonca().returncode == 1 and target.read_bytes() == before
+    lock.rmdir()
+    assert "removed 3 " in lonca().stdout and file.is_symlink() and json.loads(target.read_text())["plugins"] == {"p@m": kept}
+    file.unlink()
 
     # what this code does not know is left alone
     for text in ('{"version": 3, "plugins": {}}', "{", '{"version": 2, "plugins": {"p@m": {}}}', "[]"):

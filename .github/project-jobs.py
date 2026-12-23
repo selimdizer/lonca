@@ -1876,6 +1876,44 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     assert r.returncode == 0 and not rcopy.exists(), r.stdout + r.stderr
     assert "closed close-read: review round over" in r.stdout, r.stdout
     assert "dropped 1 plugin record(s)" in r.stdout and plugin_paths() == [str(root)], (r.stdout, plugin_paths())
+    # lane-watch closes a read lane whose terminal died; it waits for Claude's lock on the plugin records only after it let go of the lane's state lock
+    if Path("/proc").is_dir():
+        dcopy = wt_base / "read-dead-1234"
+        run("git", "-C", root, "worktree", "add", "-q", "--detach", dcopy)
+        dres = home / ".cache/ai-runs/test/read-dead/result"
+        dres.parent.mkdir(parents=True)
+        dtemp = temp / "lane-dead-read"
+        dtemp.mkdir()
+        run(BIN / "lane-record", "dead-read", dcopy, "", "omp:fixture", "-", dres, "", "", root, root, dtemp)
+        drec = Path(str(dres) + ".lane.json")
+        drec.write_text(json.dumps({**json.loads(drec.read_text()), "started": time.time() - 3600}))   # in place: the receipt names its inode
+        state_file = Path(run("python3", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); import lonca_registry as r; "
+                              "print(r.lane_watch_path(json.load(open(sys.argv[2]))))", BIN, drec).strip())
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(json.dumps({"notified_causes": ["terminal-gone"]}))
+        plugin_records(dcopy, root)
+        claude_lock = Path(str(claude_records) + ".lock")
+        claude_lock.mkdir()
+        watch = subprocess.Popen([BIN / "lane-watch"], env={**env, "LONCA_PLUGIN_LOCK_WAIT": "8"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            end = time.time() + 60
+            while dcopy.exists() and watch.poll() is None and time.time() < end:
+                time.sleep(0.05)
+            assert not dcopy.exists() and watch.poll() is None, watch.communicate()[0]
+            with state_file.with_suffix(".lock").open("a") as held:
+                end = time.time() + 5
+                while True:
+                    try:
+                        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        assert time.time() < end, "lane-watch holds the lane's state lock while it waits for Claude's"
+                        time.sleep(0.05)
+            assert watch.poll() is None and plugin_paths() == [str(dcopy), str(root)]   # still waiting for Claude's
+        finally:
+            claude_lock.rmdir()
+            watch_out = watch.communicate(timeout=120)[0]
+        assert watch.returncode == 0 and plugin_paths() == [str(root)], (watch_out, plugin_paths())
     # `lane --check`: a checker's own detached worktree at the pushed head, owned by the lane, removed with it unless a process uses it
     bare = home / "check-origin.git"
     run("git", "init", "-q", "--bare", bare)

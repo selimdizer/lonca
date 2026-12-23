@@ -75,6 +75,9 @@ def work_of(term, rec):
                    if term.get("address") and t.get("parent") == term["address"] and t.get("state") == "live"]
 
 
+removed_copies = []   # their plugin records are dropped after the lane's state lock: that waits for Claude's own lock
+
+
 def remove_read_copy(rec, term):
     """Remove a read lane's detached copy of origin's head: only the exact folder `lane` recorded, and only when clean
     (no --force: git keeps a changed one)."""
@@ -91,8 +94,8 @@ def remove_read_copy(rec, term):
         result = git(rec["repo"], "worktree", "remove", "--", str(wt))
         if result.returncode:
             reason = result.stderr.strip() or "Git refused removal"
-        elif line := forget_plugins(wt):
-            log([line])
+        else:
+            removed_copies.append(wt)
     if reason:
         line = f"kept worktree {wt}: {reason}"
         print(line)
@@ -688,6 +691,9 @@ for _, rec in lanes:
             closed = {"closed": True, "closed_by": "lane-watch", "closed_at": time.time()}
             rec.update(closed)
             save(state_path, {**current, **state, **closed})
+    while removed_copies:
+        if line := forget_plugins(removed_copies.pop()):
+            log([line])
     if not rec.get("closed") and not rec.get("paused"):
         release_ended(rec, starting, rec.get("done") or
                       bool(notified_causes(previous) & {"terminal-gone", "terminal-finished"}))
