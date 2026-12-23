@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"   # macOS smoke weekly (Mondays), not on every PR
 permissions:
   contents: read
 jobs:
@@ -234,6 +236,9 @@ jobs:
           install_fixture --uninstall
           test ! -e "$H/.local/bin/lane" && test ! -e "$H/.local/bin/lane-done"
   macos-smoke:
+    # Off for pull requests and pushes: hosted macOS runners often take very long to start, which held up every merge.
+    # A weekly run and a manual run (Actions > check > Run workflow) still catch macOS breakage.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 8
     name: macOS smoke (Python 3.9)

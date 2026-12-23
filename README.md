@@ -627,7 +627,7 @@ stop an agent you can't see.
 
 Issues and PRs are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately: [SECURITY.md](SECURITY.md).
 
-CI runs the full suite on Ubuntu and a parallel macOS smoke suite on Python 3.9 to exercise the TOML fallbacks.
+CI runs the full suite on Ubuntu for every pull request. A macOS smoke suite on Python 3.9 (the TOML fallbacks) runs weekly and on demand (Actions > check > Run workflow), not per pull request.
 
 ## License
 
