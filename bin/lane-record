@@ -55,6 +55,8 @@ if len(extra) > 4:   # the launch plan's agent, helper models and tools: pending
     rec["slow"], rec["smol"] = extra[4], extra[5] if len(extra) > 5 else ""
     rec["tools"] = extra[6] if len(extra) > 6 else ""
     rec["plan"] = {"agent": rec["agent"], "slow": rec["slow"], "smol": rec["smol"], "tools": rec["tools"], "state": "pending"}
+    if len(extra) > 7:
+        rec["plan"]["effort"] = extra[7]
 if rec["worktree"] != rec["repo"] and rec["base"] != "-":
     start = subprocess.run(["git", "-C", rec["worktree"], "rev-parse", "HEAD"], capture_output=True, text=True)
     if start.returncode == 0:

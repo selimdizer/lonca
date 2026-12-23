@@ -1920,6 +1920,14 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         r = subprocess.run(["sh", "-c", printed + extra], cwd=home, env=env, text=True, capture_output=True)
         args = (home / "claude.args").read_text()
         assert r.returncode == 0 and args.count("--effort") == (want is not None) and (want or "") in args, (line, extra, r.stderr, args)
+    own.write_text("---\nname: security-auditor\neffort: high\n---\n")
+    for extra in (["--append-system-prompt", "Explain --effort and --permission-mode"], ["--effortful", "--permission-model"],
+                  ["--", "--effort", "--permission-mode"]):
+        r = subprocess.run([BIN / "lonca-role", "security-auditor", home / "brief.md", *extra], cwd=checks[0], env=env, text=True, capture_output=True)
+        args = (home / "claude.args").read_text()
+        assert r.returncode == 0 and "--effort high --permission-mode bypassPermissions" in args, (r.stderr, args)
+    r = subprocess.run(["sh", "-c", printed + " --permission-mode=plan"], cwd=home, env=env, text=True, capture_output=True)
+    assert r.returncode == 0 and "bypassPermissions" not in (home / "claude.args").read_text(), r.stderr
     own.write_text("---\nname: security-auditor\neffort: max\n---\n")
     (home / "claude.args").unlink()
     r = subprocess.run(["sh", "-c", printed], cwd=home, env=env, text=True, capture_output=True)
@@ -2474,6 +2482,53 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     rl = run_line_of()
     assert "--effort 'low'" in rl and "--model" not in rl, rl
     assert json.loads(close_record("eff").read_text())["agent"] == "claude:implementer::low"
+    # A handoff resolves the role again. Even a role without effort is a recorded decision.
+    role = root / ".claude/agents/implementer.md"
+    role.parent.mkdir(parents=True, exist_ok=True)
+    for level in ("xhigh", ""):
+        assert pausing("eff").returncode == 0
+        role.write_text(f"---\neffort: {level}\n---\n")
+        handoff_run("eff", cwt, ctemp)
+        r = handing("eff", "claude:implementer:opus")
+        assert r.returncode == 0 and stat(close_record("eff"))["plan"]["effort"] == level, r.stderr
+        assert pausing("eff").returncode == 0
+        role.write_text("---\neffort: max\n---\n")
+        handoff_run("eff", cwt, ctemp)
+        r = resuming("eff")
+        assert r.returncode == 0, r.stderr
+        rl = run_line_of()
+        assert "--model 'opus'" in rl and ("--effort 'xhigh'" in rl if level else "--effort" not in rl), rl
+    role.unlink()
+    # After a reboot hc restores only bash. A real child blocks both operations, even without lane markers.
+    with subprocess.Popen(["bash"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) as shell:
+        shell.stdin.write("sleep 60 & child=$!; echo ready\n")
+        shell.stdin.flush()
+        assert shell.stdout.readline().strip() == "ready"
+        for tag, agent, session, expected in (
+                ("boot", "claude:implementer:opus", sid, ["--model 'opus' --effort 'high'", f"--resume '{sid}'"]),
+                ("bootcx", "codex:gpt:high", codex_id, ["codex resume", "-m 'gpt'", "model_reasoning_effort='high'", f"'{codex_id}'"]),
+                ("bootom", "omp:p/m", omp_id, [f"--resume='{omp_id}'"])):
+            cwt, ctemp, _ = paused_lane(tag, agent=agent, session=session)
+            handoff_run(tag, cwt, ctemp)
+            term = at(tag, cwt, ctemp, status=None, agent="bash", pid=shell.pid, foreground={"pid": shell.pid})
+            put(**{f"close-{tag}": term})
+            if tag == "boot":
+                edit(tag, plan={"agent": agent, "effort": "high", "state": "confirmed"})
+                assert "is not paused" in resuming(tag).stderr
+                assert "without a status" in pausing(tag).stderr
+                shell.stdin.write('kill "$child"; wait "$child"; echo ready\n')
+                shell.stdin.flush()
+                assert shell.stdout.readline().strip() == "ready"
+                put(**{"close-boot": dict(term, status="working")})
+                assert "is not paused" in resuming(tag).stderr
+                assert "kill close-boot" not in calls.read_text()
+                put(**{"close-boot": term})
+            r = resuming(tag)
+            assert r.returncode == 0 and "NEW session" not in r.stderr, r.stdout + r.stderr
+            rl = run_line_of()
+            assert all(part in rl for part in [f"--name close-{tag}", f"--cwd {cwt}", *expected]), rl
+            assert "handoff.md" not in rl and "paused" not in stat(state_of(ctemp))
+            assert f"kill close-{tag}" in calls.read_text().splitlines()
     # a handoff to the same provider inherits the plan's helpers when none are named (the record itself has none)
     cwt, ctemp, res = paused_lane("sp", agent="omp:opencode-go/deepseek-v4.1-flash", session="")
     edit("sp", plan={"agent": "omp:opencode-go/deepseek-v4.1-flash", "slow": "opencode-go/deepseek-v4.1-flash",

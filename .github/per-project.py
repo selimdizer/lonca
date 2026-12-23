@@ -310,10 +310,16 @@ def lane_routing(home, base, repo, brief, main):
                 run(SRC / "bin/lane", repo, f"feat/role-effort{i}", "claude:implementer" + spec, brief, run_dir / f"role-effort{i}.result", main)
                 launch = json.loads((home / "terminal.json").read_bytes())[-1]
                 assert f"claude --agent implementer {flags}--permission-mode" in launch, (line, spec, launch)
+                plan = json.loads((run_dir / f"role-effort{i}.result.lane.json").read_bytes())["plan"]
+                assert plan["effort"] == ("xhigh", "low", "high", "high", "", "")[i], plan
             own.write_text("---\nname: implementer\neffort: max\n---\n")
             r = lane(repo, "feat/role-max", "claude:implementer", brief, run_dir / "role-max.result", main)
             assert r.returncode == 2 and f"{own}: effort 'max' is not one of low medium high xhigh" in r.stderr, (r.returncode, r.stderr)
             assert not git(repo, "branch", "--list", "feat/role-max"), "a refused start created a branch"
+            for first, last in (("low", "max"), ("", "low"), ("low", "high")):
+                own.write_text(f"---\neffort: {first}\neffort: {last}\n---\n")
+                r = lane(repo, "feat/role-dup", "claude:implementer", brief, run_dir / "role-dup.result", main)
+                assert r.returncode == 2 and f"{own}: duplicate effort key" in r.stderr, r.stderr
         finally:
             shutil.rmtree(own.parent)
         # `[routing]`: one list per lane role; a spec must start a lane, a role must be a lane role
@@ -1364,7 +1370,18 @@ path.write_text(json.dumps(data))
         return json.loads(settings_file.read_bytes()).get("autoCompactWindow")
     try:
         assert window_in_settings("") == 400000
+        lead = repo / ".claude/agents/lead.md"
+        lead.parent.mkdir()
+        plugin_level = re.search(r"^effort: (\w+)$", (SRC / "agents/lead.md").read_text(), re.M).group(1)
+        assert json.loads(settings_file.read_bytes())["effortLevel"] == plugin_level
+        for level in ("high", None):
+            lead.write_text("---\nname: lead\n" + (f"effort: {level}\n" if level else "") + "---\n")
+            run(script, "init", repo)
+            assert json.loads(settings_file.read_bytes()).get("effortLevel") == level
+        lead.unlink()
+        lead.parent.rmdir()
         assert window_in_settings("\nclaude_context_window = 250000\n") == 250000
+        assert json.loads(settings_file.read_bytes())["effortLevel"] == plugin_level
         assert window_in_settings("\nclaude_context_window = 0\n") is None
         marker.write_text(saved_marker + "\nclaude_context_window = 5\n")
         bad = subprocess.run([script, "init", repo], capture_output=True, text=True)

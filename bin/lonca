@@ -413,6 +413,8 @@ class Project:
                 raise ValueError(f"{repo / name} is exposed by a higher-priority Git ignore rule")
 
     def init_claude(self, repo, rec, paths, policy):
+        from lonca_agent import claude_name, role_effort
+        effort = role_effort(claude_name("lead", True, repo), repo)
         self.install_plugin(repo, rec, paths[SETTINGS])
         path = paths[SETTINGS]
         values = json.loads(read(path) or b"{}")
@@ -442,6 +444,11 @@ class Project:
             values["autoCompactWindow"] = int(window.stdout)
         else:
             values.pop("autoCompactWindow", None)
+        # Leads started by hand or through a custom command inherit the project default.
+        if effort:
+            values["effortLevel"] = effort
+        else:
+            values.pop("effortLevel", None)
         # No co-author or "Generated with" lines in this project's commits and PRs.
         values.update(attribution={"commit": "", "pr": ""}, includeCoAuthoredBy=False)
         self.write(path, formatted(values))

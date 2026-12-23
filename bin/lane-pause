@@ -12,7 +12,7 @@ info [--handoff <agent>]: the lane's record as shell assignments for `lane --res
 paused: an idle live agent is paused first, a working one is refused, a gone one is marked paused; no session is handed on.
 prepare <name>: `lane --resume --agent`'s one stop (an idle live agent is paused, a gone one is marked paused; refused while the old one still runs anything).
 handoff <name> <fix-file|-> <new-agent>: writes the handoff file for the new agent (commits, diff stat, redacted transcript tail) and prints its path.
-plan <name> <agent> <slow> <smol> <tools>: the launch plan of this start, stored before anything launches (pending); `lane` reads it
+plan <name> <agent> <slow> <smol> <tools> <effort>: the launch plan of this start, stored before anything launches (pending); `lane` reads it
 back on every resume, retry and not-ready path instead of deciding again. confirm <name>: the agent reported ready (or a read
 lane started): mark the plan confirmed. A plan that never confirms stays pending and is what the next resume starts.
  live <name>: refuses a start while an hc terminal of that name runs. resumed/abort/held: lane's own calls (clear the paused mark once the
@@ -24,7 +24,7 @@ import contextlib, datetime, json, os, secrets, shlex, subprocess, sys, time
 from pathlib import Path
 import lonca_agent, lonca_secrets, lonca_stuck
 from lonca_registry import (find_lane, lane_key, rewrite_record, save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
-                            hc_terminals, lane_worktree, launch_file, stop_lane_terminal, lane_watch_path as state_path)
+                            hc_terminals, lane_worktree, launch_file, stop_lane_terminal, empty_shell, lane_watch_path as state_path)
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 WAIT = float(os.environ.get("LONCA_CLOSE_WAIT", 20))   # seconds a stop may take to land
@@ -65,8 +65,8 @@ def discover(rec, st):
     kind, wt = str(rec.get("agent", "")).split(":")[0], os.path.realpath(rec["worktree"])
     if kind == "claude":
         return [x for x in [st.get("session") or rec.get("session")] if x]
-    if st.get("session") and not st.get("session_since"):
-        return [st["session"]]
+    if not st.get("session_since") and (st.get("session") or rec.get("session")):
+        return [st.get("session") or rec["session"]]
     since = st.get("session_since") or rec.get("started", 0)
     if kind == "codex":
         def codex(lines):   # first line: session_meta with the working folder
@@ -222,7 +222,7 @@ def unmark(path, paused_at=None, prior=None):
             save(path, cur)
 
 
-def pause(name, auto):
+def pause(name, auto, restored=None):
     if in_lane():
         sys.exit("lane --pause: only the lead (or lane-watch) pauses a lane, not a lane")
     for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.startswith(("CLAUDE_", "CODEX_COMPANION_"))]:
@@ -248,13 +248,18 @@ def pause(name, auto):
     if (term.get("labels") or {}).get("lonca.run") != rec["temp"]:
         sys.exit(f"lane --pause: terminal {name} is not this lane's (its lonca.run label differs): left alone")
     # a mark with a live agent: a pause that stopped halfway (crash) or a lane that runs again; decided by what it does now
-    if not stoppable(rec, term, auto):
+    shell = empty_shell(term) if not auto and not status_of(term) else None
+    if restored and shell != restored:
+        sys.exit(f"lane --resume: terminal {name} changed before pausing")
+    if not shell and not stoppable(rec, term, auto):
         if prior.get("paused"):
             unmark(path)
             sys.exit(f"lane --pause: {name} runs again ({status_of(term) or 'no status'}): paused mark taken back")
         sys.exit(f"lane --pause: {name} is {status_of(term) or 'without a status'}, not idle: not pausing (work would be lost)")
     kind = str(rec.get("agent", "")).split(":")[0]
-    work = lane_work(rec, (term.get("foreground") or {}).get("pid"), shell_tools=kind == "claude")
+    # A restored shell belongs to the terminal host, outside the old lane's scope.
+    fg_pid = None if shell else (term.get("foreground") or {}).get("pid")
+    work = lane_work(rec, fg_pid, shell_tools=kind == "claude")
     rows, ok = hc_terminals()
     if not ok:
         sys.exit(f"lane --pause: hc did not answer about its terminals: cannot tell whether {name} started any: not pausing")
@@ -275,10 +280,15 @@ def pause(name, auto):
     with state_lock(path):   # first: from now on lane-watch skips this lane, whatever happens to its terminal next
         save(path, {**read_state(path), "paused": True, "paused_at": paused_at, "session": sid})
     term2, known2 = hc_term(name)   # the agent may have started working since the first look: stop only an idle one
-    if not known2 or not alive(term2) or not stoppable(rec, term2, auto):
+    same_lane = known2 and alive(term2) and (term2.get("labels") or {}).get("lonca.run") == rec["temp"]
+    if shell:
+        can_stop = same_lane and not status_of(term2) and empty_shell(term2) == shell
+    else:
+        can_stop = same_lane and stoppable(rec, term2, auto)
+    if not can_stop:
         unmark(path, paused_at, prior)
         sys.exit(f"lane --pause: {name} changed while pausing ({status_of(term2) or 'no status'}): not paused")
-    bad = stop_lane_terminal(name, rec, WAIT, term2)   # the terminal and pid of the second look: no lookup between check and stop
+    bad = stop_lane_terminal(name, rec, WAIT, term2, stop_scope=not shell)
     left = lane_work(rec, None, shell_tools=kind == "claude")
     if left:
         bad.append(f"still running for {name}: {', '.join(left[:5])}")
@@ -345,7 +355,19 @@ def info(name, handoff=None):
     path = state_path(rec)
     if handoff:
         handoff_checks(name, rec, handoff)
+    plan = rec.get("plan") or {}
+    effort = plan.get("effort", "")
+    if not handoff and effort and effort not in lonca_agent.CLAUDE_EFFORTS:
+        sys.exit(f"lane --resume: invalid recorded effort for {name}")
     term, known = hc_term(name)
+    # After a reboot hc can restore just the login shell. Use the normal pause checks
+    # and session discovery, then launch in the same worktree under the same name.
+    if not handoff and known and alive(term) and not status_of(term):
+        shell = empty_shell(term)
+        if shell:
+            with contextlib.redirect_stdout(sys.stderr):
+                pause(name, False, restored=shell)
+            term, known = hc_term(name)
     with state_lock(path):   # lane-watch leaves a lane being resumed alone for a while
         st = read_state(path)
         if st.get("closed"):
@@ -363,6 +385,7 @@ def info(name, handoff=None):
               "r_result": rec["result"], "r_base": rec.get("base", ""), "r_name": rec["name"], "r_temp": rec["temp"], "r_lane_id": run_id,
               "r_session": "" if handoff else st.get("session") or "", "r_card": rec.get("card", ""), "r_worktree": rec["worktree"], "r_browser": "1" if rec.get("browser") else "0",
               "r_slow": rec.get("slow", ""), "r_smol": rec.get("smol", ""), "r_tools": rec.get("tools", ""),
+              "r_has_effort": int("effort" in plan), "r_effort": effort,
               "r_plan_agent": (rec.get("plan") or {}).get("agent", ""), "r_plan_slow": (rec.get("plan") or {}).get("slow", ""),
               "r_plan_smol": (rec.get("plan") or {}).get("smol", ""), "r_plan_tools": (rec.get("plan") or {}).get("tools", ""),
               "r_plan_state": (rec.get("plan") or {}).get("state", "")}
@@ -388,13 +411,13 @@ def resumed(name, sid=None, new=False, agent=None):
         save(path, {**cur, "resumed_at": time.time()})
 
 
-def plan(name, agent, slow, smol, tools):
+def plan(name, agent, slow, smol, tools, effort):
     """The launch plan for this start, stored before anything launches: the agent, helper models and tools it will use, pending.
     The record's own `agent`/`slow`/`smol` stay what last confirmed, so a start that never gets ready does not rewrite the lane's
     identity; every relaunch or retry reads this plan instead of deciding again."""
     rec = find_any(name)
     name = rec["name"]   # a terminal address or lane id was only the way to find it
-    rewrite_record(rec, lambda old: {**old, "plan": {"agent": agent, "slow": slow, "smol": smol, "tools": tools,
+    rewrite_record(rec, lambda old: {**old, "plan": {"agent": agent, "slow": slow, "smol": smol, "tools": tools, "effort": effort,
                                                      "state": "pending", "at": time.time()}})
     file = launch_file(name)
     if file.is_file():   # `lane --approve` reads the agent from here; the rest stays as the lane was started
@@ -483,8 +506,8 @@ elif len(args) == 3 and args[0] == "held":
     held(args[1], args[2])
 elif len(args) in (2, 3, 4, 5) and args[0] == "resumed":
     resumed(args[1], (args[2] or None) if len(args) > 2 else None, len(args) > 3, args[4] if len(args) > 4 else None)
-elif len(args) == 6 and args[0] == "plan":
-    plan(args[1], args[2], args[3], args[4], args[5])
+elif len(args) == 7 and args[0] == "plan":
+    plan(*args[1:])
 elif len(args) == 2 and args[0] == "confirm":
     confirmed(args[1])
 else:

@@ -241,12 +241,20 @@ sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 override() {
   python3 -I -c 'import json,shlex,sys; print(shlex.quote(sys.argv[1] + "=" + json.dumps(sys.argv[2], ensure_ascii=False)))' "$1" "$2"
 }
+plan_effort=
 case $agent in
   claude:*) r=${agent#claude:}; cm=; ce=; case $r in *:*) cm=${r#*:}; r=${r%%:*} ;; esac
             case $cm in *:*) ce=${cm#*:}; cm=${cm%%:*} ;; esac   # claude:<role>[:<model>[:<effort>]], checked by lonca_agent.py
             role=$("$HOME/lonca/bin/lonca-project" --claude-agent "$r" "$repo")
             # Claude ignores the role file's own effort in an --agent session, so it is passed here; the spec's wins
-            [ -n "$ce" ] || ce=$("$HOME/lonca/bin/lonca-project" --claude-effort "$r" "$repo") || exit 2
+            if [ -z "$ce" ]; then
+              if [ $resume = 1 ] && [ -z "$newagent" ] && [ "$r_has_effort" = 1 ]; then
+                ce=$r_effort   # an empty value also records a decision: no --effort
+              else
+                ce=$("$HOME/lonca/bin/lonca-project" --claude-effort "$r" "$repo") || exit 2
+              fi
+            fi
+            plan_effort=$ce
             cmd="claude --agent $role${cm:+ --model $(sq "$cm")}${ce:+ --effort $(sq "$ce")} --permission-mode bypassPermissions"
             # a session id we choose: a paused lane is resumed by it (claude --resume)
             if [ $resume = 1 ] && [ -n "$r_session" ]; then sid=$r_session; cmd="$cmd --resume '$sid'"
@@ -528,12 +536,12 @@ PY
   if [ $resume = 1 ]; then
     lane_id=$r_lane_id
     # The plan is lane state: stored before this start, so a failed launch, a retry or a later resume reads the same decision
-    python3 "$HOME/lonca/bin/lane-pause" plan "$name" "$agent" "$slow" "$smol" "$plan_tools" ||
+    python3 "$HOME/lonca/bin/lane-pause" plan "$name" "$agent" "$slow" "$smol" "$plan_tools" "$plan_effort" ||
       { echo "lane --resume: could not store the launch plan for $name" >&2; exit 1; }
   else
     lane_id=$(python3 "$HOME/lonca/bin/lane-record" "$name" "$wt" "${HC_TERMINAL_ID:-}" "$agent" "$base" "$result" "$card" \
       "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief" "$sid" "$browser" \
-      "$slow" "$smol" "$plan_tools") || exit 1
+      "$slow" "$smol" "$plan_tools" "$plan_effort") || exit 1
   fi
   [ $resume = 1 ] || rm -f "$result.ack"   # an earlier run's confirmation must not count
   set -- "$@" --label "lonca.run=$ltmp"
