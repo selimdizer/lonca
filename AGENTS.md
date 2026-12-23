@@ -6,7 +6,7 @@
 - Model routing (`~/lonca-local/routing.md` if it exists, else `~/lonca/routing.md`) and implementation details inside an approved brief are yours to choose; say what you chose in one line.
 
 ## Hard limits
-- Git: commit and push only your own branch, then open a PR. Never push `main`/`master` directly (push a branch and open a PR). No force-push, no `reset --hard`, no `git clean`, no rebase of shared branches. Delete no branches except your own after they merged. Never skip git hooks (`--no-verify`).
+- Git: commit and push only your own branch, then open a PR. Never push `main`/`master` directly (push a branch and open a PR). No force-push (one exception: in a project whose `.lonca.toml` sets `allow_force_with_lease = true`, a lane may run exactly `git push --force-with-lease=<branch>:<sha> origin <branch>` on its own branch, never on the default or another branch), no `reset --hard`, no `git clean`, no rebase of shared branches. Delete no branches except your own after they merged. Never skip git hooks (`--no-verify`).
 - Never rename (`git branch -m`) the head branch of an open PR: GitHub closes the PR. Stage files by path, never `git add -A`.
 - Merging: never merge a PR yourself unless the owner approved that PR in the conversation (or the project's `auto_merge` setting allows its tier). Run the checks first: CI, verification, cross-family review and security for the exact head; `merge-pr` runs them and then merges.
 - No AI traces in any PR, issue, comment or commit message, in any project: no AI tool or model names as authors or reviewers, no "Generated with", no co-author lines. Describe checks without naming the tools ("independent review: approved").
@@ -24,6 +24,7 @@
 - Work that reaches other projects or the whole machine (stopping or removing containers you did not start, cleanup runs, killing processes, removing packages or users, freeing disk): label your session first (`hc label $HC_TERMINAL_ID lonca.role=machine lonca.does="<what>"`), tell every session `leads` lists what you will do and wait for objections (`hc send <address> "NOTICE from <you>: …"`), then tell them what you did.
 
 ## How to work
+- One work list: the board (Kanzo, or the one the project uses) holds every piece of work. Search it before you create a card, done cards included. A GitHub issue only for work someone outside the board must see (a teammate, a client); `kanzo-sync` gives it its card, so don't open a second one. Small internal work is a card only. With `board = "none"` in `.lonca.toml`, the project's files are the list: the questions ledger, briefs and reports.
 - Changelog entries go in a `changelog.d/<card number>.<added|changed|fixed|removed|security>.md` fragment, never in `CHANGELOG.md`.
 - Wait for CI with `gh pr checks <n> --watch` or `gh run watch --exit-status`, and for new comments on a PR or issue with `~/lonca/bin/gh-wait-comments <repo> <n> --timeout <seconds>` (conditional requests: a 304 does not count against the limit); never a sleep loop over `gh api` (5000 requests/h).
 - Smallest change that fully solves the task. No speculative options, wrappers or "for later" code.

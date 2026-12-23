@@ -33,6 +33,7 @@ from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 import lonca_done, lonca_stuck, lonca_secrets
+from lonca_plugins import forget as forget_plugins
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use,
                             lane_work, hc_call, hc_term, hc_terminals, stale_shells, worktree_removal_reason,
@@ -74,6 +75,9 @@ def work_of(term, rec):
                    if term.get("address") and t.get("parent") == term["address"] and t.get("state") == "live"]
 
 
+removed_copies = []   # their plugin records are dropped after the lane's state lock: that waits for Claude's own lock
+
+
 def remove_read_copy(rec, term):
     """Remove a read lane's detached copy of origin's head: only the exact folder `lane` recorded, and only when clean
     (no --force: git keeps a changed one)."""
@@ -90,6 +94,8 @@ def remove_read_copy(rec, term):
         result = git(rec["repo"], "worktree", "remove", "--", str(wt))
         if result.returncode:
             reason = result.stderr.strip() or "Git refused removal"
+        else:
+            removed_copies.append(wt)
     if reason:
         line = f"kept worktree {wt}: {reason}"
         print(line)
@@ -346,7 +352,7 @@ def close_if_empty(rec):
             return False
         if branch:
             git(main, "branch", "-D", branch)   # never pushed and empty
-        lines = [msg] + remove_lane_containers([rec]) + release_temp(rec)
+        lines = [msg, *filter(None, [forget_plugins(wt)])] + remove_lane_containers([rec]) + release_temp(rec)
         for line in lines[1:]:
             print(line)
         log(lines)
@@ -685,6 +691,9 @@ for _, rec in lanes:
             closed = {"closed": True, "closed_by": "lane-watch", "closed_at": time.time()}
             rec.update(closed)
             save(state_path, {**current, **state, **closed})
+    while removed_copies:
+        if line := forget_plugins(removed_copies.pop()):
+            log([line])
     if not rec.get("closed") and not rec.get("paused"):
         release_ended(rec, starting, rec.get("done") or
                       bool(notified_causes(previous) & {"terminal-gone", "terminal-finished"}))

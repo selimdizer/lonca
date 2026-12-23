@@ -202,6 +202,7 @@ case $agent in
 esac
 # A project may cap its lanes lower (or higher) than 16G: a full web test run hit the shared cap and kept being killed.
 mmax=$("$HOME/lonca/bin/lonca-project" --memory-max "$repo") || exit 1
+lease=$("$HOME/lonca/bin/lonca-project" --force-with-lease "$repo") || exit 1   # allow_force_with_lease in the marker
 # Claude lanes compact at the project's window (default 400k), whatever the model's own default; Codex/omp lanes get none (lonca#1960)
 cw=; case $agent in claude:*) cw=$("$HOME/lonca/bin/lonca-project" --context-window "$repo") || exit 1 ;; esac
 # /tmp is RAM (tmpfs): agent temp files, Go builds and Node caches go to disk
@@ -232,6 +233,7 @@ if [ $resume = 1 ]; then card=$r_card; else card=$(python3 "$HOME/lonca/bin/kanz
 prompt="$prompt Wait for CI with gh pr checks <n> --watch or gh run watch --exit-status, never a sleep loop over the GitHub API (5000 requests/h). For new comments on a PR or issue, run ~/lonca/bin/gh-wait-comments <repo> <n> --timeout 1800: it uses conditional requests (a 304 does not count against the limit) and gives up when the timeout runs out."
 prompt="$prompt Never print secret files or the values of secret-looking env names (*_KEY, *_SECRET, *_TOKEN, *PASSWORD*) in a command or the report: name them instead."
 prompt="$prompt Change files with your edit and write tools, never with an interpreter heredoc, sed -i or a > rewrite; keep scratch files under \$TMPDIR, not in the worktree; never rm the current folder or one of its parents (Claude Code stops to ask about all of these, and a lane waits there)."
+[ $ro = 1 ] || [ -z "$lease" ] || prompt="$prompt This project sets allow_force_with_lease = true: after git commit --amend or a rebase of your own commits you may replace what you pushed on your own branch, only with exactly this command: git push --force-with-lease=$branch:<sha> origin $branch, where <sha> is the full sha of the remote head your work replaces (git ls-remote origin refs/heads/$branch, and it must be a commit you pushed yourself). Every other force-push stays forbidden, and so does this one on any other branch. A replaced head needs its checks again."
 prompt="$prompt Stay inside this project: no other project's Kanzo cards (never project \"all\" or another slug) and no other project's files or past sessions."
 prompt="$prompt Your shell calls do not share variables: to keep one for later calls, append an export line to the file \$LONCA_LANE_ENV (e.g. your own test database URL; never real credentials). If a later call does not see it, start that call with: . \"\$LONCA_LANE_ENV\""
 

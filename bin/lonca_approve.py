@@ -221,12 +221,13 @@ def parse(text, i=0, closer=None):
 
 class Lane:
     """What an approval is judged against: the worktree, the lane's own branch and the project's settings."""
-    def __init__(self, worktree, branch, base="main", protected=(), commands=None, secret_files=(), base_commit=None, origin=(), outer=""):
+    def __init__(self, worktree, branch, base="main", protected=(), commands=None, secret_files=(), base_commit=None, origin=(), outer="", lease=False):
         self.wt = os.path.realpath(worktree)
         self.branch, self.base = branch, base
         self.protected = {"main", "master", base, *protected}
         self.commands = DEFAULT_COMMANDS if commands is None else commands
         self.secret_files = {os.path.realpath(f).casefold() for f in secret_files}
+        self.lease = lease   # the project's allow_force_with_lease
         self.start_cwd = ""   # where the call began, as recorded
         self.base_commit, self.origin, self.outer = base_commit, list(origin), outer   # as they were when the lead started the lane
 
@@ -507,8 +508,15 @@ def git_command(lane, cwd, args):
         if rest != ([] if "--abort" in flags else [f"origin/{lane.base}"]):
             refuse(f"only `git merge origin/{lane.base}`")
     elif sub == "push":
-        flags, rest = split(args, "uq", long=("--set-upstream",))
-        if rest not in (["origin", lane.branch], ["origin", "HEAD"]):
+        if args and args[0].startswith("--force-with-lease"):
+            if not lane.lease:
+                refuse("`git push --force-with-lease`: the project does not set allow_force_with_lease = true")
+            expected = args[0].removeprefix(f"--force-with-lease={lane.branch}:")
+            if args[1:] != ["origin", lane.branch] or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", expected):
+                refuse(f"only `git push --force-with-lease={lane.branch}:<full sha> origin {lane.branch}`")
+            if git_output(cwd, "symbolic-ref", "refs/remotes/origin/HEAD") == f"refs/remotes/origin/{lane.branch}":
+                refuse(f"{lane.branch} is the remote's default branch")
+        elif split(args, "uq", long=("--set-upstream",))[1] not in (["origin", lane.branch], ["origin", "HEAD"]):
             refuse(f"only `git push [-u] origin {lane.branch}`: no force, no other branch, ref or remote")
         if found := differing(lane, lambda rel, full: ci_config(rel)):
             refuse(f"the push would run changed CI configuration ({found})")

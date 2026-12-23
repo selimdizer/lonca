@@ -270,6 +270,30 @@ def claude_context_window(home):
     print("claude_context_window: default, override and refusals read")
 
 
+def force_with_lease(home):
+    """lonca#358: `lonca-project --force-with-lease` prints true only for the boolean; off without the key or a marker."""
+    root = home / "proj"
+    root.mkdir()
+    env = fixture_env(home)
+    fallback = ("import runpy, sys; sys.modules['tomllib'] = None; sys.argv = sys.argv[1:]; "
+                "runpy.run_path(sys.argv[0], run_name='__main__')")   # Python < 3.11 reads the key by hand
+    for start in ((), (sys.executable, "-c", fallback)):
+        def read():
+            return run(*start, SRC / "bin/lonca-project", "--force-with-lease", root, env=env, ok=False)
+        (root / ".lonca.toml").unlink(missing_ok=True)
+        assert read().returncode == 0 and not read().stdout
+        for text, want in (("", ""), ("allow_force_with_lease = false", ""), ("allow_force_with_lease = true  # amend", "true"),
+                           ("[lane]\nallow_force_with_lease = true", "")):
+            (root / ".lonca.toml").write_text(f'name = "p"\n{text}\n')
+            r = read()
+            assert r.returncode == 0 and r.stdout.strip() == want, (start, text, r.stdout, r.stderr)
+        for bad in ('"true"', "1"):
+            (root / ".lonca.toml").write_text(f'name = "p"\nallow_force_with_lease = {bad}\n')
+            r = read()
+            assert r.returncode and "true or false" in r.stderr and "Traceback" not in r.stderr, (start, bad, r.stderr)
+    print("allow_force_with_lease: off by default, on only for true")
+
+
 def lane_memory_max(home):
     """`lonca-project --memory-max` reads the marker's cap and refuses a typo instead of silently using 16G."""
     root = home / "proj"
@@ -344,7 +368,7 @@ os.kill(os.getppid(), signal.SIGKILL)
 # rmtemp fixtures need a known system temp root, not the calling lane's own TMPDIR.
 base = Path(tempfile.mkdtemp(dir="/tmp")).resolve()
 try:
-    for t in (kanzo_set, memory_group, rmtemp, fallback_home, claude_context_window, lane_memory_max, claude_settings, detached_status):
+    for t in (kanzo_set, memory_group, rmtemp, fallback_home, claude_context_window, force_with_lease, lane_memory_max, claude_settings, detached_status):
         home = base / t.__name__
         home.mkdir()
         t(home)

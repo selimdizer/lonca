@@ -9,6 +9,7 @@ Only dispatch when you are the lead or your brief explicitly allows it. Workers 
 
 ## Contract for every dispatch
 - Write the brief to a file first: goal, why, done-looks-like, Focus, Risks, never, quality bar, "ask if unclear". Name `~/lonca/standards/engineering.md` and `~/lonca/standards/signal.md` to read by path.
+- Name the work's card in the brief (`Card: <id>`): search the board first, create one only when none exists, and open a GitHub issue only for work someone else must see (a teammate, the client). With `board = "none"` in `.lonca.toml` the brief itself is the record.
 - One run directory per job, under its project: `RUN=~/.cache/ai-runs/<kanzo-project>/<YYYY-MM-DD>-<slug>` (e.g. `shop/<date>-cart-fix`); each lane writes its final message to `$RUN/<lane>.md`. Read that file, not the logs.
 - Run your own long jobs in the background; never poll with sleep loops. Checkers (verifier, reviewer, security-auditor) follow their agent files: every command ends before their report.
 - Writers work in their own git worktree (`$WT`). Reviewers get read-only access.

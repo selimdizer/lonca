@@ -297,6 +297,9 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
 """, SRC / "bin", repo], env=env, check=True)
     subprocess.run([sys.executable, SRC / "bin/lane-record", "lane-3", wt3, "", "fixture", "main", run / "lane-3.result",
                     "", "lane-3", repo, repo, ltemp], env=env, check=True)
+    records = home / ".claude/plugins/installed_plugins.json"
+    records.parent.mkdir(parents=True)
+    records.write_text(json.dumps({"version": 2, "plugins": {"p@m": [{"scope": "local", "projectPath": str(w)} for w in (wt3, wt4)]}}))
     r3, r = merge(3), merge(4)
     for result in (r3, r):
         assert result.returncode == 0, result.stderr
@@ -308,8 +311,27 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     elif ltemp.exists():
         assert any(line.startswith(("kept temp and containers of lane lane-3: ", f"kept temp {ltemp}: "))
                    and line.partition(": ")[2].strip() for line in r3.stdout.splitlines()), r3.stdout
+    # the merged worktree's Claude plugin record goes with it, the kept one's stays
+    rows = json.loads(records.read_text())["plugins"]["p@m"]
+    assert [row["projectPath"] for row in rows] == [str(wt4)], rows
     # terminals closed only for the removed worktree and below it: not lane-30's, not the kept lane-4's
     assert (home / "killed").read_text().split() == ["t3", "t3sub"], (home / "killed").read_text()
+    # lonca#358: an amended, force-pushed head has no evidence of its own; what was checked on the old one never carries over
+    old, amended = pr(31)
+    assert merge(31, "--dry-run").returncode == 0
+    (amended / "f31.md").write_text("changed after the checks\n")
+    git("commit", "-q", "-a", "--amend", "-m", "pr 31", cwd=amended)
+    new = git("rev-parse", "HEAD", cwd=amended)
+    git("push", "-q", "origin", "lane-31:refs/pull/31/head", cwd=repo)
+    (home / "head_31").write_text(new)
+    for opts in ((), ("--dry-run",)):
+        r = merge(31, *opts)
+        assert r.returncode == 1 and f"judged {old[:12]}, the PR head is {new[:12]}" in r.stderr and "31" not in merged(), r.stdout + r.stderr
+    for kind in ("verify", "review", "security"):
+        f = run / f"x31.{kind}.md"
+        f.write_text(f.read_text() + f.read_text().replace(old, new))
+    r = merge(31)
+    assert r.returncode == 0 and merged()[-1] == "31", r.stdout + r.stderr
     _, moved = pr(22)
     git("push", "-q", "origin", "main:refs/heads/lane-22", cwd=repo)
     r = merge(22)

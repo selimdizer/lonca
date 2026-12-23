@@ -33,7 +33,7 @@ def lonca_project(*args):
 
 
 def settings(repo):
-    """The project marker's lane_approve, approve_commands, protected_branches and secrets; anything unreadable refuses."""
+    """The project marker's lane_approve, allow_force_with_lease, approve_commands, protected_branches and secrets; anything unreadable refuses."""
     marker = lonca_project("--marker", repo)
     if not marker:
         return {}
@@ -44,17 +44,18 @@ def settings(repo):
     try:
         import tomllib
         cfg = tomllib.loads(text)
-    except ImportError:   # Python < 3.11 (macOS 3.9): one-line values of the four keys
+    except ImportError:   # Python < 3.11 (macOS 3.9): one-line values of the five keys
         cfg = {}
-        for key, value in re.findall(r"^(lane_approve|approve_commands|protected_branches|secrets)[ \t]*=[ \t]*(.*)$", text.split("\n[")[0], re.M):
+        for key, value in re.findall(r"^(lane_approve|allow_force_with_lease|approve_commands|protected_branches|secrets)[ \t]*=[ \t]*(.*)$", text.split("\n[")[0], re.M):
             try:
                 cfg[key] = json.loads(value.split(" #")[0].strip())
             except ValueError:
                 a.refuse(f"this Python cannot read {key} in {marker}: write it on one line in JSON form")
     except ValueError as e:
         a.refuse(f"{marker}: {e}")
-    if not isinstance(cfg.get("lane_approve", True), bool):
-        a.refuse(f"lane_approve in {marker} must be true or false")
+    for key in ("lane_approve", "allow_force_with_lease"):
+        if not isinstance(cfg.get(key, True), bool):
+            a.refuse(f"{key} in {marker} must be true or false")
     for key in ("approve_commands", "protected_branches", "secrets"):
         v = cfg.get(key, [])
         if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
@@ -188,7 +189,8 @@ def approve(name, rec, cfg, seen):
     hook_blocked(rec, row)
     files = [os.path.join(cfg.get("root", "/"), os.path.expanduser(f)) for f in cfg.get("secrets", []) if not re.fullmatch(r"[A-Za-z_]\w*", f)]
     lane = a.Lane(rec["worktree"], rec["branch"], rec["base"], cfg.get("protected_branches", []),
-                  cfg.get("approve_commands"), files, rec.get("base_commit"), rec.get("origin", []), rec.get("outer", ""))
+                  cfg.get("approve_commands"), files, rec.get("base_commit"), rec.get("origin", []), rec.get("outer", ""),
+                  cfg.get("allow_force_with_lease", False))
     try:
         rules = sorted({r for data in calls for r in a.classify(tool, data, row["cwd"], lane)})
     except a.Refused as e:

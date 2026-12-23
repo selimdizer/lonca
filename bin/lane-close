@@ -13,6 +13,7 @@ containers and temp folder of the lanes that ran there.
 """
 import json, os, subprocess, sys, time
 from pathlib import Path
+from lonca_plugins import forget as forget_plugins
 from lonca_registry import (find_lane, save, read_state, state_lock, registered, records, remove_lane_containers,
                             lane_work, in_lane, stop_lane_containers, stop_lane_terminal, clear_paused, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use, HC_TIMEOUT, hc_call, hc_term, hc_terminals, worktree_removal_reason,
@@ -66,6 +67,8 @@ if sys.argv[1:] == ["--free"]:   # merge-pr: the worktree path on stdin (not in 
 caller = project_of(os.getcwd())
 if merged:
     merged = os.path.realpath(merged)
+    if line := forget_plugins(merged):   # only when it is gone
+        print(line)
     lanes = list(records(registered()))
     names = set()
     for _, rec in lanes:
@@ -140,6 +143,8 @@ elif rec.get("base") == "-":   # a read lane's detached copy of origin's head: o
         else:
             r = git(rec["repo"], "worktree", "remove", "--", str(wt))
             print(f"removed the read copy {wt}" if r.returncode == 0 else f"kept {wt}: {r.stderr.strip()}")
+            if r.returncode == 0 and (line := forget_plugins(wt)):
+                print(line)
 else:
     line = remove_pushed_worktree(rec)[1]
     if line:
