@@ -2005,7 +2005,9 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         """The paused lane has no terminal until `lane --resume` starts one: `hc run` brings the new one."""
         term = at(tag, cwt, ctemp)
         put()
-        (home / "run.py").write_text("(home / 'terms.json').write_text(json.dumps(%r))" % {"lead-cwd": str(root), f"close-{tag}": term, "extra": [term]})
+        # A reboot recovery kills the shell after this hook is installed. The replacement lives under the same name.
+        (home / "run.py").write_text("(home / 'killed.json').unlink(missing_ok=True); (home / 'terms.json').write_text(json.dumps(%r))"
+                                     % {"lead-cwd": str(root), f"close-{tag}": term, "extra": [term]})
     def pausing(tag, *a):
         return subprocess.run([BIN / "lane", "--pause", f"close-{tag}", *a], cwd=home, env=env, text=True, capture_output=True)
     cwt, ctemp, res = paused_lane("pause")
