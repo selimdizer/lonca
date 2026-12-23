@@ -1,6 +1,6 @@
 {
   "name": "lonca",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "description": "Agents, skills and hooks for a Lonca project",
   "mcpServers": {
     "kanzo": {"command": "kanzo", "args": ["mcp"]},
