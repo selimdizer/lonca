@@ -229,9 +229,28 @@ def state_lock(path, *, blocking=True):
             yield True
 
 
+# What lane_key() and the removal of containers, worktrees and branches read. The record sits in the run folder, which its
+# lane writes to, so the registration keeps these values and they win over the record's.
+PINNED = ("lane_id", "earlier_runs", "name", "repo", "branch", "base", "worktree", "temp",
+          "worktree_id", "branch_created")
+
+
+def pins(rec):
+    return {k: rec[k] for k in PINNED if k in rec}
+
+
+def with_pins(rec, receipt):
+    # shortcut: a lane registered by an older Lonca has no pins and its record is trusted, drop this once no such lane is left
+    if "pinned" not in receipt:
+        return rec
+    return {**{k: v for k, v in rec.items() if k not in PINNED}, **receipt["pinned"]}
+
+
 def remember(root, kind, path):
     directory = STATE / "activity" / key(root) / kind
     receipt = {"path": str(path), "identity": identity(path)}
+    if kind == "lane":
+        receipt["pinned"] = pins(read_state(path))
     if kind == "temp":
         # A deleted directory's inode may be reused by an unrelated replacement.
         receipt["token"] = secrets.token_hex(16)
@@ -262,6 +281,12 @@ def forget_resource(root, kind, path):
 
 
 def resources(root, kind):
+    for path, _ in receipts(root, kind):
+        yield path
+
+
+def receipts(root, kind):
+    """(path, receipt) of each registered resource that is still the one registered."""
     for receipt in (STATE / "activity" / key(root) / kind).glob("*.json"):
         try:
             data = json.loads(receipt.read_bytes())
@@ -271,7 +296,7 @@ def resources(root, kind):
                     marker = path / ".lonca-temp-owner"
                     if marker.is_symlink() or not marker.is_file() or marker.read_text() != data["token"]:
                         continue
-                yield path
+                yield path, data
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):
             continue
 
@@ -279,22 +304,31 @@ def resources(root, kind):
 def rewrite_record(rec, change):
     """Change a lane's own record file atomically AND keep it registered at every instant. The registry receipt holds the file's inode:
     before the rename it also accepts the new file's identity (`alt`), after it the receipt names only the new one. A crash at any
-    point leaves a valid record that the receipt matches; nothing is truncated in place; if the receipt cannot be updated the old file stays."""
+    point leaves a valid record that the receipt matches; nothing is truncated in place; if the receipt cannot be updated the old file stays.
+    The change starts from the pinned values, and its result is what the receipt pins."""
     file = Path(rec["result"] + ".lane.json")
     receipt = STATE / "activity" / key(Path(rec["project"])) / "lane" / (key(file) + ".json")
     with state_lock(file):
         for left in file.parent.glob(file.name + ".*"):   # temp files of an earlier crashed rewrite
             left.unlink(missing_ok=True)
-        new = change(json.loads(file.read_bytes()))
-        fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=file.name + ".")
         before = receipt.read_bytes() if receipt.is_file() else None
+        try:
+            data = json.loads(before) if before is not None else None
+            damaged = data is not None and not isinstance(data.get("pinned", {}), dict)
+        except (ValueError, AttributeError):
+            damaged = True
+        if damaged:
+            sys.exit(f"lane: the registration of {file} is damaged ({receipt}); the record was not changed")
+        new = change(with_pins(json.loads(file.read_bytes()), data or {}))
+        if data is not None:
+            data["pinned"] = pins(new)
+        fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=file.name + ".")
         try:
             with os.fdopen(fd, "w") as out:
                 json.dump(new, out)
                 out.flush()
                 os.fsync(out.fileno())
             os.chmod(tmp, file.stat().st_mode & 0o777)
-            data = json.loads(before) if before is not None else None
             if data is not None:
                 save(receipt, {**data, "alt": [identity(file), identity(Path(tmp))]}, sync=True)   # both: a chained crash keeps the lane registered
             try:
@@ -305,7 +339,7 @@ def rewrite_record(rec, change):
                 raise
             if data is not None:
                 try:
-                    save(receipt, {"path": data["path"], "identity": identity(file)}, sync=True)
+                    save(receipt, {"path": data["path"], "identity": identity(file), "pinned": data["pinned"]}, sync=True)
                 except OSError:
                     pass   # the receipt still accepts the new file through `alt`
         finally:
@@ -314,6 +348,7 @@ def rewrite_record(rec, change):
 
 
 _reported_rejected_records = set()
+_reported_changed_records = set()
 
 
 def _skipped(file, why):
@@ -323,14 +358,23 @@ def _skipped(file, why):
         print(f"skipped lane record {file}: {why}", file=sys.stderr)
 
 
-def read_lane_record(file):
-    """Read one lane record, including older ones that lack optional fields; a rejected one is reported once."""
+def read_lane_record(file, receipt=None):
+    """Read one lane record, including older ones that lack optional fields; a rejected one is reported once. With its
+    registry receipt the pinned fields come from there, and a record that differs is reported once."""
     strings = ("name", "worktree", "result", "repo", "project", "temp", "base", "branch",
                "card", "agent", "lead", "brief", "check_of", "session", "start_head")
     try:
         rec = json.loads(file.read_bytes())
         if not isinstance(rec, dict):
             return _skipped(file, "not a JSON object")
+        if receipt and "pinned" in receipt:
+            if not isinstance(receipt["pinned"], dict):
+                return _skipped(file, "its registration is damaged")
+            changed = [k for k in PINNED if rec.get(k) != receipt["pinned"].get(k)]
+            if changed and file not in _reported_changed_records:
+                _reported_changed_records.add(file)
+                print(f"lane record {file} was changed after its registration: {', '.join(changed)}; using the registered values", file=sys.stderr)
+            rec = with_pins(rec, receipt)
         for field in strings:
             if field in rec:
                 value = rec[field]
@@ -353,8 +397,8 @@ def records(projects, *, unwatched=None):
     required = {"name", "worktree", "result", "repo", "project", "temp", "base", "branch"}
     for root, project in projects.items():
         name = None
-        for file in resources(root, "lane"):
-            rec = read_lane_record(file)
+        for file, receipt in receipts(root, "lane"):
+            rec = read_lane_record(file, receipt)
             if rec is None:
                 continue
             missing = required - rec.keys()
@@ -480,7 +524,7 @@ def _retire_group(rows, new):
             _carry(survivor[1], [run for run in _earlier(rec) if run["lane_id"]])   # first: a failure leaves both records
             with state_lock(file):
                 os.replace(file, aside)
-        except (OSError, ValueError) as e:   # another command moved it first, or a folder is not writable: leave it, say so
+        except (OSError, ValueError, SystemExit) as e:   # another command moved it first, a folder is not writable, or a registration is damaged: leave it, say so
             print(f"lane {rec['name']}: left the record {file} in place: {getattr(e, 'strerror', None) or e}", file=sys.stderr)
             continue
         forget_resource(rec["project"], "lane", file)

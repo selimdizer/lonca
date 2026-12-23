@@ -836,6 +836,18 @@ runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
     assert not owned_tree.exists() and "deleted lane branch owned" in out, out
     assert set(json.loads(prunable_state.read_text())) == {str(root)}
     assert "refs/heads/owned" not in run("git", "-C", root, "show-ref"), out
+    # lonca#1956: a lane that marks someone else's branch as its own creation in its record does not get it deleted
+    borrowed_tree, borrowed_temp = wt_base / "borrowed", temp / "lane-borrowed"
+    run("git", "-C", root, "worktree", "add", "-qb", "borrowed", borrowed_tree, revisions[0])
+    borrowed_temp.mkdir()
+    run(BIN / "lane-record", "lane-borrowed", borrowed_tree, "lead-1", "fixture", "main",
+        result.parent / "borrowed", "", "borrowed", root, root, borrowed_temp, "0")
+    borrowed = result.parent / "borrowed.lane.json"
+    borrowed.write_text(json.dumps({**json.loads(borrowed.read_text()), "branch_created": True}))
+    gh.write_text("#!/bin/sh\necho '" + json.dumps([{**prs[-1], "headRefName": "borrowed", "number": 3}]) + "'\n")
+    out = run(BIN / "ai-cleanup")
+    assert not borrowed_tree.exists() and "deleted lane branch" not in out, out
+    assert "refs/heads/borrowed" in run("git", "-C", root, "show-ref"), out
     run("git", "-C", root, "remote", "remove", "cleanup")
     for bad in (wt, wt / "inside"):   # a worktree, or a folder in one, is not a dedicated temp dir
         (home / ".config/lonca/config.toml").write_text(f'tmpdir = "{bad}"\n')
@@ -1535,6 +1547,12 @@ esac
     def edit(tag, **fields):
         f = close_record(tag)
         f.write_text(json.dumps(dict(json.loads(f.read_text()), **fields)))
+
+    def register(f, pinned=True):   # a hand-made record: its registration takes the values it holds; pinned=False: as an older Lonca wrote it
+        run("python3", "-c", "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import lonca_registry as r; "
+            "root, f = map(Path, sys.argv[2:4]); r.remember(root, 'lane', f); "
+            "p = r.STATE / 'activity' / r.key(root) / 'lane' / (r.key(f) + '.json'); d = r.read_state(p); "
+            "sys.argv[4] == 'False' and (d.pop('pinned'), r.save(p, d))", BIN, root, f, str(pinned))
     ended = {}
     for tag in ("gone", "gonedirty", "fresh", "visited", "cwd", "env", "twin", "merged"):
         ended[tag] = new_lane(tag)
@@ -1552,6 +1570,7 @@ esac
         volumes.write(f"v-twin-live\tlonca-run-{twin_live_id}\nv-legacy\tlonca-lane-close-merged\n")
     f = Path(str(ores) + ".lane.json")
     f.write_text(json.dumps(dict(json.loads(f.read_text()), name="close-twin", started=time.time() - 3600)))   # two records of one name, as an older `lane` left them (a new start retires the first)
+    register(f)
     outsiders = []
     state = lambda: {tag: (cwt.is_dir(), ctemp.is_dir()) for tag, (cwt, ctemp) in ended.items()}
     removed_volumes = lambda: sorted(l.split()[-1] for l in docker_log.read_text().splitlines() if l.startswith("volume rm"))
@@ -1980,6 +1999,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
                                   "p.write_text(json.dumps({'closed': True, 'closed_by': 'lead', 'close_reason': 'r'}))" % str(state_of(ctemp)))
     # the lane is named race-lane for the stub's hook
     f = Path(str(home / ".cache/ai-runs/test/close-race/result") + ".lane.json"); d = json.loads(f.read_text()); d["name"] = "race-lane"; f.write_text(json.dumps(d))
+    register(f)
     calls.write_text("")
     terms.write_text(json.dumps({"lead-cwd": str(root)}))
     out = run(BIN / "lane-watch")
@@ -2187,6 +2207,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     old_record = json.loads(close_record("ot").read_text())
     old_record.pop("lane_id")
     close_record("ot").write_text(json.dumps(old_record))
+    register(close_record("ot"), pinned=False)
     calls.write_text("")
     arrive("ot", cwt, ctemp_ot)
     r = resuming("ot", str(fix))
@@ -2609,6 +2630,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     def refused(tag, agent, why, **fields):
         cwt, ctemp, res = paused_lane(tag)
         edit(tag, **fields)
+        register(close_record(tag))
         put(**{f"close-{tag}": at(tag, cwt, ctemp)})
         calls.write_text("")
         r = handing(tag, agent)
