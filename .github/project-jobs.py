@@ -2561,6 +2561,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     def refused(tag, agent, why, **fields):
         cwt, ctemp, res = paused_lane(tag)
         edit(tag, **fields)
+        register(close_record(tag))
         put(**{f"close-{tag}": at(tag, cwt, ctemp)})
         calls.write_text("")
         r = handing(tag, agent)
