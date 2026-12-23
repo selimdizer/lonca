@@ -1634,19 +1634,19 @@ path.write_text(json.dumps(data))
     finally:
         kanzo.unlink()
     # lonca#1750: a lane start killed during the wait leaves at most a stale temp file, which the next cleanup removes
-    kanzo.write_text('#!/bin/sh\nsleep 2; echo killed-late-text >&2; exit 1\n')
+    kanzo.write_text('#!/bin/sh\n: >"$HOME/kstarted"; sleep 2; echo killed-late-text >&2; exit 1\n')
     kanzo.chmod(0o755)
     try:
         proc = subprocess.Popen([SRC / "bin/lane", repo, "feat/killed", "omp:example/small", carded,
                                  home / ".cache/ai-runs/fixture/run/killed.result", main],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 env={**os.environ, "LONCA_KANZO_WAIT": "30"})
-        for _ in range(100):
-            if [p for p in klog.parent.iterdir() if p.name.startswith("kanzo-sync.log.")]:
+        for _ in range(600):   # the job itself runs: the first kanzo-sync.log.* file is the waiter's, made before the job starts
+            if (home / "kstarted").exists():
                 break
             time.sleep(0.05)
         else:
-            raise AssertionError("lane start made no kanzo temp file")
+            raise AssertionError("the lane start never ran kanzo-sync")
         proc.kill()
         proc.wait(timeout=10)
         for _ in range(100):
