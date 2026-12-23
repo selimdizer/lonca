@@ -9,7 +9,7 @@ Pending changes are in `changelog.d/` (one fragment per PR); the release step fo
 
 ## [0.9.3] - 2026-12-23
 
-Lanes killed by a host reboot resume their session; role efforts are kept on resume and the lead gets its effort on its start command; lane records can no longer steer another lane's cleanup; opt-in `--force-with-lease` on a lane's own branch; stale plugin records of removed worktrees are pruned; macOS CI runs weekly instead of per pull request.
+On Linux, `lane --resume` can recover lanes left as a bare shell by a host reboot; role efforts are kept on resume and the lead gets its effort on its start command; lane records can no longer steer another lane's cleanup; opt-in `--force-with-lease` on a lane's own branch; stale plugin records of removed worktrees are pruned; macOS CI runs weekly instead of per pull request.
 
 ### Added
 
