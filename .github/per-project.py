@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A throwaway home, nested repos, a linked worktree and an unrelated checkout."""
 import time
+import hashlib
 import json
 import re
 import os
@@ -495,6 +496,9 @@ if args[:2] == ["marketplace", "add"]:
 elif args[:2] == ["install", "lonca@lonca"]:
     data.setdefault("enabledPlugins", {})["lonca@lonca"] = True
     installed.touch()
+elif args[:2] == ["update", "lonca@lonca"]:
+    installed.write_text("updated")
+    sys.exit(0)   # leaves the settings alone
 elif args[:2] == ["uninstall", "lonca@lonca"]:
     data["enabledPlugins"].pop("lonca@lonca")
     installed.unlink()
@@ -564,6 +568,10 @@ p.write_text(json.dumps(data))
     git(host, "worktree", "remove", external)
     (root / "CLAUDE.local.md").write_text("root notes\n")
     lonca("init", root)
+    record = home / ("plugin-test-" + hashlib.sha256(bytes(a)).hexdigest())
+    assert record.read_text() == ""   # installed, nothing to update
+    lonca("init", root)
+    assert record.read_text() == "updated"   # an installed plugin follows ~/lonca's version
     assert (home / ".cache/lonca/tmp/.lonca-tmpdir").is_file()   # init adopts Lonca's temp folder for ai-cleanup
     # no folder given: inside a registered project the project is used, in any other git repo its top level
     assert f"no folder given, using {root}" in lonca("init", cwd=a)

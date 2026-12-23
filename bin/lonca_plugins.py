@@ -6,6 +6,7 @@ off in the main checkout's settings.local.json (Claude Code 2.1.355), so this ed
 Cache version folders are left to Claude: at its next start it marks the ones no record names and deletes them 14 days later.
 """
 import contextlib
+import fcntl
 import json
 import os
 import shutil
@@ -32,32 +33,60 @@ def gone(path):
     return False
 
 
+def take(lock):
+    """An open descriptor of the lock folder when it is ours, else None. A stale folder is taken over in place, never removed:
+    every step acts on the folder we opened and judged, so a fresh lock that replaces it meanwhile is not touched."""
+    try:
+        os.mkdir(lock)
+        made = True
+    except FileExistsError:
+        made = False
+    try:
+        fd = os.open(lock, os.O_RDONLY)   # while it is open its inode number is not used again
+    except FileNotFoundError:   # released meanwhile
+        return None
+    try:
+        if made or os.fstat(fd).st_mtime < time.time() - LOCK_STALE:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # one Lonca process at a time; it ends with its holder
+            except BlockingIOError:
+                raise
+            except OSError:
+                pass   # shortcut: no flock on folders (NFS), so two takers of one stale lock can meet; when a home on NFS needs it
+            os.utime(fd)   # fresh again, for Claude too
+            if os.path.samestat(os.fstat(fd), os.stat(lock)):
+                return fd
+    except (BlockingIOError, FileNotFoundError):
+        pass
+    except BaseException:
+        os.close(fd)
+        raise
+    os.close(fd)
+    return None
+
+
 @contextlib.contextmanager
 def claude_lock(file):
-    """Claude's lock for this file, by its rules (the `proper-lockfile` package, measured on Claude Code 2.1.355): the folder
-    `<file>.lock` beside the file's own name, links not followed; one whose mtime is over 10 s old is stale and taken over.
-    It names no owner. Claude waits about 3 s for it and then writes without it: hold it far shorter than that."""
+    """Claude's lock for this file, by its rules (measured on Claude Code 2.1.355): the folder `<file>.lock` beside the file's own
+    name; one whose mtime is over 10 s old is stale and taken over. A linked file is not resolved, unlike the default of the
+    `proper-lockfile` package it resembles: Claude waits for a lock beside the link, ignores one beside the target, and its write
+    replaces the link. The folder names no owner. Claude waits about 3 s for it and then writes without it: hold it far shorter."""
     lock = f"{file}.lock"
     end = time.monotonic() + LOCK_WAIT
-    while True:
-        try:
-            os.mkdir(lock)
-            break
-        except FileExistsError:
-            with contextlib.suppress(FileNotFoundError):   # released meanwhile
-                if os.stat(lock).st_mtime < time.time() - LOCK_STALE:
-                    os.rmdir(lock)
-                    continue
-            if time.monotonic() > end:
-                raise ValueError(f"Claude's lock {lock} is held") from None
-            time.sleep(0.05)
-    mine = os.stat(lock).st_ino
+    while (fd := take(lock)) is None:
+        if time.monotonic() > end:
+            raise ValueError(f"Claude's lock {lock} is held")
+        time.sleep(0.05)
     try:
         yield
     finally:
-        with contextlib.suppress(FileNotFoundError):
-            if os.stat(lock).st_ino == mine:   # else we were stopped for over 10 s and another process took it over
+        try:
+            if os.path.samestat(os.fstat(fd), os.stat(lock)):   # else we were stopped for over 10 s and Claude took it over
                 os.rmdir(lock)
+        except FileNotFoundError:
+            pass
+        finally:
+            os.close(fd)
 
 
 def split(data, below):

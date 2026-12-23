@@ -98,6 +98,62 @@ def main(home):
     r = lonca(LONCA_PLUGIN_LOCK_WAIT="5")   # turns 10 s old while the prune waits
     assert r.returncode == 0 and "removed 3 " in r.stdout and not lock.exists(), (r.stdout, r.stderr)
 
+    # another process takes the stale lock over just before we act on it: its fresh lock stays and nothing changes
+    reset()
+    lock.mkdir()
+    os.utime(lock, (0, 0))
+    r = subprocess.run([sys.executable, "-c", '''import os, sys
+sys.path.insert(0, sys.argv[1])
+import lonca_plugins as p
+lock, swapped = str(p.records_file()) + ".lock", []
+def late(call):
+    def wrapped(*args, **kw):
+        if not swapped:
+            swapped.append(1)
+            os.rename(lock, lock + ".old")
+            os.mkdir(lock)
+        return call(*args, **kw)
+    return wrapped
+os.rmdir, os.utime = late(os.rmdir), late(os.utime)
+try:
+    p.prune()
+except ValueError as error:
+    print(len(swapped), error)
+''', SRC / "bin"], env=env, capture_output=True, text=True)
+    assert r.stdout.startswith("1 Claude's lock") and lock.is_dir() and file.read_bytes() == before, (r.stdout, r.stderr)
+
+    # many processes find the same stale lock: one at a time holds it (each system call is slowed to widen every window)
+    reset()
+    taker = '''import os, random, sys, time
+sys.path.insert(0, sys.argv[1])
+import lonca_plugins as p
+def slow(call):
+    def wrapped(*args, **kw):
+        time.sleep(random.random() / 200)
+        return call(*args, **kw)
+    return wrapped
+for name in ("stat", "rmdir", "utime"):
+    setattr(os, name, slow(getattr(os, name)))
+print("ready", flush=True)
+sys.stdin.readline()
+with p.claude_lock(p.records_file()):
+    os.close(os.open(sys.argv[2], os.O_CREAT | os.O_EXCL))   # fails when another holder is inside
+    time.sleep(0.01)
+    os.unlink(sys.argv[2])
+'''
+    for _ in range(10):
+        lock.mkdir()
+        os.utime(lock, (0, 0))
+        takers = [subprocess.Popen([sys.executable, "-c", taker, SRC / "bin", home / "inside"], env={**env, "LONCA_PLUGIN_LOCK_WAIT": "30"},
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(8)]
+        for t in takers:
+            assert t.stdout.readline() == "ready\n"
+        for t in takers:
+            t.stdin.write("\n")
+            t.stdin.flush()
+        errors = [t.communicate(timeout=60)[1] for t in takers]
+        assert not any(t.returncode for t in takers) and not lock.exists(), errors
+
     # a record written while the new file was being built is kept: the build starts over on the file as it is then
     reset()
     r = subprocess.run([sys.executable, "-c", '''import json, sys
@@ -118,7 +174,7 @@ print(len(p.prune()[0]), len(calls))
     assert read()["plugins"]["p@m"] == [*kept, record(here, "2.0.0")], read()
     assert not [f.name for f in plugins.iterdir() if f.name not in (file.name, file.name + ".lonca.bak")]
 
-    # a linked file: Claude's lock sits beside the link, not beside its target, and the link stays
+    # a linked file: Claude's lock sits beside the link, not beside its target (measured on 2.1.355), and the link stays
     reset()
     target = home / "target.json"
     file.rename(target)
