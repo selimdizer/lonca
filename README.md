@@ -115,11 +115,11 @@ after an upgrade or when something looks off: it checks the required tools and v
 the timers, the state of `~/lonca` (dirty, off `main`, ahead of or behind `origin/main`) and each project's plugin
 version, prints one fix line per problem and changes nothing (exit 0 when healthy). It never fetches, so "equal to
 `origin/main`" compares against the last fetch; the report shows how old that fetch is (run `git fetch` to compare).
-In a checkout of Lonca itself it also asks GitHub (`gh`, at most 5 s) for the weekly macOS run and reports a failed one, or none in 8 days.
+In a checkout of Lonca itself it also asks GitHub (`gh`, at most 5 s per question) for the weekly macOS run and reports a failed one, or none in 8 days: a problem for who can push to the repository, information for everyone else.
 Run `lonca init <folder>`
 in your shell, or tell your lead **“set this up for Lonca.”** The bundled `lonca` skill walks through
 agent selection and reports which guards are active. Each project's init registers the `~/lonca` marketplace with local scope;
-run again (or through `lonca migrate`), it updates the project's plugin to the version of `~/lonca`.
+run again (or through `lonca migrate`), it updates the project's plugin to the version of `~/lonca` (a failed update is a warning; the setup goes on).
 Outside a project, a plain terminal session starts without Lonca. Run `lonca init <folder>` there, or
 open the folder from Herdr to see the setup hint when the session starts.
 

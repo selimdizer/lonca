@@ -390,7 +390,11 @@ class Project:
             raise ValueError(f"{PLUGIN} disabled in {path}")
         installed = plugin_installed(repo)
         if installed and values.get("enabledPlugins", {}).get(PLUGIN):
-            plugin_cmd(repo, "update", PLUGIN, "--scope", "local")   # to ~/lonca's version; leaves the settings alone
+            try:
+                plugin_cmd(repo, "update", PLUGIN, "--scope", "local")   # to ~/lonca's version; leaves the settings alone
+            except subprocess.CalledProcessError:   # the installed version keeps working
+                print(f"warning: the Lonca plugin in {repo} was not updated and stays at its version; retry with: "
+                      f"cd {shlex.quote(str(repo))} && claude plugin update {PLUGIN} --scope local", file=sys.stderr)
             return
         entry = self.remember(path)
         if not installed:

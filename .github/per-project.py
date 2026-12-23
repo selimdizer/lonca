@@ -490,6 +490,8 @@ if args == ["list", "--json"]:
     print(json.dumps([{"id": "lonca@lonca", "scope": "local", "projectPath": str(Path.cwd())}] if installed.exists() else []))
     sys.exit(0)
 assert args[-2:] == ["--scope", "local"] or args[-3:] == ["--scope", "local", "--keep-data"]
+if Path(f"{args[0]}-fails").exists():
+    sys.exit("Plugin source unavailable")
 data = json.loads(p.read_bytes()) if p.exists() else {}
 if args[:2] == ["marketplace", "add"]:
     data.setdefault("extraKnownMarketplaces", {})["lonca"] = {"source": {"source": "directory", "path": args[2]}}
@@ -1849,6 +1851,45 @@ user.write_text(re.sub(rf"(?m)^\\[mcp_servers\\.{name}(\\.env)?\\]\\n(?:(?!\\[).
     assert not state.exists() and json.loads(deferred.read_bytes())["mcpServers"] == {"personal": {}}
 
 
+def failed_plugin_update(base):
+    """A plugin update that fails is a warning: the setup in that folder and the rest of a migration go on. A failed install stops."""
+    home = base / "update-home"
+    home.mkdir()
+    (home / "lonca").symlink_to(SRC, target_is_directory=True)
+    env = dict(os.environ, **fixture_home(home))
+    script, repos = SRC / "bin/lonca", [home / "Work" / name for name in ("a", "b b", "c")]
+    for repo in repos:
+        repo.mkdir(parents=True)
+        git(repo, "init", "-q")
+        run(script, "init", repo, env=env)
+    link = home / ".copilot/copilot-instructions.md"   # what the last step of a migration removes
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(home / "lonca/AGENTS.md")
+    (repos[1] / "update-fails").touch()
+    settings = [repo / ".claude/settings.local.json" for repo in repos]
+
+    def spoil():   # setup writes this key again
+        for file in settings:
+            file.write_text(json.dumps({k: v for k, v in json.loads(file.read_bytes()).items() if k != "attribution"}))
+
+    spoil()
+    r = subprocess.run([script, "migrate"], env=env, cwd=home, capture_output=True, text=True)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert all("attribution" in json.loads(file.read_bytes()) for file in settings)
+    assert not link.is_symlink()
+    warning, = [line for line in r.stderr.splitlines() if line.startswith("warning:")]
+    assert str(repos[1]) in warning and f"cd {shlex.quote(str(repos[1]))} && claude plugin update lonca@lonca --scope local" in warning, warning
+    assert "Plugin source unavailable" in r.stderr
+    spoil()
+    r = subprocess.run([script, "init", repos[1]], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and "warning:" in r.stderr and "attribution" in json.loads(settings[1].read_bytes()), (r.stdout, r.stderr)
+    fresh = home / "fresh"
+    fresh.mkdir()
+    git(fresh, "init", "-q")
+    (fresh / "install-fails").touch()
+    run(script, "init", fresh, env=env, ok=False)
+
+
 def overlapping_hooks(base):
     home = base / "hook-home"
     home.mkdir()
@@ -1903,6 +1944,7 @@ if __name__ == "__main__":
         overlapping_hooks(base)
         off_switch(base)
         test(base)
+        failed_plugin_update(base)
         codex_lead(base)
         other_clis(base)
         migration(base)

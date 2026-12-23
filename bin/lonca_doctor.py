@@ -589,7 +589,8 @@ def force_with_lease_check():
 
 def weekly_macos_check():
     """In a checkout of Lonca itself: the weekly macOS smoke run, which nobody is told about when it fails or when GitHub turns
-    its schedule off. Without gh, a login or a network it is not checked; that is never a FAIL."""
+    its schedule off. Without gh, a login or a network it is not checked; that is never a FAIL. Every ~/lonca is such a
+    checkout, so a bad run is a FAIL only for who can push to the repository; for others it is information."""
     if not re.search(rf"github\.com[:/]{REPO}(\.git)?/?$", stdout("git", "config", "--get", "remote.origin.url") or ""):
         return
     print("weekly macOS run")
@@ -603,6 +604,14 @@ def weekly_macos_check():
     if runs is None:
         info("not checked: gh gave no answer (not installed, not logged in or no network)")
         return
+
+    def bad(message, fix):
+        p = run("gh", "api", f"repos/{REPO}", "--jq", ".permissions.push", timeout=5)
+        if p and p.returncode == 0 and p.stdout.strip() == "true":
+            fail(message, fix)
+        else:
+            info(f"{message} (for Lonca's maintainers, nothing to fix here)")
+
     since = time.time() - 8 * 86400
     if not runs or runs[0][0] < since:
         # the schedule itself may be younger than its first run
@@ -610,13 +619,13 @@ def weekly_macos_check():
         if added and int(added) > since:
             info("no scheduled run yet: the schedule was added less than 8 days ago")
         else:
-            fail("no scheduled macOS run in 8 days: GitHub may have turned the schedule off", f"gh workflow enable check.yml -R {REPO}")
+            bad("no scheduled macOS run in 8 days: GitHub may have turned the schedule off", f"gh workflow enable check.yml -R {REPO}")
         return
     done = next((r for r in runs if r[1] == "completed"), None)
     if done is None:
         info("the first scheduled run has not finished")
     elif done[2] != "success":
-        fail(f"the last scheduled macOS run ended with {done[2]}: {done[3]}", "by hand: read the run and fix what broke on macOS")
+        bad(f"the last scheduled macOS run ended with {done[2]}: {done[3]}", "by hand: read the run and fix what broke on macOS")
     else:
         ok(f"passed on {time.strftime('%Y-%m-%d', time.gmtime(done[0]))}")
 

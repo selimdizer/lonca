@@ -324,9 +324,9 @@ def weekly_macos(base):
         return {"createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400)), "conclusion": conclusion,
                 "status": status, "url": f"https://example.invalid/{days}"}
 
-    def report(cwd=lonca, body=None, rows=None):
+    def report(cwd=lonca, body=None, rows=None, push="echo true"):
         asked.unlink(missing_ok=True)
-        gh.write_text(f"#!/bin/sh\necho \"$*\" >> {shlex.quote(str(asked))}\n" + (body or f"echo {shlex.quote(json.dumps(rows))}\n"))
+        gh.write_text(f"#!/bin/sh\necho \"$*\" >> {shlex.quote(str(asked))}\n[ \"$1\" != api ] || {{ {push}; exit; }}\n" + (body or f"echo {shlex.quote(json.dumps(rows))}\n"))
         gh.chmod(0o755)
         r = run(sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import lonca_doctor as d; d.weekly_macos_check(); sys.exit(d.problems)",
                 str(SRC / "bin"), cwd=cwd, env=env, ok=False)
@@ -348,6 +348,11 @@ def weekly_macos(base):
     for rows in ([row(9, "success")], []):
         code, out = report(rows=rows)
         assert code == 1 and "8 days" in out and "gh workflow enable" in out, out
+    # every install is a clone of this repo: who cannot push to it is told, not failed
+    for push in ("echo false", "exit 1", "exec sleep 60"):
+        for rows, word in (([row(2, "failure")], "https://example.invalid/2"), ([], "8 days")):
+            code, out = report(rows=rows, push=push)
+            assert code == 0 and word in out and "FAIL" not in out and "fix:" not in out, (push, out)
     scheduled(1, "--amend")   # a schedule that is younger than 8 days may not have run yet
     code, out = report(rows=[])
     assert code == 0 and "FAIL" not in out, out
