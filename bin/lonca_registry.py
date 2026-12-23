@@ -228,9 +228,10 @@ def state_lock(path, *, blocking=True):
             yield True
 
 
-# What lane_key() and the container removal read. The record sits in the run folder, which its lane writes to, so the
-# registration keeps these values and they win over the record's.
-PINNED = ("lane_id", "earlier_runs", "name", "repo", "branch", "base", "worktree", "temp")
+# What lane_key() and the removal of containers, worktrees and branches read. The record sits in the run folder, which its
+# lane writes to, so the registration keeps these values and they win over the record's.
+PINNED = ("lane_id", "earlier_runs", "name", "repo", "branch", "base", "worktree", "temp",
+          "worktree_id", "branch_created")
 
 
 def pins(rec):
@@ -310,7 +311,13 @@ def rewrite_record(rec, change):
         for left in file.parent.glob(file.name + ".*"):   # temp files of an earlier crashed rewrite
             left.unlink(missing_ok=True)
         before = receipt.read_bytes() if receipt.is_file() else None
-        data = json.loads(before) if before is not None else None
+        try:
+            data = json.loads(before) if before is not None else None
+            damaged = data is not None and not isinstance(data.get("pinned", {}), dict)
+        except (ValueError, AttributeError):
+            damaged = True
+        if damaged:
+            sys.exit(f"lane: the registration of {file} is damaged ({receipt}); the record was not changed")
         new = change(with_pins(json.loads(file.read_bytes()), data or {}))
         if data is not None:
             data["pinned"] = pins(new)
@@ -516,7 +523,7 @@ def _retire_group(rows, new):
             _carry(survivor[1], [run for run in _earlier(rec) if run["lane_id"]])   # first: a failure leaves both records
             with state_lock(file):
                 os.replace(file, aside)
-        except (OSError, ValueError) as e:   # another command moved it first, or a folder is not writable: leave it, say so
+        except (OSError, ValueError, SystemExit) as e:   # another command moved it first, a folder is not writable, or a registration is damaged: leave it, say so
             print(f"lane {rec['name']}: left the record {file} in place: {getattr(e, 'strerror', None) or e}", file=sys.stderr)
             continue
         forget_resource(rec["project"], "lane", file)

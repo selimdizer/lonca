@@ -315,7 +315,7 @@ def removed():
 
 
 assert gid in [x["lane_id"] for x in clean["earlier_runs"]] and removed() == (["c-old", "c-own"], ""), removed()
-for forged in ({"lane_id": vid}, {"earlier_runs": [{"lane_id": vid}]}, {"earlier_runs": "x"}, {"lane_id": 5}):
+for forged in ({"lane_id": vid}, {"earlier_runs": [{"lane_id": vid}]}, {"earlier_runs": "x"}, {"lane_id": 5}, {"worktree_id": [1, 2]}, {"branch_created": 1}):
     hf.write_text(json.dumps({**clean, **forged}))
     gone, err = removed()
     assert gone == ["c-old", "c-own"] and f"changed after its registration: {next(iter(forged))}" in err, (forged, gone, err)
@@ -334,6 +334,11 @@ sound = receipt.read_text()
 for damaged in (json.dumps({**json.loads(sound), "pinned": "x"}), sound[:-5]):
     receipt.write_text(damaged)
     assert removed()[0] == [], damaged
+    before = hf.read_text()
+    q = subprocess.run([sys.executable, "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); import lonca_registry as r; "
+                        "r.rewrite_record(json.load(open(sys.argv[2])), lambda old: {**old, 'n': 9})", str(BIN), str(hf)], capture_output=True, text=True)
+    assert q.returncode == 1 and q.stderr.startswith("lane: the registration of ") and "Traceback" not in q.stderr, q.stderr
+    assert hf.read_text() == before and receipt.read_text() == damaged, "a refused rewrite changes nothing"
 # a lane registered before the pins existed is still cleaned
 receipt.write_text(json.dumps({k: v for k, v in json.loads(sound).items() if k != "pinned"}))
 assert removed() == (["c-old", "c-own"], ""), removed()

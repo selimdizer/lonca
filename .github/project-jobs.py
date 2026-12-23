@@ -836,6 +836,18 @@ runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
     assert not owned_tree.exists() and "deleted lane branch owned" in out, out
     assert set(json.loads(prunable_state.read_text())) == {str(root)}
     assert "refs/heads/owned" not in run("git", "-C", root, "show-ref"), out
+    # lonca#1956: a lane that marks someone else's branch as its own creation in its record does not get it deleted
+    borrowed_tree, borrowed_temp = wt_base / "borrowed", temp / "lane-borrowed"
+    run("git", "-C", root, "worktree", "add", "-qb", "borrowed", borrowed_tree, revisions[0])
+    borrowed_temp.mkdir()
+    run(BIN / "lane-record", "lane-borrowed", borrowed_tree, "lead-1", "fixture", "main",
+        result.parent / "borrowed", "", "borrowed", root, root, borrowed_temp, "0")
+    borrowed = result.parent / "borrowed.lane.json"
+    borrowed.write_text(json.dumps({**json.loads(borrowed.read_text()), "branch_created": True}))
+    gh.write_text("#!/bin/sh\necho '" + json.dumps([{**prs[-1], "headRefName": "borrowed", "number": 3}]) + "'\n")
+    out = run(BIN / "ai-cleanup")
+    assert not borrowed_tree.exists() and "deleted lane branch" not in out, out
+    assert "refs/heads/borrowed" in run("git", "-C", root, "show-ref"), out
     run("git", "-C", root, "remote", "remove", "cleanup")
     for bad in (wt, wt / "inside"):   # a worktree, or a folder in one, is not a dedicated temp dir
         (home / ".config/lonca/config.toml").write_text(f'tmpdir = "{bad}"\n')
