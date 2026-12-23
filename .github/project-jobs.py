@@ -1922,7 +1922,7 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
         assert r.returncode == 0 and args.count("--effort") == (want is not None) and (want or "") in args, (line, extra, r.stderr, args)
     own.write_text("---\nname: security-auditor\neffort: high\n---\n")
     for extra in (["--append-system-prompt", "Explain --effort and --permission-mode"], ["--effortful", "--permission-model"],
-                  ["--", "--effort", "--permission-mode"]):
+                  ["--append-system-prompt", "--effort", "--system-prompt", "--permission-mode"], ["--", "--effort", "--permission-mode"]):
         r = subprocess.run([BIN / "lonca-role", "security-auditor", home / "brief.md", *extra], cwd=checks[0], env=env, text=True, capture_output=True)
         args = (home / "claude.args").read_text()
         assert r.returncode == 0 and "--effort high --permission-mode bypassPermissions" in args, (r.stderr, args)

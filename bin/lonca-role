@@ -23,9 +23,12 @@ if ! err=$(python3 -I "$(dirname "$(realpath "$0")")/lonca_agent.py" --provider 
   exit 2
 fi
 # nobody can answer a prompt in a headless run (dispatch skill); the deny rules still apply. Your own --permission-mode wins.
-has_mode=0 has_effort=0
+# shortcut: only the free-text options' values are skipped, extend the list when Claude gets another one
+has_mode=0 has_effort=0 value=0
 for arg in "$@"; do
+  [ "$value" = 0 ] || { value=0; continue; }
   case $arg in
+    --append-system-prompt|--system-prompt|--name|-n) value=1 ;;
     --permission-mode|--permission-mode=*) has_mode=1 ;;
     --effort|--effort=*) has_effort=1 ;;
     --) break ;;

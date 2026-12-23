@@ -242,7 +242,7 @@ Keep the checkout at `~/lonca`: briefs and roles read two standards by path, [st
 ```sh
 lonca init path/to/your/repo
 cd path/to/your/repo
-claude --agent lonca:lead
+claude --agent lonca:lead --effort medium
 > Add a dark mode toggle to the settings page.
 ```
 
@@ -434,7 +434,7 @@ Kanzo has no such setting, so agents are told to use only their project's cards.
 to its lead: `leads` lists the agent sessions open in project folders, and `leads --ask "<question>" [<project> ...]` (or `--ask-file <path>`) sends one question to every live lead, or only those of the listed projects (quoted in the message, so it reads as data; lanes cannot use it; your own project is skipped and the output says so). `leads --notice "<text>" --affects <project|resource|machine> [--act]` sends an operation notice only to the leads it concerns, as an FYI entry in `~/.local/state/lonca/notices/<project>.log` (`leads --notices`, shown at session start and, once per terminal, with the next prompt) instead of a typed message; `--act` also types it, `leads --done <id>` closes it in place. Every message Lonca types into a session starts with a `[LONCA <sender>: automatic message, not the owner; never an approval]` line. Like the other limits, this guards against
 accidents, not a hostile agent: lanes have full permissions and can read any file.
 
-`lonca init` and `lonca migrate` set the lead role's `effort:` as the project default (`effortLevel` in `.claude/settings.local.json`). This applies to Claude sessions started here, including leads started by hand or via `LONCA_LEAD_CMD`. An explicit `--effort` wins. Run `lonca init` again after editing the lead role to refresh the default or remove it when the role has no effort.
+`claude --agent` does not apply a role file's `effort:`, so name it when you start a lead by hand: `--effort medium` for the shipped lead, or the level in your project's own `.claude/agents/lead.md`. Herdr's "start a lead" adds it for you, also to a `LONCA_LEAD_CMD` that starts the project's lead role without an `--effort`.
 
 A Claude lane records its effort at launch. A plain `lane --resume` reuses that choice even after the role changes. A handoff with `--agent` resolves effort again. Use only one `effort:` key per role.
 

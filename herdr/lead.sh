@@ -41,10 +41,15 @@ fi
 if role=$("$HOME/lonca/bin/lonca-project" --claude-agent lead "$cwd"); then
   f=$("$HOME/lonca/bin/deja-scope" "$cwd")
   w=$("$HOME/lonca/bin/lonca-project" --context-window "$cwd")   # explicit compact window for the Claude lead (lonca#1960)
-  effort=
-  # `claude --agent` does not apply the role file's `effort:` itself; LONCA_LEAD_CMD is the user's whole command
-  [ -n "${LONCA_LEAD_CMD:-}" ] || effort=$("$HOME/lonca/bin/lonca-project" --claude-effort lead "$cwd") || exit 2
-  start env DEJA_POLICY_FILE="$f" ${w:+CLAUDE_CODE_AUTO_COMPACT_WINDOW=$w} ${LONCA_LEAD_CMD:-claude --agent $role${effort:+ --effort $effort}}
+  cmd=${LONCA_LEAD_CMD:-claude --agent $role}
+  # `claude --agent` does not apply the role file's `effort:` itself. An --effort in LONCA_LEAD_CMD wins.
+  case " $cmd " in
+    *" --effort "*|*" --effort="*) ;;
+    *" --agent $role "*|*" --agent=$role "*)
+      effort=$("$HOME/lonca/bin/lonca-project" --claude-effort lead "$cwd") || exit 2
+      [ -z "$effort" ] || cmd="${cmd%% --agent*} --effort $effort --agent${cmd#* --agent}" ;;
+  esac
+  start env DEJA_POLICY_FILE="$f" ${w:+CLAUDE_CODE_AUTO_COMPACT_WINDOW=$w} $cmd
 else
   # This one session receives a startup notice. Ordinary sessions need no global hook.
   settings='{"hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"\"$HOME/lonca/bin/lonca\" outside-session"}]}]}}'
