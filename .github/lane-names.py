@@ -289,5 +289,54 @@ assert p.returncode == 0 and f"closed {NAME}" in p.stdout, (p.returncode, p.stdo
 assert "moved aside" in p.stderr and "f.result.md" in p.stderr, p.stderr
 assert not (runs / "f.result.md.lane.json").exists() and (runs / "g.result.md.lane.json").exists()
 
+# 14. lonca#1956: a lane that edits its own record cannot steer the removal at another lane's containers or records
+hid, _ = start("h", wt3, repo3, proj2)   # the lane that edits its record; "victim" is another lane of the project
+git(repo3, "worktree", "add", "-q", "-b", "feat-v", base / "wt-v")
+vid, _ = start("v", base / "wt-v", repo3, proj2, branch="feat-v")
+hf = runs / "h.result.md.lane.json"
+clean = json.loads(hf.read_text())
+(stub / "docker").write_text(f"""#!/bin/sh
+case "$1" in
+  ps) printf 'c-own\\town\\t{hid}\\t\\t\\nc-old\\told\\t{gid}\\t\\t\\nc-victim\\tvictim\\t{vid}\\t\\t\\n' ;;
+  rm) for a; do :; done; echo "$a" >> "$STUB/removed" ;;
+esac
+exit 0
+""")
+(stub / "docker").chmod(0o755)
+cleanup = ("import sys; sys.path.insert(0, sys.argv[1]); import lonca_registry as r; "
+           "r.remove_lane_containers([rec for _, rec in r.records(r.registered()) if rec['result'] == sys.argv[2]])")
+
+
+def removed():
+    (stub / "removed").write_text("")
+    q = subprocess.run([sys.executable, "-c", cleanup, str(BIN), clean["result"]], capture_output=True, text=True, cwd=proj2)
+    assert q.returncode == 0, q.stderr
+    return sorted((stub / "removed").read_text().split()), q.stderr
+
+
+assert gid in [x["lane_id"] for x in clean["earlier_runs"]] and removed() == (["c-old", "c-own"], ""), removed()
+for forged in ({"lane_id": vid}, {"earlier_runs": [{"lane_id": vid}]}, {"earlier_runs": "x"}, {"lane_id": 5}):
+    hf.write_text(json.dumps({**clean, **forged}))
+    gone, err = removed()
+    assert gone == ["c-old", "c-own"] and f"changed after its registration: {next(iter(forged))}" in err, (forged, gone, err)
+# taking the victim's branch does not make its ended record "the same lane": it is not retired into this one
+hf.write_text(json.dumps({**clean, "branch": "feat-v"}))
+find(NAME, proj2)
+assert (runs / "v.result.md.lane.json").exists() and (runs / "h.result.md.lane.json").exists()
+# a rewrite by Lonca puts the registered values back, and the next one keeps them
+hf.write_text(json.dumps({**clean, "earlier_runs": [{"lane_id": vid}]}))
+for n in (1, 2):
+    r.rewrite_record(clean, lambda old: {**old, "n": n})
+    assert json.loads(hf.read_text()) == {**clean, "n": n} and removed() == (["c-old", "c-own"], ""), (n, hf.read_text())
+# a damaged registration removes nothing
+receipt = r.STATE / "activity" / r.key(proj2) / "lane" / (r.key(hf) + ".json")
+sound = receipt.read_text()
+for damaged in (json.dumps({**json.loads(sound), "pinned": "x"}), sound[:-5]):
+    receipt.write_text(damaged)
+    assert removed()[0] == [], damaged
+# a lane registered before the pins existed is still cleaned
+receipt.write_text(json.dumps({k: v for k, v in json.loads(sound).items() if k != "pinned"}))
+assert removed() == (["c-old", "c-own"], ""), removed()
+(stub / "docker").unlink()
 
 print("lane names: ok")
