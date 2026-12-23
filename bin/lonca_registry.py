@@ -766,7 +766,10 @@ def remove_pushed_worktree(rec, dry=False):
     if dry:
         return True, f"would remove worktree {wt}"
     done = git(rec["repo"], "worktree", "remove", "--", wt)
-    return done.returncode == 0, f"removed worktree {wt}" if done.returncode == 0 else f"kept worktree {wt}: {done.stderr.strip()}"
+    if done.returncode:
+        return False, f"kept worktree {wt}: {done.stderr.strip()}"
+    from lonca_plugins import forget   # here: this file also runs under `python3 -I`, which cannot import its neighbours
+    return True, "\n".join(filter(None, (f"removed worktree {wt}", forget(wt))))
 
 
 def stop_lane_terminal(name, rec, wait_s, term=None):
@@ -847,6 +850,8 @@ def remove_check_copies(lane, project, dry=False):
             done = subprocess.run(["git", "-C", rec["repo"], "worktree", "remove", "--force", str(wt)], capture_output=True, text=True)
             out.append(f"removed check copy {wt}" if done.returncode == 0 else f"kept check copy {wt}: {done.stderr.strip()}")
             if done.returncode == 0:
+                from lonca_plugins import forget
+                out += filter(None, [forget(wt)])
                 out += release_temp(rec)
     return out
 

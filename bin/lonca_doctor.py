@@ -564,16 +564,25 @@ def boards_check():
         ok("every board a registered project uses has linked repos")
 
 
-def lane_approve_check():
-    """The `lane_approve` setting of each registered project (lane --approve: on unless the marker says false)."""
+def switch_check(key, default, broken):
+    """A true/false key of each registered project's marker."""
     from lonca_registry import PROJECT_MARKERS, registered
-    print("lane --approve")
     for root in sorted(registered()):
         marker = next((root / m for m in PROJECT_MARKERS if (root / m).is_file()), None)
         text = marker.read_text(errors="replace").split("\n[")[0] if marker else ""
-        value = re.search(r"^lane_approve[ \t]*=[ \t]*([^#\n]*)", text, re.M)
-        word = value[1].strip() if value else "true"
-        info(f"{root}: {'on' if word == 'true' else 'off' if word == 'false' else f'broken: lane_approve = {word} (every approval is refused)'}")
+        value = re.search(rf"^{key}[ \t]*=[ \t]*([^#\n]*)", text, re.M)
+        word = value[1].strip() if value else default
+        info(f"{root}: {'on' if word == 'true' else 'off' if word == 'false' else f'broken: {key} = {word} ({broken})'}")
+
+
+def lane_approve_check():
+    print("lane --approve")
+    switch_check("lane_approve", "true", "every approval is refused")
+
+
+def force_with_lease_check():
+    print("allow_force_with_lease (a lane may replace its own pushed commits)")
+    switch_check("allow_force_with_lease", "false", "no lane starts")
 
 
 def doctor():
@@ -585,6 +594,7 @@ def doctor():
     timers_check()
     boards_check()
     lane_approve_check()
+    force_with_lease_check()
     checkout_check()
     plugin_check()
     from lonca_health import report as health_report

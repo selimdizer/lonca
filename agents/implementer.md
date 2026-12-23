@@ -19,6 +19,8 @@ Use only containers you started yourself and name them after your lane or run (f
 
 `<base>` is the brief's `Base:` line, else the lane record's `base` (`<result>.lane.json`), else the remote's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`).
 
+Work you find outside the brief goes in your report, not in a new GitHub issue: the lead searches the board and opens the card.
+
 After two failed attempts at the same problem, stop and report what you found with a recommendation.
 
 Never print a secret file or the value of a secret-looking env name (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*PASSWORD*`): reference it by name. It would land in your transcript and report.

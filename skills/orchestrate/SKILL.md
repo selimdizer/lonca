@@ -52,11 +52,12 @@ Done when there is a short plan (or a single-lane decision) and any required sec
 Done when every lane has a branch and disjoint files, or waits on the previous lane in sequence.
 
 ## 3b. Board (Kanzo, MCP tools `kanzo`)
+- The board is the one work list. Search it before you create a card (title words, PR and issue numbers, done cards included). Open a GitHub issue only for work someone else must see (a teammate, the client): `kanzo-sync` links it to a card, so open no second one. Small internal work is a card and no issue. With `board = "none"` in the project's `.lonca.toml`, open no cards: the questions ledger, briefs and reports in the run folder are the list.
 - One card per lane in the repo's Kanzo project (found from the git remote), with "Card: <id>" in the brief. No Kanzo project has this repo yet: create one (`create_project`, slug = the project name from `lonca-project`) and `link_repo` the remote, then tell the owner in one line; `kanzo-sync` picks it up by itself. Waiting on another lane: set "waits on".
 - Automatic (`kanzo-sync`, every 10 min and after each merge-pr): `lane` sets the card to doing; a card whose URL is a PR goes to review while it is open and to done when it is merged or closed; an issue card goes to done when the issue closes; issues/PRs the owner's account opened without a card get one. So: when a PR or issue is opened, set the card's URL to it right away (`update_task url=`); that is the one step only you can do.
 - A decision for the owner: comment the question + your recommendation and mark the card **human**.
 
-Done when every lane has its card, or the board is absent and the report names the cards that would be opened.
+Done when every lane has its card, or the board is absent or `"none"` and the report names the cards that would be opened.
 
 ## 4. Brief each lane (`$RUN/<lane>.brief.md`)
 ```

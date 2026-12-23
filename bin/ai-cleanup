@@ -16,6 +16,7 @@ from lonca_go_cache import go_cache_trim
 from lonca_walk import tree_entries
 from lonca_disk import btrfs_warning
 from lonca_legacy import Legacy
+from lonca_plugins import forget as forget_plugins
 from lonca_registry import DEFAULT_TMPDIR, RUN_ROOT, STATE, registered, records, resources, identity, names, forget_resource
 from lonca_registry import read_state, save, state_lock, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
@@ -424,6 +425,8 @@ for repo, entries in inventories.items():
             say(f"kept worktree {wt}: {reason}{unowned}")
             continue
         say(f"{'would remove' if DRY else 'removed'} worktree {wt} ({backup}{unowned})")
+        if not DRY and (line := forget_plugins(wt)):
+            say(line)
         if lane:
             removed_now.add(lane["temp"])
         ref = entry.get("branch")

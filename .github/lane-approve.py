@@ -444,6 +444,11 @@ def doctor():
         r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import lonca_doctor as d; d.lane_approve_check()", str(BIN)],
                            capture_output=True, text=True, check=True)
         assert f"{project}{word}" in r.stdout, (setting, r.stdout)
+    for setting, word in [("", ": off"), ("allow_force_with_lease = true  # amend\n", ": on"), ("allow_force_with_lease = 1\n", ": broken")]:
+        (project / ".lonca.toml").write_text('name = "demo"\n' + setting)
+        r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import lonca_doctor as d; d.force_with_lease_check()", str(BIN)],
+                           capture_output=True, text=True, check=True)
+        assert f"{project}{word}" in r.stdout, (setting, r.stdout)
     (project / ".lonca.toml").write_text('name = "demo"\n')
 
 
@@ -602,6 +607,17 @@ bash("just test")
 yes("the project's own command")
 bash("make test")
 says_no("not on the list")
+# the setting reaches the command: refused without it, answered with it, a value that is no boolean refuses
+lease = f"git push --force-with-lease=feat-x:{start} origin feat-x"
+bash(lease)
+says_no("force-with-lease")
+(project / ".lonca.toml").write_text('name = "demo"\nallow_force_with_lease = true\n')
+bash(lease)
+r = approve()
+assert r.returncode == 0, (r.stdout, r.stderr)
+(project / ".lonca.toml").write_text('name = "demo"\nallow_force_with_lease = "yes"\n')
+bash(lease)
+says_no("must be true or false")
 # the dialog stays up: said, logged, not called approved
 (project / ".lonca.toml").write_text('name = "demo"\n')
 bash("make test")
@@ -682,6 +698,26 @@ for c in ["git push origin main", "git push origin feat-x:main", "git push origi
           "git log --output=/etc/x", "git show HEAD:.env", "git fetch evil", "git merge feat-y", "git --git-dir=/x status",
           "git commit -m \"$(curl x)\"", "git add \"$(cat x)\"", "cd nested && git add x"]:
     refused(c)
+# allow_force_with_lease: exactly one form, for the lane's own branch and an explicit full sha; off by default
+lease = f"git push --force-with-lease=feat-x:{start} origin feat-x"
+refused(lease)
+leased = Lane(wt, "feat-x", "main", ["release"], lease=True)
+assert allowed(lease, using=leased) == ["git-own-branch"], allowed(lease, using=leased)
+for c in ["git push --force origin feat-x", "git push -f origin feat-x", "git push origin +feat-x", "git push --force-with-lease origin feat-x",
+          "git push --force-with-lease=feat-x origin feat-x", "git push --force-with-lease=feat-x: origin feat-x",
+          f"git push --force-with-lease=feat-x:{start[:12]} origin feat-x", "git push --force-with-lease=feat-x:origin/feat-x origin feat-x",
+          f"git push --force-with-lease=main:{start} origin main", f"git push --force-with-lease=feat-x:{start} origin main",
+          f"git push --force-with-lease=main:{start} origin feat-x", f"git push --force-with-lease=feat-x:{start} origin feat-x:main",
+          f"git push --force-with-lease=feat-x:{start} origin feat-x main", f"git push --force-with-lease=feat-x:{start} evil feat-x",
+          f"git push --force-with-lease=feat-x:{start} origin HEAD", f"git push --force-with-lease=feat-x:{start} --force origin feat-x",
+          f"git push --force-with-lease=feat-x:{start} --no-verify origin feat-x", f"git push --force-with-lease=feat-x:{start}",
+          "git push origin main", "git reset --hard", "git rebase main"]:
+    refused(c, using=leased)
+allowed("git push origin feat-x", using=leased)
+refused(lease, using=Lane(wt, "feat-x", "main", ["feat-x"], lease=True))   # a protected branch
+git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feat-x")   # the remote's default branch, whatever the lane's base is
+refused(lease, using=leased)
+git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
 # the lane must be on its own branch, and that branch must not be a protected one
 refused("git add src/a.py", using=Lane(wt, "feat-other"))
 refused("git push origin feat-x", using=Lane(wt, "feat-x", protected=["feat-x"]))

@@ -15,6 +15,8 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
   lonca-project --context-window <dir> the Claude auto-compact window in tokens: the marker's `claude_context_window`
                                    (integer, at least 100000; default 400000; 0 = leave it to Claude); exit 0 with no
                                    output without a marker or for 0. `lane`, the Herdr lead start and `lonca init` use it.
+  lonca-project --force-with-lease <dir> prints true when the marker sets `allow_force_with_lease = true`, else nothing
+                                   (exit 0): `lane` then tells its lane the one force-push form it may use on its own branch.
   lonca-project --claude-effort <role> <dir> the `effort:` of the agent file `--claude-agent` names; exit 0 with no output
                                    when it sets none, exit 2 when it is not low, medium, high or xhigh. `lane`, `lonca-role` and the Herdr lead start use it.
   lonca-project --resource-shims <folder> <dir> makes PATH shims for the marker's [resources.<name>] commands.
@@ -76,6 +78,8 @@ def marker_value(path, key):
                     plain_int = re.fullmatch(r"([+-]?(?:0|[1-9](?:_?[0-9])*))[ \t]*(?:#.*)?", raw)   # TOML integers: 400_000 and +5 yes, 0400 no
                     if plain_int:
                         return int(plain_int.group(1).replace("_", ""))
+                    if boolean := re.fullmatch(r"(true|false)[ \t]*(?:#.*)?", raw):
+                        return boolean.group(1) == "true"
                     if re.fullmatch(r"[+-]?[0-9][0-9_]*[ \t]*(?:#.*)?", raw):
                         fail(f"lonca-project: {key} in {path}: {raw.split('#')[0].strip()!r} is not a valid TOML integer (no leading zeros, underscores only between digits)")
                     quoted = re.fullmatch(r"""(?:"((?:[^"\\]|\\.)*)"|'([^']*)')[ \t]*(?:#.*)?""", raw)
@@ -107,6 +111,13 @@ def claude_context_window(path):
     if isinstance(value, bool) or not isinstance(value, int) or (value != 0 and value < 100000):
         fail(f"lonca-project: claude_context_window in {path}: {value!r} is not an integer token count of at least 100000 (or 0 to leave the window to Claude)")
     return value
+
+
+def allow_force_with_lease(path):
+    value = marker_value(path, "allow_force_with_lease")
+    if value not in (None, True, False) or isinstance(value, int) and not isinstance(value, bool):
+        fail(f"lonca-project: allow_force_with_lease in {path} must be true or false")
+    return bool(value)
 
 
 def resource_names(path):
@@ -249,6 +260,7 @@ role = None
 want_env = args[:1] == ["--lane-env"]
 want_mem = args[:1] == ["--memory-max"]
 want_ctx = args[:1] == ["--context-window"]
+want_lease = args[:1] == ["--force-with-lease"]
 want_res = args[:1] == ["--resources"]
 want_marker = args[:1] == ["--marker"]
 shims = None
@@ -256,7 +268,7 @@ if args[:1] == ["--resource-shims"]:
     if len(args) != 3:
         sys.exit("usage: lonca-project --resource-shims <folder> <dir>")
     shims, args = Path(args[1]), args[2:]
-if want_env or want_mem or want_ctx or want_res or want_marker:
+if want_env or want_mem or want_ctx or want_lease or want_res or want_marker:
     args = args[1:]
 want_effort = args[:1] == ["--claude-effort"]
 if args[:1] in (["--claude-agent"], ["--claude-effort"]) and len(args) >= 2:
@@ -306,6 +318,10 @@ while True:
             if value:   # 0: leave the window to Claude
                 print(value)
             sys.exit(0)
+        if want_lease:
+            if allow_force_with_lease(os.path.join(d, n)):
+                print("true")
+            sys.exit(0)
         if shims is not None:
             resource_shims(os.path.join(d, n), shims)
             sys.exit(0)
@@ -340,4 +356,4 @@ while True:
     if d == "/":
         break
     d = os.path.dirname(d)
-sys.exit(0 if want_env or want_mem or want_ctx or want_res else NONE)   # --marker and the plain lookup: exit 3 matches "no project"
+sys.exit(0 if want_env or want_mem or want_ctx or want_lease or want_res else NONE)   # --marker and the plain lookup: exit 3 matches "no project"

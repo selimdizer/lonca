@@ -1356,6 +1356,18 @@ path.write_text(json.dumps(data))
         assert refused.returncode and "claude_context_window" in refused.stderr and "at least 100000" in refused.stderr, refused.stderr
     finally:
         marker.write_text(saved_marker)
+    # lonca#358: only a project that sets allow_force_with_lease tells its writer lanes about the one allowed form
+    try:
+        for n, (text, told) in enumerate((("", False), ("\nallow_force_with_lease = false\n", False), ("\nallow_force_with_lease = true\n", True))):
+            marker.write_text(saved_marker + text)
+            run(SRC / "bin/lane", repo, f"feat/lease{n}", "claude:implementer", brief, home / f".cache/ai-runs/fixture/run/lease{n}.result", main)
+            prompt = json.loads((home / "terminal.json").read_bytes())[-1]
+            assert (f"--force-with-lease=feat/lease{n}:<sha> origin feat/lease{n}" in prompt) is told and ("force-with-lease" in prompt) is told, prompt
+        marker.write_text(saved_marker + '\nallow_force_with_lease = "yes"\n')
+        refused = subprocess.run([SRC / "bin/lane", repo, "feat/lease9", "claude:implementer", brief, home / ".cache/ai-runs/fixture/run/lease9.result", main], capture_output=True, text=True)
+        assert refused.returncode and "allow_force_with_lease" in refused.stderr and "true or false" in refused.stderr, refused.stderr
+    finally:
+        marker.write_text(saved_marker)
     # `lonca init` writes the window into the project's Claude settings (a lead typed by hand gets it) and refreshes it
     settings_file = repo / ".claude/settings.local.json"
     def window_in_settings(text):
