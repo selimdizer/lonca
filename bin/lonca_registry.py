@@ -26,6 +26,7 @@ PROJECT_MARKERS = (".lonca.toml", "lonca.toml")
 APPROVE = STATE / "approve"   # `lane --approve`: what each lane was started with, and its approvals log
 BIN = Path(__file__).resolve().parent
 CGROUP = Path("/sys/fs/cgroup")
+SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ash", "ksh"}
 WORKTREE_OWNER = ".lonca-lane-owner.json"
 REGENERABLE_DIRS = {"node_modules", "dist", "build", ".next", "target", "__pycache__",
                     ".venv", "coverage", ".cache", ".turbo"}
@@ -769,7 +770,7 @@ def remove_pushed_worktree(rec, dry=False):
     return done.returncode == 0, f"removed worktree {wt}" if done.returncode == 0 else f"kept worktree {wt}: {done.stderr.strip()}"
 
 
-def stop_lane_terminal(name, rec, wait_s, term=None):
+def stop_lane_terminal(name, rec, wait_s, term=None, *, stop_scope=True):
     """Stop a lane's agent: its own systemd scope (holds everything it started), the hc terminals it started and its own
     terminal; waits up to wait_s for each stop to land. Returns what could not be stopped (empty: all stopped). Shared by
     `lane --close` and `lane --pause`."""
@@ -794,7 +795,7 @@ def stop_lane_terminal(name, rec, wait_s, term=None):
             why = "its lonca.run label differs" if (term.get("labels") or {}).get("lonca.run") else "it is unlabelled: started before labels existed"
             print(f"terminal {name} is not this lane's ({why}): left alone")
         else:
-            pid = (term.get("foreground") or {}).get("pid")
+            pid = (term.get("foreground") or {}).get("pid") if stop_scope else None
             try:   # the lane's own systemd scope (`lane` starts each lane in one) holds everything it started, detached jobs too
                 path = Path(f"/proc/{pid}/cgroup").read_text().strip().splitlines()[0].partition("::")[2]
                 if os.path.basename(path).startswith("run-") and path.endswith(".scope"):
@@ -1181,6 +1182,26 @@ HELPER_GRACE_S = 120   # a direct child that started this soon after the agent i
 OMP_BROKER = b"__omp_worker_daemon_broker"   # omp's own worker daemon: `omp __omp_worker_daemon_broker`, a direct child of an idle omp agent
 
 
+def empty_shell(term):
+    """PID of a restored terminal's bare shell. An unreadable process tree cannot prove it is empty."""
+    pid = (term.get("foreground") or {}).get("pid") or term.get("pid")
+    if not isinstance(pid, int) or term.get("pid", pid) != pid:
+        return None
+    proc = Path("/proc") / str(pid)
+    try:
+        if Path(os.readlink(proc / "exe")).name not in SHELLS:
+            return None
+        argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+        if any(arg not in (b"-l", b"--login", b"-i", b"-il", b"-li") for arg in argv[1:]):
+            return None   # a shell running a script or -c command is work
+        tasks = list((proc / "task").iterdir())
+        if tasks and all(not (task / "children").read_bytes().strip() for task in tasks):
+            return pid
+    except OSError:
+        pass
+    return None
+
+
 def lane_work(rec, fg_pid, shell_tools=True):
     """What a lane still runs besides its idle agent: short labels (program names and container names, never command
     lines: they may hold tokens), or None where /proc is missing (macOS).
@@ -1238,20 +1259,19 @@ def lane_work(rec, fg_pid, shell_tools=True):
     except (OSError, IndexError, ValueError):
         fg_start = None
     grace = HELPER_GRACE_S * os.sysconf("SC_CLK_TCK")
-    shells = {"sh", "bash", "zsh", "fish", "dash", "ash", "ksh"}
     helpers, grew = set(), True
     while grew:   # the agent's helpers, and what they start
         grew = False
         for pid, (ppid, start, prog) in info.items():
             if pid in helpers:
                 continue
-            direct = ppid == fg_pid and (pid in brokers or (prog not in shells if shell_tools else fg_start is not None and start - fg_start < grace))
+            direct = ppid == fg_pid and (pid in brokers or (prog not in SHELLS if shell_tools else fg_start is not None and start - fg_start < grace))
             if direct or ppid in helpers:
                 helpers.add(pid)
                 grew = True
     # an idle tool shell is not work by itself: only what runs below it or beside it
     found = sorted({prog for pid, (ppid, start, prog) in info.items()
-                    if pid not in helpers and not (shell_tools and ppid == fg_pid and prog in shells)})
+                    if pid not in helpers and not (shell_tools and ppid == fg_pid and prog in SHELLS)})
     return found + lane_containers(rec)
 
 

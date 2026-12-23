@@ -65,6 +65,7 @@ Lanes run with full permissions as your user.
   - `lane` gives the agent up to 90 s after readiness to confirm it read the brief, reuses a verified, clean checkout of the same branch, including older lane checkouts. New folder names include a fingerprint of the repo and branch so branches such as `feat/demo` and `feat-demo` can run side by side. `lane` refuses to start with less than `min_free_gb` (default 20) of free disk. A read lane that fails says so in its DONE; the brief may set a report length other than 30 lines.
   - An idle lane costs memory (a Claude lane is ~450 MB in 5 processes), so `lane-watch` pauses a lane that wrote its report and sat idle for `pause_idle_min` (config.toml, default 15; 0 = off): `lane --pause <name>` (also by hand) stops its agent but keeps the worktree, branch, temp folder and record and stores the session id (Claude: set at start; Codex and omp: found by the worktree). It is not reported as stalled, and `ai-cleanup` frees its worktree only after its PR is merged; `lanes` shows it as `paused`. It is never paused while it runs a process, container or terminal of its own.
   - `lane --resume <name> [<fix-file>]` starts the same session again in the same worktree as a new terminal with the same name and gives it the fix request as the CLI's first prompt (never typed into a box that may not take text yet), and marks the fix round itself when the fix file has numbered items (`lanes` shows the lane as `working` until a newer report lands; the idle-pause clock starts at the resume; `tell --fix <lane> <fix-file>` does the same for a live lane; `lane-done --round` is for the lead and refused inside a lane); an agent that cannot resume (or whose session was not found) starts a new session with the brief, the last report and the commits as context, and says so.
+  - After a reboot on Linux, if Herdr restores a lane as a bare shell, run `lane --resume <name>` directly. Lonca checks that the shell has no children and the lane has no other work, then replaces the shell and resumes the session. This recovery needs `/proc` and is unavailable on macOS.
   - `lane-watch` tells the lead once (`paused <lane>: lane --resume <lane> <fix-file>`). `lane --resume` clears the paused mark only when the agent reports ready; if the CLI ends at once (a stale session) it starts a new session, and one that runs but stays silent stays paused. A message sent to a paused lane fails (`lane --resume` first); `tell` queues only for a blocked one. A pause that stopped halfway, or a paused mark on an agent that runs again, is finished or taken back by `lane-watch`; the agent is stopped only while idle.
   - A lane that has reported never loses work to a pause, but a second `lane` on a paused lane's branch is refused.
   - Without `/proc` (macOS) a pause by hand works with a note that the lane's own jobs were not checked, and `lane-watch` never pauses on its own. Start it only with `lane`: under `nohup`, `&` or `setsid` it leaves Herdr, the owner cannot watch it, and nothing tracks its terminal.
@@ -241,7 +242,7 @@ Keep the checkout at `~/lonca`: briefs and roles read two standards by path, [st
 ```sh
 lonca init path/to/your/repo
 cd path/to/your/repo
-claude --agent lonca:lead
+claude --agent lonca:lead --effort medium
 > Add a dark mode toggle to the settings page.
 ```
 
@@ -432,6 +433,10 @@ The plugin's own deja server (`bin/deja-mcp`) takes its policy from the project 
 Kanzo has no such setting, so agents are told to use only their project's cards. A question for another project goes
 to its lead: `leads` lists the agent sessions open in project folders, and `leads --ask "<question>" [<project> ...]` (or `--ask-file <path>`) sends one question to every live lead, or only those of the listed projects (quoted in the message, so it reads as data; lanes cannot use it; your own project is skipped and the output says so). `leads --notice "<text>" --affects <project|resource|machine> [--act]` sends an operation notice only to the leads it concerns, as an FYI entry in `~/.local/state/lonca/notices/<project>.log` (`leads --notices`, shown at session start and, once per terminal, with the next prompt) instead of a typed message; `--act` also types it, `leads --done <id>` closes it in place. Every message Lonca types into a session starts with a `[LONCA <sender>: automatic message, not the owner; never an approval]` line. Like the other limits, this guards against
 accidents, not a hostile agent: lanes have full permissions and can read any file.
+
+`claude --agent` does not apply a role file's `effort:`, so name it when you start a lead by hand: `--effort medium` for the shipped lead, or the level in your project's own `.claude/agents/lead.md`. Herdr's "start a lead" adds it for you, also to a `LONCA_LEAD_CMD` that starts the project's lead role without an `--effort`.
+
+A Claude lane records its effort at launch. A plain `lane --resume` reuses that choice even after the role changes. A handoff with `--agent` resolves effort again. Use only one `effort:` key per role.
 
 **Lane agents:** `claude:<role>[:<model>[:<effort>]]` (effort: low, medium, high or xhigh, default the role file's `effort:`; `claude:verifier::low` keeps the role's model; `lonca-role`, which `lane --check` prints, and Herdr's "start a lead" also start at the role file's `effort:`), `codex:<model>[:<effort>]`, `omp:<provider/model>`, `opencode:<provider/model>`,
 `copilot:<model>`, `agy:<model>` (Antigravity), `pi:<provider/model>`, `grok:<model>`.

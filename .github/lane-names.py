@@ -111,7 +111,7 @@ assert cmd(BIN / "lane-pause", "live", NAME).returncode == 0
 
 # 3. resume and handoff update the one record: no second one
 before = named()
-p = cmd(BIN / "lane-pause", "plan", NAME, "claude:implementer", "", "", "")
+p = cmd(BIN / "lane-pause", "plan", NAME, "claude:implementer", "", "", "", "medium")
 assert p.returncode == 0, p.stderr
 assert named() == before == ["b.result.md"], named()
 

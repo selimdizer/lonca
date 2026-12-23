@@ -310,10 +310,16 @@ def lane_routing(home, base, repo, brief, main):
                 run(SRC / "bin/lane", repo, f"feat/role-effort{i}", "claude:implementer" + spec, brief, run_dir / f"role-effort{i}.result", main)
                 launch = json.loads((home / "terminal.json").read_bytes())[-1]
                 assert f"claude --agent implementer {flags}--permission-mode" in launch, (line, spec, launch)
+                plan = json.loads((run_dir / f"role-effort{i}.result.lane.json").read_bytes())["plan"]
+                assert plan["effort"] == ("xhigh", "low", "high", "high", "", "")[i], plan
             own.write_text("---\nname: implementer\neffort: max\n---\n")
             r = lane(repo, "feat/role-max", "claude:implementer", brief, run_dir / "role-max.result", main)
             assert r.returncode == 2 and f"{own}: effort 'max' is not one of low medium high xhigh" in r.stderr, (r.returncode, r.stderr)
             assert not git(repo, "branch", "--list", "feat/role-max"), "a refused start created a branch"
+            for first, last in (("low", "max"), ("", "low"), ("low", "high")):
+                own.write_text(f"---\neffort: {first}\neffort: {last}\n---\n")
+                r = lane(repo, "feat/role-dup", "claude:implementer", brief, run_dir / "role-dup.result", main)
+                assert r.returncode == 2 and f"{own}: duplicate effort key" in r.stderr, r.stderr
         finally:
             shutil.rmtree(own.parent)
         # `[routing]`: one list per lane role; a spec must start a lane, a role must be a lane role
@@ -797,13 +803,17 @@ print(json.dumps([sys.argv[1:], os.environ.get("DEJA_POLICY_FILE"), os.environ.g
     refused = subprocess.run(["sh", SRC / "herdr/lead.sh"], env=env, capture_output=True, text=True)
     assert refused.returncode and "claude_context_window" in refused.stderr, (refused.returncode, refused.stderr)
     (root / ".lonca.toml").write_text('name = "lead-fixture"\n')
-    # the lead starts at its role file's effort; LONCA_LEAD_CMD is the user's whole command and stays as it is
+    # the lead starts at its role file's effort, through LONCA_LEAD_CMD too unless that command names an effort or another agent
     lead_args = lambda **e: json.loads(run("sh", SRC / "herdr/lead.sh", env={**env, **e}).splitlines()[1])[0]
     own = root / ".claude/agents/lead.md"
     own.parent.mkdir(parents=True)
     for line, flags in (("effort: high\n", ["--effort", "high"]), ("", [])):
         own.write_text(f"---\nname: lead\n{line}---\n")
-        assert lead_args() == ["--agent", "lead", *flags], (line, lead_args())
+        assert lead_args() == [*flags, "--agent", "lead"], (line, lead_args())
+        for custom in (["--agent", "lead", "--model", "opus"], ["--agent=lead"]):
+            got = lead_args(LONCA_LEAD_CMD=" ".join([str(tools / "claude"), *custom]))
+            assert got == [*flags, *custom], (line, got)
+        assert lead_args(LONCA_LEAD_CMD=f"{tools / 'claude'} --agent other") == ["--agent", "other"]
     own.write_text("---\nname: lead\neffort: max\n---\n")
     refused = subprocess.run(["sh", SRC / "herdr/lead.sh"], env=env, capture_output=True, text=True)
     assert refused.returncode == 2 and not refused.stdout and f"{own}: effort 'max'" in refused.stderr, (refused.returncode, refused.stdout, refused.stderr)
@@ -811,6 +821,34 @@ print(json.dumps([sys.argv[1:], os.environ.get("DEJA_POLICY_FILE"), os.environ.g
     shutil.rmtree(root / ".claude")
     assert max(lengths) < 512, lengths
     print(f"Herdr lead command: at most {max(lengths)} bytes in fixtures")
+
+
+def lead_effort(repo, script, settings_file):
+    # The lead's effort goes on its start command: a project-wide effortLevel would change every Claude session in the repo.
+    level = re.search(r"^effort: (\w+)$", (SRC / "agents/lead.md").read_text(), re.M).group(1)
+    for doc in ("README.md", "agents/lead.md"):
+        assert f"claude --agent lonca:lead --effort {level}" in (SRC / doc).read_text(), f"{doc}: the lead's start line needs --effort {level}"
+    settings = lambda: json.loads(settings_file.read_bytes())
+    original = settings()
+    assert "effortLevel" not in original
+    write = lambda **values: settings_file.write_text(json.dumps({**original, **values}))
+    for hand in (level, "high"):   # a hand-set level stays, also when it equals the lead's, however often setup runs
+        write(effortLevel=hand)
+        for command in ("init", "migrate", "migrate"):
+            run(script, command, repo)
+            assert settings().get("effortLevel") == hand, (command, hand)
+        write()
+        run(script, "init", repo)
+    # A level that setup wrote (Lonca's own write path, as its record shows) is taken back; a hand-set one it replaced returns.
+    lonca = runpy.run_path(str(script))
+    for before, wrote, want in ((None, level, None), ("high", level, "high"), (None, "xhigh", "xhigh")):
+        write(**({"effortLevel": before} if before else {}))
+        lonca["Project"](repo).write(settings_file, lonca["formatted"]({**settings(), "effortLevel": wrote}))
+        run(script, "migrate", repo)
+        assert settings().get("effortLevel") == want, (before, wrote, settings())
+        write()
+        run(script, "init", repo)
+    assert "effortLevel" not in settings()
 
 
 def other_clis(base):
@@ -1372,6 +1410,7 @@ path.write_text(json.dumps(data))
     finally:
         marker.write_text(saved_marker)
         run(script, "init", repo)
+    lead_effort(repo, script, settings_file)
     run(SRC / "bin/lane", repo, "feat/ctx3", "claude:implementer", brief, home / ".cache/ai-runs/fixture/run/ctx3.result", main)
     assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000" in json.loads((home / "terminal.json").read_bytes())
     # A read lane's DONE line: the report path and the report's first line are data, never shell code.

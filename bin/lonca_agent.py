@@ -52,15 +52,20 @@ def role_effort(name, repo):
         raise ValueError(f"cannot read {path}: {e.strerror or e}")
     if not lines or lines[0].rstrip() != "---":
         return None
+    value = None
     for line in lines[1:]:
         if line.rstrip() == "---":
             break
-        m = re.match(r"effort:\s*(.*?)\s*(?:#.*)?$", line)
-        if m and m.group(1):
-            effort = m.group(1).strip("\"'")
-            check_effort(effort, path)
-            return effort
-    return None
+        m = re.match(r"""(?:effort|'effort'|"effort")\s*:\s*(.*?)\s*(?:#.*)?$""", line)
+        if m:
+            if value is not None:
+                raise ValueError(f"{path}: duplicate effort key")
+            value = m.group(1)
+    if not value:
+        return None
+    effort = value.strip("\"'")
+    check_effort(effort, path)
+    return effort
 
 
 def roles(repo=None):

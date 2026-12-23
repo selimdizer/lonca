@@ -442,6 +442,7 @@ class Project:
             values["autoCompactWindow"] = int(window.stdout)
         else:
             values.pop("autoCompactWindow", None)
+        self.undo_effort_level(repo, path, values)
         # No co-author or "Generated with" lines in this project's commits and PRs.
         values.update(attribution={"commit": "", "pr": ""}, includeCoAuthoredBy=False)
         self.write(path, formatted(values))
@@ -449,6 +450,21 @@ class Project:
         old = read(path) or b""
         if IMPORT.encode() not in old.splitlines():
             self.write(path, append(old, IMPORT))
+
+    def undo_effort_level(self, repo, path, values):
+        """Take back the lead's effort where setup wrote it as the project's `effortLevel`: that key changes every Claude session here.
+        Only a level our record says we wrote; a hand-set one stays, and one we replaced returns."""
+        entry = self.data["files"].get(str(path))
+        if "effortLevel" not in values or not entry or not entry["after"]:
+            return
+        from lonca_agent import claude_name, role_effort
+        level = values["effortLevel"]
+        wrote = json.loads(read(self.backups / entry["after"]) or b"{}").get("effortLevel")
+        before = json.loads(self.original(entry) or b"{}").get("effortLevel")
+        if level == wrote != before and level == role_effort(claude_name("lead", True, repo), repo):
+            del values["effortLevel"]
+            if before is not None:
+                values["effortLevel"] = before
 
     def repo_paths(self, repo, agents):
         names = []
