@@ -7,6 +7,32 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 Pending changes are in `changelog.d/` (one fragment per PR); the release step folds them in.
 
+## [0.9.3] - 2026-12-23
+
+Lanes killed by a host reboot resume their session; role efforts are kept on resume and the lead gets its effort on its start command; lane records can no longer steer another lane's cleanup; opt-in `--force-with-lease` on a lane's own branch; stale plugin records of removed worktrees are pruned; macOS CI runs weekly instead of per pull request.
+
+### Added
+
+- `.lonca.toml` `allow_force_with_lease = true` (off by default), for teams that amend one commit per PR: the lane prompt and `AGENTS.md` then allow exactly `git push --force-with-lease=<branch>:<sha> origin <branch>` on the lane's own branch, `lane --approve` accepts that form and refuses every other force-push, and `lonca doctor` shows the setting. An amended head needs its evidence again before `merge-pr` merges it.
+
+### Changed
+
+- One work list, written into the rules for the lead, implementers and dispatch: the board holds the work, agents search it before they create a card, and a GitHub issue is only for work someone else must see (`kanzo-sync` links it to a card). With `board = "none"` in `.lonca.toml` the project's files are the list.
+- CI runs the macOS smoke suite weekly and on demand instead of on every pull request, because hosted macOS runners often failed to start and held up merges.
+
+### Fixed
+
+- Claude's plugin records of removed worktrees no longer pile up in `installed_plugins.json`: each worktree removal drops its own, and `lonca prune-plugins [--dry-run]` drops those of every folder that is gone, under Claude's own lock and with a backup.
+- On Linux, `lane --resume` can recover a session after a reboot leaves only a shell in the lane terminal.
+- Role files with duplicate `effort:` keys are rejected so an earlier value cannot hide a forbidden one.
+- `lane --resume` reuses the effort saved at launch even if the role file has changed. A handoff chooses effort again.
+- Herdr's "start a lead" passes the lead role's effort to a `LONCA_LEAD_CMD` that starts that role without `--effort`, and the documented start by hand names it.
+- Mentioning `--effort` or `--permission-mode` in a prompt no longer suppresses the defaults in `lonca-role`.
+
+### Security
+
+- Lane registry: the run ids, name, repo, branch (and whether the lane created it), base and folders of a lane are kept in its registration and win over its record in the run folder, so an edited record cannot steer `ai-cleanup`, `lane --close` or `lane-watch` at another lane's containers and volumes or at a branch the lane did not create; with a damaged registration no container, volume or branch of the lane is removed.
+
 ## [0.9.2] - 2026-12-22
 
 Claude lanes and launchers now really run at their effort: lane specs take `claude:<role>[:<model>[:<effort>]]`, and every launcher passes the role file's `effort:` as `--effort` (Claude ignores it in frontmatter), so reviewer and security-auditor run at high.
@@ -557,7 +583,8 @@ First public release.
 - `kanzo-sync`, `lane-watch`, `ai-cleanup` and their timers.
 - `install.sh` (with `--uninstall`) and the Herdr plugin.
 
-[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/selimdizer/lonca/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/selimdizer/lonca/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/selimdizer/lonca/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/selimdizer/lonca/compare/v0.8.0...v0.9.0
