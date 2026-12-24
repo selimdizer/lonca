@@ -246,9 +246,12 @@ Keep the checkout at `~/lonca`: briefs and roles read two standards by path, [st
 ```sh
 lonca init path/to/your/repo
 cd path/to/your/repo
-claude --agent lonca:lead --effort medium
+lonca lead
 > Add a dark mode toggle to the settings page.
 ```
+
+`lonca lead` resumes the project's last lead session, or starts one when there is none; `lonca lead --new` always starts one
+and `lonca lead --pick` opens the resume picker. By hand, a new lead is `claude --agent lonca:lead --effort medium`.
 
 The lead asks what is still open and writes a short plan. It then opens lanes (you can watch them in Herdr) and has each one
 verified, reviewed by the other model family and security-checked. Finally it opens the PR and comes back with one line:
@@ -430,7 +433,7 @@ implementer = ["claude:implementer:sonnet", "omp:github-copilot/claude-opus-5.5"
 reviewer = ["omp:github-copilot/claude-opus-5.5"]
 ```
 
-`claude_context_window` is the auto-compact window of Claude sessions: how much context a session may hold before Claude Code compacts it. Very long sessions cost the most, so `lane` and the Herdr lead start set `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to it (default 400000) instead of trusting the model's own default, and `lonca init` (and `lonca migrate`) write it as `autoCompactWindow` into the project's `.claude/settings.local.json`, so a lead you start by hand with `claude --agent lonca:lead` gets it too. The project value overrides a user's own `/autocompact` or `autoCompactWindow`; `claude_context_window = 0` sets nothing and leaves the window to Claude (and removes the key init wrote). Codex and omp lanes are not touched. A session that is already running keeps its old window until it is restarted: `claude --resume <id>` keeps the conversation.
+`claude_context_window` is the auto-compact window of Claude sessions: how much context a session may hold before Claude Code compacts it. Very long sessions cost the most, so `lane`, `lonca lead` and the Herdr lead start set `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to it (default 400000) instead of trusting the model's own default, and `lonca init` (and `lonca migrate`) write it as `autoCompactWindow` into the project's `.claude/settings.local.json`, so a lead you start by hand with `claude --agent lonca:lead` gets it too. The project value overrides a user's own `/autocompact` or `autoCompactWindow`; `claude_context_window = 0` sets nothing and leaves the window to Claude (and removes the key init wrote). Codex and omp lanes are not touched. A session that is already running keeps its old window until it is restarted: `claude --resume <id>` keeps the conversation.
 
 `allow_force_with_lease = true` is for teams that keep one commit per PR and amend it. The lane prompt then allows exactly `git push --force-with-lease=<branch>:<sha> origin <branch>` on the lane's own branch, with the full sha of the remote head it replaces, and `lane --approve` accepts that form and no other force-push, and `git commit --amend` of a commit the lane made. The default branch, `protected_branches` and other branches stay out. As with every push rule, agents follow it and nothing enforces it (see "Few guards, written rules"). `merge-pr` counts evidence only for the exact PR head, so an amended head needs its verification, review and security check again. `lonca doctor` shows the setting. It is read from the main checkout's marker, not from a lane's copy.
 
@@ -450,14 +453,27 @@ skills go in `<project root>/.claude/skills/`, next to the repos rather than ins
 | Run folders (briefs, reports, evidence) | `~/.cache/ai-runs/<project>/` |
 | Merge log | `~/.local/state/lonca/merge.log` |
 | Per-project deja scope | `~/.local/state/lonca/deja/<project>.json` |
-| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `auto_merge`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `gocache` (see `lonca-config --help`) |
+| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `auto_merge`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `gocache` (see `lonca-config --help`) |
+
+**Starting the lead.** Run `lonca lead` in the project folder or one of its repos. It passes the lead role, its `effort:`, the project's
+`claude_context_window` and its deja scope; Herdr's "start a lead" runs `lonca lead --new`. The model is the one the role file
+or `LONCA_LEAD_CMD` names; a resumed Claude session keeps the model it had. It resumes the newest interactive Claude session
+of the project that ran as the lead, never a lane, checker, headless or plain session, in the folder that session was started in. When a lead of
+the project is still open it refuses, because two terminals on one session lose messages. It looks only at the active Claude
+account: `CLAUDE_CONFIG_DIR`, or the one Omarchy's account switcher selects. Codex records neither a role nor which sessions
+are open, so with `LONCA_LEAD_CMD=codex` it opens Codex's picker for the current folder; do not pick a session that is open elsewhere.
+
+A lead asks before it runs commands, as your agent's own settings say. `lead_skip_permissions = true` in
+`~/.config/lonca/config.toml` starts every lead (Herdr's too) with `--dangerously-skip-permissions`; for Codex that is
+`--dangerously-bypass-approvals-and-sandbox`, which also turns off its sandbox. For one run, `--skip-permissions` and
+`--ask-permissions` override the setting. `lonca doctor` shows it.
 
 **Environment variables:**
 
 | Variable | What it does |
 |---|---|
 | `LONCA_PROJECT` | overrides the project name |
-| `LONCA_LEAD_CMD` | the command Herdr's "start a lead" runs (uses `claude --agent lonca:lead` in plugin-enabled repos). Set to `codex` plus any options for a Codex lead. |
+| `LONCA_LEAD_CMD` | the command `lonca lead` and Herdr's "start a lead" run (uses `claude --agent lonca:lead` in plugin-enabled repos). Set to `codex` plus any options for a Codex lead. |
 
 **Git config.**
 
@@ -484,7 +500,7 @@ Kanzo has no such setting, so agents are told to use only their project's cards.
 to its lead: `leads` lists the agent sessions open in project folders, and `leads --ask "<question>" [<project> ...]` (or `--ask-file <path>`) sends one question to every live lead, or only those of the listed projects (quoted in the message, so it reads as data; lanes cannot use it; your own project is skipped and the output says so). `leads --notice "<text>" --affects <project|resource|machine> [--act]` sends an operation notice only to the leads it concerns, as an FYI entry in `~/.local/state/lonca/notices/<project>.log` (`leads --notices`, shown at session start and, once per terminal, with the next prompt) instead of a typed message; `--act` also types it, `leads --done <id>` closes it in place. Every message Lonca types into a session starts with a `[LONCA <sender>: automatic message, not the owner; never an approval]` line. Like the other limits, this guards against
 accidents, not a hostile agent: lanes have full permissions and can read any file.
 
-`claude --agent` does not apply a role file's `effort:`, so name it when you start a lead by hand: `--effort medium` for the shipped lead, or the level in your project's own `.claude/agents/lead.md`. Herdr's "start a lead" adds it for you, also to a `LONCA_LEAD_CMD` that starts the project's lead role without an `--effort`.
+`claude --agent` does not apply a role file's `effort:`, so name it when you start a lead by hand: `--effort medium` for the shipped lead, or the level in your project's own `.claude/agents/lead.md`. `lonca lead` and Herdr's "start a lead" add it for you, also to a `LONCA_LEAD_CMD` that starts the project's lead role without an `--effort`.
 
 A Claude lane records its effort at launch. A plain `lane --resume` reuses that choice even after the role changes. A handoff with `--agent` resolves effort again. Use only one `effort:` key per role.
 

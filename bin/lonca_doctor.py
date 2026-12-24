@@ -587,6 +587,15 @@ def force_with_lease_check():
     switch_check("allow_force_with_lease", "false", "no lane starts")
 
 
+def lead_permissions_check():
+    print("lonca lead")
+    from lonca_lead import SETTING, skip_setting
+    try:
+        info(f"{SETTING}: {'on (leads run every command without asking)' if skip_setting() else 'off (leads ask)'}")
+    except (OSError, ValueError) as error:
+        fail(str(error), "by hand: correct it; `lonca lead` refuses to start until then")
+
+
 def weekly_macos_check():
     """In a checkout of Lonca itself: the weekly macOS smoke run, which nobody is told about when it fails or when GitHub turns
     its schedule off. Without gh, a login or a network it is not checked; that is never a FAIL. Every ~/lonca is such a
@@ -640,6 +649,7 @@ def doctor():
     boards_check()
     lane_approve_check()
     force_with_lease_check()
+    lead_permissions_check()
     checkout_check()
     plugin_check()
     weekly_macos_check()
