@@ -63,10 +63,10 @@ def owner_away(session):
             if '"user"' in line or "queued_command" in line:
                 try:
                     o = json.loads(line)
-                except ValueError:
-                    continue   # a line still being written
-                if started(o) is False and o.get("timestamp"):
-                    times.append(datetime.fromisoformat(o["timestamp"].replace("Z", "+00:00")))
+                    if started(o) is False:
+                        times.append(datetime.fromisoformat(o["timestamp"].replace("Z", "+00:00")).astimezone())
+                except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                    continue   # still being written, or not an entry as Claude Code writes them
     return times[-1] - times[-2] if len(times) > 1 else None
 
 
