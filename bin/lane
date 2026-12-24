@@ -484,9 +484,14 @@ esac
     ok=: failed="exit 1"
     # The report path is data: it reaches the lane's shell only as the single-quoted value of $R, never as code.
     rq=$(printf '%s' "$result" | sed "s/'/'\\\\''/g")
-    # The first line, and any bad result line below it: "VERDICT: PASS" alone would hide a "PERF: REGRESSION" under it.
-    bad='^[*]*(VERDICT: *(NEEDS.WORK|MAJOR.RETHINK)|PERF: *(REGRESSION|RISK)|SECURITY: *FINDINGS)'
-    [ -n "${HC_TERMINAL_ID:-}" ] && ok="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [$mode lane $name] \$(grep -m1 . \"\$R\" | cut -c1-120)\$(grep . \"\$R\" | tail -n +2 | grep -iE -m3 '$bad' | cut -c1-80 | sed 's/^/; /' | tr -d '\\n') — \$R\"" &&
+    # The first line, and every VERDICT, PERF or SECURITY line below it but the exact good ones: "VERDICT: SHIP" alone would hide
+    # a "VERDICT: FIX" or a "PERF: <issue>" under it. What is cut says so.
+    outcome='function short(s) { return length(s) > 120 ? substr(s, 1, 120) "…" : s }'
+    outcome="$outcome"' { gsub(/\r/, ""); sub(/^[ \t]+/, "") } $0 == "" { next } !seen++ { printf "%s", short($0); next }'
+    outcome="$outcome"' /^[#*_ ]*(VERDICT:[*_ ]*(SHIP|PASS)|PERF:[*_ ]*OK|SECURITY:[*_ ]*CLEAN)[*_. ]*$/ { next }'
+    outcome="$outcome"' tolower($0) ~ /^[^a-z]*(verdict|perf|security)[^a-z0-9:]*:/ { if (++told <= 20) printf "; %s", short($0) }'
+    outcome="$outcome"' END { if (told > 20) printf "; +%d more result lines", told - 20 }'
+    [ -n "${HC_TERMINAL_ID:-}" ] && ok="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [$mode lane $name] \$(LC_ALL=C awk '$outcome' < \"\$R\") — \$R\"" &&
       failed="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [$mode lane $name] $mode lane failed (exit \$rc), no report; its output — \$R.part\"; exit 1"
     run="R='$rq'; echo 'lane $name: omp ${agent#omp:}, $mode-only, no screen while it works: the report appears here when it finishes.'; { $cmd -p --no-session --tools $plan_tools '$quoted'; echo \$? > \"\$R.rc\"; } | tee \"\$R.part\"; rc=\$(cat \"\$R.rc\"); rm -f \"\$R.rc\"; if [ \"\$rc\" = 0 ] && mv \"\$R.part\" \"\$R\"; then $ok; else $failed; fi"
   elif [ -n "${HC_TERMINAL_ID:-}" ]; then

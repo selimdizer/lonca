@@ -1451,6 +1451,24 @@ path.write_text(json.dumps(data))
     assert "DONE: [read lane" in sent and "first line" in sent and evil.exists(), sent
     assert "first line; PERF: REGRESSION" in sent, f"a bad result below the first line is not told: {sent}"
     assert not list(home.glob("pwned*")), "report path or first line ran as code"
+    # Below the first line only the exact good results are left out: anything else must reach the lead (hooks/fold.test.tsx
+    # draws the first two loud).
+    stub.write_text(f"#!/bin/sh\ncat '{home}/report'\n")
+    for report, told in (
+        ("VERDICT: SHIP\nHEAD: 1a2b\n\nPERF: render loop re-reads 4096 rows per frame\nVERDICT: FIX\n",
+         "VERDICT: SHIP; PERF: render loop re-reads 4096 rows per frame; VERDICT: FIX"),
+        ("VERDICT: SHIP\nPERF: OK\nVERDICT: NEEDS_WORK\r\n  **SECURITY:** FINDINGS (1), highest: HIGH\n- perf: slow\nVERDICT: SHIP with nits\n",
+         "VERDICT: SHIP; VERDICT: NEEDS_WORK; **SECURITY:** FINDINGS (1), highest: HIGH; - perf: slow; VERDICT: SHIP with nits"),
+        ("\n# Review\nverdict: fix\n", "# Review; verdict: fix"),
+        ("VERDICT: SHIP\nThe verdict is below.\nPERF: OK\n**SECURITY: CLEAN**\n## VERDICT: PASS\n", "VERDICT: SHIP"),
+        ("PR #" + "9" * 200 + " opened\n", "PR #" + "9" * 116 + "…"),
+        ("VERDICT: SHIP\n" + "PERF: slow\n" * 23, "VERDICT: SHIP" + "; PERF: slow" * 20 + "; +3 more result lines"),
+    ):
+        (home / "report").write_bytes(report.encode())
+        (home / "hc-sent").unlink()
+        run("sh", "-c", json.loads((home / "terminal.json").read_bytes())[-1])
+        sent = (home / "hc-sent").read_text()
+        assert f"] {told} — " in sent, f"expected {told!r} in {sent!r}"
     # A writer lane started by a lead: its prompt is data; no command in its text runs when the lane starts.
     (home / "hc-sent").unlink(missing_ok=True)
     run(SRC / "bin/lane", repo, "feat/lead-prompt", "claude:implementer", brief,

@@ -99,10 +99,11 @@ const FLAGS: [flag: string, tone: Tone, words: RegExp][] = [
   ['FAILED', 'urgent', /\bfail\w*|\bbasarisiz\w*/],
   ['RED', 'urgent', /\bred\b|\bkirmizi\w*/],
   ['CLAIMS OWNER', 'action', /\b(?:from|by) (?:the )?owner\b|\bowner (?:\w+ )?(?:approv\w*|agree\w*|confirm\w*|said|says|ok)\b/],
-  ['NEEDS WORK', 'action',/\bneeds? ?work\b/],
   ['RETHINK', 'action', /\bmajor ?rethink\b/],
+  ['NEEDS WORK', 'action', /\bneeds? ?work\b|\bverdict[* ]*:[* ]*(?!(?:ship|pass)\b)\w/],   // any verdict but the good ones
   ['REGRESSION', 'action', /\bregress\w*|\bgerileme\w*/],
-  ['RISK', 'action', /\bperf: risk\b/],
+  ['RISK', 'action', /\bperf[* ]*:[* ]*risk\b/],
+  ['PERF', 'action', /\bperf[* ]*:[* ]*(?!ok\b)\w/],
   ['NOT OPENED', 'action', /\bnot (?:been )?open(?:ed)?\b|\bno pr\b|\bacil(?:a)?madi\b/],
   ['DECISION', 'action', /\bowner (?:must|has to|needs? to|should)\b|\byour (?:call|decision|choice)\b|\bi need\b|\bkarar\w*/],
   ['SECURITY', 'action', /\bsecurity\b|\bguvenlik\w*/],
