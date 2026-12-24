@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Quiet lead: what wakes a lead and what waits in its inbox, the owner digest, and `lonca stats leads` (throwaway HOME, fake hc)."""
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shlex
@@ -266,6 +268,36 @@ def digest(home, env):
     d("digest", "add", "--by", "lead", "--text", "x", ok=False)          # it would show in git
 
 
+def swapped_folder(home):
+    """`.lonca` replaced by a link after the first check, before or under the lock: the digest and the ledger never write through it."""
+    loader = importlib.machinery.SourceFileLoader("lonca_cli", str(BIN / "lonca"))
+    lonca = importlib.util.module_from_spec(importlib.util.spec_from_loader("lonca_cli", loader))
+    loader.exec_module(lonca)
+    check, clock = lonca.hidden_from_git, lonca.datetime
+    for n, (command, *args) in enumerate((("owner_digest", "--by", "lead", "--text", "x"), ("questions", "--by", "lead", "--title", "x"))):
+        for when in ("before", "under"):
+            root, elsewhere = home / f"swap-{n}-{when}", home / f"elsewhere-{n}-{when}"
+            for folder in (root / ".lonca", elsewhere):
+                folder.mkdir(parents=True)
+            (root / ".lonca.toml").write_text("")
+
+            def swap(*a):
+                (root / ".lonca").rename(root / "moved")
+                (root / ".lonca").symlink_to(elsewhere)
+                return clock.now()
+            lonca.hidden_from_git = swap if when == "before" else check
+            lonca.datetime = types.SimpleNamespace(now=swap) if when == "under" else clock
+            try:
+                getattr(lonca, command)(["add", str(root), *args])
+                refused = ""
+            except ValueError as error:
+                refused = str(error)
+            assert not list(elsewhere.iterdir()), (command, when, list(elsewhere.iterdir()))
+            assert ("refusing symlink" in refused) == (when == "before"), (command, when, refused)
+            # under the lock the folder that was checked is written, and nothing is left beside the file
+            assert len(list((root / "moved").iterdir())) == (when == "under"), (command, when)
+
+
 def stats(home, env):
     folder = home / ".claude/projects/-shop"
     folder.mkdir(parents=True)
@@ -312,5 +344,6 @@ with tempfile.TemporaryDirectory() as tmp:
     triage(home, env)
     ready_rounds(home)
     digest(home, env)
+    swapped_folder(home)
     stats(home, env)
 print("quiet lead: ok")
