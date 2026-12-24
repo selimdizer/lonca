@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """`lonca excalidraw` in a throwaway HOME with two projects and the real pinned package (npm ci is the only network use):
 opt-in per project, separate canvases, who may talk to the server, uploads off, saved files, stop, undo."""
+import hmac
 import http.client
 import http.server
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -45,19 +48,24 @@ def upgrade(port, origin, cookie):
 class Recorder(http.server.BaseHTTPRequestHandler):
     """Another program on a port: it answers like a canvas and keeps everything it is sent."""
     seen, pid = [], 0
+    proof = None   # (nonce, port, version) -> (state, proof); without it the proof is a guess
 
     def do_GET(self):
         length = int(self.headers.get("Content-Length") or 0)
         self.seen.append(f"{self.command} {self.path}\n{self.headers}{self.rfile.read(length)}")
-        body = json.dumps({"status": "healthy", "service": "mcp-excalidraw-canvas", "pid": self.pid}).encode()
+        body = json.dumps({"success": True, "status": "healthy", "service": "mcp-excalidraw-canvas", "pid": self.pid, "elements": []}).encode()
+        state, proof = f"{self.server.server_port}:{self.pid}:{canvas.version()}", "0" * 64
+        if Recorder.proof:
+            state, proof = Recorder.proof(self.headers.get("X-Lonca-Nonce"), state)
         self.send_response(200)
-        self.send_header("X-Lonca-Canvas", f"{self.server.server_port}:{self.pid}:{canvas.version()}")
-        self.send_header("X-Lonca-Proof", "0" * 64)
+        self.send_header("X-Lonca-Canvas", state)
+        self.send_header("X-Lonca-Proof", proof)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
-    do_POST = do_DELETE = do_PUT = do_GET
+    do_POST = do_DELETE = do_PUT = do_HEAD = do_GET
 
     def log_message(self, *args):
         pass
@@ -203,14 +211,83 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "Shop" in draw("describe", cwd=shop) and canvas.holder(shop, port)[1] == canvas.version()
 
         # a program that took the port gets no pass and no drawing, and nothing it names is stopped
+        genuine = request(port, "/", X_Lonca_Nonce="used")[1]
+        used = genuine["X-Lonca-Canvas"], genuine["X-Lonca-Proof"]
         draw("stop", cwd=shop)
+        assert hmac.compare_digest(used[1], canvas.sign(shop, f"used:{used[0]}"))
+
+        def nothing_leaked():
+            seen = "".join(Recorder.seen)
+            Recorder.seen.clear()
+            assert seen and not re.search(f"{canvas.key(shop)}|{canvas.sign(shop, 'pass')}|Shop|Secret", seen), seen
+
         Recorder.pid = victim.pid
         impostor = recorder(port)
-        assert "another program holds port" in draw("clear", "--yes", cwd=shop, ok=False)
-        assert "another program holds port" in draw("open", cwd=shop, ok=False)
-        assert "nothing was stopped" in draw("stop", cwd=shop, ok=False)
-        assert victim.poll() is None and Recorder.seen
-        assert not re.search(f"{canvas.key(shop)}|{canvas.sign(shop, 'pass')}|Shop", "".join(Recorder.seen))
+        refused = rf"another program \(pid {os.getpid()}\) holds port {port} .*nothing was sent"
+        for proof in (None, lambda nonce, state: used):   # a guess, then the canvas's own answer to an earlier number
+            Recorder.proof = proof
+            for command in (["clear", "--yes"], ["open"]):
+                assert re.search(refused, draw(*command, cwd=shop, ok=False))
+            assert "nothing was stopped" in draw("stop", cwd=shop, ok=False)
+            assert victim.poll() is None
+            nothing_leaked()
+        impostor.shutdown()
+        impostor.server_close()
+
+        # the same when it takes the port after the command's first check: this `node` waits for that before it starts the real one
+        fake = home / "fake"
+        fake.mkdir()
+        (fake / "node").write_text(f"""#!/bin/sh
+touch {fake}/go
+n=0; while [ ! -e {fake}/taken ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done
+[ -e {fake}/started ] && exit 0
+exec {shutil.which("node")} "$@"
+""")
+        (fake / "node").chmod(0o755)
+
+        def raced(*command, **options):
+            servers = []
+
+            def take():
+                deadline = time.monotonic() + 20
+                while not (fake / "go").exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                servers.append(recorder(port))
+                (fake / "taken").touch()
+            taker = threading.Thread(target=take)
+            taker.start()
+            try:
+                r = subprocess.run([sys.executable, SRC / "bin/lonca", "excalidraw", *command], cwd=shop, capture_output=True, text=True, timeout=60,
+                                   env={**env, "PATH": f"{fake}:{env['PATH']}"}, **options)
+            finally:
+                taker.join()
+                servers[0].shutdown()
+                servers[0].server_close()
+                (fake / "go").unlink()
+                (fake / "taken").unlink()
+            assert r.returncode and "token=" not in r.stdout and "Traceback" not in r.stderr, (command, r)
+            nothing_leaked()
+            return r.stderr
+
+        secret = json.dumps([{"id": "s", "type": "rectangle", "x": 0, "y": 0, "width": 9, "height": 9, "text": "Secret"}])
+        for proof in (None, lambda nonce, state: used):
+            Recorder.proof = proof
+            assert re.search(refused, raced("add", input=secret))
+            for command in (["open"], ["clear", "--yes"], ["describe"], ["status"], ["selection"], ["get", "a"], ["delete", "a"], ["query"],
+                            ["screenshot"], ["save", "raced"], ["import", str(scene), "--replace"], ["snapshot", "list"]):
+                assert re.search(refused, raced(*command)), command
+        assert not (shop / "docs/diagrams/raced.excalidraw").exists()
+        # it takes the port when the canvas has started, before `open` prints the address
+        (fake / "started").touch()
+        Recorder.proof = None
+        assert re.search(refused, raced("open"))
+        (fake / "started").unlink()
+        # the canvas proves itself and its connection ends: whoever answers the next connection gets nothing
+        Recorder.proof = lambda nonce, state: (state, canvas.sign(shop, f"{nonce}:{state}"))
+        raced("add", input=secret)
+        Recorder.proof = None
+
+        impostor = recorder(port)
         draw("enable", cwd=shop)   # picks a new port
         assert port_of(shop) not in ports
         impostor.shutdown()
@@ -227,6 +304,10 @@ with tempfile.TemporaryDirectory() as tmp:
         (shop / ".lonca/excalidraw/port").write_text(f"{ports[1]}\n")
         draw("enable", cwd=shop)
         assert port_of(shop) != ports[1] == port_of(blog)
+        # another project's broken port file does not stop `enable`
+        (blog / ".lonca/excalidraw/port").write_text("x\n")
+        draw("enable", cwd=shop)
+        (blog / ".lonca/excalidraw/port").write_text(f"{ports[1]}\n")
 
         draw("describe", cwd=shop)
         draw("disable", cwd=shop)

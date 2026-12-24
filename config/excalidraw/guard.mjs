@@ -2,7 +2,7 @@
 // authentication and answers every origin, so any web page or local user could read and change the drawings.
 // The key in LONCA_CANVAS_KEY_FILE never leaves this machine's files: clients send a pass derived from it, and the server
 // proves with it who it is, so a program that took the port learns nothing and cannot pose as the canvas.
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -12,7 +12,8 @@ const KEY = readFileSync(LONCA_CANVAS_KEY_FILE, 'utf8').trim();
 if (KEY.length < 32) throw new Error(`no key in ${LONCA_CANVAS_KEY_FILE}`);
 const sign = text => createHmac('sha256', KEY).update(text).digest('hex');
 const PASS = sign('pass');
-const COOKIE = `lonca_canvas_${PORT}`;   // browsers share cookies between the ports of a host
+const REFUSED = 97;   // the exit status lonca_excalidraw.py turns into its message
+const COOKIE =`lonca_canvas_${PORT}`;   // browsers share cookies between the ports of a host
 
 const FONTS = new Map([['Excalifont', 'Excalifont-Regular'], ['Virgil', 'Virgil-Regular'],
   ['Cascadia', 'CascadiaCode-Regular'], ['Liberation', 'LiberationSans-Regular']]);
@@ -23,14 +24,52 @@ const CSP = [
   "worker-src 'self' blob:", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
 ].join('; ');
 
-// The command line and the server talk to this canvas only: an upload has no way out, whatever address it is given.
-const realFetch = globalThis.fetch;
+const same = (a, b) => timingSafeEqual(Buffer.from(sign(a)), Buffer.from(sign(b)));
+
+/** One request and its whole answer. */
+function ask(agent, url, options, body) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { ...options, agent }, async res => {
+      try {
+        resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(await res.toArray()) });
+      } catch (error) { reject(error); }
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+// The command line talks to this canvas only: an upload has no way out, whatever address it is given. Before each request
+// the program on the port must sign a fresh number, and the request goes over that same connection or not at all: a check
+// on a connection of its own would leave time for another program to take the port in between.
 globalThis.fetch = async (input, init = {}) => {
-  const url = new URL(input instanceof Request ? input.url : input);
+  const url = new URL(input);
   if (url.origin !== new URL(EXPRESS_SERVER_URL).origin) throw new Error(`refused: ${url.origin} is not this project's canvas`);
-  const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
-  headers.set('X-Lonca-Pass', PASS);
-  return realFetch(input, { ...init, headers, redirect: 'error' });
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  const connect = agent.createConnection;
+  let socket;
+  agent.createConnection = function (options, done) {
+    if (socket) return void done(new Error('the canvas closed the connection'));
+    return socket = connect.call(this, options);
+  };
+  try {
+    const nonce = randomBytes(16).toString('hex');
+    let proven = false;
+    try {
+      const { headers } = await ask(agent, url.origin, { method: 'HEAD', headers: { 'X-Lonca-Nonce': nonce }, signal: AbortSignal.timeout(5000) });
+      const state = headers['x-lonca-canvas'] ?? '';
+      proven = state.startsWith(`${url.port}:`) && same(headers['x-lonca-proof'] ?? '', sign(`${nonce}:${state}`));
+    } catch (error) {
+      if (error.code === 'ECONNREFUSED') throw error;   // nothing listens: the tool starts the canvas
+    }
+    // Not an error the tool could catch: it would go on, and some of its commands would report success.
+    if (!proven) process.exit(REFUSED);
+    const headers = { ...Object.fromEntries(new Headers(init.headers)), 'X-Lonca-Pass': PASS };
+    const answer = await ask(agent, url, { method: init.method, headers, signal: init.signal }, init.body);
+    return new Response(answer.body.length ? answer.body : null, { status: answer.status, headers: { 'Content-Type': answer.headers['content-type'] ?? '' } });
+  } finally {
+    agent.destroy();
+  }
 };
 
 function samePage(req) {
@@ -44,7 +83,7 @@ function samePage(req) {
   return req.method === 'GET' && /^\/(\?|$)/.test(req.url) && req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document';
 }
 
-const isPass = value => typeof value === 'string' && value.length === PASS.length && timingSafeEqual(Buffer.from(sign(value)), Buffer.from(sign(PASS)));
+const isPass = value => typeof value === 'string' && same(value, PASS);
 
 function hasPass({ headers }) {
   const cookie = (headers.cookie ?? '').split(';').map(c => c.trim()).find(c => c.startsWith(`${COOKIE}=`));
@@ -62,7 +101,8 @@ function guard(req, res) {
   const nonce = req.headers['x-lonca-nonce'];
   if (nonce) {
     const state = `${PORT}:${process.pid}:${LONCA_CANVAS_VERSION}`;
-    return send(res, 200, 'text/plain', '', { 'X-Lonca-Canvas': state, 'X-Lonca-Proof': sign(`${nonce}:${state}`) });
+    // with a length, or Node's client closes the connection after the answer to a HEAD
+    return send(res, 200, 'text/plain', '', { 'Content-Length': 0, 'X-Lonca-Canvas': state, 'X-Lonca-Proof': sign(`${nonce}:${state}`) });
   }
   const url = new URL(req.url, 'http://localhost');
   if (req.method === 'GET' && url.pathname === '/' && isPass(url.searchParams.get('token'))) {

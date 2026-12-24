@@ -399,14 +399,17 @@ lonca excalidraw help          # the drawing commands agents use
 - **Who can reach it.** It listens on 127.0.0.1 only, and `config/excalidraw/guard.mjs` answers only who has the canvas's token: the address
   `open` prints carries it once and leaves a cookie, and the commands send it by themselves. Treat that address as a password. Requests from
   other web pages are refused with the cookie too; the host names it accepts are this machine's own and `*.ts.net` (for `tailscale serve`).
-  Browsers send cookies to every port of a host, so a program you open at another `127.0.0.1` port can see this one.
+  A command makes the program on the port prove that it is the canvas before it sends the token or a drawing, on the same connection.
+  A browser cannot: it sends its cookie to every port of a host, and also to a program that takes the port of a stopped canvas while the
+  page is still open. Close the page before you stop the canvas on a machine you share; `disable` and `enable` make a new token.
 - **Nothing leaves the machine.** `share` is refused, and the package's code can call no address but the canvas. The page may load and send
   nothing outside itself: fonts come from the package instead of esm.sh, so Nunito, Lilita One, Comic Shanns and Chinese, Japanese and Korean text show in a system font.
 - **In Herdr.** Its app has no web view, so the canvas opens in your browser: click the address `open` prints.
 - **Slides.** Put each slide in a frame, export the frames as SVG and use them in Slidev or Marp.
 - An SVG carries its whole font (about 220 KB), so commit a diagram when it is settled, not after every change.
 - **Turning it off.** `disable` and `lonca remove` stop the canvas and keep its drawings in `.lonca/excalidraw/`, still hidden from Git; delete
-  that folder yourself when you do not need them. `enable` replaces the package (about 70 MB) of an older Lonca version, and uninstall removes it.
+  that folder yourself when you do not need them. `enable` replaces the package (about 70 MB) of an older Lonca version (a canvas still running from it
+  shows "Bad request" in the browser until the next command restarts it), and uninstall removes it.
 - **Known advisories.** `npm audit` lists five high ones in the package's dependencies, without a fixed release: four concern an MCP HTTP server
   that is never started, and `zod` and `parse5` can be made to use too much memory or CPU by a client that has the token.
 

@@ -563,7 +563,7 @@ class Project:
         if not (folder / "key").exists():
             atomic(folder / "key", os.urandom(32).hex().encode())
         from lonca_registry import registered
-        taken = {canvas.stored_port(root) for root in registered() if root != self.root}
+        taken = canvas.stored_ports(root for root in registered() if root != self.root)
         atomic(folder / "port", f"{canvas.choose_port(self.root, taken)}\n".encode())
 
     def policy(self):

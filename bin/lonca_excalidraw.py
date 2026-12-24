@@ -22,6 +22,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parent.parent
 CONFIG = SRC / "config/excalidraw"
 STATE = ".lonca/excalidraw"
+REFUSED = 97   # guard.mjs exits with it when the program on the port is not the canvas
 SKILLS = {"claude": ".claude/skills/excalidraw/SKILL.md", "codex": ".agents/skills/excalidraw/SKILL.md"}
 FOLDER = "docs/diagrams"
 USAGE = """usage: lonca excalidraw <command>
@@ -84,6 +85,17 @@ def stored_port(root):
         return int((state_folder(root) / "port").read_text())
     except FileNotFoundError:
         return None
+
+
+def stored_ports(roots):
+    """The ports of other projects. One with a broken state folder has no canvas that runs, and must not stop the others."""
+    ports = set()
+    for root in roots:
+        try:
+            ports.add(stored_port(root))
+        except (OSError, ValueError):
+            pass
+    return ports
 
 
 def key(root):
@@ -164,8 +176,32 @@ def canvas_env(root, port):
     return env
 
 
-def tool():
-    return ["node", str(installed() / "node_modules/mcp-excalidraw-server/dist/bin.js")]
+def foreign(port):
+    """What to say when another program answers on the canvas's port; its pid only when this user may see it."""
+    pid = ""
+    for command, pattern in ((["ss", "-Hltnp", f"sport = :{port}"], r"pid=(\d+)"), (["lsof", "-nPt", f"-iTCP:{port}", "-sTCP:LISTEN"], r"(\d+)")):
+        try:
+            found = re.search(pattern, subprocess.run(command, capture_output=True, text=True, timeout=5).stdout)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if found:
+            pid = f" (pid {found[1]})"
+            break
+    return f"another program{pid} holds port {port} and is not this project's canvas"
+
+
+def run(root, port, *args, **options):
+    """The pinned tool. Its guard ends it with REFUSED before it sends anything to a program that is not the canvas."""
+    tool = installed() / "node_modules/mcp-excalidraw-server/dist/bin.js"
+    code = subprocess.run(["node", tool, *args], env=canvas_env(root, port), **options).returncode
+    if code == REFUSED:
+        refuse(port)
+    if code:
+        sys.exit(code)
+
+
+def refuse(port):
+    sys.exit(f"lonca excalidraw: {foreign(port)}; nothing was sent to it. The lead or owner runs `lonca excalidraw enable` for a new port")
 
 
 def stop(root):
@@ -177,7 +213,7 @@ def stop(root):
         if found is None:
             return None
         if not found:
-            return f"port {port} does not answer as this project's canvas; nothing was stopped"
+            return f"{foreign(port)}; nothing was stopped"
         os.kill(found[0], signal.SIGTERM)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
@@ -217,12 +253,13 @@ def main(argv):
         sys.exit("lonca excalidraw: this Lonca version pins another canvas version; the lead or owner runs: lonca excalidraw enable")
     found = holder(root, port)
     if found == ():
-        sys.exit(f"lonca excalidraw: another program holds port {port}; the lead or owner runs `lonca excalidraw enable` for a new one")
+        refuse(port)
     if found and found[1] != version() and (problem := stop(root)):   # started before a Lonca update: the next line starts the new one
         sys.exit(f"lonca excalidraw: {problem}")
-    env = canvas_env(root, port)
     if action == "open":
-        subprocess.run([*tool(), "start"], env=env, check=True, stdout=subprocess.DEVNULL)
+        run(root, port, "start", stdout=subprocess.DEVNULL)
+        if not holder(root, port):   # the browser sends the token to whatever answers there
+            refuse(port)
         query = "/?token=" + sign(root, "pass")
         print(f"http://127.0.0.1:{port}{query}\n\n"
               f"The token lets a browser in once and is as good as a password: do not put this address in a file, a PR or a chat with others.\n"
@@ -238,9 +275,9 @@ def main(argv):
         base = Path(name) if "/" in name else Path(top.stdout.strip() if top.returncode == 0 else ".") / FOLDER / name
         base.parent.mkdir(parents=True, exist_ok=True)
         scene, image = f"{base}.excalidraw", f"{base}.svg"
-        subprocess.run([*tool(), "export", "--out", scene], env=env, check=True, stdout=subprocess.DEVNULL)
+        run(root, port, "export", "--out", scene, stdout=subprocess.DEVNULL)
         # from the file just written, so the two never differ
-        subprocess.run([*tool(), "render", scene, "--out", image], env=env, check=True, stdout=subprocess.DEVNULL)
+        run(root, port, "render", scene, "--out", image, stdout=subprocess.DEVNULL)
         print(f"{scene}\n{image}")
         return
-    os.execvpe("node", [*tool(), *argv], env)
+    run(root, port, *argv)
