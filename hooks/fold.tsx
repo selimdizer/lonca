@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Color, EngineInterface, Register } from 'claude-code'
 
-import { fit, isLouder, readMessage, readTask, type Tone } from './messages'
+import { fit, isLouder, type Message, type Part, readMessage, readTask, type Tone } from './messages'
 
 const toggled = atom({ plugin: 'lonca', key: 'toggledMessages' } as const, [])
 
@@ -17,11 +17,14 @@ const BADGE: Record<Tone, { color: Color; backgroundColor: Color }> = {
   quiet: tinted('inactive'),
 }
 
-/** What the turn answers: only `routine` messages (its short replies are faint), other `automatic` ones, or more than those. */
-let turn: 'routine' | 'automatic' | 'other' = 'other'
-/** Whether a reply may be faint, by row id. */
-const isFaint = new Map<string, boolean>()
+/** The user row the turn answers, and its message when that is one of Lonca's. */
+type Turn = { row?: string; isAutomatic: boolean; message?: Message }
+let turn: Turn = { isAutomatic: false }
+/** What each reply answers, by row id. */
+const answered = new Map<string, Turn>()
 const userRows = new Set<string>()
+/** Rows that came from elsewhere: a chat channel, another session. Their text can look like Lonca's. */
+const foreignRows = new Set<string>()
 let lastRow: string | undefined
 let reading: Promise<void> = Promise.resolve()
 
@@ -31,16 +34,37 @@ function readRows($: EngineInterface): Promise<void> {
     let rows = await $.session.messages(lastRow === undefined ? { last: 4096 } : { after: lastRow })
     if ('deny' in rows) rows = await $.session.messages({ last: 4096 })   // the row read last is gone: a compaction or /clear
     if ('deny' in rows) return
-    for (const { role, text, uuid = '' } of rows) {
+    for (const { role, text, toolResults, uuid = '' } of rows) {
       lastRow = uuid || lastRow
-      if (role === 'assistant') isFaint.set(uuid, turn === 'routine')
+      if (role === 'assistant') answered.set(uuid, turn)
       else userRows.add(uuid)
-      if (role === 'assistant' || !text) continue   // a user row without text holds tool results
+      if (role === 'assistant' || (!text && toolResults?.length)) continue   // tool results do not start a turn
       const message = readMessage(text)
-      turn = message?.isRoutine ? 'routine' : message || text.startsWith('<task-notification>') ? 'automatic' : 'other'
+      turn = { row: uuid, isAutomatic: message !== undefined || text.startsWith('<task-notification>'), message }
     }
   })
   return reading
+}
+
+/** One row of the terminal: what surrounds the summary, and how much of the message is left for it. */
+function layout(message: Message, isOpen: boolean, { surface, viewport }: { surface: string; viewport?: { columns: number; isFullscreen?: boolean } }) {
+  const columns = viewport?.columns ?? 100
+  const source = message.isVerified ? message.source : `unverified: ${message.source}`
+  const mark = `${message.unread ? `inbox: ${message.unread} · ` : ''}${columns < 110 ? '' : 'automatic · '}not the owner`
+  // Only the fullscreen terminal reports clicks; elsewhere in a terminal ctrl+o is the way in.
+  const handle = surface === 'terminal' && viewport?.isFullscreen !== true ? 'ctrl+o' : isOpen ? '▾' : '▸'
+  const count = ({ hidden, lines, order }: Part) => {
+    const parts = [hidden > 0 && `+${hidden} chars`, lines > 0 && `+${lines} more line${lines > 1 ? 's' : ''}`].filter(Boolean)
+    return parts.length ? `${parts.join(', ')}${order ? `: ${order}` : ''} · ` : ''
+  }
+  // Around the summary: the badge's two spaces, " · ", a gap before each of the other three parts, three cells of margin.
+  const room = columns - message.badge.length - source.length - mark.length - handle.length - 11
+  let part = fit(message, room)
+  for (let kept = 0; count(part).length > kept; ) {   // a longer count takes room from the words, which can make it longer again
+    kept = count(part).length
+    part = fit(message, Math.max(0, room - kept))
+  }
+  return { source, mark, handle, part, count: count(part), isCalm: message.isCalm && part.hidden === 0 && part.lines === 0 }
 }
 
 export const register: Register = on => {
@@ -49,8 +73,9 @@ export const register: Register = on => {
     // so only a line that reads the same without its marks is drawn here.
     const text = e.props.text.trim().replace(/`([^`]+)`|\*\*([^*]+)\*\*/g, '$1$2')
     if (/[\n?`*<>|\[\]]/.test(text) || text.length > (e.viewport?.columns ?? 80) - 6) return next(e)   // "?": a question is for the owner
-    if (!isFaint.has(e.requestId)) await readRows($)
-    if (!isFaint.get(e.requestId)) return next(e)
+    if (!answered.has(e.requestId)) await readRows($)
+    const { row = '', message } = answered.get(e.requestId) ?? {}
+    if (!message || foreignRows.has(row) || !layout(message, false, e).isCalm) return next(e)
     const { Box, Text } = $.ui.resolve(e)
     return (
       <Box flexDirection="row" paddingLeft={2}>
@@ -74,7 +99,7 @@ export const register: Register = on => {
       const isLive = hasTurnEnded
       hasTurnEnded = false
       if (isLive) await readRows($)
-      isDurationHidden.set(e.requestId, isLive && turn !== 'other')
+      isDurationHidden.set(e.requestId, isLive && turn.isAutomatic)
     }
     if (!isDurationHidden.get(e.requestId)) return next(e)
     const { Box } = $.ui.resolve(e)
@@ -86,32 +111,21 @@ export const register: Register = on => {
     if (isExpanded) return next(e)   // ctrl+o shows the stored message
     // What hc types arrives as typed input; a chat channel, another session or a relay is never Lonca's.
     const message = origin.kind === 'composer' ? readMessage(text) : origin.kind === 'task-notification' ? readTask(text, task?.status) : undefined
-    if (!message?.isRoutine && !userRows.has(e.requestId)) {
+    if (!message) foreignRows.add(e.requestId)
+    const isOpen = message !== undefined && (await read($, toggled)).includes(e.requestId) === message.isVerified   // an unverified one starts open
+    const line = message && layout(message, isOpen, e)
+    if (!line?.isCalm && !userRows.has(e.requestId)) {
       await readRows($)
       // Queued while a turn runs: drawn, but no row of the session.
-      if (!userRows.has(e.requestId)) turn = message && turn !== 'other' ? 'automatic' : 'other'
+      if (!userRows.has(e.requestId)) turn = { isAutomatic: message !== undefined && turn.isAutomatic }
     }
-    if (!message) return next(e)
+    if (!message || !line) return next(e)
 
     const { Box, Button, Text } = $.ui.resolve(e)
-    const isTerminal = e.surface === 'terminal'
-    const columns = e.viewport?.columns ?? 100
-    const isOpen = (await read($, toggled)).includes(e.requestId) === message.isVerified   // an unverified one starts open
-    const source = message.isVerified ? message.source : `unverified: ${message.source}`
-    const mark = columns < 110 ? 'not the owner' : 'automatic · not the owner'
-    // Only the fullscreen terminal reports clicks; elsewhere in a terminal ctrl+o is the way in.
-    const handle = isTerminal && e.viewport?.isFullscreen !== true ? 'ctrl+o' : isOpen ? '▾' : '▸'
-    const left = ({ hidden, order }: { hidden: number; order?: string }) => (hidden > 0 ? `+${hidden} chars${order ? `: ${order}` : ''} · ` : '')
-    // Around the summary: the badge's two spaces, " · ", a gap before each of the other three parts, three cells of margin.
-    const room = columns - message.badge.length - source.length - mark.length - handle.length - 11
-    let part = fit(message, room)
-    for (let kept = 0; left(part).length > kept; ) {   // a longer count takes room from the words, which can make it longer again
-      kept = left(part).length
-      part = fit(message, Math.max(0, room - kept))
-    }
-    const { shown, hidden, order } = part
-    const tone = order && isLouder('action', message.tone) ? 'action' : message.tone
-    const color = tone === 'alarm' ? 'error' : message.isRoutine ? 'inactive' : 'text'
+    const { source, mark, handle, count, isCalm, part: { shown, hidden, lines, order } } = line
+    const tone = order && isLouder('action', message.tone) ? 'action' : message.isCalm && !isCalm ? 'plain' : message.tone
+    const color = tone === 'alarm' ? 'error' : isCalm ? 'inactive' : 'text'
+    const isCountLoud = lines > 0 || order !== undefined
     return (
       <Box flexDirection="column" marginTop={1}>
         <Button
@@ -129,7 +143,7 @@ export const register: Register = on => {
               </Text>
             </Box>
             <Box flexShrink={0}>
-              <Text color="inactive">{!isOpen && <Text color={order ? 'text' : 'inactive'}>{left(part)}</Text>}{mark}</Text>
+              <Text color="inactive">{!isOpen && <Text color={isCountLoud ? 'warning' : 'text'} weight={isCountLoud ? 'bold' : undefined}>{count}</Text>}{mark}</Text>
             </Box>
             <Box flexShrink={0}><Text color="inactive">{handle}</Text></Box>
           </Box>

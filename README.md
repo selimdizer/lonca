@@ -648,11 +648,12 @@ In a Claude Code session with the Lonca plugin, the messages that Lonca's tools 
 
 - **Open one** with a click (in Claude Code's fullscreen view, `/tui`), or press `ctrl+o` for the full text of all of them.
 - **Only the drawing changes.** The session keeps every message as it came, and the model reads it whole.
-- **What needs someone is filled**, red or yellow, whatever the message calls itself: the whole text is searched for words such as urgent, blocked, failed, red, needs work, security or high (in English and Turkish), and the badge names what was found: `DONE · BLOCKED`. The search reads words, not meaning, so "fixed the failed test" is loud, too; only a counted zero ("0 failed") and `SECURITY: CLEAN` are not.
-- **What the line cuts off is counted**: `+197 chars`. When an instruction is in that part (approved, merge, push, delete, owner, …), the count names it and the badge is filled.
+- **A calm look is proven, never assumed.** A message is gray, with a green or blue badge where it has one, only when it is one of Lonca's own messages to the last character and nothing of it is cut off: a DONE made of set phrases ("PR #108 opened, CI green", `VERDICT: SHIP`), a passed CHECK, READY, a paused lane, an ANSWER such as "not us", a fix request. A sentence a lane writes itself stays in the normal text color, however good it sounds.
+- **What needs someone is filled**, red or yellow, whatever the message calls itself: the whole text is searched for words such as urgent, blocked, failed, red, needs work, security or high (in English and Turkish), and the badge names what was found: `DONE · BLOCKED`. The search reads words, not meaning, so "fixed the failed test" is loud, too; a counted zero ("0 failed"), `SECURITY: CLEAN`, paths and lane names are not.
+- **What the line leaves out is counted**: `+197 chars`, and in yellow `+3 more lines`. When an instruction is in that part (approved, merge, push, delete, owner, …), the count names it and the badge is filled. Of a report's path, `…/cart.result.md` is shown.
 - **The sender is the terminal `hc` names**, never a name in the text. One that looks like the owner's, or does not match the message's prefix, shows as `unverified` and starts open.
 - **Everything else stays as it is**: your own messages, also with a lane message quoted or pasted beside your words; a message without the exact Lonca prefix; one that came through a chat channel or another session. A row that holds nothing but a Lonca message folds, whoever pasted it.
-- **A one-line reply** is faint only after a message of a known kind with nothing loud and no instruction in it, and never when it asks something. The "Worked for 3s" line after an automatic turn is left out.
+- **A one-line reply** is faint only after a message that is drawn calm, and never when it asks something. The "Worked for 3s" line after an automatic turn is left out.
 
 `/theme` lists **Lonca dark** and **Lonca light**: tulip pink and leaf green on the colors of the Herdr app's `graphite` and `paper` themes. They do not switch with the system's appearance; pick the one that fits your terminal.
 
