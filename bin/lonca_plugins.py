@@ -9,6 +9,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -69,8 +70,9 @@ def take(lock):
 def claude_lock(file):
     """Claude's lock for this file, by its rules (measured on Claude Code 2.1.355): the folder `<file>.lock` beside the file's own
     name; one whose mtime is over 10 s old is stale and taken over. A linked file is not resolved, unlike the default of the
-    `proper-lockfile` package it resembles: Claude waits for a lock beside the link, ignores one beside the target, and its write
-    replaces the link. The folder names no owner. Claude waits about 3 s for it and then writes without it: hold it far shorter."""
+    `proper-lockfile` package it resembles: Claude waits for a lock beside the link and ignores one beside the target. The folder
+    names no owner. For installed_plugins.json Claude waits about 3 s and then writes without it; for ~/.claude.json about 16 s and
+    then does not save: hold it far shorter."""
     lock = f"{file}.lock"
     end = time.monotonic() + LOCK_WAIT
     while (fd := take(lock)) is None:
@@ -109,38 +111,74 @@ def split(data, below):
     return {**data, "plugins": plugins}, dropped
 
 
-def prune(below=None, dry=False, backup="lonca.bak"):
-    """Drop the records of gone folders. Returns (their folders, the backup file or None). ValueError or OSError: nothing changed.
-    The backup and the new file are made before the lock is taken; under it the file is only compared and replaced."""
-    link = records_file()
-    if not link.exists():
-        return [], None
+def sweep(file):
+    """Remove the temporary files of `rewrite` for this file that a killed run left behind. Claude's own are `<file>.tmp.<pid>.<hex>`."""
+    for path in file.parent.iterdir():
+        if re.fullmatch(re.escape(file.name) + r"\.lonca-[a-z0-9_]{8}", path.name):   # the names mkstemp makes below
+            with contextlib.suppress(OSError):
+                if path.lstat().st_mtime < time.time() - 60:   # a live run writes it in far less
+                    path.unlink()
+
+
+def rewrite(link, change, backup=None):
+    """Replace a file Claude also writes by change(its bytes, None when there is no file). Returns the backup file or None; a change
+    that returns None writes nothing. ValueError or OSError: nothing changed. The backup and the new file are made before the
+    lock is taken; under it the file is only compared and replaced."""
     file = link.resolve()
-    signature = lambda: (lambda st: (st.st_ino, st.st_mtime_ns, st.st_size))(file.stat())
+
+    def signature():
+        try:
+            st = file.stat()
+        except FileNotFoundError:
+            return None
+        return st.st_ino, st.st_mtime_ns, st.st_size
+
+    sweep(file)
     for _ in range(20):
         seen = signature()
-        old = file.read_bytes()
-        data, dropped = split(json.loads(old), below)
-        if dry or not dropped:
-            return dropped, None
+        old = file.read_bytes() if seen else None
+        new = change(old)
+        if new is None:
+            return None
         fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=file.name + ".lonca-")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as out:
-                json.dump(data, out, indent=2, ensure_ascii=False)
+            with os.fdopen(fd, "wb") as out:
+                out.write(new)
                 out.flush()
                 os.fsync(out.fileno())
-            shutil.copymode(file, tmp)
-            saved = link.with_name(f"{link.name}.{backup}")
-            saved.write_bytes(old)
-            shutil.copymode(file, saved)
+            if seen:
+                shutil.copymode(file, tmp)
+            saved = None
+            if backup and seen:
+                saved = link.with_name(f"{link.name}.{backup}")
+                saved.write_bytes(old)
+                shutil.copymode(file, saved)
             with claude_lock(link):
                 if signature() == seen:
                     os.replace(tmp, file)
-                    return dropped, saved
+                    return saved
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
     raise ValueError("other processes keep writing it")
+
+
+def prune(below=None, dry=False, backup="lonca.bak"):
+    """Drop the records of gone folders. Returns (their folders, the backup file or None). ValueError or OSError: nothing changed."""
+    link = records_file()
+    if not link.exists():
+        return [], None
+    if dry:
+        return split(json.loads(link.read_bytes()), below)[1], None
+    dropped = []
+
+    def change(old):
+        nonlocal dropped
+        data, dropped = split(json.loads(old), below)
+        return json.dumps(data, indent=2, ensure_ascii=False).encode() if dropped else None
+
+    saved = rewrite(link, change, backup)
+    return dropped, saved
 
 
 def forget(worktree):
