@@ -337,6 +337,28 @@ def lane_memory_max(home):
     assert r.returncode and "name" in r.stderr and "single-line" in r.stderr and "Traceback" not in r.stderr, r
 
 
+def old_python_config(home):
+    """lonca-config reads the same values without tomllib (Python < 3.11): only a bare true/false is a boolean, and only a table ends the top level."""
+    env = fixture_env(home)
+    config = Path(env["XDG_CONFIG_HOME"]) / "lonca/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    fallback = ("import runpy, sys; sys.modules['tomllib'] = None; sys.path.insert(0, sys.argv[1]); sys.argv = sys.argv[2:]; "
+                "runpy.run_path(sys.argv[0], run_name='__main__')")
+    def read(text):
+        config.write_text(text)
+        return run(sys.executable, "-c", fallback, SRC / "bin", SRC / "bin/lonca-config", "tmpdir", "none", env=env, ok=False)
+    for text, want in (('tmpdir = "/x/untrue"', "/x/untrue"), ("tmpdir = '/false/true'  # true", "/false/true"), ('tmpdir = ["/a/true", "b"]', "/a/true\nb"),
+                       ("tmpdir = true", "true"), ("tmpdir = false # x", "false"), ('[t]\ntmpdir = "/x"', "none"),
+                       ('other = [\n  ["a", "]"], # ]\n  ["b"]\n]\ntmpdir = "/x"', "/x"), ('other = [\n["b"]\n]\n["t"]\ntmpdir = "/x"', "none"),
+                       ('other = [ # [\n[1],\n]\n[[t]]\ntmpdir = "/x"', "none")):
+        r = read(text + "\n")
+        assert r.returncode == 0 and r.stdout.strip() == want, (text, r.stdout, r.stderr)
+    # what this reader cannot follow is refused, never silently skipped
+    for text in ('notes = """\n[t]\n"""\ntmpdir = "/x"', 'other = [\n"""]""",\n]\ntmpdir = "/x"', "tmpdir = True"):
+        r = read(text + "\n")
+        assert r.returncode and "invalid TOML" in r.stderr and "Traceback" not in r.stderr, (text, r.stdout, r.stderr)
+
+
 def claude_settings(home):
     """`lonca-project --claude-agent` names a malformed or null settings file instead of a traceback."""
     root = home / "proj"
@@ -368,7 +390,7 @@ os.kill(os.getppid(), signal.SIGKILL)
 # rmtemp fixtures need a known system temp root, not the calling lane's own TMPDIR.
 base = Path(tempfile.mkdtemp(dir="/tmp")).resolve()
 try:
-    for t in (kanzo_set, memory_group, rmtemp, fallback_home, claude_context_window, force_with_lease, lane_memory_max, claude_settings, detached_status):
+    for t in (kanzo_set, memory_group, rmtemp, fallback_home, claude_context_window, force_with_lease, lane_memory_max, old_python_config, claude_settings, detached_status):
         home = base / t.__name__
         home.mkdir()
         t(home)
