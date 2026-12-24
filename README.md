@@ -328,6 +328,38 @@ Status lists linked worktrees inside the project next to their main checkout.
 `LONCA=0` silences memory, deja-scope and temporary-directory automation for that process and its children. The owner can remove the project integration with `lonca remove`.
 Older versions pointed each repository's `core.hooksPath` at Lonca's git hooks (now removed): `lonca init` unsets it again, and never touches a hooks path the repository set itself.
 
+### What wakes a lead
+
+Every message typed into a lead's terminal makes it re-read its whole context, so `tell` types only what asks for something. Known
+informational messages go to the lead's inbox instead: `FYI`, `PROGRESS` and `STATUS` messages, `NOTICE … (no answer needed)`,
+`paused <lane>`, READY while a fix round runs, and a READY or NOTICE repeated within an hour. Everything else is typed, also what
+`tell` does not know, an informational label on a text that says urgent, blocked or failed, and every message to a lane. The next
+typed message ends with the number of unread ones.
+
+```sh
+lonca inbox                    # in the lead's terminal: the unread ones, marked read (--all: every one)
+lonca inbox t7 [--follow]      # any lead's inbox, unread marks untouched (`leads` lists the addresses)
+lonca stats leads [--since 2026-12-10]    # lead turns, how many an automatic message started, and list-price cost per day
+```
+
+An inbox is `~/.local/state/lonca/inbox/<address>-<created_ms>.jsonl`, one JSON object per message (`at`, `to`, `from`, `kind`,
+`text`), removed 30 days after its last message. Messages sent with a plain `hc send`, and the notifications an agent CLI
+gives its own session, do not pass `tell` and always wake. `lonca stats` counts Claude Code sessions started with the lead agent, at
+the list prices in `bin/lonca_stats.py`.
+
+### What the owner has not heard yet
+
+On a turn that an automatic message started, a lead acts and writes at most one line of chat. Results, findings and changes go to
+`<project root>/.lonca/digest.jsonl`; at the owner's next message the lead first gives them in one short digest, with the questions still
+open, then answers. Urgent things are still told at once.
+
+```sh
+lonca digest                   # what is new, and the open questions
+lonca digest add --by lead --kind result --text "Load test: p95 212 ms (was 480)"    # result (default), finding or change; prints D-7
+lonca digest shown D-7         # the lead told the owner everything up to D-7
+lonca digest --all             # every item ever: "what were the results of the load test?"
+```
+
 ### Questions for the owner
 
 Every decision a lead asks the owner stays in `<project root>/.lonca/questions.md` until it is answered, so

@@ -16,10 +16,14 @@ A queued message records the target's identity (pid and creation time from `hc g
 terminal, so a reused name or address never gets another session's DONE/QUESTION. `tell --list` shows what waits and
 what could not be delivered (the notice about such a message is queued like any other, to the owner's setup session).
 Residual risk: when hc does not answer in time it may have typed the text already; the retry then starts with "[repeat?]".
+What needs nothing from the lead (lonca_inbox: FYI, PROGRESS, `NOTICE … (no answer needed)`, a paused lane, READY while a fix round
+runs, a repeated READY or NOTICE) is not typed: it waits in the lead's inbox (`lonca inbox`), and the next typed message says how
+many are unread. Everything else wakes the lead; a lane is always typed to.
 The text goes after `--`, so a message that starts with `-` is text, not a flag.
 """
 import json, os, re, subprocess, sys, time, uuid
 from pathlib import Path
+import lonca_inbox
 from lonca_registry import find_lane, framed, live_address, hc_call, hc_term, records, registered
 
 QUEUE = Path.home() / ".cache/ai-runs/setup/tell-queue"
@@ -192,6 +196,7 @@ def flush_one(f, now):
 
 def main():
     if sys.argv[1:] == ["--flush"]:
+        lonca_inbox.prune()
         return flush()
     if sys.argv[1:] == ["--list"]:
         return listing()
@@ -207,7 +212,13 @@ def main():
         sys.argv[1:] = [target, text]
     lane = os.environ.get("LONCA_LANE")
     as_ = os.environ.get("LONCA_TELL_AS")   # a Lonca tool that sends through tell names itself
-    to, text = sys.argv[1], framed(as_ or (f"lane {lane} via tell" if lane else f"terminal {os.environ.get('HC_TERMINAL_ID', '?')} via tell"), " ".join(sys.argv[2:]))
+    sender = as_ or (f"lane {lane} via tell" if lane else f"terminal {os.environ.get('HC_TERMINAL_ID', '?')} via tell")
+    to, plain = sys.argv[1], " ".join(sys.argv[2:])
+    text, term = framed(sender, plain), hc_term(to)[0]
+    if inbox := lonca_inbox.inbox_file(term):
+        if lonca_inbox.keep(inbox, term["address"], sender, plain):
+            return print(f"tell: needs nothing from {to}: kept in its inbox (lonca inbox {term['address']}), not typed")
+        text += lonca_inbox.unread_line(inbox)
     who, end = identity(to), time.monotonic() + WAIT
     busy_end = time.monotonic() + min(WORKING_WAIT, WAIT)   # a caller that does not wait (WAIT 0, lane-watch) does not wait here either
     while True:
@@ -227,6 +238,8 @@ def main():
         print(f"tell: {to} is blocked or silent; queued for retry to the original terminal")
     elif request:
         sys.exit(mark_fix_round(to, request))
+    elif inbox:
+        lonca_inbox.typed(inbox, plain)
 
 
 if __name__ == "__main__":

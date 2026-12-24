@@ -613,8 +613,8 @@ class Project:
             if not any(path.is_relative_to(folder) for folder in skipped):
                 restore[path] = self.restored(path, entry, read(path))
         exclude = next((common / "info/exclude" for repo, common, _ in present if repo == self.root), None)
-        if exclude in restore and (self.root / LEDGER).exists():
-            # The ledger stays, so its exclusion stays: git add -A must not pick it up.
+        if exclude in restore and any((self.root / kept).exists() for kept in (LEDGER, DIGEST)):
+            # The owner's files stay, so their exclusion stays: git add -A must not pick it up.
             kept = restore[exclude] or b""
             if b"/.lonca" not in kept.splitlines():
                 restore[exclude] = append(kept, "/.lonca")
@@ -1142,6 +1142,7 @@ def migration_preview(project, repositories):
 
 
 LEDGER = ".lonca/questions.md"
+DIGEST = ".lonca/digest.jsonl"
 HEADING = re.compile(r"## Q-(\d+)\. ")
 STATUS = " · Status: "
 LOCK_TIMEOUT = 30
@@ -1179,6 +1180,23 @@ def state(block):
     return block[i].rsplit(STATUS, 1)[1].strip() if i is not None and STATUS in block[i] else "open"
 
 
+def owner_project(parser, folder):
+    p = subprocess.run([SRC / "bin/lonca-project", folder], capture_output=True, text=True)
+    if p.returncode == 3:
+        parser.error(f"not in a Lonca project: {folder.resolve()}")
+    if p.returncode:
+        parser.error(p.stderr.strip() or f"cannot resolve the project of {folder.resolve()}")
+    name, root = p.stdout.rstrip("\n").split("\t")
+    return name, Path(root)
+
+
+def hidden_from_git(parser, root, name):
+    ignored = subprocess.run(["git", "-C", root, "check-ignore", "-q", "--", name],
+                             capture_output=True, text=True, env=dict(os.environ, LC_ALL="C"))
+    if ignored.returncode and "not a git repository" not in ignored.stderr:
+        parser.error(f"{root / name} would show in git; ask the owner or lead to run lonca init {shlex.quote(str(root))}")
+
+
 def questions(argv):
     """lonca questions [dir] [--all] | add [dir] --by WHO --title Q [--context T] --option A ... [--recommend A]
     | answer [dir] Q-N WORDS | amend [dir] Q-N WORDS (adds to an answered question) | drop [dir] Q-N WHY"""
@@ -1210,13 +1228,7 @@ def questions(argv):
             parser.error("only the lead records the owner's answers")
         if not re.fullmatch(r"Q-\d+", args.id):
             parser.error(f"expected an id like Q-3, got {args.id!r}")
-    p = subprocess.run([SRC / "bin/lonca-project", args.dir], capture_output=True, text=True)
-    if p.returncode == 3:
-        parser.error(f"not in a Lonca project: {args.dir.resolve()}")
-    if p.returncode:
-        parser.error(p.stderr.strip() or f"cannot resolve the project of {args.dir.resolve()}")
-    name, root = p.stdout.rstrip("\n").split("\t")
-    root = Path(root)
+    name, root = owner_project(parser, args.dir)
     ledger = plain(root / LEDGER)
     if action == "list":
         text = (read(ledger) or b"").decode()
@@ -1229,10 +1241,7 @@ def questions(argv):
             parser.error("too many options")
         if args.recommend and args.recommend not in letters[:len(args.option)]:
             parser.error(f"--recommend names none of the options: {args.recommend}")
-        ignored = subprocess.run(["git", "-C", root, "check-ignore", "-q", "--", LEDGER],
-                                 capture_output=True, text=True, env=dict(os.environ, LC_ALL="C"))
-        if ignored.returncode and "not a git repository" not in ignored.stderr:
-            parser.error(f"{root / LEDGER} would show in git; ask the owner or lead to run lonca init {shlex.quote(str(root))}")
+        hidden_from_git(parser, root, LEDGER)
     ledger.parent.mkdir(mode=0o700, exist_ok=True)
     fd = os.open(ledger.parent, os.O_RDONLY)
     try:
@@ -1298,6 +1307,63 @@ def questions(argv):
         os.close(fd)
     print(f"Q-{n}")
 
+
+def owner_digest(argv):
+    """lonca digest [dir] [--all] | add [dir] --by WHO [--kind result|finding|change] --text T | shown [dir] D-N"""
+    action = argv.pop(0) if argv and argv[0] in ("add", "shown") else "list"
+    parser = argparse.ArgumentParser(prog=f"lonca digest{'' if action == 'list' else ' ' + action}",
+                                     description="What the owner should hear at their next message: new items, then the open questions.")
+    if action == "list":
+        parser.add_argument("--all", action="store_true", help="every item, also the ones the owner has seen")
+    parser.add_argument("dir", type=Path, nargs="?", default=Path.cwd())
+    if action == "add":
+        parser.add_argument("--by", required=True)
+        parser.add_argument("--kind", choices=("result", "finding", "change"), default="result")
+        parser.add_argument("--text", required=True, help="self-contained, with the numbers")
+    if action == "shown":
+        parser.add_argument("id", metavar="D-n", help="the last item the owner was shown")
+    args = parser.parse_args(argv)
+    if action == "add" and not args.text.strip():
+        parser.error("--text is empty")
+    from lonca_registry import in_lane, state_lock
+    if action == "shown" and in_lane():
+        parser.error("only the lead shows items to the owner")
+    _, root = owner_project(parser, args.dir)
+    path = plain(root / DIGEST)
+
+    def load():
+        return [json.loads(line) for line in (read(path) or b"").decode().splitlines()]
+    if action == "list":
+        items = [i for i in load() if args.all or not i["shown"]]
+        for i in items:
+            print(f"{i['id']} {i['at']} [{i['kind']}] by {flat(i['by'])}: {indented(i['text'])}")
+        open_ones = [b for b in blocks((read(plain(root / LEDGER)) or b"").decode()) if state(b[2]) == "open"]
+        if open_ones and not args.all:
+            print("Open questions (lonca questions):")
+            for _, _, lines in open_ones:
+                print("  " + lines[0].removeprefix("## "))
+        if items and not args.all:
+            print(f"After you told the owner: lonca digest shown {items[-1]['id']}")
+        if not items and (args.all or not open_ones):
+            print("Nothing new for the owner.")
+        return
+    if action == "add":
+        hidden_from_git(parser, root, DIGEST)
+    with state_lock(path):
+        items, now = load(), datetime.now().strftime("%Y-%m-%d %H:%M")
+        if action == "add":
+            args.id = f"D-{len(items) + 1}"
+            items.append({"id": args.id, "at": now, "kind": args.kind, "by": args.by, "text": args.text.strip(), "shown": None})
+        else:
+            last = next((n for n, i in enumerate(items) if i["id"] == args.id), None)
+            if last is None:
+                parser.error(f"no item {args.id} in {path}")
+            for i in items[:last + 1]:
+                i["shown"] = i["shown"] or now
+        atomic(path, "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in items).encode())
+    print(args.id)
+
+
 def default_root():
     """No folder given: the project (by its marker) that contains the current folder, else the git top level of it,
     else the current folder."""
@@ -1346,7 +1412,16 @@ def main():
         return redact_cmd(sys.argv[2:])
     if sys.argv[1:2] == ["questions"]:
         return questions(sys.argv[2:])
-    parser = argparse.ArgumentParser(description=__doc__, epilog="lonca questions --help: the owner's questions ledger")
+    if sys.argv[1:2] == ["digest"]:
+        return owner_digest(sys.argv[2:])
+    if sys.argv[1:2] == ["inbox"]:
+        from lonca_inbox import main as inbox
+        return inbox(sys.argv[2:])
+    if sys.argv[1:2] == ["stats"]:
+        from lonca_stats import main as stats
+        return stats(sys.argv[2:])
+    parser = argparse.ArgumentParser(description=__doc__, epilog="more, each with --help: lonca questions (the owner's ledger), digest (what the owner has not heard), "
+                                                                 "inbox (messages that did not wake a lead), stats leads (turns and cost per day)")
     commands = parser.add_subparsers(dest="command", required=True)
     migration = commands.add_parser("migrate")
     migration.add_argument("--dry-run", action="store_true")
