@@ -33,6 +33,9 @@ if a[0] == "get":
     print(json.dumps(term))
 elif a[0] == "ls":
     print(json.dumps({"terminals": []}))
+elif a[0] == "send" and json.loads((home / "terms.json").read_text()).get(a[1], {}).get("status") == "blocked":
+    print(json.dumps({"error": {"kind": "blocked"}}), file=sys.stderr)
+    sys.exit(9)
 elif a[0] == "send":
     with open(home / "typed", "a") as f:
         f.write(json.dumps([a[1], a[3]]) + "\\n")
@@ -242,6 +245,51 @@ def ready_rounds(home):
     assert '"ready_held"' in src[src.index("state = {k: rec[k]"):], "the held mark must survive between runs"
 
 
+def blocked_lead(home, env):
+    """What lane-watch tells a blocked lead is told to the lead that replaces it: READY, STUCK, CHECK and UNWATCHED are marked only
+    once typed, and wait in no queue that is bound to the old terminal."""
+    src = (BIN / "lane-watch").read_text()
+    lead = {"address": "t1", "created_ms": 11, "status": "blocked", "foreground": {"pid": 5}, "labels": {}}
+    (home / "terms.json").write_text(json.dumps({"t1": lead, "t2": {**lead, "address": "t2", "created_ms": 12, "status": "idle"}}))
+    pr = {"number": 7, "headRefOid": "fedcba4321", "state": "OPEN"}
+    lead_now = ["t1"]
+
+    def run(cmd, **kw):
+        if str(cmd[0]).endswith("tell"):
+            return subprocess.run(cmd, capture_output=True, env={**env, **{k: v for k, v in kw["env"].items() if k.startswith("LONCA_TELL")}})
+        return types.SimpleNamespace(returncode=0)
+    state = home / "watch.json"
+    scope = {"__file__": str(BIN / "lane-watch"), "os": os, "subprocess": types.SimpleNamespace(run=run), "shlex": shlex, "DRY": False, "HERE": str(BIN), "print": lambda *a: None,
+             "log": lambda lines: None, "lead_of": lambda rec, project_root=None: lead_now[0], "time": time, "lane_prs": lambda *a: [pr], "open_prs": lambda prs: [], "gh_pr": lambda *a: pr,
+             "lru_cache": lambda **k: lambda f: f, "hc_term": lambda n: ({"state": "live", "status": "blocked", "labels": {"lonca.run": "/t"}}, True), "hc_call": lambda *a: (1, "", ""),
+             "watch_literals": lambda p: [], "lonca_done": types.SimpleNamespace(line=lambda rec: "OK"), "lane_watch_path": lambda rec: state}
+    import lonca_registry
+    import lonca_stuck
+    scope.update(lonca_stuck=lonca_stuck, **{k: getattr(lonca_registry, k) for k in ("save", "read_state", "state_lock", "STATE")})
+    for start, end in (("ROUND_HOLD =", "\ndef close_if_empty("), ("PR_MIN =", "\ndef log(lines)"), ("def report_unwatched(", "\n@lru_cache(maxsize=None)\ndef watch_literals(")):
+        exec(src[src.index(start):src.index(end)], scope)
+    scope["watch_literals"] = lambda p: []
+    result = home / "b.result.md"
+    result.write_text("report")
+    (home / "b.verify.md").write_text("VERDICT: PASS\nHEAD: fedcba4321\n")
+    past = time.time() - 3600
+    os.utime(result, (past, past))
+    rec = {"repo": str(home), "branch": "b", "name": "lane-b", "result": str(result), "worktree": str(home), "temp": "/t", "agent": "x", "start_head": "a",
+           "project": str(home), "owner_marker_unresolved": False}
+    kinds = {"READY": lambda: (scope.update(open_prs=lambda prs: prs), scope["ready"](rec)), "STUCK": lambda: scope["stuck"](rec),
+             "CHECK": lambda: (scope.update(hc_term=lambda n: ({"state": "live", "status": "idle"}, True)), scope["check_unrun"](rec)),
+             "UNWATCHED": lambda: scope["report_unwatched"](rec)}
+    typed = lambda: [json.loads(l) for l in (home / "typed").read_text().splitlines()]
+    for kind, watch in kinds.items():
+        lead_now[0], before = "t1", len(typed())
+        watch()
+        assert len(typed()) == before and not list((home / ".cache/ai-runs/setup/tell-queue").glob("*")), kind
+        lead_now[0] = "t2"   # the terminal was replaced
+        watch(); watch()
+        new = typed()[before:]
+        assert len(new) == 1 and new[0][0] == "t2" and new[0][1].split("] ", 1)[1].startswith(f"{kind}: "), (kind, new)
+
+
 def digest(home, env):
     root = home / "shop"
     (root / "sub").mkdir(parents=True)
@@ -361,6 +409,7 @@ with tempfile.TemporaryDirectory() as tmp:
                GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1")
     triage(home, env)
     ready_rounds(home)
+    blocked_lead(home, env)
     digest(home, env)
     swapped_folder(home)
     stats(home, env)
