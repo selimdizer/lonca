@@ -224,12 +224,12 @@ Each step works alone. Steps 1 to 4 change nothing for a project that has not sw
 
 Step 5 needs a clean-up on installed machines: `install.sh` must stop and remove the old timers, and `lonca init` the old MCP entries. Deleting the Kanzo program and its database is the owner's own step, after the last switch.
 
-## Questions for the owner
+## Decisions (owner, 25 Dec)
 
-1. **Own format or Backlog.md?** Recommended: own format. Backlog.md gives a ready board, and costs a wrapper and a dependency.
-2. **PR closed without a merge: back to `todo`, or `done` as in Kanzo?** Recommended: `todo`, because the work is not finished.
-3. **`Part of:` in briefs?** Recommended: yes. Without it, the first merged PR closes a task that needs several.
-4. **Open Kanzo cards that only mirror a GitHub issue: archive them?** Recommended: yes, that is the duplicate this change removes.
+1. **Own format**, not Backlog.md.
+2. **A PR closed without a merge** sets the task back to `todo`, because the work is not finished.
+3. **Briefs may carry `Part of: <task>`.** Merging that PR does not close the task.
+4. **Open Kanzo cards that only mirror a GitHub issue are archived**, not imported as open.
 
 ## Not verified
 
