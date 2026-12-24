@@ -18,14 +18,14 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC / ".github"))
+from fixture_home import cache_env, refuse_real_cache  # noqa: E402
 from lead_shell import lead_shell  # noqa: E402
 AGENTS = ("CLAUDE.local.md", ".claude/settings.local.json", ".codex/config.toml",
           ".codex/rules/lonca.rules", ".codex/hooks.json")
 
 
 def fixture_home(home):
-    return dict(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
-                GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1")
+    return dict(cache_env(home), GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1")
 
 
 def run(*args, cwd=None, ok=True, **kwargs):
@@ -1103,7 +1103,7 @@ def smoke(base):
     deja = stubs / "deja"
     deja.write_text('#!/bin/sh\nprintf "%s\\n" "$DEJA_POLICY_FILE"\n')
     deja.chmod(0o755)
-    env = dict(os.environ, **fixture_home(home), XDG_CACHE_HOME=str(home / ".cache"),
+    env = dict(os.environ, **fixture_home(home),
                XDG_DATA_HOME=str(home / ".local/share"), LONCA_ACK_WAIT="0")
     for key in ("LONCA", "LONCA_LANE", "LONCA_PROJECT", "HC_TERMINAL_ID", "CODEX_HOME", "GIT_CONFIG_COUNT"):
         env.pop(key, None)
@@ -1182,6 +1182,7 @@ def smoke(base):
         read_wt = Path(json.loads(read.with_suffix(".md.lane.json").read_bytes())["worktree"])
         assert read_wt.parent == wt.parent and read_wt.is_dir()
         config.write_text("min_free_gb = 0\nworktree_age_hours = 0\n")
+        refuse_real_cache(linked_env, base)
         output = run("ai-cleanup", cwd=repo, env=linked_env)
         assert not read_wt.exists() and f"removed worktree {read_wt} " in output, output
     marker_reader(base)
@@ -1721,6 +1722,7 @@ path.write_text(json.dumps(data))
         old = time.time() - 2 * 86400
         for path in leftovers:
             os.utime(path, (old, old))
+        refuse_real_cache(os.environ, base)
         cleaned = subprocess.run([SRC / "bin/ai-cleanup"], capture_output=True, text=True, cwd=repo)
         assert cleaned.returncode == 0, cleaned.stderr
         assert "stale kanzo-sync temp" in cleaned.stdout, cleaned.stdout

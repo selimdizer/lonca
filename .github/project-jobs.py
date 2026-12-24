@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
-from fixture_home import outside_temp_command, temporary_home
+from fixture_home import cache_env, outside_temp_command, refuse_real_cache, temporary_home
 
 from lead_shell import lead_shell  # noqa: E402
 
@@ -32,8 +32,7 @@ def disk_pressure(home):
     btrfs.write_text('#!/bin/sh\n[ "$LC_ALL" = C ] && [ "$#" = 4 ] && [ "$*" = "filesystem usage -b $HOME" ] || exit 2\n'
                      'printf "usage\\n" >> "$HOME/btrfs-calls"\nprintf "unprivileged overview only\\n" >&2\ncat "$HOME/btrfs-usage"\n')
     btrfs.chmod(0o755)
-    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
-               GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1",
+    env = dict(os.environ, **cache_env(home), GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1",
                PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}")
     script = """import runpy, sys
 from pathlib import Path
@@ -56,6 +55,7 @@ with patch('lonca_disk._btrfs_mount', return_value=Path.home() if sys.argv[2] ==
 """
 
     def run(*args, fs="btrfs"):
+        refuse_real_cache(env, home)
         return subprocess.run(["python3", "-c", script, str(BIN), fs, *args],
                               cwd=home, env=env, text=True, capture_output=True)
 
@@ -128,7 +128,7 @@ with patch('lonca_disk.os.open', return_value=4) as start, patch('lonca_disk.os.
 
 
 def check(home):
-    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"),
+    env = dict(os.environ, **cache_env(home),
                GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
     env.pop("LONCA_PROJECT", None)
     env.pop("LONCA_LANE", None)   # the harness plays a lead's shell: no lane variable (`lane --close` refuses one, tested below); main() gives it no lane ancestor either
@@ -145,6 +145,8 @@ def check(home):
     env["PATH"] = str(stubs) + os.pathsep + env["PATH"]
 
     def run(program, *args, **kwargs):
+        if any("ai-cleanup" in str(part) for part in (program, *args)):
+            refuse_real_cache(env, home)
         done = subprocess.run([program, *args], cwd=home, env=env, text=True, capture_output=True, **kwargs)
         assert done.returncode == 0, (program, args, done.stdout, done.stderr)   # show why a program failed
         return done.stdout
@@ -443,6 +445,19 @@ with patch("shutil.rmtree", remove):
     def names():
         return sorted(x.name for d in gocache.iterdir() if d.is_dir() and not d.is_symlink() for x in d.iterdir())
 
+    # The guard of these tests: a cache outside the fixture stops the run, whichever way it is named.
+    with tempfile.TemporaryDirectory() as real:
+        for leak in ({"XDG_CACHE_HOME": real}, {"GOCACHE": real}, {"PATH": f"{real}{os.pathsep}{env['PATH']}"}):
+            if "PATH" in leak:
+                (Path(real) / "go").write_text(f'#!/bin/sh\necho "{real}"\n')
+                (Path(real) / "go").chmod(0o755)
+            try:
+                refuse_real_cache({**env, **leak}, home)
+            except SystemExit as refused:
+                assert "refusing to run ai-cleanup" in str(refused), refused
+            else:
+                raise AssertionError(f"a cache outside the fixture was accepted: {leak}")
+
     # normal trim: 24 h floor, mixed dir/file entries, non-entries and a symlinked subdir are never touched
     fresh_cache()
     outside = home / "outside"
@@ -458,7 +473,7 @@ with patch("shutil.rmtree", remove):
     dry = run(BIN / "ai-cleanup", "--dry-run")
     assert "would trim Go build cache" in dry and len(names()) == 7, dry
     out = run(BIN / "ai-cleanup")
-    assert "trimmed Go build cache" in out and "1 h floor" not in out, out
+    assert "trimmed Go build cache" in out and " h floor" not in out, out
     assert names() == sorted([old[3], new, "keep.txt", "abcd-d"]), names()
     assert (outside / f"{99:064x}-d").exists() and (gocache / "trim.txt").read_text() == "1"
     assert "Go build cache" in cleanup_log.read_text()
@@ -469,7 +484,7 @@ with patch("shutil.rmtree", remove):
     # Large entries can land outside the old 8-shard sample. A cache-only tick sees them and
     # does not sweep temp files, query Docker, or touch the registry's cleanup state.
     fresh_cache()
-    skewed = [entry((1 << 248) + i, "d", 48 + i, "file") for i in range(4)]
+    skewed = [entry((1 << 248) + i, "d", 72 + i, "file") for i in range(4)]
     assert not logs.exists()
     assert "would trim Go build cache" in run(BIN / "ai-cleanup", "--go-cache-only", "--dry-run")
     assert names() == sorted(skewed) and last == summary.read_text().splitlines()[-1]
@@ -486,13 +501,13 @@ with patch("shutil.rmtree", remove):
     assert before == (summary.read_bytes(), cleanup_log.read_bytes())
 
     fresh_cache()
-    old_names = [entry(i, "d", 48 + i, "file") for i in range(4)]
+    old_names = [entry(i, "d", 72 + i, "file") for i in range(4)]
     with open(home / ".cache/ai-runs/setup/cleanup.flock", "a") as sweep_lock:
         fcntl.flock(sweep_lock, fcntl.LOCK_EX)
         assert "trimmed Go build cache" in run(BIN / "ai-cleanup", "--go-cache-only")
     assert len(names()) < len(old_names)
     fresh_cache()
-    old_names = [entry(i, "d", 48 + i, "file") for i in range(4)]
+    old_names = [entry(i, "d", 72 + i, "file") for i in range(4)]
     with open(home / ".local/state/lonca/go-cache.lock", "a") as cache_lock:
         fcntl.flock(cache_lock, fcntl.LOCK_EX)
         before = summary.read_bytes()
@@ -504,7 +519,7 @@ with patch("shutil.rmtree", remove):
     fresh_cache()
     unreadable = entry(10, "d", 96, "dir")
     mounted = entry(11, "d", 96, "dir")
-    [entry(i, "d", 48 + i, "file") for i in range(4)]
+    [entry(i, "d", 72 + i, "file") for i in range(4)]
     faults = """import sys, runpy
 from types import SimpleNamespace
 sys.path.insert(0, sys.argv[1])
@@ -540,7 +555,7 @@ runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
     assert len(cleanup_log.read_text().splitlines()) <= 500   # the verbose log is bounded the same way
     run(BIN / "ai-cleanup", "--dry-run")
     assert len(summary.read_text().splitlines()) == 500   # a dry run writes nothing
-    # A cache consisting entirely of fresh outputs can still be blocked by the one-hour floor.
+    # A cache consisting entirely of fresh outputs can still be blocked by the age floor.
     fresh_cache()
     kept = [entry(i, "d", 0.1, "dir") for i in range(3)]
     assert "left alone" in run(BIN / "ai-cleanup") and len(names()) == 3
@@ -567,21 +582,94 @@ runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
     assert "left alone" in run("python3", "-c", fake_cache_clock, BIN, str(check_at + 3600))
     assert summary.read_bytes() != first and len(names()) == 3
     # Entries in a single hour window still go in precise LRU order, including subsecond ages.
-    # All are newer than 24 h, and the newest output is less than an hour old.
+    # All are newer than 24 h, so they go only as far as the cap needs; the newest output is less than an hour old.
     fresh_cache()
     now_ns = time.time_ns()
-    recent = [entry(i, "d", 3, "file") for i in range(15)]
+    recent = [entry(i, "d", 4, "file") for i in range(15)]
     for i, name in enumerate(recent):
-        ts = now_ns - (3 * 3600 * 10**9 + i * 10**6 if i else 1800 * 10**9)
+        ts = now_ns - (4 * 3600 * 10**9 + i * 10**6 if i else 1800 * 10**9)
         os.utime(gocache / name[:2] / name, ns=(ts, ts))
     sizes = [(gocache / name[:2] / name).stat().st_blocks * 512 for name in recent]
     cap = sum(sizes) * 0.75
     cfg.write_text(f"go_cache_max_gb = {cap / 2**30}\n")
     out = run(BIN / "ai-cleanup", "--go-cache-only")
     remaining = names()
-    assert "1 h floor" in out and remaining and remaining == recent[:len(remaining)], (out, remaining)
+    assert "2 h floor" in out and remaining and remaining == recent[:len(remaining)], (out, remaining)
     kept_bytes = sum(sizes[:len(remaining)])
-    assert kept_bytes <= cap * 0.8 < kept_bytes + sizes[len(remaining)], (out, kept_bytes)
+    assert kept_bytes <= cap < kept_bytes + sizes[len(remaining)], (out, kept_bytes)
+    # Far over the cap, the safe floor still wins. An mtime can be an hour behind the last use, so 2 h unused means 3 h old.
+    fresh_cache()
+    cfg.write_text("go_cache_max_gb = 0.0001\n")
+    ages = {age: entry(i, "d", age, "file") for i, age in enumerate((0.5, 1.5, 2.9, 3.1, 30))}
+    assert "trimmed Go build cache" in run(BIN / "ai-cleanup", "--go-cache-only")
+    assert names() == sorted(ages[age] for age in (0.5, 1.5, 2.9)), names()
+    # Both floors are settings; a bad value stops the trim.
+    cfg.write_text("go_cache_max_gb = 0.0001\ngo_cache_safe_floor_hours = 1\n")
+    assert "trimmed Go build cache" in run(BIN / "ai-cleanup", "--go-cache-only")
+    assert names() == sorted(ages[age] for age in (0.5, 1.5)), names()
+    fresh_cache()
+    [entry(i, "d", 10 + i, "file") for i in range(6)]
+    cfg.write_text("go_cache_max_gb = 0.001\ngo_cache_floor_hours = 5\n")
+    out = run(BIN / "ai-cleanup", "--go-cache-only")
+    assert "trimmed" in out and " h floor" not in out and len(names()) == 2, (out, names())   # 80% of the cap
+    cfg.write_text('go_cache_max_gb = 0.0001\ngo_cache_safe_floor_hours = "soon"\n')
+    out = run(BIN / "ai-cleanup", "--go-cache-only")
+    assert "go_cache_safe_floor_hours" in out and "not a number" in out and len(names()) == 2, out
+
+    # A build that uses an old entry while the trim deletes: the entry stays and can be opened.
+    race = """import os, sys
+sys.path.insert(0, sys.argv[1])
+import lonca_go_cache as cache
+scan, cutoff, used, deleting = cache.cache_entries, cache.lru_cutoff, [], False
+def measured(*args):
+    global deleting
+    found = cutoff(*args)
+    deleting = True
+    return found
+def reader(*args):
+    for found in scan(*args):
+        if deleting and not used:
+            os.utime(found[0].path)          # Go's markUsed, after the trim read the old mtime
+            used.append(found[0].path)
+        yield found
+cache.lru_cutoff, cache.cache_entries = measured, reader
+print(cache.go_cache_trim(print, False, cache_only=True))
+assert open(used[0], "rb").read(1) == b"x"
+"""
+    fresh_cache()
+    [entry(i, "d", 72 + i, "file") for i in range(8)]
+    out = run("python3", "-c", race, BIN)
+    assert "trimmed Go build cache" in out and len(names()) < 8, out
+
+    # An executable entry that another user owns (sudo go run), or that holds such a folder, cannot be emptied:
+    # it is never tried, and reported once a day.
+    fresh_cache()
+    foreign, nested = entry(3, "d", 240, "dir"), entry(4, "d", 240, "dir")
+    [entry(i, "d", 72 + i, "file") for i in range(3)]
+    foreign_run = """import os, runpy, stat, sys
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import lonca_go_cache as cache
+foreign, nested, measure, walk = *sys.argv[2:], cache.allocated, cache.tree_entries
+def theirs(st):
+    return SimpleNamespace(st_mode=stat.S_IFDIR, st_blocks=st.st_blocks, st_dev=st.st_dev, st_ino=st.st_ino, st_uid=os.geteuid() + 1)
+def allocated(found, st, skipped):
+    return measure(found, theirs(st) if found.name == foreign else st, skipped)
+def tree(path, st):
+    yield from walk(path, st)
+    if path.endswith(nested):
+        yield None, theirs(st)
+cache.allocated, cache.tree_entries = allocated, tree
+sys.argv = ["ai-cleanup", "--go-cache-only"]
+runpy.run_path(str(cache.BIN / "ai-cleanup"), run_name="__main__")
+"""
+    out = run("python3", "-c", foreign_run, BIN, foreign, nested)
+    assert "2 entries owned by another user" in out and "could not remove" not in out and "trimmed" in out, out
+    assert {foreign, nested} <= set(names()), names()
+    entry(5, "d", 240, "file"), entry(6, "d", 240, "file")
+    out = run("python3", "-c", foreign_run, BIN, foreign, nested)
+    assert "trimmed" in out and "could not" not in out, out
+
     # not trimmed, and why: GOCACHE off, no README, a malformed cap; no go at all says nothing
     fresh_cache()
     entry(0, "d", 100, "file"), entry(1, "d", 100, "file"), entry(2, "d", 100, "file")
