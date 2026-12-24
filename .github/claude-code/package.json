@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "The Claude Code that check.yml tests the plugin with; the lockfile holds the hash of every file npm downloads",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.355"
+  }
+}

@@ -124,7 +124,7 @@ Outside a project, a plain terminal session starts without Lonca. Run `lonca ini
 open the folder from Herdr to see the setup hint when the session starts.
 
 - `--timers` enables cleanup and lane monitoring for registered projects, board sync for their Kanzo slugs, and backups. Worktree and temp cleanup runs every 6 hours. A separate 15-minute timer measures the Go build cache and triggers a trim when the allocated size exceeds `go_cache_max_gb` (default 50 GiB, 0 disables it). The folder is `gocache` from the config if set, else `go env GOCACHE` (the timer has none of your shell exports, so use `go env -w` or the config).
-  - The trim targets 80% of the cap and evicts the least recently used entries first. It prefers entries unused for 24 hours. If those cannot bring the cache under its cap, it also evicts entries unused for at least one hour. The one-hour floor protects fresh build outputs. Cache checks share a separate cache lock. The 6-hour worktree and temp sweep can run while a cache trim is in progress. Cache-only ticks add a cleanup log line when they trim or encounter a scan or trim error. An over-cap cache with no removable entries past the age floor is logged at most once an hour. To preview the cache check by itself, run `ai-cleanup --go-cache-only --dry-run`.
+  - The trim evicts the least recently used entries first: entries unused for 24 hours (`go_cache_floor_hours`) down to 80% of the cap. If those cannot bring the cache under its cap, it evicts younger entries too, only down to the cap and never one used in the last 2 hours (`go_cache_safe_floor_hours`), so the cap is a soft target. A running build opens cache entries long after it looked them up: keep the safe floor above your longest `go` command. Go records a use at most once an hour, so the trim adds that hour to both values. Cache checks share a separate cache lock. The 6-hour worktree and temp sweep can run while a cache trim is in progress. Cache-only ticks add a cleanup log line when they trim or encounter a scan or trim error. An over-cap cache with no removable entries past the safe floor is logged at most once an hour, and the same scan or removal error at most once a day. To preview the cache check by itself, run `ai-cleanup --go-cache-only --dry-run`.
   - Without a working `hc`, the temp sweep is skipped because live lanes' temp dirs are unknown.
   The monthly maintenance card requires its configured project to be registered. A read lane on a temp copy counts as the registered project its marker names.
 - The 15-minute health timer logs a sample to `~/.local/state/lonca/health.log`. `lonca doctor` displays the same live metrics. A metric must breach its limit for two consecutive samples before the timer sends a machine FYI. Two consecutive healthy readings re-arm that metric. Failed notices retry after 30, 60, then 120 minutes while the metric is still breached.
@@ -342,10 +342,13 @@ unread ones. A READY held back is typed when the fix round ends on that head: it
 
 ```sh
 lonca inbox                    # in the lead's terminal: the unread ones, marked read (--all: every one)
-lonca inbox t7 [--follow]      # any lead's inbox, unread marks untouched (`leads` lists the addresses); --follow: for an hour
+lonca inbox t7 [--follow]      # another lead's inbox, unread marks untouched (`leads` lists the addresses); --follow: for an hour
 lonca stats leads [--since 2026-12-10]    # per day: lead turns, how many an automatic message started, model replies, list-price cost
 ```
 
+Inside a project `lonca inbox` opens only the inboxes of that project's leads; a shell outside every project sees all. Only a process that
+runs in the lead's terminal marks its notes read, whatever `HC_TERMINAL_ID` says. This stops mistakes: sessions of one user can
+still read each other's files.
 An inbox is `~/.local/state/lonca/inbox/<address>-<created_ms>.jsonl`, one JSON object per message (`at`, `to`, `from`, `kind`,
 `text`), removed 30 days after its last message. Messages sent with a plain `hc send`, and the notifications an agent CLI
 gives its own session, do not pass `tell` and always wake. `lonca stats` counts Claude Code sessions started with the lead agent, at
@@ -479,7 +482,7 @@ skills go in `<project root>/.claude/skills/`, next to the repos rather than ins
 | Run folders (briefs, reports, evidence) | `~/.cache/ai-runs/<project>/` |
 | Merge log | `~/.local/state/lonca/merge.log` |
 | Per-project deja scope | `~/.local/state/lonca/deja/<project>.json` |
-| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `auto_merge`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `gocache` (see `lonca-config --help`) |
+| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `auto_merge`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `go_cache_floor_hours`, `go_cache_safe_floor_hours`, `gocache` (see `lonca-config --help`) |
 
 **Starting the lead.** Run `lonca lead` in the project folder or one of its repos. It passes the lead role, its `effort:`, the project's
 `claude_context_window` and its deja scope; Herdr's "start a lead" runs `lonca lead --new`. The model is the one the role file
@@ -683,6 +686,21 @@ secrets = ["STRIPE_TEST_PASSWORD", "~/.config/shop/test-credentials"]   # env na
 Their values are read from the environment or the file when the check runs, held in memory only, and matched literally (values under 8 characters are skipped). The scan only helps for secrets present in the checking shell.
 
 When one got through, the lead redacts it: `lonca redact <file> <rule|all>` replaces what the rule matches with `[REDACTED:<rule>]` (rules: `private-key` (the whole block), `aws-access-key gcp-api-key github-token gitlab-token npm-token sendgrid-key slack-token stripe-key sk-key webhook-secret jwt db-uri-password generic-secret-assignment project-secret:<ENV_NAME>`; run it in the project folder for the declared ones; an unknown rule or an unset env name exits 1, and only UTF-8 text files are accepted). Rotate the secret anyway. A branch that changes `bin/lane-done`, `bin/lonca_done.py` or `bin/lonca_secrets.py` must run `<worktree>/bin/lane-done` instead of the installed one, which is the old code. Known limits: a name ending in `url`, `uri`, `arn`, `hash`, `algorithm`, `name`, `header`, `file`, `path` or `endpoint` is never flagged, and one ending in `id` or `ref` only when the value is not a UUID (dashed or 32 hex digits) and is at least 20 characters of random-looking text; a random value of letters only is not caught (the generic rule wants a digit or symbol too); a lower-case run-together name like `apikey=` is not a keyword (`api_key`, `apiKey`, `API_KEY` are). Agent transcripts to redact too: Claude `~/.claude/projects/<folder-with-dashes>/*.jsonl`, Codex `~/.codex/sessions/<yyyy>/<mm>/<dd>/*.jsonl`, omp `~/.omp/agent/sessions/`, pi `~/.pi/agent/sessions/`, opencode `~/.local/share/opencode/` (a database: `redact` refuses it; delete the session in opencode instead), Copilot `~/.copilot/session-state/`. Close the lane first; a running agent keeps its transcript open.
+
+## Folded messages and themes
+
+In a Claude Code session with the Lonca plugin, the messages that Lonca's tools type into the chat (`tell`, `lane-done`, `lane-watch`, `leads`) and the notices of background tasks show as one line each: a badge with the kind, the terminal it came from, the start of the message, and "automatic · not the owner". A folded message must never look calmer, or more authoritative, than it is.
+
+- **Open one** with a click (in Claude Code's fullscreen view, `/tui`), or press `ctrl+o` for the full text of all of them.
+- **Only the drawing changes.** The session keeps every message as it came, and the model reads it whole.
+- **A calm look is proven, never assumed.** A message is gray, with a green or blue badge where it has one, only when it is one of Lonca's own messages to the last character and nothing of it is cut off: a DONE made of set phrases ("PR #108 opened, CI green", `VERDICT: SHIP`), a passed CHECK, READY, a paused lane, an ANSWER such as "not us", a fix request. A sentence a lane writes itself stays in the normal text color, however good it sounds.
+- **What needs someone is filled**, red or yellow, whatever the message calls itself: the whole text is searched for words such as urgent, blocked, failed, red, needs work, security or high (in English and Turkish), and the badge names what was found: `DONE · BLOCKED`. The search reads words, not meaning, so "fixed the failed test" is loud, too; a counted zero ("0 failed"), `SECURITY: CLEAN`, paths and lane names are not.
+- **What the line leaves out is counted**: `+197 chars`, and in yellow `+3 more lines`. When an instruction is in that part (approved, merge, push, delete, owner, …), the count names it and the badge is filled. Of a report's path, `…/cart.result.md` is shown.
+- **The sender is the terminal `hc` names**, never a name in the text. One that looks like the owner's, or does not match the message's prefix, shows as `unverified` and starts open.
+- **Everything else stays as it is**: your own messages, also with a lane message quoted or pasted beside your words; a message without the exact Lonca prefix; one that came through a chat channel or another session. A row that holds nothing but a Lonca message folds, whoever pasted it.
+- **A one-line reply** is faint only after a message that is drawn calm, and never when it asks something. The "Worked for 3s" line after an automatic turn is left out.
+
+`/theme` lists **Lonca dark** and **Lonca light**: tulip pink and leaf green on the colors of the Herdr app's `graphite` and `paper` themes. They do not switch with the system's appearance; pick the one that fits your terminal.
 
 ## Herdr plugin
 

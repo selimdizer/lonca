@@ -12,6 +12,8 @@ The text is typed after a sender line (`[LONCA lane <name> via tell: automatic m
 Every other failure is reported, never retried: no such terminal (3), finished (11), needs_target, status_mismatch, usage,
 hc missing or crashed. In the queue such an item becomes `.undeliverable` and the owner's setup session hears of it once;
 so does an item still blocked after a day.
+LONCA_TELL_QUEUE=0: such a message is not queued but reported as not delivered. lane-watch sets it for what it asks again every run,
+so its mark says "delivered" and a lead in a new terminal still hears it.
 A queued message records the target's identity (pid and creation time from `hc get`); it is delivered only to that same
 terminal, so a reused name or address never gets another session's DONE/QUESTION. `tell --list` shows what waits and
 what could not be delivered (the notice about such a message is queued like any other, to the owner's setup session).
@@ -234,6 +236,8 @@ def main():
         break
     if r == FAIL:
         sys.exit(f"tell: not delivered to {to}: {why}")
+    if r != OK and os.environ.get("LONCA_TELL_QUEUE") == "0":
+        sys.exit(f"tell: not delivered to {to}: {why or 'it is blocked'}; not queued")
     if r != OK:
         queue(to, text, who, unsure=r == UNSURE, request=request)
         print(f"tell: {to} is blocked or silent; queued for retry to the original terminal")

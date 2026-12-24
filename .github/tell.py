@@ -110,6 +110,9 @@ def main():
             assert second.returncode == 0, second
         race_flush(second_flusher)   # one claims the file, the other skips it while the claim is held
         assert typed()[2:] == ["DONE: b"] and not list(queue.iterdir()), (typed(), list(queue.iterdir()))
+        state("blocked")                      # a caller that asks again itself (lane-watch) is told it was not delivered
+        kept = subprocess.run([BIN / "tell", "t1", "READY: x"], env=dict(env, LONCA_TELL_QUEUE="0"), text=True, capture_output=True)
+        assert kept.returncode != 0 and "not queued" in kept.stderr and not queued() and typed()[-1] == "DONE: b", kept
         state("needs_target")                 # any other hc error is reported, not retried, not queued
         bad = tell("t1", "x")
         assert bad.returncode != 0 and "needs_target" in bad.stderr and not queued(), bad

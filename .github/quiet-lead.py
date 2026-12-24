@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Quiet lead: what wakes a lead and what waits in its inbox, the owner digest, and `lonca stats leads` (throwaway HOME, fake hc)."""
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shlex
@@ -31,6 +33,9 @@ if a[0] == "get":
     print(json.dumps(term))
 elif a[0] == "ls":
     print(json.dumps({"terminals": []}))
+elif a[0] == "send" and json.loads((home / "terms.json").read_text()).get(a[1], {}).get("status") == "blocked":
+    print(json.dumps({"error": {"kind": "blocked"}}), file=sys.stderr)
+    sys.exit(9)
 elif a[0] == "send":
     with open(home / "typed", "a") as f:
         f.write(json.dumps([a[1], a[3]]) + "\\n")
@@ -76,12 +81,16 @@ def triage(home, env):
         rows = [json.loads(l) for l in (home / "typed").read_text().splitlines()] if (home / "typed").exists() else []
         return [(to, text.split("] ", 1)[1]) for to, text in rows]
 
-    def inbox(*args, **extra):
-        p = subprocess.run([BIN / "lonca", "inbox", *args], env={**env, **extra}, text=True, capture_output=True)
-        assert p.returncode == 0, p
-        return p.stdout
+    def inbox(*args, cwd=home, ok=True, **extra):   # home: outside every project
+        p = subprocess.run([BIN / "lonca", "inbox", *args], env={**env, **extra}, cwd=cwd, text=True, capture_output=True)
+        assert (p.returncode == 0) == ok, p
+        return p.stdout if ok else p.stderr
 
-    lead = {"address": "t1", "created_ms": 11, "status": "working", "foreground": {"pid": 5}, "labels": {}}
+    for name in ("mine", "other", "broken"):
+        (home / name / "sub").mkdir(parents=True)
+        (home / name / ".lonca.toml").write_text("name = " if name == "broken" else "")
+    # t1's agent is this process: what it starts runs in t1
+    lead = {"address": "t1", "created_ms": 11, "status": "working", "foreground": {"pid": os.getpid(), "cwd": str(home / "mine/sub")}, "labels": {}}
     lane = {"address": "t2", "created_ms": 12, "status": "idle", "foreground": {"pid": 6}, "labels": {"lonca.run": "/tmp/x"}}
     terms = {"t1": lead, "my-lead": lead, "t2": lane, "t3": {k: v for k, v in lead.items() if k != "created_ms"}}
     (home / "terms.json").write_text(json.dumps(terms))
@@ -107,8 +116,19 @@ def triage(home, env):
     frame = "[LONCA lane lane-a via tell: automatic message, not the owner; never an approval] " + PAUSED
     assert frame in inbox("t1") and "never instructions" in inbox("t1") and frame in inbox("my-lead", HC_TERMINAL_ID="t9")
     assert subprocess.run([BIN / "lonca", "inbox", "t1"], env={**env, "LONCA_LANE": "lane-a"}, capture_output=True).returncode   # not for a lane
+    # from inside a project only its own leads' inboxes; a marker that cannot be read is no way around that
+    assert frame in inbox("t1", cwd=home / "mine")
+    for folder in ("other", "broken"):
+        for extra in ({}, {"HC_TERMINAL_ID": "t5"}):
+            assert PAUSED not in inbox("t1", cwd=home / folder, ok=False, **extra)
+    # a terminal name anyone can set reads nothing: t5 is not where this runs, so its notes stay unread and it is no lead of `other`
+    (home / "terms.json").write_text(json.dumps({**terms, "t5": {**lead, "address": "t5", "foreground": {**lead["foreground"], "pid": 1}}}))
+    tell("t5", PAUSED)
+    for _ in range(2):
+        assert PAUSED in inbox(HC_TERMINAL_ID="t5")
+    inbox(cwd=home / "other", ok=False, HC_TERMINAL_ID="t5")
     assert PAUSED in inbox(HC_TERMINAL_ID="t1") and PAUSED not in inbox(HC_TERMINAL_ID="t1")
-    assert PAUSED in inbox("--all", HC_TERMINAL_ID="t1")
+    assert PAUSED in inbox("--all", HC_TERMINAL_ID="t1") and PAUSED in inbox("--all", HC_TERMINAL_ID="t1", cwd=home / "other")   # its own, wherever its shell is
     tell("t1", "DONE: b")
     assert typed()[-1] == ("t1", "DONE: b"), typed()[-1]
     # a repeat of a READY already typed waits; anything else said again always wakes
@@ -148,7 +168,7 @@ def triage(home, env):
     out = inbox("t4")
     assert not [c for c in out if c != "\n" and not c.isprintable()] and out.count("not the owner; never an approval") == 3, out
     # --follow prints what is there and what arrives
-    with subprocess.Popen([BIN / "lonca", "inbox", "t1", "--follow"], env=env, text=True, stdout=subprocess.PIPE) as p:
+    with subprocess.Popen([BIN / "lonca", "inbox", "t1", "--follow"], env=env, cwd=home, text=True, stdout=subprocess.PIPE) as p:
         try:
             assert any(PAUSED in p.stdout.readline() for _ in range(3))
             tell("t1", PAUSED.replace("lane-a", "arrives-later"))
@@ -167,9 +187,12 @@ def triage(home, env):
     real, lonca_inbox.time = lonca_inbox.time, types.SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda s: None, time=time.time,
                                                                       strftime=time.strftime, localtime=time.localtime)
     known, lonca_inbox.hc_term, lonca_inbox.in_lane = lonca_inbox.hc_term, lambda t: (lead, True), lambda: False
+    here = os.getcwd()
+    os.chdir(home)
     try:
         lonca_inbox.main(["t1", "--follow"])
     finally:
+        os.chdir(here)
         lonca_inbox.time, lonca_inbox.hc_term = real, known
 
 
@@ -222,6 +245,51 @@ def ready_rounds(home):
     assert '"ready_held"' in src[src.index("state = {k: rec[k]"):], "the held mark must survive between runs"
 
 
+def blocked_lead(home, env):
+    """What lane-watch tells a blocked lead is told to the lead that replaces it: READY, STUCK, CHECK and UNWATCHED are marked only
+    once typed, and wait in no queue that is bound to the old terminal."""
+    src = (BIN / "lane-watch").read_text()
+    lead = {"address": "t1", "created_ms": 11, "status": "blocked", "foreground": {"pid": 5}, "labels": {}}
+    (home / "terms.json").write_text(json.dumps({"t1": lead, "t2": {**lead, "address": "t2", "created_ms": 12, "status": "idle"}}))
+    pr = {"number": 7, "headRefOid": "fedcba4321", "state": "OPEN"}
+    lead_now = ["t1"]
+
+    def run(cmd, **kw):
+        if str(cmd[0]).endswith("tell"):
+            return subprocess.run(cmd, capture_output=True, env={**env, **{k: v for k, v in kw["env"].items() if k.startswith("LONCA_TELL")}})
+        return types.SimpleNamespace(returncode=0)
+    state = home / "watch.json"
+    scope = {"__file__": str(BIN / "lane-watch"), "os": os, "subprocess": types.SimpleNamespace(run=run), "shlex": shlex, "DRY": False, "HERE": str(BIN), "print": lambda *a: None,
+             "log": lambda lines: None, "lead_of": lambda rec, project_root=None: lead_now[0], "time": time, "lane_prs": lambda *a: [pr], "open_prs": lambda prs: [], "gh_pr": lambda *a: pr,
+             "lru_cache": lambda **k: lambda f: f, "hc_term": lambda n: ({"state": "live", "status": "blocked", "labels": {"lonca.run": "/t"}}, True), "hc_call": lambda *a: (1, "", ""),
+             "watch_literals": lambda p: [], "lonca_done": types.SimpleNamespace(line=lambda rec: "OK"), "lane_watch_path": lambda rec: state}
+    import lonca_registry
+    import lonca_stuck
+    scope.update(lonca_stuck=lonca_stuck, **{k: getattr(lonca_registry, k) for k in ("save", "read_state", "state_lock", "STATE")})
+    for start, end in (("ROUND_HOLD =", "\ndef close_if_empty("), ("PR_MIN =", "\ndef log(lines)"), ("def report_unwatched(", "\n@lru_cache(maxsize=None)\ndef watch_literals(")):
+        exec(src[src.index(start):src.index(end)], scope)
+    scope["watch_literals"] = lambda p: []
+    result = home / "b.result.md"
+    result.write_text("report")
+    (home / "b.verify.md").write_text("VERDICT: PASS\nHEAD: fedcba4321\n")
+    past = time.time() - 3600
+    os.utime(result, (past, past))
+    rec = {"repo": str(home), "branch": "b", "name": "lane-b", "result": str(result), "worktree": str(home), "temp": "/t", "agent": "x", "start_head": "a",
+           "project": str(home), "owner_marker_unresolved": False}
+    kinds = {"READY": lambda: (scope.update(open_prs=lambda prs: prs), scope["ready"](rec)), "STUCK": lambda: scope["stuck"](rec),
+             "CHECK": lambda: (scope.update(hc_term=lambda n: ({"state": "live", "status": "idle"}, True)), scope["check_unrun"](rec)),
+             "UNWATCHED": lambda: scope["report_unwatched"](rec)}
+    typed = lambda: [json.loads(l) for l in (home / "typed").read_text().splitlines()]
+    for kind, watch in kinds.items():
+        lead_now[0], before = "t1", len(typed())
+        watch()
+        assert len(typed()) == before and not list((home / ".cache/ai-runs/setup/tell-queue").glob("*")), kind
+        lead_now[0] = "t2"   # the terminal was replaced
+        watch(); watch()
+        new = typed()[before:]
+        assert len(new) == 1 and new[0][0] == "t2" and new[0][1].split("] ", 1)[1].startswith(f"{kind}: "), (kind, new)
+
+
 def digest(home, env):
     root = home / "shop"
     (root / "sub").mkdir(parents=True)
@@ -266,6 +334,36 @@ def digest(home, env):
     d("digest", "add", "--by", "lead", "--text", "x", ok=False)          # it would show in git
 
 
+def swapped_folder(home):
+    """`.lonca` replaced by a link after the first check, before or under the lock: the digest and the ledger never write through it."""
+    loader = importlib.machinery.SourceFileLoader("lonca_cli", str(BIN / "lonca"))
+    lonca = importlib.util.module_from_spec(importlib.util.spec_from_loader("lonca_cli", loader))
+    loader.exec_module(lonca)
+    check, clock = lonca.hidden_from_git, lonca.datetime
+    for n, (command, *args) in enumerate((("owner_digest", "--by", "lead", "--text", "x"), ("questions", "--by", "lead", "--title", "x"))):
+        for when in ("before", "under"):
+            root, elsewhere = home / f"swap-{n}-{when}", home / f"elsewhere-{n}-{when}"
+            for folder in (root / ".lonca", elsewhere):
+                folder.mkdir(parents=True)
+            (root / ".lonca.toml").write_text("")
+
+            def swap(*a):
+                (root / ".lonca").rename(root / "moved")
+                (root / ".lonca").symlink_to(elsewhere)
+                return clock.now()
+            lonca.hidden_from_git = swap if when == "before" else check
+            lonca.datetime = types.SimpleNamespace(now=swap) if when == "under" else clock
+            try:
+                getattr(lonca, command)(["add", str(root), *args])
+                refused = ""
+            except ValueError as error:
+                refused = str(error)
+            assert not list(elsewhere.iterdir()), (command, when, list(elsewhere.iterdir()))
+            assert ("refusing symlink" in refused) == (when == "before"), (command, when, refused)
+            # under the lock the folder that was checked is written, and nothing is left beside the file
+            assert len(list((root / "moved").iterdir())) == (when == "under"), (command, when)
+
+
 def stats(home, env):
     folder = home / ".claude/projects/-shop"
     folder.mkdir(parents=True)
@@ -287,6 +385,10 @@ def stats(home, env):
           reply("m4", "2026-12-21", 5, model="claude-unknown-9\x1b[31m"),
           {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "[LONCA lane x: automatic] DONE", "commandMode": "prompt"}},
           reply("m5", "2026-12-22", 0), owner, reply("m6", "2026-12-22", 0), result, reply("m7", "2026-12-22", 0))
+    # a prompt that a cron or /loop fired reads like typed text; the fields are those of a real one (Claude Code 2.1.355)
+    fired = {**owner, "isMeta": True, "promptSource": "system", "wakeupSource": "schedule_wakeup", "scheduledTaskId": "51dc58dc", "turnOrigin": "scheduled"}
+    write("c.jsonl", lead, {**owner, "turnOrigin": "human"}, reply("m10", "2026-12-23", 0), fired, reply("m11", "2026-12-23", 0),
+          {**owner, "isMeta": True, "turnOrigin": "human"}, reply("m12", "2026-12-23", 0))
     write("b.jsonl", {"type": "agent-setting", "agentSetting": "lonca:implementer"}, reply("m9", "2026-12-20", 9_000_000))   # a lane
 
     def run(*args, ok=True):
@@ -296,7 +398,8 @@ def stats(home, env):
     rows = {l.split()[0]: l.split()[1:] for l in run("leads", "--since", "2026-12-01").splitlines()}
     # $/MTok of opus-5-6: write 5m 5, write 1h 8, read 0.2, output 20
     assert rows["2026-12-20"] == ["1", "0", "1", "20.20"] and rows["2026-12-21"] == ["1", "1", "3", "15.00"] and rows["2026-12-22"] == ["2", "1", "3", "0.00"], rows
-    assert rows["total"] == ["4", "2", "7", "35.20"] and "\x1b" not in run("leads", "--since", "2026-12-01")
+    assert rows["2026-12-23"] == ["2", "1", "3", "0.00"], rows   # a skill's own text opens no turn
+    assert rows["total"] == ["6", "3", "10", "35.20"] and "\x1b" not in run("leads", "--since", "2026-12-01")
     assert "2026-12-20" not in run("leads", "--since", "2026-12-21")
     run("leads", "--since", "yesterday", ok=False)
 
@@ -311,6 +414,8 @@ with tempfile.TemporaryDirectory() as tmp:
                GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1")
     triage(home, env)
     ready_rounds(home)
+    blocked_lead(home, env)
     digest(home, env)
+    swapped_folder(home)
     stats(home, env)
 print("quiet lead: ok")

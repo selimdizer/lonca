@@ -260,7 +260,7 @@ def ready(rec):
     print(msg)
     if not DRY:
         if subprocess.run([os.path.join(HERE, "tell"), lead, msg],
-                          env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_AS": "lane-watch"}).returncode != 0:
+                          env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_QUEUE": "0", "LONCA_TELL_AS": "lane-watch"}).returncode != 0:
             return  # not delivered: try again next run
         log([msg])
         rec["ready_held"] = told   # held and not ready_head: `lane --close` says it
@@ -297,11 +297,11 @@ def check_unrun(rec):
     current = read_state(lane_watch_path(rec))
     if current.get("closed") or current.get("checked") == sig or sig / 1e9 <= current.get("round_at", 0):
         return   # the lead or lane updated the record during the check
-    # tell queues it for a blocked lead (no wait here); a raw hc send would type into a dialog
+    # a blocked lead is asked again next run (no wait, no queue); a raw hc send would type into a dialog
     if DRY:
         print(msg)
     elif subprocess.run([os.path.join(HERE, "tell"), lead, msg],
-                        env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
+                        env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_QUEUE": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
         print(msg)
         rec["checked"] = sig   # not delivered: try again next run
 
@@ -495,7 +495,7 @@ def stuck(rec):
         msg = f"STUCK: {rec['name']} — {text}. Check: hc read {rec['name']}"
         print(msg)
         if not DRY and subprocess.run([os.path.join(HERE, "tell"), lead, msg],
-                                      env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
+                                      env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_QUEUE": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
             told[f] = sig   # not delivered: tell again next run
             log([msg])
             if f == "limit":   # the last limit notice per provider: `lonca doctor` shows it (no quota spent to ask)
@@ -535,7 +535,7 @@ def report_unwatched(rec):
         if DRY:
             print(msg)
         elif subprocess.run([os.path.join(HERE, "tell"), lead, msg],
-                            env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
+                            env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_QUEUE": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
             save(path, {**state, "unwatched": True})
             print(msg)
             log([msg])
