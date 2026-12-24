@@ -14,6 +14,8 @@ Keys (all optional):
   min_unallocated_gb = 20                       minimum unallocated GiB when btrfs metadata is over 90% used (lane and health); 0 = off
   worktree_age_hours = 24                       `ai-cleanup` keeps linked worktrees with changes newer than this
   go_cache_max_gb   = 50                     Go build cache soft size cap checked every 15 minutes; 0 = off
+  go_cache_floor_hours = 24                     that trim takes entries unused this long first, down to 80% of the cap
+  go_cache_safe_floor_hours = 2                 it never takes entries used in the last hours, even over the cap; keep it above your longest go command
   gocache           = ""                         Go cache folder for that trim; default `go env GOCACHE` (the timer has none of your shell exports)
 
 Host health alert thresholds (0 disables an alert, readings are still shown):
