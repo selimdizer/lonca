@@ -114,11 +114,11 @@ def claude_context_window(path):
     return value
 
 
-def allow_force_with_lease(path):
-    value = marker_value(path, "allow_force_with_lease")
-    if value not in (None, True, False) or isinstance(value, int) and not isinstance(value, bool):
-        fail(f"lonca-project: allow_force_with_lease in {path} must be true or false")
-    return bool(value)
+def switch(path, key, default):
+    value = marker_value(path, key)
+    if value is not None and not isinstance(value, bool):
+        fail(f"lonca-project: {key} in {path} must be true or false")
+    return default if value is None else value
 
 
 def resource_names(path):
@@ -263,6 +263,7 @@ want_mem = args[:1] == ["--memory-max"]
 want_ctx = args[:1] == ["--context-window"]
 want_lease = args[:1] == ["--force-with-lease"]
 want_lang = args[:1] == ["--language"]
+want_close = args[:1] == ["--close-done-lanes"]
 want_res = args[:1] == ["--resources"]
 want_marker = args[:1] == ["--marker"]
 shims = None
@@ -270,7 +271,7 @@ if args[:1] == ["--resource-shims"]:
     if len(args) != 3:
         sys.exit("usage: lonca-project --resource-shims <folder> <dir>")
     shims, args = Path(args[1]), args[2:]
-if want_env or want_mem or want_ctx or want_lang or want_lease or want_res or want_marker:
+if want_env or want_mem or want_ctx or want_lang or want_lease or want_close or want_res or want_marker:
     args = args[1:]
 want_effort = args[:1] == ["--claude-effort"]
 if args[:1] in (["--claude-agent"], ["--claude-effort"]) and len(args) >= 2:
@@ -324,7 +325,11 @@ while True:
             print(marker_value(os.path.join(d, n), "language") or "")
             sys.exit(0)
         if want_lease:
-            if allow_force_with_lease(os.path.join(d, n)):
+            if switch(os.path.join(d, n), "allow_force_with_lease", False):
+                print("true")
+            sys.exit(0)
+        if want_close:
+            if switch(os.path.join(d, n), "close_done_lanes", True):
                 print("true")
             sys.exit(0)
         if shims is not None:
@@ -361,4 +366,4 @@ while True:
     if d == "/":
         break
     d = os.path.dirname(d)
-sys.exit(0 if want_env or want_mem or want_ctx or want_lang or want_lease or want_res else NONE)   # --marker and the plain lookup: exit 3 matches "no project"
+sys.exit(0 if want_env or want_mem or want_ctx or want_lang or want_lease or want_close or want_res else NONE)   # --marker and the plain lookup: exit 3 matches "no project"

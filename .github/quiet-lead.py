@@ -211,7 +211,9 @@ def ready_rounds(home):
     scope = {"__file__": str(BIN / "lane-watch"), "os": os, "subprocess": types.SimpleNamespace(run=run), "shlex": shlex, "DRY": False, "HERE": str(BIN), "print": lambda *a: None,
              "log": lambda lines: None, "lead_of": lambda rec: "t1", "time": time, "lane_prs": lambda *a: [pr], "open_prs": lambda prs: prs, "gh_pr": lambda *a: pr}
     exec(src[src.index("ROUND_HOLD ="):src.index("\ndef check_unrun(")], scope)
+    import lonca_inbox
     from lonca_inbox import informational
+    scope.update(lonca_inbox=lonca_inbox, finished=lambda rec: False)
     result = home / "a.result.md"
     result.write_text("report")
     (home / "a.verify.md").write_text("VERDICT: PASS\nHEAD: abcdef1234\n")
