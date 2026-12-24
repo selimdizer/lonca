@@ -484,7 +484,9 @@ esac
     ok=: failed="exit 1"
     # The report path is data: it reaches the lane's shell only as the single-quoted value of $R, never as code.
     rq=$(printf '%s' "$result" | sed "s/'/'\\\\''/g")
-    [ -n "${HC_TERMINAL_ID:-}" ] && ok="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [$mode lane $name] \$(grep -m1 . \"\$R\" | cut -c1-120) — \$R\"" &&
+    # The first line, and any bad result line below it: "VERDICT: PASS" alone would hide a "PERF: REGRESSION" under it.
+    bad='^[*]*(VERDICT: *(NEEDS.WORK|MAJOR.RETHINK)|PERF: *(REGRESSION|RISK)|SECURITY: *FINDINGS)'
+    [ -n "${HC_TERMINAL_ID:-}" ] && ok="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [$mode lane $name] \$(grep -m1 . \"\$R\" | cut -c1-120)\$(grep . \"\$R\" | tail -n +2 | grep -iE -m3 '$bad' | cut -c1-80 | sed 's/^/; /' | tr -d '\\n') — \$R\"" &&
       failed="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [$mode lane $name] $mode lane failed (exit \$rc), no report; its output — \$R.part\"; exit 1"
     run="R='$rq'; echo 'lane $name: omp ${agent#omp:}, $mode-only, no screen while it works: the report appears here when it finishes.'; { $cmd -p --no-session --tools $plan_tools '$quoted'; echo \$? > \"\$R.rc\"; } | tee \"\$R.part\"; rc=\$(cat \"\$R.rc\"); rm -f \"\$R.rc\"; if [ \"\$rc\" = 0 ] && mv \"\$R.part\" \"\$R\"; then $ok; else $failed; fi"
   elif [ -n "${HC_TERMINAL_ID:-}" ]; then

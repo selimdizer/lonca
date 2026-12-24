@@ -217,8 +217,9 @@ jobs:
       - name: Folded lane messages (Claude Code's own plugin test, no login)
         run: |
           export HOME="$(mktemp -d)"
-          npm install --prefix "$HOME/cc" --no-audit --no-fund @anthropic-ai/claude-code@2.1.355
-          node "$HOME/cc/node_modules/@anthropic-ai/claude-code/install.cjs"   # npm may skip install scripts
+          cp -R .github/claude-code "$HOME/cc"
+          npm ci --prefix "$HOME/cc" --no-audit --no-fund --ignore-scripts   # refuses a file whose hash is not the lockfile's
+          node "$HOME/cc/node_modules/@anthropic-ai/claude-code/install.cjs"   # links the platform's binary; downloads nothing
           "$HOME/cc/node_modules/.bin/claude" plugin validate .
           "$HOME/cc/node_modules/.bin/claude" plugin test .
       - name: Install and uninstall in an empty home

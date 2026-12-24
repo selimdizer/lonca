@@ -1443,12 +1443,13 @@ path.write_text(json.dumps(data))
     finally:
         del os.environ["HC_TERMINAL_ID"]
     stub = base / "bin/omp"
-    stub.write_text(f"#!/bin/sh\necho '$(touch {home}/pwned3) first line'\n")
+    stub.write_text(f"#!/bin/sh\necho '$(touch {home}/pwned3) first line'\necho\necho 'PERF: REGRESSION $(touch {home}/pwned4)'\n")
     stub.chmod(0o755)
     (home / "hc-sent").unlink(missing_ok=True)
     run("sh", "-c", json.loads((home / "terminal.json").read_bytes())[-1])
     sent = (home / "hc-sent").read_text()
     assert "DONE: [read lane" in sent and "first line" in sent and evil.exists(), sent
+    assert "first line; PERF: REGRESSION" in sent, f"a bad result below the first line is not told: {sent}"
     assert not list(home.glob("pwned*")), "report path or first line ran as code"
     # A writer lane started by a lead: its prompt is data; no command in its text runs when the lane starts.
     (home / "hc-sent").unlink(missing_ok=True)

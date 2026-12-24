@@ -602,13 +602,15 @@ When one got through, the lead redacts it: `lonca redact <file> <rule|all>` repl
 
 ## Folded messages and themes
 
-In a Claude Code session with the Lonca plugin, the messages that lanes, `lane-watch`, other leads, `hc` and background tasks type into the chat show as one line each: a badge with the kind, who it is about, and a summary.
+In a Claude Code session with the Lonca plugin, the messages that Lonca's tools type into the chat (`tell`, `lane-done`, `lane-watch`, `leads`) and the notices of background tasks show as one line each: a badge with the kind, the terminal it came from, the start of the message, and "automatic · not the owner". A folded message must never look calmer, or more authoritative, than it is.
 
 - **Open one** with a click (in Claude Code's fullscreen view, `/tui`), or press `ctrl+o` for the full text of all of them.
 - **Only the drawing changes.** The session keeps every message as it came, and the model reads it whole.
-- **Your own messages never fold**, also when they quote or paste a lane message beside your words. A row that holds nothing but a lane message folds, whoever pasted it.
-- **What needs someone is filled:** red for blocked, failed, a security finding or a message marked `URGENT`; yellow for a question, a stuck lane or a review that asks for work. An unknown kind gets a neutral badge.
-- **A one-line reply** to an automatic message is faint, unless it asks something or answers an urgent message. The "Worked for 3s" line after such a turn is left out.
+- **What needs someone is filled**, red or yellow, whatever the message calls itself: the whole text is searched for words such as urgent, blocked, failed, red, needs work, security or high (in English and Turkish), and the badge names what was found: `DONE · BLOCKED`. The search reads words, not meaning, so "fixed the failed test" is loud, too; only a counted zero ("0 failed") and `SECURITY: CLEAN` are not.
+- **What the line cuts off is counted**: `+197 chars`. When an instruction is in that part (approved, merge, push, delete, owner, …), the count names it and the badge is filled.
+- **The sender is the terminal `hc` names**, never a name in the text. One that looks like the owner's, or does not match the message's prefix, shows as `unverified` and starts open.
+- **Everything else stays as it is**: your own messages, also with a lane message quoted or pasted beside your words; a message without the exact Lonca prefix; one that came through a chat channel or another session. A row that holds nothing but a Lonca message folds, whoever pasted it.
+- **A one-line reply** is faint only after a message of a known kind with nothing loud and no instruction in it, and never when it asks something. The "Worked for 3s" line after an automatic turn is left out.
 
 `/theme` lists **Lonca dark** and **Lonca light**: tulip pink and leaf green on the colors of the Herdr app's `graphite` and `paper` themes. They do not switch with the system's appearance; pick the one that fits your terminal.
 

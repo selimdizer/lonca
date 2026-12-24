@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 THEMES = Path(__file__).resolve().parent.parent / "themes"
+FOLD = THEMES.parent / "hooks/fold.tsx"
 # Herdr's built-in palettes: graphite, ink, moss and atom-one-dark are dark, paper is light.
 GROUNDS = {"dark": ["#17191d", "#111720", "#151c19", "#21252b"], "light": ["#ffffff"]}
 WORDS = ["text", "inactive", "subtle", "claude", "suggestion", "remember", "permission", "success", "error", "warning", "merged",
@@ -38,4 +39,7 @@ for base, grounds in GROUNDS.items():
     bad += [f"lonca-{base}: {what} {a} on {b} is {contrast(a, b):.2f}, needs {need}" for what, a, b, need in pairs if contrast(a, b) < need]
 assert names["dark"] == names["light"], names["dark"] ^ names["light"]
 assert not bad, "\n" + "\n".join(bad)
+# A dim style is blended by the terminal, so its contrast is anyone's guess: about 3:1 for a faint reply on white.
+# The faint replies and the frame of an opened message take `inactive` and `promptBorder`, checked above.
+assert "dimcolor" not in FOLD.read_text().lower(), f"{FOLD.name}: use a theme color, not a dim style"
 print("themes: ok")
