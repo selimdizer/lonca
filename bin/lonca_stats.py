@@ -39,6 +39,36 @@ def automatic(text, origin, meta):
     return False
 
 
+def started(o):
+    """`automatic()` for one transcript entry, typed or queued; None when it starts no turn."""
+    if o.get("type") == "user" and not o.get("isCompactSummary"):
+        return automatic(words(o["message"].get("content")), (o.get("origin") or {}).get("kind"), o.get("isMeta"))
+    a = o.get("attachment") or {}
+    if o.get("type") == "attachment" and a.get("type") == "queued_command":
+        return automatic(words(a.get("prompt")), (a.get("origin") or {}).get("kind") or a.get("commandMode"), a.get("isMeta"))
+    return None
+
+
+def projects():
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+
+
+def owner_away(session):
+    """The time between the owner's last two messages in this Claude Code session; None when it cannot be read there."""
+    path = next(projects().glob(f"*/{session}.jsonl"), None) if re.fullmatch(r"[\w-]+", session) else None
+    times = []
+    with open(path or os.devnull, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if '"user"' in line or "queued_command" in line:
+                try:
+                    o = json.loads(line)
+                except ValueError:
+                    continue   # a line still being written
+                if started(o) is False and o.get("timestamp"):
+                    times.append(datetime.fromisoformat(o["timestamp"].replace("Z", "+00:00")))
+    return times[-1] - times[-2] if len(times) > 1 else None
+
+
 def lead_turns(path):
     """{message id: reply} of a lead's transcript, {} for any other session. The first reply after a message to the lead opens a turn."""
     turns, lead, auto, opens = {}, False, False, True
@@ -53,14 +83,8 @@ def lead_turns(path):
             kind = o.get("type")
             if kind == "agent-setting":
                 lead = lead or str(o.get("agentSetting", "")).split(":")[-1] == "lead"
-            elif kind == "user" and not o.get("isCompactSummary"):
-                started = automatic(words(o["message"].get("content")), (o.get("origin") or {}).get("kind"), o.get("isMeta"))
-                auto, opens = (auto, opens) if started is None else (started, True)
-            elif kind == "attachment" and (o.get("attachment") or {}).get("type") == "queued_command":
-                a = o["attachment"]
-                origin = (a.get("origin") or {}).get("kind") or a.get("commandMode")
-                started = automatic(words(a.get("prompt")), origin, a.get("isMeta"))
-                auto, opens = (auto, opens) if started is None else (started, True)
+            elif (by := started(o)) is not None:
+                auto, opens = by, True
             elif kind == "assistant" and (u := o["message"].get("usage")) and o["message"].get("model") != "<synthetic>":
                 m = o["message"]
                 written = u.get("cache_creation_input_tokens") or 0
@@ -81,8 +105,8 @@ def main(argv):
     p.add_argument("what", choices=["leads"])
     p.add_argument("--since", type=date.fromisoformat, default=date.today() - timedelta(days=13), help="YYYY-MM-DD, default: the last 14 days")
     args = p.parse_args(argv)
-    since, root = args.since.isoformat(), Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
-    files = [(f.stat().st_mtime, f) for f in root.glob("*/*.jsonl")]
+    since = args.since.isoformat()
+    files = [(f.stat().st_mtime, f) for f in projects().glob("*/*.jsonl")]
     turns, days, unpriced = {}, collections.defaultdict(lambda: [0, 0, 0, 0.0]), collections.Counter()
     for changed, f in sorted(files):
         if date.fromtimestamp(changed).isoformat() >= since:

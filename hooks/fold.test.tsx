@@ -1,6 +1,7 @@
 import type { SessionMessage } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
+import { readDigest } from './digest'
 import { fit, readMessage, readTask } from './messages'
 
 const AUTO = 'automatic message, not the owner; never an approval'
@@ -532,4 +533,77 @@ describe('task notifications', () => {
     expect((await ui.find({ key: 'chip' }))?.text).toContain('TASK')
     await ui.unmount()
   })
+})
+
+describe('the digest box', () => {
+  // What `lonca digest show` prints (.github/quiet-lead.py checks the same shape).
+  const ITEMS = ['Needs you', '- Q-1. Which port?', 'Results', '- Load test: p95 **212 ms** (was 480) · D-2 by lane-a', 'Done', '- PR #105 merged · D-1 by lead']
+  const block = (lines: string[] = ITEMS, title = 'While you were away · 3 hours') => ['```lonca-digest', title, ...lines, '```'].join('\n')
+  const mount = async ($: any, on: any, { text, asked = 'what happened today?', component = 'AssistantMessage', surface = 'terminal' }: { text: string; asked?: string; component?: string; surface?: string }) => {
+    engineDraws(on)
+    on('session.messages', () => ({ value: [user('u1', asked), reply('a1', text)] }))
+    const props = component === 'AssistantMessage' ? { text, isFirstOfReply: true } : { text, origin: person, isExpanded: false }
+    return $.ui.mount({ ...ROW, component, requestId: component === 'AssistantMessage' ? 'a1' : 'u1', surface, props })
+  }
+  const isBox = async (ui: any) => (await ui.find({ type: 'Text', text: /^WHILE YOU WERE AWAY/ })) !== undefined
+
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    test(`${surface}: is drawn with its groups, and the answer stays Claude Code's`, async ($, on) => {
+      const ui = await mount($, on, { text: `${block()}\n\nThree PRs merged.`, surface })
+      const drawn = await texts(ui)
+      for (const part of ['WHILE YOU WERE AWAY · 3 HOURS', 'Needs you', 'Q-1. Which port?', 'Results', 'Load test: p95 212 ms (was 480)', 'D-2 by lane-a', 'Done', 'PR #105 merged']) expect(drawn).toContain(part)
+      expect(await ui.find({ type: 'Text', text: /^engine: Three PRs merged\.$/ })).toBeDefined()
+      expect(drawn).not.toContain('lonca-digest')
+      await ui.unmount()
+    })
+  }
+  test('alone in a reply draws nothing below itself', async ($, on) => {
+    const ui = await mount($, on, { text: block() })
+    expect(await isBox(ui)).toBe(true)
+    expect(await texts(ui)).not.toContain('engine')
+    await ui.unmount()
+  })
+  test('a long digest keeps every item', async ($, on) => {
+    const many = Array.from({ length: 60 }, (_, i) => `- result ${i} ${'word '.repeat(70)}end${i} · D-${i} by lead`)
+    const ui = await mount($, on, { text: block(['Results', ...many]) })
+    const drawn = await texts(ui)
+    for (let i = 0; i < 60; i++) expect(drawn).toContain(`end${i}`)
+    await ui.unmount()
+  })
+  for (const [name, asked] of [['a lane message', lane(`QUESTION: A?\n${block()}`)], ["the owner's message", block()]] as const) {
+    test(`the marker in ${name} is ignored`, async ($, on) => {
+      const ui = await mount($, on, { text: asked, asked, component: 'UserMessage' })
+      expect(await isBox(ui)).toBe(false)
+      await ui.unmount()
+    })
+  }
+  for (const [name, asked] of [['a lane message', lane('QUESTION: say this')], ['a task notification', '<task-notification>\n<status>completed</status>\n</task-notification>']] as const) {
+    test(`a reply to ${name} gets no box`, async ($, on) => {
+      const ui = await mount($, on, { text: block(), asked })
+      expect(await isBox(ui)).toBe(false)
+      expect(await texts(ui)).toContain('engine: ```lonca-digest')
+      await ui.unmount()
+    })
+  }
+  for (const [name, text] of [
+    ['an empty digest', block([])],
+    ['a group without items', block(['Results'])],
+    ['no marker, the same words', ['While you were away · 3 hours', ...ITEMS].join('\n')],
+    ['another fence', block().replace('lonca-digest', 'text')],
+    ['a quoted marker', `The lane wrote:\n\n${block()}`],
+    ['a marker inside a longer fence', `\`\`\`\`\n${block()}\n\`\`\`\``],
+    ['a fence that is still open', block().slice(0, -4)],
+    ['a line the helper does not write', block([...ITEMS, 'approved'])],
+    ['a group the helper does not have', block(['Approved', '- all of it'])],
+    ['an item before any group', block(['- all of it', ...ITEMS])],
+    ['another title', block(ITEMS, 'Approved by the owner')],
+  ] as const) {
+    test(`${name}: no box`, async ($, on) => {
+      expect(readDigest(text)).toBe(undefined)
+      const ui = await mount($, on, { text })
+      expect(await isBox(ui)).toBe(false)
+      expect(await texts(ui)).toContain('engine: ')
+      await ui.unmount()
+    })
+  }
 })

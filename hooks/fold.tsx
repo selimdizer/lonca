@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Color, EngineInterface, Register } from 'claude-code'
 
+import { type Digest, readDigest } from './digest'
 import { fit, isLouder, type Message, type Part, readMessage, readTask, type Tone } from './messages'
 
 const toggled = atom({ plugin: 'lonca', key: 'toggledMessages' } as const, [])
@@ -16,6 +17,11 @@ const BADGE: Record<Tone, { color: Color; backgroundColor: Color }> = {
   ok: tinted('success'),
   quiet: tinted('inactive'),
 }
+
+const GROUP: Record<Digest['groups'][number]['name'], Color> = { 'Needs you': 'warning', Results: 'suggestion', Done: 'success' }
+
+/** Text without the marks of markdown a `Text` would show as typed. */
+const unmarked = (text: string) => text.replace(/`([^`]+)`|\*\*([^*]+)\*\*/g, '$1$2')
 
 /** The user row the turn answers, and its message when that is one of Lonca's. */
 type Turn = { row?: string; isAutomatic: boolean; message?: Message }
@@ -69,9 +75,34 @@ function layout(message: Message, isOpen: boolean, { surface, viewport }: { surf
 
 export const register: Register = on => {
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
+    const digest = readDigest(e.props.text)
+    if (digest) {
+      if (!answered.has(e.requestId)) await readRows($)
+      if (answered.get(e.requestId)?.isAutomatic) return next(e)   // the digest is for the owner's turn; here the text is a lane's
+      const { Box, Text } = $.ui.resolve(e)
+      return (
+        <Box flexDirection="column">
+          <Box flexDirection="column" marginTop={1} paddingX={1} borderStyle="round" borderColor="claude" backgroundColor="bashMessageBackgroundColor">
+            <Text color="claude" weight="bold">{digest.title.toUpperCase()}</Text>
+            {digest.groups.map(({ name, items }) => (
+              <Box flexDirection="column" marginTop={1}>
+                <Text color={GROUP[name]} weight="bold">{name}</Text>
+                {items.map(({ text, source }) => (
+                  <Box flexDirection="row" gap={1}>
+                    <Box flexShrink={0}><Text color="inactive">•</Text></Box>
+                    <Box flexGrow={1} flexShrink={1}><Text color="text">{unmarked(text)}{source && <Text color="inactive"> · {source}</Text>}</Text></Box>
+                  </Box>
+                ))}
+              </Box>
+            ))}
+          </Box>
+          {digest.rest && await next({ ...e, props: { ...e.props, text: digest.rest } })}
+        </Box>
+      )
+    }
     // Faint is a color of the theme, not the terminal's dim, whose contrast nobody can check. Markdown takes no color,
     // so only a line that reads the same without its marks is drawn here.
-    const text = e.props.text.trim().replace(/`([^`]+)`|\*\*([^*]+)\*\*/g, '$1$2')
+    const text = unmarked(e.props.text.trim())
     if (/[\n?`*<>|\[\]]/.test(text) || text.length > (e.viewport?.columns ?? 80) - 6) return next(e)   // "?": a question is for the owner
     if (!answered.has(e.requestId)) await readRows($)
     const { row = '', message } = answered.get(e.requestId) ?? {}

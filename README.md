@@ -354,13 +354,15 @@ the list prices in `bin/lonca_stats.py`.
 ### What the owner has not heard yet
 
 On a turn that an automatic message started, a lead acts and writes at most one line of chat. Results (tests and measurements with
-their numbers), findings and changes go to
-`<project root>/.lonca/digest.jsonl`; at the owner's next message the lead first gives them in one short digest, with the questions still
-open, then answers. Urgent goes to chat at once, with a notification: a client-facing breakage, data at risk, a security finding of
-MEDIUM or higher, or a failed release gate.
+their numbers), findings and changes go to `<project root>/.lonca/digest.jsonl`; at the owner's next message the lead starts its
+reply with them and the questions still open, then answers. `lonca digest show` prints that block; Claude Code draws it as a box
+titled with the time since the owner's previous message in that session (no time where the session cannot be read), and other CLIs
+show it as a code block. Urgent goes to chat at once, with a notification: a client-facing breakage, data at risk, a security
+finding of MEDIUM or higher, or a failed release gate.
 
 ```sh
 lonca digest                   # what is new, and the open questions
+lonca digest show              # the same, as the block that starts the lead's reply
 lonca digest add --by lead --kind result --text-file - <<'EOF'    # result (default), finding or change; prints D-7
 Load test: p95 212 ms (was 480)
 EOF
