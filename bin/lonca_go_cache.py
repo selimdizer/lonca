@@ -19,18 +19,48 @@ SECOND_NS = 10**9
 HOUR_NS = HOUR * SECOND_NS
 
 # Go's build cache has no size limit (it drops only entries unused for 5 days), so parallel lanes can fill the disk.
-# Trim it to a cap: remove only cache entries (<hex>-a / <hex>-d in the 256 two-hex subdirs, the files Go's own trim
-# removes), least recently used first; mtime is the recency signal (Go refreshes it when it uses an entry older than 1 h).
-# Prefer entries unused for 24 h. If those cannot bring the cache under its cap, also evict entries unused for at
-# least an hour. The one-hour floor protects fresh build outputs even when the cap cannot be met.
-# A running build copes: a missing entry is a cache miss and is rebuilt, an opened file survives unlink, and writes are
-# temp file + rename. Go's trim.txt is left alone.
+# Trim it towards a cap: remove only cache entries (<hex>-a / <hex>-d in the 256 two-hex subdirs, the files Go's own trim
+# removes), least recently used first. Go's trim.txt is left alone.
+# A go command resolves entries to paths and hands them to compile, vet and link, which open them minutes later, so a
+# deleted entry is a failed build and not a cache miss. mtime is the only sign of use, and Go refreshes it at most once an
+# hour (mtimeInterval in cmd/go/internal/cache/cache.go). So the trim never runs next to a go command, and like Go's own
+# cutoff each floor adds that hour. The cap is a soft target: the floors win over it.
+MTIME_INTERVAL = HOUR
+FLOOR_H = 48
+PRESSURE_FLOOR_H = 6    # only while the disk has less than min_free_gb free
+PROC = Path("/proc")
+# golangci-lint and staticcheck open the cache paths themselves after their `go list` child has ended.
+GO_COMMANDS = {"go", "golangci-lint", "staticcheck"}
 ENTRY = re.compile(r"[0-9a-f]{64}-[ad]")   # exactly Go's entry names
-
 
 
 def command(*args):
     return subprocess.run(args, capture_output=True, text=True)
+
+
+def go_running():
+    """Whether this user, or root (sudo, a container that mounts the cache), runs a go command. Unknown counts as yes."""
+    users = {os.geteuid(), 0}
+    if PROC.is_dir():
+        for proc in PROC.glob("[0-9]*"):
+            try:
+                if proc.stat().st_uid in users and (proc / "comm").read_text(errors="replace").strip() in GO_COMMANDS:
+                    return True
+            except OSError:   # the process ended
+                continue
+        return False
+    table = command("ps", "-A", "-o", "uid=", "-o", "comm=")
+    if table.returncode:
+        return True
+    for row in table.stdout.splitlines():
+        uid, _, comm = row.strip().partition(" ")
+        if int(uid) in users and os.path.basename(comm.strip()) in GO_COMMANDS:
+            return True
+    return False
+
+
+def free_gb(cache):
+    return shutil.disk_usage(cache).free / 1e9    # the unit `lane` compares min_free_gb with
 
 
 def cache_entries(cache, device, skipped, window=None):
@@ -71,6 +101,9 @@ def cache_entries(cache, device, skipped, window=None):
 def allocated(entry, st, skipped):
     blocks, can_remove = st.st_blocks, True
     if stat.S_ISDIR(st.st_mode):
+        if os.geteuid() not in (0, st.st_uid):   # as `sudo go run` leaves it: only its owner can empty it
+            skipped["entries owned by another user"] += 1
+            can_remove = False
         for _, child in tree_entries(entry.path, st):
             if child.st_dev != st.st_dev:
                 skipped["cross-device children"] += 1
@@ -78,12 +111,6 @@ def allocated(entry, st, skipped):
                 continue
             blocks += child.st_blocks
     return blocks * 512, can_remove
-
-
-def log_skips(say, phase, skipped):
-    if skipped:
-        counts = ", ".join(f"{n} {what}" for what, n in sorted(skipped.items()))
-        say(f"could not scan all of the Go build cache during {phase}: skipped {counts}")
 
 
 def go_cache_trim(say, dry, *, cache_only=False):
@@ -115,14 +142,43 @@ def go_cache_trim(say, dry, *, cache_only=False):
         return measure_and_trim(cache, cap_gb, say, dry, cache_only)
 
 
-def age_floor_log_due(now):
-    # Cache ticks already hold the trim lock, so only one process can claim this hour.
-    receipt = STATE / "go-cache-age-floor.json"
+def min_free_gb():
+    try:
+        return float(command(BIN / "lonca-config", "min_free_gb", "20").stdout)
+    except ValueError:    # `lane` reports the bad value; here it must not lower the floor
+        return 0.0
+
+
+def notice_due(key, now, interval):
+    # Cache ticks already hold the trim lock, so only one process can claim a notice.
+    receipt = STATE / "go-cache-notices.json"
     previous = read_state(receipt)
-    last = previous.get("at") if isinstance(previous, dict) else None
-    if isinstance(last, (int, float)) and 0 <= now - last < HOUR:
+    sent = {k: at for k, at in (previous if isinstance(previous, dict) else {}).items()
+            if isinstance(at, (int, float)) and 0 <= now - at < 24 * HOUR}
+    if key in sent and now - sent[key] < interval:
         return False
-    save(receipt, {"at": now})
+    save(receipt, {**sent, key: now})
+    return True
+
+
+def clean_cache(cache, before, free, say, dry):
+    """The last resort on a nearly full disk. Go's own command also removes entries in use, so only with no go command."""
+    if go_running():
+        return False
+    text = f"Go build cache {cache} ({before} GB) with `go clean -cache`: only {free:.1f} GB free on its disk"
+    if dry:
+        say(f"would clear {text}")
+        return False
+    try:
+        done = subprocess.run(["go", "clean", "-cache"], cwd=cache, env=dict(os.environ, GOCACHE=str(cache)),
+                              capture_output=True, text=True)
+    except OSError as error:
+        say(f"could not clear {text}: {error}")
+        return False
+    if done.returncode:
+        say(f"could not clear all of the {text}: {done.stderr.strip()[:300]}")
+    else:
+        say(f"cleared the {text}")
     return True
 
 
@@ -161,7 +217,7 @@ def measure_and_trim(cache, cap_gb, say, dry, cache_only):
     cap = cap_gb * GIB
     now = time.time()
     now_ns = int(now * SECOND_NS)
-    regular_floor, short_floor = now_ns - 24 * HOUR_NS, now_ns - HOUR_NS
+    regular_floor, short_floor = (now_ns - (hours * HOUR + MTIME_INTERVAL) * SECOND_NS for hours in (FLOOR_H, PRESSURE_FLOOR_H))
     # Keep 30 days of hour buckets, with one bucket for the older tail.
     first_bucket = now_ns // HOUR_NS - 30 * 24
     oldest = short_floor
@@ -175,18 +231,33 @@ def measure_and_trim(cache, cap_gb, say, dry, cache_only):
             by_hour[bucket] = by_hour.get(bucket, 0) + size
             if st.st_mtime_ns <= regular_floor:
                 regular_bytes += size
-    log_skips(say, "measurement", skipped)
+    if skipped:
+        text = ("could not scan or trim all of the Go build cache: skipped "
+                + ", ".join(f"{n} {what}" for what, n in sorted(skipped.items())))
+        if skipped["entries owned by another user"]:
+            text += f"; list those with: find {cache} -mindepth 2 -maxdepth 2 -type d ! -user {os.geteuid()}"
+        if dry or notice_due("skipped " + ", ".join(sorted(skipped)), now, 24 * HOUR):
+            say(text)
 
     before = f"{total / GIB:.1f}"
     if total <= cap:
         return f"{before} -> {before} GB"
 
-    use_short_floor = total - regular_bytes > cap
+    if go_running():
+        if not cache_only or dry or notice_due("go running", now, HOUR):
+            say(f"Go build cache {cache}: {before} GB is over the {cap_gb:g} GB cap but a go command is running; left alone")
+        return f"{before} -> {before} GB (go is running)"
+
+    free, min_free = free_gb(cache), min_free_gb()
+    use_short_floor = free < min_free and total - regular_bytes > cap
     floor = short_floor if use_short_floor else regular_floor
     available = sum(by_hour.values()) if use_short_floor else regular_bytes
     if not available:
-        if not cache_only or dry or age_floor_log_due(now):
-            say(f"Go build cache {cache}: {before} GB is over the {cap_gb:g} GB cap but no removable entries are older than 1 h; left alone")
+        if free < min_free / 2 and clean_cache(cache, before, free, say, dry):
+            return f"{before} GB, then go clean -cache"
+        if not cache_only or dry or notice_due("age floor", now, HOUR):
+            hours = PRESSURE_FLOOR_H if use_short_floor else FLOOR_H
+            say(f"Go build cache {cache}: {before} GB is over the {cap_gb:g} GB cap but no removable entries are unused for {hours} h; left alone")
         return f"{before} -> {before} GB (age floor)"
 
     goal = total - cap * 0.8
@@ -203,15 +274,19 @@ def measure_and_trim(cache, cap_gb, say, dry, cache_only):
                 break
             remaining -= by_hour[bucket]
 
-    freed, files = 0, 0
+    freed, files, failed, first_error = 0, 0, 0, None
+    next_check, stopped = 0, False
     deadline = time.monotonic() + 600    # existing per-run deletion budget
-    skipped = Counter()
     for window in windows:
-        if window[0] > window[1] or freed >= goal or time.monotonic() > deadline:
+        if window[0] > window[1] or stopped or freed >= goal or time.monotonic() > deadline:
             continue
-        for entry, st, size, can_remove in cache_entries(cache, device, skipped, window):
+        for entry, st, size, can_remove in cache_entries(cache, device, Counter(), window):
             if freed >= goal or time.monotonic() > deadline:
                 break
+            if time.monotonic() >= next_check:
+                if stopped := go_running():
+                    break
+                next_check = time.monotonic() + 1
             if not can_remove:
                 continue
             if not dry:
@@ -227,13 +302,20 @@ def measure_and_trim(cache, cap_gb, say, dry, cache_only):
                 except FileNotFoundError:
                     continue
                 except OSError as error:
-                    say(f"could not remove Go build cache entry {entry.path}: {error}")
+                    failed, first_error = failed + 1, first_error or f"{entry.path}: {error}"
                     continue
             freed, files = freed + size, files + 1
-    log_skips(say, "trim", skipped)
+    if failed and notice_due("not removed", now, 24 * HOUR):
+        say(f"could not remove {failed} Go build cache entries, first {first_error}")
 
-    if files or not cache_only or dry:
+    if files or stopped or not cache_only or dry:
         say(f"{'would trim' if dry else 'trimmed'} Go build cache {cache}: {before} GB over the {cap_gb:g} GB cap, "
             f"{'would remove' if dry else 'removed'} {files} least recently used entries, {freed / GIB:.1f} GB"
-            + ("; 1 h floor because the 24 h pass could not meet the cap" if use_short_floor else ""))
-    return f"{before} -> {(total - freed) / GIB:.1f} GB"
+            + (f"; {PRESSURE_FLOOR_H} h floor because the disk has only {free:.1f} GB free" if use_short_floor else "")
+            + ("; stopped because a go command started" if stopped else ""))
+    after = f"{(total - freed) / GIB:.1f}"
+    # Add up the freed bytes: some filesystems report them as free only later.
+    if not stopped and free + freed / 1e9 < min_free / 2 and clean_cache(cache, after, free + freed / 1e9, say, dry):
+        after += " GB, then go clean -cache"
+        return f"{before} -> {after}"
+    return f"{before} -> {after} GB"

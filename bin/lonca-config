@@ -13,7 +13,7 @@ Keys (all optional):
   pause_idle_min    = 15                        `lane-watch` pauses a lane idle this many minutes after its report (`lane --pause`); 0 = off
   min_unallocated_gb = 20                       minimum unallocated GiB when btrfs metadata is over 90% used (lane and health); 0 = off
   worktree_age_hours = 24                       `ai-cleanup` keeps linked worktrees with changes newer than this
-  go_cache_max_gb   = 50                     Go build cache size cap checked every 15 minutes; 0 = off
+  go_cache_max_gb   = 50                     Go build cache soft size cap checked every 15 minutes; 0 = off
   gocache           = ""                         Go cache folder for that trim; default `go env GOCACHE` (the timer has none of your shell exports)
 
 Host health alert thresholds (0 disables an alert, readings are still shown):
