@@ -373,6 +373,32 @@ Another session outside the lanes can still name another project's folder: sessi
 Text from others goes in through `--text-file -` with a quoted heredoc (`lonca questions add` has `--context-file`); inside double
 quotes the shell would run the backticks and `$(…)` in it.
 
+### A drawing canvas for you and the agents
+
+![Lonca from a request to a release: owner, lead, lane, checks, merge-pr, release](docs/diagrams/lonca-flow.svg)
+
+Opt-in per project: a local [Excalidraw](https://excalidraw.com) canvas that agents draw on and check with screenshots, and that you edit in
+the browser at the same time. It runs [`mcp-excalidraw-server`](https://github.com/yctimlin/mcp_excalidraw) (MIT) 2.2.0, with every
+dependency pinned by hash in `config/excalidraw/package-lock.json`. It needs Node.js 20 or newer.
+
+```sh
+lonca excalidraw enable        # in the project folder; the lead or owner. disable turns it off and keeps the drawings
+lonca excalidraw open          # starts the canvas and prints its address, with the SSH or Tailscale command for another computer
+lonca excalidraw save flow     # docs/diagrams/flow.excalidraw to edit later, flow.svg for GitHub
+lonca excalidraw help          # the drawing commands agents use
+```
+
+- **Per project.** Each project has its own port and data folder (`<project root>/.lonca/excalidraw/`), and a command refuses a port that
+  another project's canvas holds. `enable` adds an `excalidraw` skill for the project's Claude and Codex sessions; it adds no MCP server,
+  whose 27 tools would fill every session's context. The package itself is installed once, in `~/.local/share/lonca/excalidraw/`.
+- **Who can reach it.** It listens on 127.0.0.1 only and has no password: every user and program on the machine can use it, and with
+  `tailscale serve` everyone your tailnet lets in. Upstream answers any web page; `config/excalidraw/guard.mjs` refuses other origins and host names.
+- **Nothing leaves the machine.** `share` is refused and its upload address points nowhere. The page may load and send nothing outside
+  itself: fonts come from the package instead of esm.sh, so Nunito, Lilita One, Comic Shanns and Chinese, Japanese and Korean text show in a system font.
+- **In Herdr.** Its app has no web view, so the canvas opens in your browser: click the address `open` prints.
+- **Slides.** Put each slide in a frame, export the frames as SVG and use them in Slidev or Marp.
+- An SVG carries its whole font (about 220 KB), so commit a diagram when it is settled, not after every change.
+
 ### Questions for the owner
 
 Every decision a lead asks the owner stays in `<project root>/.lonca/questions.md` until it is answered, so
