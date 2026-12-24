@@ -107,6 +107,9 @@ with state_lock(state_path):
     # first: from now on lane-watch skips this lane, whatever happens to its terminal next
     save(state_path, {**previous, "closed": True, "closed_by": "lead", "close_reason": reason, "closed_at": closed_at})
 
+if (held := previous.get("ready_held")) and held != previous.get("ready_head"):
+    pr, _, head = held.partition(":")
+    print(f"PR #{pr} had its checks complete at head {head[:9]} during the fix round; that READY went only to your inbox")
 bad = stop_lane_terminal(name, rec, WAIT)   # what could not be stopped
 lines = stop_lane_containers(rec)   # stopped, not removed: whether their data goes depends on the worktree
 for line in lines:

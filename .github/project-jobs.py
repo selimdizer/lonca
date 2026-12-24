@@ -2218,9 +2218,10 @@ print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] 
     assert f"would remove worktree {cwt}" not in dry and "close-pause: paused lane: kept until its PR is merged" in dry, dry
     gh.write_text(gh_old)
     (home / ".config/lonca/config.toml").unlink()
-    # `lane --close` closes a paused lane normally
+    # `lane --close` closes a paused lane normally, and says that a READY was held back from the lead
+    state_of(ctemp).write_text(json.dumps({**stat(state_of(ctemp)), "ready_held": "7:abcdef1234567", "ready_head": "7:0"}))
     r = subprocess.run([BIN / "lane", "--close", "close-pause", "done"], cwd=home, env=env, text=True, capture_output=True)
-    assert r.returncode == 0 and f"closed close-pause" in r.stdout and not cwt.exists() and not ctemp.exists(), r.stdout + r.stderr
+    assert r.returncode == 0 and f"closed close-pause" in r.stdout and "PR #7 had its checks complete at head abcdef123 " in r.stdout and not cwt.exists() and not ctemp.exists(), r.stdout + r.stderr
     # session ids: Claude's is in the record, Codex's and omp's are found by their working folder
     codex_id, omp_id = "01a2694a-0000-7000-8000-000000000001", "01a2694a-0000-7000-8000-000000000002"
     cx = home / ".codex/sessions/2026/12/12"; cx.mkdir(parents=True)

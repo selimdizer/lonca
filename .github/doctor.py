@@ -216,6 +216,15 @@ def healthy(base):
     assert "claude: logged in" in result.stdout and "codex: Logged in using ChatGPT" in result.stdout, result.stdout
     assert "last limit notice for codex" in result.stdout and "demo-lane" in result.stdout and "usage limit reached" in result.stdout, result.stdout
     assert "omp: not configured or not installed" in result.stdout, result.stdout
+    assert "lead_skip_permissions: off" in result.stdout, result.stdout
+    config = home / ".config/lonca/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    kept = config.read_bytes() if config.exists() else None
+    for text, code, want in (("true", 0, "info   lead_skip_permissions: on"), ('"yes"', 1, "FAIL   lead_skip_permissions in")):
+        config.write_text(f"lead_skip_permissions = {text}\n")
+        got = doctor(home, env)
+        assert got.returncode == code and want in got.stdout, (text, got.stdout, got.stderr)
+    config.unlink() if kept is None else config.write_bytes(kept)
     for section in ("providers", "tools", "commands", "hooks", "timers", "~/lonca checkout", "plugin", "machine health"):
         assert section in result.stdout, section
     for name in ("lonca-health", "lonca-go-cache"):
