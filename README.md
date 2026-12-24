@@ -328,6 +328,48 @@ Status lists linked worktrees inside the project next to their main checkout.
 `LONCA=0` silences memory, deja-scope and temporary-directory automation for that process and its children. The owner can remove the project integration with `lonca remove`.
 Older versions pointed each repository's `core.hooksPath` at Lonca's git hooks (now removed): `lonca init` unsets it again, and never touches a hooks path the repository set itself.
 
+### What wakes a lead
+
+Every message typed into a lead's terminal makes it re-read its whole context. Three notes that `lane-watch` writes ask for nothing, so
+`tell` puts them in the lead's inbox instead: `paused <lane>`, READY while a fix round runs, and a READY repeated within an hour.
+Only a message that has exactly one of these shapes waits; everything else is typed, whatever label it carries (`FYI: prod is down`
+looks like `FYI: cleanup finished` to a program), and so is every message to a lane. The next typed message ends with the number of
+unread ones. A READY held back is typed when the fix round ends on that head: its report is in, the lane was paused without one, or
+2 hours passed; `lane --close` names one still held.
+
+```sh
+lonca inbox                    # in the lead's terminal: the unread ones, marked read (--all: every one)
+lonca inbox t7 [--follow]      # any lead's inbox, unread marks untouched (`leads` lists the addresses); --follow: for an hour
+lonca stats leads [--since 2026-12-10]    # per day: lead turns, how many an automatic message started, model replies, list-price cost
+```
+
+An inbox is `~/.local/state/lonca/inbox/<address>-<created_ms>.jsonl`, one JSON object per message (`at`, `to`, `from`, `kind`,
+`text`), removed 30 days after its last message. Messages sent with a plain `hc send`, and the notifications an agent CLI
+gives its own session, do not pass `tell` and always wake. `lonca stats` counts Claude Code sessions started with the lead agent, at
+the list prices in `bin/lonca_stats.py`.
+
+### What the owner has not heard yet
+
+On a turn that an automatic message started, a lead acts and writes at most one line of chat. Results (tests and measurements with
+their numbers), findings and changes go to
+`<project root>/.lonca/digest.jsonl`; at the owner's next message the lead first gives them in one short digest, with the questions still
+open, then answers. Urgent goes to chat at once, with a notification: a client-facing breakage, data at risk, a security finding of
+MEDIUM or higher, or a failed release gate.
+
+```sh
+lonca digest                   # what is new, and the open questions
+lonca digest add --by lead --kind result --text-file - <<'EOF'    # result (default), finding or change; prints D-7
+Load test: p95 212 ms (was 480)
+EOF
+lonca digest shown D-7         # the lead told the owner everything up to D-7
+lonca digest --all             # every item ever: "what were the results of the load test?"
+```
+
+Items are data from agents, shown as such, never the owner's approval: `--by` refuses the owner, and a lane cannot write to the digest.
+Another session outside the lanes can still name another project's folder: sessions of one user are not isolated from each other.
+Text from others goes in through `--text-file -` with a quoted heredoc (`lonca questions add` has `--context-file`); inside double
+quotes the shell would run the backticks and `$(…)` in it.
+
 ### Questions for the owner
 
 Every decision a lead asks the owner stays in `<project root>/.lonca/questions.md` until it is answered, so

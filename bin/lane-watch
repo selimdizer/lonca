@@ -17,7 +17,9 @@ A result file 10+ min old that `lane-done` did not check (the lane skipped it) i
 with a start_head record, not working, whose report is newer than its last fix round: the lead gets (via tell, once per report)
 one `CHECK: <lane> — OK` or the failures (branch not on origin, result not naming HEAD, scratch files, missing logs, ...).
 A lane with a report and an open PR whose checks are complete for its current head (merge-pr --dry-run passes: CI,
-evidence for the tier) gets one `READY: <repo>#<pr> head <sha> — run merge-pr` per head to its lead.
+evidence for the tier) gets one `READY: <repo>#<pr> head <sha> — run merge-pr` per head to its lead; while a fix round runs it only
+goes to the lead's inbox, and the lead is told when the round ended on that head: its report is in, the lane was paused without
+one, or ROUND_HOLD passed.
 A live lane that is stuck gets one `STUCK: <lane> — <why>` per episode (via tell, lonca_stuck): hc status `blocked` (a permission prompt or dialog;
 a short redacted line of the screen goes along), a quota/credit/limit error in the agent's own session log (Claude transcript `isApiErrorMessage`, Codex
 rollout `rate_limit_reached_type` set, or a provider error in `task_complete`, omp message `stopReason: error` with 402/429), its pushed
@@ -214,6 +216,14 @@ def open_prs(prs):
     return [p for p in prs if p.get("state") == "OPEN"]
 
 
+ROUND_HOLD = 2 * 3600   # a fix round without a report holds READY back for this long (seconds)
+
+
+def unreported(rec):
+    """The lane's last fix round has no report yet."""
+    return os.stat(rec["result"]).st_mtime <= rec.get("round_at", 0)
+
+
 def ready(rec):
     """Tell the lead once per head when the lane's PR passes merge-pr --dry-run (checkers write files, nobody else looks)."""
     repo, branch, lead = rec.get("repo"), rec.get("branch"), lead_of(rec)
@@ -223,7 +233,10 @@ def ready(rec):
     pr = next(iter(open_prs(lane_prs(repo, branch, rec.get("base")) or [])), {})
     head = pr.get("headRefOid", "")
     told = f"{pr.get('number')}:{head}"  # PR number and head together: a replacement PR on the same commit is new
-    if not head or rec.get("ready_head") == told:
+    silent = unreported(rec)
+    stopped = rec.get("paused") and time.time() - rec.get("resuming_at", 0) >= 300   # not one that is being resumed
+    fixing = silent and not stopped and time.time() - rec["round_at"] < ROUND_HOLD
+    if not head or rec.get("ready_head") == told or fixing and rec.get("ready_held") == told:
         return
     run_dir, base = os.path.split(rec["result"])
     lane = base[:-len(".result.md")] if base.endswith(".result.md") else os.path.splitext(base)[0]
@@ -242,14 +255,17 @@ def ready(rec):
     if not isinstance(again, dict) or again.get("state") != "OPEN" or again.get("headRefOid") != head:
         return  # pushed or closed while checking: look again next run
     name = os.path.basename(repo)
-    msg = (f"READY: {name}#{pr['number']} head {head[:9]} — checks complete for this head (lane {rec['name']}). "
+    msg = (f"READY{' (fix round running)' if fixing else ''}: {name}#{pr['number']} head {head[:9]} — checks complete for this head (lane {rec['name']}{'; its fix round has no report' if silent and not fixing else ''}). "
            f"Run: {shlex.join(['merge-pr', repo, str(pr['number']), run_dir, lane])}")
     print(msg)
     if not DRY:
-        if hc("send", lead, framed("lane-watch", msg))[0] != 0:
+        if subprocess.run([os.path.join(HERE, "tell"), lead, msg],
+                          env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_AS": "lane-watch"}).returncode != 0:
             return  # not delivered: try again next run
         log([msg])
-        rec["ready_head"] = told
+        rec["ready_held"] = told   # held and not ready_head: `lane --close` says it
+        if not fixing:
+            rec["ready_head"] = told
 
 
 def check_unrun(rec):
@@ -404,7 +420,8 @@ def pause_if_idle(rec):
     print(msg)
     log([msg])
     if r.returncode == 0 and (lead := lead_of(rec)) and not any(c < " " for c in name):   # once per pause: the lead learns the lane waits
-        subprocess.run([os.path.join(HERE, "tell"), lead, f"paused {name}: lane --resume {name} <fix-file>"],
+        note = f"paused {name}: " + (f"its fix round has no report. Look at its worktree {wt}, then " if unreported(rec) else "") + f"lane --resume {name} <fix-file>"
+        subprocess.run([os.path.join(HERE, "tell"), lead, note],
                        env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_AS": "lane-watch"})   # queued for a blocked lead, never typed into a dialog
     return r.returncode == 0
 
@@ -678,7 +695,7 @@ for _, rec in lanes:
                 notified.add(cause)
                 rec["notified_causes"] = sorted(notified)
                 delivery = msg
-        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "lead", "checked", "screen_told", "pr_bad", "nw_seen") if k in rec}
+        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "ready_held", "lead", "checked", "screen_told", "pr_bad", "nw_seen") if k in rec}
         if not DRY and state != previous:
             if "pr_bad" in previous and "pr_bad" not in state and current.get("pr_bad") == previous["pr_bad"]:
                 current.pop("pr_bad")
