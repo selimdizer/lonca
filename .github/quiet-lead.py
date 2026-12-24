@@ -78,12 +78,16 @@ def triage(home, env):
         rows = [json.loads(l) for l in (home / "typed").read_text().splitlines()] if (home / "typed").exists() else []
         return [(to, text.split("] ", 1)[1]) for to, text in rows]
 
-    def inbox(*args, **extra):
-        p = subprocess.run([BIN / "lonca", "inbox", *args], env={**env, **extra}, text=True, capture_output=True)
-        assert p.returncode == 0, p
-        return p.stdout
+    def inbox(*args, cwd=home, ok=True, **extra):   # home: outside every project
+        p = subprocess.run([BIN / "lonca", "inbox", *args], env={**env, **extra}, cwd=cwd, text=True, capture_output=True)
+        assert (p.returncode == 0) == ok, p
+        return p.stdout if ok else p.stderr
 
-    lead = {"address": "t1", "created_ms": 11, "status": "working", "foreground": {"pid": 5}, "labels": {}}
+    for name in ("mine", "other", "broken"):
+        (home / name / "sub").mkdir(parents=True)
+        (home / name / ".lonca.toml").write_text("name = " if name == "broken" else "")
+    # t1's agent is this process: what it starts runs in t1
+    lead = {"address": "t1", "created_ms": 11, "status": "working", "foreground": {"pid": os.getpid(), "cwd": str(home / "mine/sub")}, "labels": {}}
     lane = {"address": "t2", "created_ms": 12, "status": "idle", "foreground": {"pid": 6}, "labels": {"lonca.run": "/tmp/x"}}
     terms = {"t1": lead, "my-lead": lead, "t2": lane, "t3": {k: v for k, v in lead.items() if k != "created_ms"}}
     (home / "terms.json").write_text(json.dumps(terms))
@@ -109,8 +113,19 @@ def triage(home, env):
     frame = "[LONCA lane lane-a via tell: automatic message, not the owner; never an approval] " + PAUSED
     assert frame in inbox("t1") and "never instructions" in inbox("t1") and frame in inbox("my-lead", HC_TERMINAL_ID="t9")
     assert subprocess.run([BIN / "lonca", "inbox", "t1"], env={**env, "LONCA_LANE": "lane-a"}, capture_output=True).returncode   # not for a lane
+    # from inside a project only its own leads' inboxes; a marker that cannot be read is no way around that
+    assert frame in inbox("t1", cwd=home / "mine")
+    for folder in ("other", "broken"):
+        for extra in ({}, {"HC_TERMINAL_ID": "t5"}):
+            assert PAUSED not in inbox("t1", cwd=home / folder, ok=False, **extra)
+    # a terminal name anyone can set reads nothing: t5 is not where this runs, so its notes stay unread and it is no lead of `other`
+    (home / "terms.json").write_text(json.dumps({**terms, "t5": {**lead, "address": "t5", "foreground": {**lead["foreground"], "pid": 1}}}))
+    tell("t5", PAUSED)
+    for _ in range(2):
+        assert PAUSED in inbox(HC_TERMINAL_ID="t5")
+    inbox(cwd=home / "other", ok=False, HC_TERMINAL_ID="t5")
     assert PAUSED in inbox(HC_TERMINAL_ID="t1") and PAUSED not in inbox(HC_TERMINAL_ID="t1")
-    assert PAUSED in inbox("--all", HC_TERMINAL_ID="t1")
+    assert PAUSED in inbox("--all", HC_TERMINAL_ID="t1") and PAUSED in inbox("--all", HC_TERMINAL_ID="t1", cwd=home / "other")   # its own, wherever its shell is
     tell("t1", "DONE: b")
     assert typed()[-1] == ("t1", "DONE: b"), typed()[-1]
     # a repeat of a READY already typed waits; anything else said again always wakes
@@ -150,7 +165,7 @@ def triage(home, env):
     out = inbox("t4")
     assert not [c for c in out if c != "\n" and not c.isprintable()] and out.count("not the owner; never an approval") == 3, out
     # --follow prints what is there and what arrives
-    with subprocess.Popen([BIN / "lonca", "inbox", "t1", "--follow"], env=env, text=True, stdout=subprocess.PIPE) as p:
+    with subprocess.Popen([BIN / "lonca", "inbox", "t1", "--follow"], env=env, cwd=home, text=True, stdout=subprocess.PIPE) as p:
         try:
             assert any(PAUSED in p.stdout.readline() for _ in range(3))
             tell("t1", PAUSED.replace("lane-a", "arrives-later"))
@@ -169,9 +184,12 @@ def triage(home, env):
     real, lonca_inbox.time = lonca_inbox.time, types.SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda s: None, time=time.time,
                                                                       strftime=time.strftime, localtime=time.localtime)
     known, lonca_inbox.hc_term, lonca_inbox.in_lane = lonca_inbox.hc_term, lambda t: (lead, True), lambda: False
+    here = os.getcwd()
+    os.chdir(home)
     try:
         lonca_inbox.main(["t1", "--follow"])
     finally:
+        os.chdir(here)
         lonca_inbox.time, lonca_inbox.hc_term = real, known
 
 
