@@ -2,7 +2,7 @@
 ask for nothing. Every typed message makes the lead re-read its whole context, so those go to its inbox, ~/.local/state/lonca/inbox/
 <address>-<created_ms>.jsonl: one line per message, {"at", "to", "from", "kind", "text"}. The name holds the terminal's creation
 time, so a reused address starts empty. The .json beside it holds how many lines the lead has read and what was typed lately."""
-import argparse, json, os, re, sys, time
+import argparse, json, os, re, subprocess, sys, time
 from lonca_registry import STATE, framed, hc_term, in_lane, key, printable, read_state, save, state_lock
 
 INBOX = STATE / "inbox"
@@ -17,6 +17,7 @@ NOTES = {"paused": re.compile(r"paused ([\w.-]+): lane --resume \1 <fix-file>", 
          "ready-in-fix-round": re.compile(rf"READY \(fix round running\): {READY}", re.A)}
 REPEATABLE = re.compile(f"READY: {READY}", re.A)   # the same words about the same head; any other repeat can be a new event
 LONGEST = 1000
+PROJECT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lonca-project")
 
 
 def informational(text):
@@ -102,9 +103,33 @@ def show(rows):
         print(printable(f"{when} [{r.get('kind', '?')}] {framed(r.get('from', '?'), r.get('text', 'unreadable line'))}").replace("\n", "\n    "), flush=True)
 
 
+def runs_in(term):
+    """Whether this process runs in the terminal: hc's process there is this one or above it. HC_TERMINAL_ID alone proves nothing.
+    From `ps`, for macOS too."""
+    owners = {term.get("pid"), (term.get("foreground") or {}).get("pid")} - {None, 0, 1}
+    rows = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout.split()
+    parent, pid, seen = dict(zip(map(int, rows[::2]), map(int, rows[1::2]))), os.getpid(), set()
+    while pid and pid not in seen:
+        if pid in owners:
+            return True
+        seen.add(pid)
+        pid = parent.get(pid)
+    return False
+
+
+def project(folder):
+    """The root of the project that holds `folder`, None outside any; ValueError when that cannot be told."""
+    p = subprocess.run([PROJECT, folder], capture_output=True, text=True)
+    if p.returncode == 3:
+        return None
+    if p.returncode:
+        raise ValueError(p.stderr.strip() or f"cannot resolve the project of {folder}")
+    return p.stdout.rstrip("\n").split("\t")[1]
+
+
 def main(argv):
     p = argparse.ArgumentParser(prog="lonca inbox", description="Messages for a lead that needed nothing from it and were not typed.")
-    p.add_argument("terminal", nargs="?", help="a lead's address (see `leads`); default: this terminal, whose unread ones are shown and marked read")
+    p.add_argument("terminal", nargs="?", help="a lead's address (see `leads`), inside a project only one of its own leads; default: this terminal, whose unread ones are shown and marked read")
     p.add_argument("--all", action="store_true", help="this terminal: also the ones already read")
     p.add_argument("--follow", action="store_true", help="keep printing new ones, for at most an hour")
     args = p.parse_args(argv)
@@ -119,7 +144,17 @@ def main(argv):
     path = inbox_file(term)
     if not path:
         p.error(f"{args.terminal or me} has no inbox (a lane's messages are always typed)")
-    mine = term["address"] == me
+    mine = term["address"] == me and runs_in(term)
+    if not mine:
+        try:
+            here = project(os.getcwd())
+            theirs = here and project((term.get("foreground") or {}).get("cwd") or term.get("cwd") or "/")
+        except ValueError as e:
+            p.error(str(e))
+        if here != theirs:
+            p.error(f"{args.terminal or me} is no lead of this project ({here})")
+        if term["address"] == me:
+            print(f"not marked read: this does not run in terminal {me}", file=sys.stderr)
     seen = read_state(path.with_suffix(".json")).get("read", 0) if mine and not args.all else 0
     end = time.monotonic() + FOLLOW
     try:

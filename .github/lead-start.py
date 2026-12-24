@@ -146,6 +146,22 @@ def already_open(f):
                       dict(agent="lonca:lead", cwd=str(f.root), entrypoint="sdk-cli"), dict(agent="lonca:lead", cwd=7)):
             write(sessionId="other", **other)
             assert f.lead()["argv"][:2] == ["--resume", "newest"], other
+        # a linked worktree outside the project's folder is the project's too
+        tree = f.home / "trees/fix"
+        subprocess.run(["git", "-C", f.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"], env=f.env, check=True)
+        subprocess.run(["git", "-C", f.repo, "worktree", "add", "-q", tree], env=f.env, check=True)
+        write(sessionId="fresh", agent="lonca:lead", cwd=str(tree))
+        refused()
+        # another project's marker, or one nested in this project, that lonca-project refuses says nothing about this project
+        for broken in (f.root.parent / "my shop-3", f.root / "nested"):
+            broken.mkdir()
+            (broken / ".lonca.toml").write_text("name = \n")
+            write(sessionId="other", agent="lonca:lead", cwd=str(broken))
+            assert f.lead()["argv"][:2] == ["--resume", "newest"], broken
+            write(sessionId="none", pid=0)
+            old = f.session("broken", broken, "lonca:lead")   # the newest transcript whose folder name starts like this project's
+            assert f.lead()["argv"][:2] == ["--resume", "newest"], broken
+            old.unlink()
         record.write_text("[1]")
         assert f.lead()["argv"][:2] == ["--resume", "newest"]
         # a crash left the record behind and another claude got its pid: that one started after the record was written

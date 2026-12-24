@@ -30,9 +30,10 @@ def words(content):
 
 
 def automatic(text, origin, meta):
-    """True or False for what started the turn, None when the entry starts none."""
+    """True or False for what started the turn, None when the entry starts none. A prompt that a cron or /loop fired has no text of
+    its own to know it by: Claude Code marks it isMeta with `turnOrigin: scheduled`."""
     text = (text or "").lstrip()
-    if text.startswith(AUTO) or origin in ("task-notification", "peer"):
+    if text.startswith(AUTO) or origin in ("task-notification", "peer", "scheduled"):
         return True
     if not text or meta or text.startswith(("<command-", "<local-command", "[Request interrupted", "Caveat:")):
         return None
@@ -42,7 +43,7 @@ def automatic(text, origin, meta):
 def started(o):
     """`automatic()` for one transcript entry, typed or queued; None when it starts no turn."""
     if o.get("type") == "user" and not o.get("isCompactSummary"):
-        return automatic(words(o["message"].get("content")), (o.get("origin") or {}).get("kind"), o.get("isMeta"))
+        return automatic(words(o["message"].get("content")), (o.get("origin") or {}).get("kind") or o.get("turnOrigin"), o.get("isMeta"))
     a = o.get("attachment") or {}
     if o.get("type") == "attachment" and a.get("type") == "queued_command":
         return automatic(words(a.get("prompt")), (a.get("origin") or {}).get("kind") or a.get("commandMode"), a.get("isMeta"))

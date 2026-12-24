@@ -342,10 +342,13 @@ unread ones. A READY held back is typed when the fix round ends on that head: it
 
 ```sh
 lonca inbox                    # in the lead's terminal: the unread ones, marked read (--all: every one)
-lonca inbox t7 [--follow]      # any lead's inbox, unread marks untouched (`leads` lists the addresses); --follow: for an hour
+lonca inbox t7 [--follow]      # another lead's inbox, unread marks untouched (`leads` lists the addresses); --follow: for an hour
 lonca stats leads [--since 2026-12-10]    # per day: lead turns, how many an automatic message started, model replies, list-price cost
 ```
 
+Inside a project `lonca inbox` opens only the inboxes of that project's leads; a shell outside every project sees all. Only a process that
+runs in the lead's terminal marks its notes read, whatever `HC_TERMINAL_ID` says. This stops mistakes: sessions of one user can
+still read each other's files.
 An inbox is `~/.local/state/lonca/inbox/<address>-<created_ms>.jsonl`, one JSON object per message (`at`, `to`, `from`, `kind`,
 `text`), removed 30 days after its last message. Messages sent with a plain `hc send`, and the notifications an agent CLI
 gives its own session, do not pass `tell` and always wake. `lonca stats` counts Claude Code sessions started with the lead agent, at
