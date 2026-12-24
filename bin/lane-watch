@@ -11,6 +11,8 @@ files: a review, council or test lane) is closed, and its worktree and never-pus
 commits stay until their PR is merged (ai-cleanup closes those).
 A lane with a report that is idle (not working, nothing of its own running, nothing changed) for pause_idle_min (config.toml,
 default 15; 0 = off) is paused (`lane --pause`): its agent stops, its worktree stays, the lead resumes it with `lane --resume`.
+A lane whose DONE reached the lead closes its terminal by itself (`tell` starts the closer); one the closer left open is closed here
+once idle, without that wait and without a message.
 A paused lane is never STALLED and its worktree is not removed here.
 If a read lane's temporary copy no longer resolves to its registered project, the lead gets an UNWATCHED notice.
 A result file 10+ min old that `lane-done` did not check (the lane skipped it) is checked here (lonca_done), only for an open lane
@@ -33,9 +35,10 @@ from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 import lonca_done, lonca_stuck, lonca_secrets
+from lonca_closing import RESUMING_S, finished
 from lonca_plugins import forget as forget_plugins
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
-                            in_use_paths, path_in_use,
+                            in_use_paths, path_in_use, lane_paused,
                             lane_work, hc_call, hc_term, hc_terminals, stale_shells, worktree_removal_reason,
                             lane_watch_path, legacy_lane_resources, timeout_from_env, read_worktree, RUN_ROOT, WORKTREE_ROOT)
 
@@ -381,7 +384,7 @@ def repair_paused(rec):
 
 def pause_if_idle(rec):
     """Pause a lane that reported and has been idle for PAUSE_MIN: its idle agent costs ~450 MB and several processes."""
-    if PAUSE_MIN <= 0 or rec.get("base") == "-" or str(rec.get("agent", "")).split(":")[0] not in ("claude", "codex", "omp"):
+    if rec.get("base") == "-" or str(rec.get("agent", "")).split(":")[0] not in ("claude", "codex", "omp"):
         return False
     name, wt = rec["name"], rec["worktree"]
     if not lane_worktree(rec):
@@ -391,19 +394,22 @@ def pause_if_idle(rec):
     if not (known and term and term.get("state") == "live" and status in ("idle", "done")
             and term.get("cwd") == wt and (term.get("labels") or {}).get("lonca.run") == rec["temp"]):
         return False
-    if work_of(term, rec) != []:
+    done = finished(rec)
+    work = work_of(term, rec)
+    if work or work is None and not done:
         return False                     # a job, container or terminal of its own: pausing would kill it; None: cannot tell
-    if (time.time() - max(newest_change(wt), os.path.getmtime(rec["result"]), rec.get("resumed_at", 0), rec.get("round_at", 0))) / 60 < PAUSE_MIN:
+    if not done and (PAUSE_MIN <= 0 or (time.time() - max(newest_change(wt), os.path.getmtime(rec["result"]), rec.get("resumed_at", 0), rec.get("round_at", 0))) / 60 < PAUSE_MIN):
         return False
-    msg = f"{'would pause' if DRY else 'paused'} {name}: report written, idle for {PAUSE_MIN:g} min (lane --resume {name} to continue)"
+    msg = (f"{'would close' if DRY else 'closed'} the terminal of {name}: DONE delivered, idle" if done else
+           f"{'would pause' if DRY else 'paused'} {name}: report written, idle for {PAUSE_MIN:g} min (lane --resume {name} to continue)")
     if DRY:
         print(msg)
         return True
-    r = subprocess.run([os.path.join(HERE, "lane-pause"), "pause", "--auto", name], capture_output=True, text=True)
+    r = subprocess.run([os.path.join(HERE, "lane-pause"), "pause", "--done" if done else "--auto", name], capture_output=True, text=True)
     msg = msg if r.returncode == 0 else f"could not pause {name}: {(r.stderr or r.stdout).strip()[:200]}"
     print(msg)
     log([msg])
-    if r.returncode == 0 and (lead := lead_of(rec)) and not any(c < " " for c in name):   # once per pause: the lead learns the lane waits
+    if r.returncode == 0 and not done and (lead := lead_of(rec)) and not any(c < " " for c in name):   # once per pause: the lead learns the lane waits
         subprocess.run([os.path.join(HERE, "tell"), lead, f"paused {name}: lane --resume {name} <fix-file>"],
                        env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_AS": "lane-watch"})   # queued for a blocked lead, never typed into a dialog
     return r.returncode == 0
@@ -552,6 +558,8 @@ def release_ended(rec, starting, announced):
     term, known = hc_term(rec["name"])
     if not known or term and term.get("state") != "finished":
         return
+    if lane_paused(rec):
+        return   # stopped on purpose since this run read its state: the mark is written before the terminal goes
     running = work_of(term, rec)   # containers are leftovers here; a process or child terminal keeps everything
     if running is None:
         line = f"kept worktree {rec['worktree']} and lane temp: process scan unavailable"
@@ -614,9 +622,11 @@ for _, rec in lanes:
     if os.path.exists(rec["result"]) and os.path.getsize(rec["result"]) > 0:
         rec["done"] = True
         check_unrun(rec)
-        if rec.get("paused"):
+        # a lane closed after its DONE that left nothing behind goes like an open one; another paused lane is the lead's to close
+        parked = rec.get("paused") and not (rec.get("done_closed") and time.time() - rec.get("resuming_at", 0) > RESUMING_S)
+        if parked:
             if os.path.isdir(rec["worktree"]):
-                ready(rec)               # nothing runs: only the READY note; closing is the lead's
+                ready(rec)               # nothing runs: only the READY note
         elif close_if_empty(rec):
             if not DRY:   # closed_at is how `lane --close` tells this mark from its own
                 rec.update(closed=True, closed_by="lane-watch", closed_at=time.time())
@@ -625,7 +635,7 @@ for _, rec in lanes:
                     log(lines)
         else:
             ready(rec)
-            rec["paused"] = pause_if_idle(rec)   # release_ended below must not take a lane just paused for gone
+            rec["paused"] = rec.get("paused") or pause_if_idle(rec)   # release_ended below must not take a lane just paused for gone
     elif rec.get("paused") or rec.get("done"):
         continue                         # paused on purpose: its terminal is gone, that is no stall
     else:

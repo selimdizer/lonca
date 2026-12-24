@@ -6,6 +6,9 @@ stores the agent's session id so `lane --resume` can pick the same session up ag
 gone, and its worktree is never removed unless its PR is merged. Refused while the lane runs anything besides its idle
 agent (a process, container or terminal of its own: stopping would kill it) and when the lane is not this project's.
 --auto (lane-watch): only agents with exactly one session found (claude, codex, omp), and only where /proc shows what the lane runs.
+--done: --auto for a finished lane (lonca_closing: its DONE reached the lead and nothing came after it); it also goes where there is
+no /proc, because the lane itself said its work ended.
+close-done <name>: started by `tell` when it delivered the DONE: waits until the agent is idle, then does `pause --done`.
 Session ids: Claude gets one at start (`claude --session-id`, in the record); Codex and omp are asked at pause time
 for the newest session whose working folder is the lane's worktree.
 info [--handoff <agent>]: the lane's record as shell assignments for `lane --resume`; --handoff (`--resume --agent`) also takes a lane that is not
@@ -18,16 +21,19 @@ lane started): mark the plan confirmed. A plan that never confirms stays pending
  live <name>: refuses a start while an hc terminal of that name runs. resumed/abort/held: lane's own calls (clear the paused mark once the
 resumed agent runs; keep it paused; refuse a second lane on a paused lane's branch). The agent's status is looked at twice (before
 and after the mark), and only an idle agent is stopped, by the pid and terminal that second look saw (the residual is the few
-tens of milliseconds between that look and `hc kill`; `tell` queues what is sent to a blocked lane, a message to a paused one fails: `lane --resume`); a paused mark with a live agent (a crashed pause) is finished or taken back.
+tens of milliseconds between that look and `hc kill`; `tell` queues what is sent to a blocked lane and resumes a paused one); a paused mark with a live agent (a crashed pause) is finished or taken back.
 """
 import contextlib, datetime, json, os, secrets, shlex, subprocess, sys, time
 from pathlib import Path
 import lonca_agent, lonca_secrets, lonca_stuck
+from lonca_closing import delivery_lock, finished
 from lonca_registry import (find_lane, lane_key, rewrite_record, save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
                             hc_terminals, lane_worktree, launch_file, stop_lane_terminal, empty_shell, lane_watch_path as state_path)
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 WAIT = float(os.environ.get("LONCA_CLOSE_WAIT", 20))   # seconds a stop may take to land
+CLOSE_DONE_S = float(os.environ.get("LONCA_CLOSE_DONE_WAIT", 600))   # seconds the closer waits for an idle agent
+CLOSE_STEP = float(os.environ.get("LONCA_CLOSE_DONE_STEP", 2))
 SESSION_AGENTS = ("claude", "codex", "omp")
 
 
@@ -213,7 +219,7 @@ def unmark(path, paused_at=None, prior=None):
     with state_lock(path):
         cur = read_state(path)
         if paused_at is None or cur.get("paused_at") == paused_at:
-            for k in ("paused", "paused_at", "resuming_at"):
+            for k in ("paused", "paused_at", "resuming_at", "done_closed"):
                 cur.pop(k, None)
             if prior is not None:
                 cur.pop("session", None)
@@ -222,7 +228,7 @@ def unmark(path, paused_at=None, prior=None):
             save(path, cur)
 
 
-def pause(name, auto, restored=None):
+def pause(name, auto, restored=None, done=False):
     if in_lane():
         sys.exit("lane --pause: only the lead (or lane-watch) pauses a lane, not a lane")
     for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.startswith(("CLAUDE_", "CODEX_COMPANION_"))]:
@@ -265,7 +271,7 @@ def pause(name, auto, restored=None):
         sys.exit(f"lane --pause: hc did not answer about its terminals: cannot tell whether {name} started any: not pausing")
     note = ""
     if work is None:   # no /proc (macOS): what the lane runs cannot be seen
-        if auto:
+        if auto and not done:
             sys.exit(f"lane --pause: cannot tell whether {name} still runs something (no /proc): never paused on its own")
         work, note = [], " (not checked: whether the lane runs a job of its own, there is no /proc here)"
     work += [f"terminal {t.get('name') or t['address']}" for t in rows
@@ -278,7 +284,8 @@ def pause(name, auto, restored=None):
     sid = ids[0] if ids else None
     paused_at = time.time()
     with state_lock(path):   # first: from now on lane-watch skips this lane, whatever happens to its terminal next
-        save(path, {**read_state(path), "paused": True, "paused_at": paused_at, "session": sid})
+        save(path, {**read_state(path), "paused": True, "paused_at": paused_at, "session": sid,
+                    "address": term.get("address"), "done_closed": done})
     term2, known2 = hc_term(name)   # the agent may have started working since the first look: stop only an idle one
     same_lane = known2 and alive(term2) and (term2.get("labels") or {}).get("lonca.run") == rec["temp"]
     if shell:
@@ -299,6 +306,33 @@ def pause(name, auto, restored=None):
     if len(ids) > 1:
         how += f" (the newest of {len(ids)} sessions in this worktree)"
     print(f"paused {name}: worktree {rec['worktree']} kept; {how}{note}")
+
+
+def pause_unattended(name, done):
+    """lane-watch's and the closer's pause: never while `tell` delivers to the lane, and a finished lane only while it still is one."""
+    rec = find(name)
+    with delivery_lock(rec):
+        if done and not finished(rec):
+            sys.exit(f"lane --pause: {rec['name']} is not finished any more: not pausing")
+        pause(rec["name"], True, done=done)
+
+
+def close_done(name):
+    """Runs detached from the lane (lonca_closing.done_delivered). Idle has to hold for two looks: an agent that takes up queued
+    input is idle for an instant. What is still busy at the deadline is lane-watch's."""
+    rec, end, idle, why = find(name), time.time() + CLOSE_DONE_S, 0, "its agent stayed busy"
+    while time.time() < end and finished(rec):
+        term, known = hc_term(rec["name"])
+        if known and not alive(term):
+            return
+        idle = idle + 1 if known and status_of(term) in ("idle", "done") else 0
+        if idle > 1:
+            try:
+                return pause_unattended(name, True)
+            except SystemExit as e:   # a job of its own still runs, or it started working
+                idle, why = 0, e
+        time.sleep(CLOSE_STEP)
+    sys.exit(f"lane-pause close-done: {rec['name']} left open: {why}")
 
 
 def handoff_checks(name, rec, agent):
@@ -404,7 +438,7 @@ def resumed(name, sid=None, new=False, agent=None):
         if agent:
             rewrite_record(rec, lambda old: {**old, "agent": agent, "session": sid or "", "handoffs": [
                 {**h, "state": "done"} if h.get("state") == "starting" and h.get("to") == agent else h for h in old.get("handoffs", [])]})
-        for k in ("paused", "paused_at", "resuming_at"):
+        for k in ("paused", "paused_at", "resuming_at", "done_closed"):
             cur.pop(k, None)
         if new:
             cur["session"], cur["session_since"] = sid, time.time()
@@ -484,8 +518,10 @@ def taken(name, project, repo, branch, read):
 
 
 args = sys.argv[1:]
-if len(args) == 3 and args[:2] == ["pause", "--auto"]:
-    pause(args[2], True)
+if len(args) == 3 and args[0] == "pause" and args[1] in ("--auto", "--done"):
+    pause_unattended(args[2], args[1] == "--done")
+elif len(args) == 2 and args[0] == "close-done":
+    close_done(args[1])
 elif len(args) == 2 and args[0] == "pause":
     pause(args[1], False)
 elif len(args) in (2, 4) and args[0] == "info" and (len(args) == 2 or args[2] == "--handoff"):
