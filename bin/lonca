@@ -3,9 +3,8 @@
 import argparse
 from collections import Counter
 import base64
-from contextlib import contextmanager, nullcontext, redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from datetime import datetime
-import errno
 import fcntl
 import hashlib
 import json
@@ -19,6 +18,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from lonca_ledger import atomic_at, clean, flat, hidden_from_git, indented, ledger_folder, owner_project, read_at, text_of
 from lonca_registry import PROJECT_MARKERS as MARKERS
 
 SRC = Path(__file__).resolve().parent.parent
@@ -1147,21 +1147,6 @@ DIGEST = ".lonca/digest.jsonl"
 DIGEST_LONGEST = 4000
 HEADING = re.compile(r"## Q-(\d+)\. ")
 STATUS = " · Status: "
-LOCK_TIMEOUT = 30
-
-
-def clean(text):
-    # Ledger text comes from agents and lanes: printable only, so nothing hides or fakes a line.
-    return "".join(c if c.isprintable() or c == "\n" else " " for c in text)
-
-
-def flat(text):
-    return " ".join(clean(text).split())
-
-
-def indented(text):
-    # Lines after the first are indented, so free text never starts a line the parser reads.
-    return "\n  ".join(line.strip() for line in clean(text).strip().splitlines())
 
 
 def blocks(text):
@@ -1180,96 +1165,6 @@ def state(block):
     # A block missing its Asked line or status still shows as open rather than vanishing.
     i = asked(block)
     return block[i].rsplit(STATUS, 1)[1].strip() if i is not None and STATUS in block[i] else "open"
-
-
-def owner_project(parser, folder):
-    p = subprocess.run([SRC / "bin/lonca-project", folder], capture_output=True, text=True)
-    if p.returncode == 3:
-        parser.error(f"not in a Lonca project: {folder.resolve()}")
-    if p.returncode:
-        parser.error(p.stderr.strip() or f"cannot resolve the project of {folder.resolve()}")
-    name, root = p.stdout.rstrip("\n").split("\t")
-    return name, Path(root)
-
-
-def hidden_from_git(parser, root, name):
-    ignored = subprocess.run(["git", "-C", root, "check-ignore", "-q", "--", name],
-                             capture_output=True, text=True, env=dict(os.environ, LC_ALL="C"))
-    if ignored.returncode and "not a git repository" not in ignored.stderr:
-        parser.error(f"{root / name} would show in git; ask the owner or lead to run lonca init {shlex.quote(str(root))}")
-
-
-def text_of(parser, name):
-    """What a --…-file option names; `-` is stdin, so text written by others needs no shell quoting."""
-    try:
-        return (sys.stdin.buffer.read() if name == "-" else Path(name).read_bytes()).decode(errors="replace")
-    except OSError as e:
-        parser.error(f"cannot read {name}: {e.strerror}")
-
-
-@contextmanager
-def ledger_folder(root):
-    """The project's `.lonca` folder as an open descriptor, locked. The digest and the questions are read and written relative
-    to it, so a link put in the folder's place after a check leads nowhere."""
-    folder = root / ".lonca"
-    top = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        try:
-            os.mkdir(folder.name, 0o700, dir_fd=top)
-        except FileExistsError:
-            pass
-        fd = open_at(top, folder.name, os.O_RDONLY | os.O_DIRECTORY, folder)
-    finally:
-        os.close(top)
-    try:
-        deadline = time.monotonic() + LOCK_TIMEOUT
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() > deadline:
-                    raise ValueError(f"{folder} stayed locked for {LOCK_TIMEOUT} s by another lonca command; try again")
-                time.sleep(0.1)
-        yield fd
-    finally:
-        os.close(fd)
-
-
-def open_at(folder, name, flags, shown):
-    try:
-        return os.open(name, flags | os.O_NOFOLLOW, 0o600, dir_fd=folder)
-    except OSError as error:
-        if error.errno in (errno.ELOOP, errno.ENOTDIR):
-            raise ValueError(f"refusing symlink: {shown}") from None
-        raise
-
-
-def read_at(folder, path):
-    """The bytes of the ledger `path` names in the opened `folder`, None when there is none."""
-    try:
-        fd = open_at(folder, path.name, os.O_RDONLY | os.O_NONBLOCK, path)   # not blocking: a pipe is refused below
-    except FileNotFoundError:
-        return None
-    with os.fdopen(fd, "rb") as file:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"expected a regular file: {path}")
-        return file.read()
-
-
-def atomic_at(folder, path, data):
-    """atomic() for a ledger in the opened `folder`."""
-    name = f".{path.name}.{os.urandom(8).hex()}"
-    try:
-        with os.fdopen(open_at(folder, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, path), "wb") as out:
-            out.write(data)
-        os.replace(name, path.name, src_dir_fd=folder, dst_dir_fd=folder)
-    except BaseException:
-        try:
-            os.unlink(name, dir_fd=folder)
-        except FileNotFoundError:
-            pass
-        raise
 
 
 def questions(argv):
@@ -1502,6 +1397,9 @@ def main():
         return questions(sys.argv[2:])
     if sys.argv[1:2] == ["digest"]:
         return owner_digest(sys.argv[2:])
+    if sys.argv[1:2] == ["tasks"]:
+        from lonca_tasks import main as tasks
+        return tasks(sys.argv[2:])
     if sys.argv[1:2] == ["inbox"]:
         from lonca_inbox import main as inbox
         return inbox(sys.argv[2:])
@@ -1509,6 +1407,7 @@ def main():
         from lonca_stats import main as stats
         return stats(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__, epilog="more, each with --help: lonca questions (the owner's ledger), digest (what the owner has not heard), "
+                                                                 "tasks (the project's work list), "
                                                                  "inbox (messages that did not wake a lead), stats leads (turns and cost per day)")
     commands = parser.add_subparsers(dest="command", required=True)
     migration = commands.add_parser("migrate")

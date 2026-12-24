@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory() as tmp:
     loader = importlib.machinery.SourceFileLoader("lonca_cli", str(LONCA))
     cli = importlib.util.module_from_spec(importlib.util.spec_from_loader("lonca_cli", loader))
     loader.exec_module(cli)
-    cli.LOCK_TIMEOUT = 0.3
+    sys.modules["lonca_ledger"].LOCK_TIMEOUT = 0.3
     held = os.open(ledger.parent, os.O_RDONLY)
     fcntl.flock(held, fcntl.LOCK_EX)
     try:

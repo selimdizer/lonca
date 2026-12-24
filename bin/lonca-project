@@ -19,6 +19,8 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
                                    (exit 0): `lane` then tells its lane the one force-push form it may use on its own branch.
   lonca-project --close-done-lanes <dir> prints true unless the marker sets `close_done_lanes = false`: a lane's terminal then
                                    closes once its DONE is delivered and its agent is idle.
+  lonca-project --task-prefix <dir> the `shop` of task ids like shop#44 (lonca tasks): the marker's `task_prefix`, else the
+                                   project's name; exit 3 outside any project. LONCA_PROJECT does not change it.
   lonca-project --claude-effort <role> <dir> the `effort:` of the agent file `--claude-agent` names; exit 0 with no output
                                    when it sets none, exit 2 when it is not low, medium, high or xhigh. `lane`, `lonca-role` and the Herdr lead start use it.
   lonca-project --resource-shims <folder> <dir> makes PATH shims for the marker's [resources.<name>] commands.
@@ -120,6 +122,13 @@ def switch(path, key, default):
     if value is not None and not isinstance(value, bool):
         fail(f"lonca-project: {key} in {path} must be true or false")
     return default if value is None else value
+
+
+def task_prefix(path):
+    value = marker_value(path, "task_prefix") or marker_name(path) or os.path.basename(os.path.dirname(path)).lower()
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", value):
+        fail(f"lonca-project: {value!r} cannot start a task id like shop#44; set task_prefix in {path} (a letter, then letters, digits, _ . -)")
+    return value
 
 
 def resource_names(path):
@@ -265,13 +274,14 @@ want_ctx = args[:1] == ["--context-window"]
 want_lease = args[:1] == ["--force-with-lease"]
 want_close = args[:1] == ["--close-done-lanes"]
 want_res = args[:1] == ["--resources"]
+want_prefix = args[:1] == ["--task-prefix"]
 want_marker = args[:1] == ["--marker"]
 shims = None
 if args[:1] == ["--resource-shims"]:
     if len(args) != 3:
         sys.exit("usage: lonca-project --resource-shims <folder> <dir>")
     shims, args = Path(args[1]), args[2:]
-if want_env or want_mem or want_ctx or want_lease or want_close or want_res or want_marker:
+if want_env or want_mem or want_ctx or want_lease or want_close or want_res or want_marker or want_prefix:
     args = args[1:]
 want_effort = args[:1] == ["--claude-effort"]
 if args[:1] in (["--claude-agent"], ["--claude-effort"]) and len(args) >= 2:
@@ -304,6 +314,9 @@ while True:
             fail("invalid Lonca project name")
         if want_marker:
             print(os.path.join(d, n))
+            sys.exit(0)
+        if want_prefix:
+            print(task_prefix(os.path.join(d, n)))
             sys.exit(0)
         if want_env:
             lane_env(os.path.join(d, n))
@@ -363,4 +376,4 @@ while True:
     if d == "/":
         break
     d = os.path.dirname(d)
-sys.exit(0 if want_env or want_mem or want_ctx or want_lease or want_close or want_res else NONE)   # --marker and the plain lookup: exit 3 matches "no project"
+sys.exit(0 if want_env or want_mem or want_ctx or want_lease or want_close or want_res else NONE)   # --marker, --task-prefix and the plain lookup: exit 3 matches "no project"
