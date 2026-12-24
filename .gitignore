@@ -3,3 +3,6 @@ model-log.jsonl
 __pycache__/
 # the maintainer's own project marker for this checkout
 .lonca.toml
+# written by Claude Code when it loads the plugin from this folder
+.claude-plugin/types/
+/tsconfig.json

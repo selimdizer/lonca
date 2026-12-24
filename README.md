@@ -600,6 +600,18 @@ Their values are read from the environment or the file when the check runs, held
 
 When one got through, the lead redacts it: `lonca redact <file> <rule|all>` replaces what the rule matches with `[REDACTED:<rule>]` (rules: `private-key` (the whole block), `aws-access-key gcp-api-key github-token gitlab-token npm-token sendgrid-key slack-token stripe-key sk-key webhook-secret jwt db-uri-password generic-secret-assignment project-secret:<ENV_NAME>`; run it in the project folder for the declared ones; an unknown rule or an unset env name exits 1, and only UTF-8 text files are accepted). Rotate the secret anyway. A branch that changes `bin/lane-done`, `bin/lonca_done.py` or `bin/lonca_secrets.py` must run `<worktree>/bin/lane-done` instead of the installed one, which is the old code. Known limits: a name ending in `url`, `uri`, `arn`, `hash`, `algorithm`, `name`, `header`, `file`, `path` or `endpoint` is never flagged, and one ending in `id` or `ref` only when the value is not a UUID (dashed or 32 hex digits) and is at least 20 characters of random-looking text; a random value of letters only is not caught (the generic rule wants a digit or symbol too); a lower-case run-together name like `apikey=` is not a keyword (`api_key`, `apiKey`, `API_KEY` are). Agent transcripts to redact too: Claude `~/.claude/projects/<folder-with-dashes>/*.jsonl`, Codex `~/.codex/sessions/<yyyy>/<mm>/<dd>/*.jsonl`, omp `~/.omp/agent/sessions/`, pi `~/.pi/agent/sessions/`, opencode `~/.local/share/opencode/` (a database: `redact` refuses it; delete the session in opencode instead), Copilot `~/.copilot/session-state/`. Close the lane first; a running agent keeps its transcript open.
 
+## Folded messages and themes
+
+In a Claude Code session with the Lonca plugin, the messages that lanes, `lane-watch`, other leads, `hc` and background tasks type into the chat show as one line each: a badge with the kind, who it is about, and a summary.
+
+- **Open one** with a click (in Claude Code's fullscreen view, `/tui`), or press `ctrl+o` for the full text of all of them.
+- **Only the drawing changes.** The session keeps every message as it came, and the model reads it whole.
+- **Your own messages never fold**, also when they quote or paste a lane message beside your words. A row that holds nothing but a lane message folds, whoever pasted it.
+- **What needs someone is filled:** red for blocked, failed, a security finding or a message marked `URGENT`; yellow for a question, a stuck lane or a review that asks for work. An unknown kind gets a neutral badge.
+- **A one-line reply** to an automatic message is faint, unless it asks something or answers an urgent message. The "Worked for 3s" line after such a turn is left out.
+
+`/theme` lists **Lonca dark** and **Lonca light**: tulip pink and leaf green on the colors of the Herdr app's `graphite` and `paper` themes. They do not switch with the system's appearance; pick the one that fits your terminal.
+
 ## Herdr plugin
 
 `herdr-plugin.toml` adds three entries, all in the Herdr TUI:
