@@ -216,6 +216,16 @@ jobs:
           o, f = pathlib.Path('$O').resolve(), '$f'
           assert m['unscoped_deja']([('1', wt, ''), ('2', wt, f), ('3', pathlib.Path('/'), '')], o, '$g') == ['1', '2']
           PY
+      - name: Lonca themes (contrast on Herdr's backgrounds)
+        run: python3 .github/themes.py
+      - name: Folded lane messages (Claude Code's own plugin test, no login)
+        run: |
+          export HOME="$(mktemp -d)"
+          cp -R .github/claude-code "$HOME/cc"
+          npm ci --prefix "$HOME/cc" --no-audit --no-fund --ignore-scripts   # refuses a file whose hash is not the lockfile's
+          node "$HOME/cc/node_modules/@anthropic-ai/claude-code/install.cjs"   # links the platform's binary; downloads nothing
+          "$HOME/cc/node_modules/.bin/claude" plugin validate .
+          "$HOME/cc/node_modules/.bin/claude" plugin test .
       - name: Install and uninstall in an empty home
         run: |
           H=$(mktemp -d)
