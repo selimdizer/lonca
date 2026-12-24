@@ -385,6 +385,10 @@ def stats(home, env):
           reply("m4", "2026-12-21", 5, model="claude-unknown-9\x1b[31m"),
           {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "[LONCA lane x: automatic] DONE", "commandMode": "prompt"}},
           reply("m5", "2026-12-22", 0), owner, reply("m6", "2026-12-22", 0), result, reply("m7", "2026-12-22", 0))
+    # a prompt that a cron or /loop fired reads like typed text; the fields are those of a real one (Claude Code 2.1.355)
+    fired = {**owner, "isMeta": True, "promptSource": "system", "wakeupSource": "schedule_wakeup", "scheduledTaskId": "51dc58dc", "turnOrigin": "scheduled"}
+    write("c.jsonl", lead, {**owner, "turnOrigin": "human"}, reply("m10", "2026-12-23", 0), fired, reply("m11", "2026-12-23", 0),
+          {**owner, "isMeta": True, "turnOrigin": "human"}, reply("m12", "2026-12-23", 0))
     write("b.jsonl", {"type": "agent-setting", "agentSetting": "lonca:implementer"}, reply("m9", "2026-12-20", 9_000_000))   # a lane
 
     def run(*args, ok=True):
@@ -394,7 +398,8 @@ def stats(home, env):
     rows = {l.split()[0]: l.split()[1:] for l in run("leads", "--since", "2026-12-01").splitlines()}
     # $/MTok of opus-5-6: write 5m 5, write 1h 8, read 0.2, output 20
     assert rows["2026-12-20"] == ["1", "0", "1", "20.20"] and rows["2026-12-21"] == ["1", "1", "3", "15.00"] and rows["2026-12-22"] == ["2", "1", "3", "0.00"], rows
-    assert rows["total"] == ["4", "2", "7", "35.20"] and "\x1b" not in run("leads", "--since", "2026-12-01")
+    assert rows["2026-12-23"] == ["2", "1", "3", "0.00"], rows   # a skill's own text opens no turn
+    assert rows["total"] == ["6", "3", "10", "35.20"] and "\x1b" not in run("leads", "--since", "2026-12-01")
     assert "2026-12-20" not in run("leads", "--since", "2026-12-21")
     run("leads", "--since", "yesterday", ok=False)
 

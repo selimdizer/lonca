@@ -30,9 +30,10 @@ def words(content):
 
 
 def automatic(text, origin, meta):
-    """True or False for what started the turn, None when the entry starts none."""
+    """True or False for what started the turn, None when the entry starts none. A prompt that a cron or /loop fired has no text of
+    its own to know it by: Claude Code marks it isMeta with `turnOrigin: scheduled`."""
     text = (text or "").lstrip()
-    if text.startswith(AUTO) or origin in ("task-notification", "peer"):
+    if text.startswith(AUTO) or origin in ("task-notification", "peer", "scheduled"):
         return True
     if not text or meta or text.startswith(("<command-", "<local-command", "[Request interrupted", "Caveat:")):
         return None
@@ -54,7 +55,7 @@ def lead_turns(path):
             if kind == "agent-setting":
                 lead = lead or str(o.get("agentSetting", "")).split(":")[-1] == "lead"
             elif kind == "user" and not o.get("isCompactSummary"):
-                started = automatic(words(o["message"].get("content")), (o.get("origin") or {}).get("kind"), o.get("isMeta"))
+                started = automatic(words(o["message"].get("content")), (o.get("origin") or {}).get("kind") or o.get("turnOrigin"), o.get("isMeta"))
                 auto, opens = (auto, opens) if started is None else (started, True)
             elif kind == "attachment" and (o.get("attachment") or {}).get("type") == "queued_command":
                 a = o["attachment"]
