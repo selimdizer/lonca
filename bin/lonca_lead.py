@@ -53,6 +53,13 @@ def project_root(folder):
     return p.stdout.rstrip("\n").split("\t")[1]
 
 
+def in_project(folder, root):
+    """Whether another session's `folder` belongs to the project at `root` (a linked worktree elsewhere does too). A project that
+    cannot be read is not this one, whose marker was just read: its error is not ours to end on."""
+    p = subprocess.run([BIN / "lonca-project", folder], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return p.returncode == 0 and p.stdout.rstrip("\n").split("\t")[1] == root
+
+
 def lead_folder(transcript):
     """The folder a transcript's session was started in, or None when it is no interactive lead session or holds no message."""
     agent = folder = None
@@ -89,7 +96,7 @@ def last_lead(root, home):
                 pass
     for _, path in sorted(found, reverse=True):
         folder = lead_folder(path)
-        if folder and os.path.isdir(folder) and project_root(folder) == root:
+        if folder and os.path.isdir(folder) and in_project(folder, root):
             return path.stem, folder
     return None
 
@@ -141,7 +148,7 @@ def open_lead(root, home, session):
             continue
         lead = (record.get("agent") in ROLES and isinstance(folder, str)
                 and not str(record.get("entrypoint", "")).startswith("sdk"))
-        if session and record.get("sessionId") == session or lead and os.path.isdir(folder) and project_root(folder) == root:
+        if session and record.get("sessionId") == session or lead and os.path.isdir(folder) and in_project(folder, root):
             if runs_claude(pid, record.get("startedAt")):
                 return pid
     return None
