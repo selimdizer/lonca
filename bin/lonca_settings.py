@@ -16,19 +16,26 @@ def read_settings(keys):
         except ImportError:
             # Older Python supports the existing simple key = value subset.
             pattern = re.compile(r"\s*(" + "|".join(re.escape(key) for key in keys) + r")\s*=\s*(.+?)\s*(#.*)?$")
-            values, text_block = {}, False
+            strings = re.compile(r'"(?:\\.|[^"\\])*"|\'[^\']*\'|#.*')
+            # depth: open brackets of a multi-line array; text_block: a multi-line string was seen; in_text: it is still open
+            values, depth, text_block, in_text = {}, 0, False, False
             with open(path) as stream:
                 for line in stream:
-                    if line.lstrip().startswith("["):
+                    if line.lstrip().startswith("[") and not depth and not in_text:
                         break   # a key under a table is never a top-level setting
-                    match = pattern.match(line)
+                    match = pattern.match(line) if not depth or text_block else None
                     if match:
                         # Refuse what this reader cannot tell from text inside a multi-line string, and what TOML refuses.
                         if text_block or match[1] in values or match[2] in ("True", "False"):
                             raise ValueError(f"{match[1]}: before Python 3.11 write it once, as key = value, above any multi-line string")
-                        values[match[1]] = ast.literal_eval(match[2].replace("true", "True").replace("false", "False"))
-                    elif not line.lstrip().startswith("#") and ('"""' in line or "'''" in line):
-                        text_block = True
+                        values[match[1]] = match[2] == "true" if match[2] in ("true", "false") else ast.literal_eval(match[2])
+                    elif line.lstrip().startswith("#"):
+                        pass
+                    elif quotes := line.count('"""') + line.count("'''"):
+                        text_block, in_text = True, in_text != bool(quotes % 2)
+                    elif not in_text:
+                        code = strings.sub("", line)
+                        depth += code.count("[") - code.count("]")
             return values
         with open(path, "rb") as stream:
             data = tomllib.load(stream)
