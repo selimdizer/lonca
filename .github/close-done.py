@@ -2,6 +2,7 @@
 """A finished lane closes its terminal once its DONE is delivered and it is idle; any later message resumes it (stub hc, disposable HOME)."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -229,6 +230,32 @@ assert "not delivered" in r.stderr and "could not be resumed" in r.stderr and "h
 (home / "run.fails").unlink()
 assert lane.state["paused"] and run(BIN / "tell", lane.name, "hello").stdout == f"resumed lane {lane.name}\n"
 
+# its worktree is gone: made again from the local branch, else from the pushed one, and the record knows the new folder; with neither the send fails
+for tag, local in (("lostwt", True), ("lostall", False)):
+    lane = Lane(tag, "idle")
+    head = run("git", "-C", lane.wt, "rev-parse", "HEAD").stdout
+    lane.done()
+    lane.wait_closed()
+    shutil.rmtree(lane.wt)
+    if not local:
+        run("git", "-C", root, "worktree", "prune")
+        run("git", "-C", root, "branch", "-D", tag)
+    r = run(BIN / "tell", lane.name, "go on")
+    assert r.stdout == f"resumed lane {lane.name}\n" and "made again from" in r.stderr, r
+    assert run("git", "-C", lane.wt, "rev-parse", "HEAD").stdout == head and "go on" in " ".join(launches(lane.name)[-1]["argv"])
+    options = launches(lane.name)[-1]["argv"]
+    assert "-b" not in options[:options.index("--")], options
+    assert registry("print(r.lane_worktree(next(x for _, x in r.records(r.registered()) if x['name'] == sys.argv[1])))", lane.name) == "True"
+lane = Lane("lostremote", "idle")
+lane.done()
+lane.wait_closed()
+shutil.rmtree(lane.wt)
+run("git", "-C", root, "worktree", "prune")
+run("git", "-C", root, "branch", "-D", "lostremote")
+run("git", "-C", root, "push", "-q", "origin", ":lostremote")
+r = run(BIN / "tell", lane.name, "go on", ok=False)
+assert "not delivered" in r.stderr and "neither here nor on origin" in r.stderr and not launches(lane.name) and not lane.wt.exists(), r
+
 # a message queued for a blocked lane resumes it when the lane was closed meanwhile
 lane = Lane("queued", "blocked")
 assert "queued" in run(BIN / "tell", lane.name, "later").stdout
@@ -263,6 +290,18 @@ for tag, act in (("asks", lambda l: l.says("QUESTION: which port?")), ("told", l
     act(lane)
     lane.goes("idle")
     lane.stays_open()
+# unsaved or unpushed work keeps it open, for lane-watch too; once it is pushed lane-watch closes it
+for tag, act in (("dirty", lambda l: (l.wt / "new.txt").write_text("x")), ("ahead", lambda l: run("git", "-C", l.wt, "commit", "-q", "--allow-empty", "-m", "more"))):
+    lane = Lane(tag)
+    assert "check: OK" in lane.done().stdout
+    act(lane)   # after the DONE: its check refuses such a lane already
+    lane.goes("idle")
+    lane.stays_open()
+    run(BIN / "lane-watch")
+    assert not killed(lane.name) and lane.state["done_at"], lane.state
+run("git", "-C", lane.wt, "push", "-q", "origin", "ahead")
+run(BIN / "lane-watch")
+assert killed("demo-ahead") and lane.state["done_closed"], lane.state
 marker.write_text('name = "demo"\nclose_done_lanes = false\n')
 lane = Lane("optout", "idle")
 lane.done()

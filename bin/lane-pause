@@ -27,7 +27,7 @@ import contextlib, datetime, json, os, secrets, shlex, subprocess, sys, time
 from pathlib import Path
 import lonca_agent, lonca_secrets, lonca_stuck
 from lonca_closing import delivery_lock, finished
-from lonca_registry import (find_lane, lane_key, rewrite_record, save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
+from lonca_registry import (WORKTREE_OWNER, identity, find_lane,lane_key, rewrite_record, save, read_state, state_lock, registered, records, lane_id, lane_work, in_lane, hc_term,
                             hc_terminals, lane_worktree, launch_file, stop_lane_terminal, empty_shell, lane_watch_path as state_path)
 
 BIN = os.path.dirname(os.path.realpath(__file__))
@@ -427,6 +427,14 @@ def info(name, handoff=None):
         print(f"{k}={shlex.quote(str(v))}")
 
 
+def rehomed(name):
+    """`lane --resume` made the lane's missing worktree again: the record knows the new folder, which gets its owner marker back."""
+    rec = find(name)
+    wt = Path(rec["worktree"])
+    save(wt / WORKTREE_OWNER, {"name": rec["name"], "lead": rec.get("lead", ""), "run_dir": str(Path(rec["result"]).parent)})
+    rewrite_record(rec, lambda old: {**old, "worktree_id": identity(wt)})
+
+
 def resumed(name, sid=None, new=False, agent=None):
     """The resumed agent runs: not paused any more. `new`: a fresh session replaced the old one (its id is sid, or found at the next pause).
     `agent`: another agent took the lane over: the record names it and keeps the history."""
@@ -544,6 +552,8 @@ elif len(args) in (2, 3, 4, 5) and args[0] == "resumed":
     resumed(args[1], (args[2] or None) if len(args) > 2 else None, len(args) > 3, args[4] if len(args) > 4 else None)
 elif len(args) == 7 and args[0] == "plan":
     plan(*args[1:])
+elif len(args) == 2 and args[0] == "rehomed":
+    rehomed(args[1])
 elif len(args) == 2 and args[0] == "confirm":
     confirmed(args[1])
 else:

@@ -314,6 +314,22 @@ check_worktree_path() {
     *) echo "lane: worktree destination is outside $worktree_root ($1)" >&2; exit 1 ;;
   esac
 }
+# A paused lane whose worktree is gone: made again at the same path, from the local branch or else the pushed one.
+if [ $resume = 1 ] && [ ! -e "$r_worktree" ] && [ ! -L "$r_worktree" ]; then
+  check_worktree_path "$r_worktree"
+  git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin || echo "lane --resume: WARNING: could not fetch origin; using what this clone already has" >&2
+  git -C "$repo" worktree remove -- "$r_worktree" 2>/dev/null || true   # Git may still list the missing folder
+  mkdir -p "$(dirname "$r_worktree")"
+  made=0
+  if git -C "$repo" show-ref -q --verify "refs/heads/$branch"; then
+    from=$branch; add_worktree -q "$r_worktree" "$branch" >&2 || made=1
+  elif git -C "$repo" show-ref -q --verify "refs/remotes/origin/$branch"; then
+    from=origin/$branch; add_worktree -q "$r_worktree" -b "$branch" "$from" >&2 || made=1
+  else echo "lane --resume: the worktree $r_worktree of $name is gone and its branch $branch is neither here nor on origin" >&2; exit 1; fi
+  [ $made = 0 ] && python3 "$(dirname "$(realpath "$0")")/lane-pause" rehomed "$name" ||
+    { echo "lane --resume: could not make the missing worktree $r_worktree of $name again from $from" >&2; exit 1; }
+  echo "lane --resume: the worktree of $name was gone; made again from $from ($(git -C "$r_worktree" rev-parse --short HEAD))" >&2
+fi
 if [ $resume = 1 ] && [ -z "$r_session" ]; then   # no session to pick up: a new one, told what happened
   [ -f "$brief" ] || { echo "lane --resume: its session cannot be resumed and the brief $brief is gone" >&2; exit 1; }
   if [ -n "$newagent" ]; then

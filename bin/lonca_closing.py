@@ -50,11 +50,17 @@ def message_queued(rec):
     return False
 
 
+def unsaved(rec):
+    """True when only the worktree holds some of the work (a change, a commit no remote has), or Git cannot tell."""
+    git = lambda *a: subprocess.run(["git", "--no-optional-locks", "-C", rec["worktree"], *a], capture_output=True, text=True)
+    return any(r.returncode or r.stdout for r in (git("status", "--porcelain"), git("rev-list", "-1", "HEAD", "--not", "--remotes")))
+
+
 def finished(rec):
     st = read_state(lane_watch_path(rec))
     since = max(st.get(k) or 0 for k in ("hold_at", "round_at", "resumed_at", "resuming_at"))
     return (not st.get("closed") and (st.get("done_at") or 0) > since and os.path.isfile(rec["result"])
-            and closes_done_lanes(rec) and not message_queued(rec))
+            and closes_done_lanes(rec) and not message_queued(rec) and not unsaved(rec))
 
 
 def done_delivered(request):
