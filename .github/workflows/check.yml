@@ -68,6 +68,8 @@ jobs:
         run: python3 .github/questions.py
       - name: Markdown tasks (ids, parallel adds, hand edits, broken files, linked worktree, git refusal)
         run: python3 .github/tasks.py
+      - name: Import from Kanzo (stub export) and the nightly .lonca backup
+        run: python3 .github/tasks-import.py
       - name: leads --ask (fake hc)
         run: python3 .github/leads-ask.py
       - name: leads --notice (only affected leads, FYI file, --act typed, --done folds)
@@ -283,6 +285,7 @@ jobs:
           python3 .github/lane-trust.py
           python3 .github/lead-start.py
           python3 .github/tasks.py
+          python3 .github/tasks-import.py
           python3 .github/gh-wait.py
       - name: lonca doctor (launchd timers stubbed)
         run: python3 .github/doctor.py

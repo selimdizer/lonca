@@ -1,0 +1,7 @@
+[Unit]
+Description=Nightly copy of each project's .lonca folder (30 days kept)
+
+[Service]
+Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+Type=oneshot
+ExecStart=%h/lonca/bin/project-job lonca-backup

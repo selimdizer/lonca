@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Run maintenance for registered project boards and the shared memory repository."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 
-from lonca_registry import HOME, names, registered, remember, resources, forget_resource
+from lonca_ledger import ledger_folder
+from lonca_registry import HOME, key, names, registered, remember, resources, forget_resource
 
 jobs = sys.argv[1:]
 if jobs[:1] == ["registered"]:
@@ -28,6 +30,39 @@ if jobs == ["ai-memory-commit"]:
     else:
         diff.check_returncode()
     sys.exit(0)
+if jobs == ["lonca-backup"]:
+    failed = False
+    projects = {root: next(iter(names([root])), root.name) for root in registered()}   # a broken marker still gets its copy
+    for root, name in sorted(projects.items()):
+        if not os.path.lexists(root / ".lonca"):
+            continue
+        if list(projects.values()).count(name) > 1:
+            name += "-" + key(root)[:8]
+        folder = HOME / "lonca-backups" / name
+        temp = None
+        try:
+            folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+            if folder.resolve() != folder:
+                raise ValueError(f"refusing symlink: {folder}")
+            folder.parent.chmod(0o700)
+            owned = set(resources(root, "backup"))
+            temp = Path(tempfile.mkdtemp(dir=folder, prefix="."))
+            with ledger_folder(root):   # no lonca command writes while the copy is made
+                shutil.copytree(root / ".lonca", temp / "copy", symlinks=True)
+            destination = folder / f"{datetime.now():%Y-%m-%d-%H%M%S}"
+            os.rename(temp / "copy", destination)
+            remember(root, "backup", destination)
+            for path in owned:
+                if path.parent == folder and path.name[:10] < (date.today() - timedelta(days=30)).isoformat():
+                    shutil.rmtree(path)
+                    forget_resource(root, "backup", path)
+        except (OSError, ValueError) as error:   # shutil.Error is an OSError; one project does not stop the others
+            print(f"lonca-backup: {root}: {error}", file=sys.stderr)
+            failed = True
+        finally:
+            if temp:
+                shutil.rmtree(temp, ignore_errors=True)
+    sys.exit(failed)
 if jobs != ["kanzo-backup"]:
     sys.exit("unknown project job")
 projects = registered()

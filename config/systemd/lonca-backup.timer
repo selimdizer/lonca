@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly copy of each project's .lonca folder
+
+[Timer]
+OnCalendar=*-*-* 03:40
+Persistent=true
+
+[Install]
+WantedBy=timers.target
