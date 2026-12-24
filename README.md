@@ -63,14 +63,14 @@ Lanes run with full permissions as your user.
   - It checks cited logs, the PR body for home paths, and the lane's own changes for scratch files, secrets, home paths and files outside the brief's `Paths:`; `lane-watch` runs the same check, as a `CHECK: … (backstop …)` line through `tell`, once per report nobody checked, only for a lane that is still open and unmerged, inactive, and whose report is newer than its last fix round (not for lanes started before `lane-done`); a cited relative log is looked for in the worktree, the run folder and the lane temp.
   - `lane-done --round <result> <fix-file>` marks a fix round: the next DONE says when no commit followed.
   - `lane` gives the agent up to 90 s after readiness to confirm it read the brief, reuses a verified, clean checkout of the same branch, including older lane checkouts. New folder names include a fingerprint of the repo and branch so branches such as `feat/demo` and `feat-demo` can run side by side. `lane` refuses to start with less than `min_free_gb` (default 20) of free disk. A read lane that fails says so in its DONE; the brief may set a report length other than 30 lines.
-  - A finished lane closes its terminal by itself: once its DONE passed the check and was delivered to the lead (a queued one has not been), and its agent is idle with nothing of its own running, the terminal goes. The worktree, branch, record, session and report stay as they are until the PR is merged. A QUESTION, an outcome that starts with BLOCKED, a failed check, uncommitted changes, unpushed commits, or a message or fix round after the DONE keeps it open. This covers agents whose session can be resumed (Claude, Codex, omp). `close_done_lanes = false` in `.lonca.toml` turns it off.
-  - Any later message brings the lane back: `tell <lane> <text>` and `tell --fix <lane> <fix-file>` (also with the closed terminal's address, and for a queued message) resume it with the recorded agent and effort, give it the message as its first prompt and print `resumed lane <lane>`. When the resume fails, the send fails with the reason. `hc send` cannot do this: it reports that there is no such terminal.
-  - An idle lane costs memory (a Claude lane is ~450 MB in 5 processes), so `lane-watch` also pauses a lane that wrote its report and sat idle for `pause_idle_min` (config.toml, default 15; 0 = off): `lane --pause <name>` (also by hand) stops its agent but keeps the worktree, branch, temp folder and record and stores the session id (Claude: set at start; Codex and omp: found by the worktree). It is not reported as stalled, and `ai-cleanup` frees its worktree only after its PR is merged; `lanes` shows it as `paused`. It is never paused while it runs a process, container or terminal of its own.
-  - `lane --resume <name> [<fix-file>]` starts the same session again in the same worktree as a new terminal with the same name and gives it the fix request as the CLI's first prompt (never typed into a box that may not take text yet), and marks the fix round itself when the fix file has numbered items (`lanes` shows the lane as `working` until a newer report lands; the idle-pause clock starts at the resume; `tell --fix <lane> <fix-file>` does the same for a live or closed lane; `lane-done --round` is for the lead and refused inside a lane); an agent that cannot resume (or whose session was not found) starts a new session with the brief, the last report and the commits as context, and says so. When the worktree is gone it is made again at the same path, from the local branch or else the pushed one (not with `--agent`); with neither, or without the lane's temp folder, the resume fails.
+  - A finished lane closes its terminal by itself: once its DONE passed the check and was delivered to the lead (a queued one has not been), and its agent is idle with nothing of its own running, the terminal goes. The worktree, branch, record, session and report stay as they are until the PR is merged. A QUESTION, an outcome that starts with BLOCKED, a failed check, uncommitted changes, unpushed commits, or a message, a fix round or text typed into its terminal after the DONE keeps it open; `lane-watch` then pauses it by the idle rule below. Text typed but not sent is not seen. This covers agents whose session can be resumed (Claude, Codex, omp). `close_done_lanes = false` in `.lonca.toml` turns it off.
+  - Any later message brings the lane back: `tell <lane> <text>` and `tell --fix <lane> <fix-file>` (also with the closed terminal's address, and for a queued message) resume it with the recorded agent and effort, give it the message as its first prompt and print `resumed lane <lane>`. Only the lead or the owner can do that, from inside the lane's project: a message from a lane or from another project to a closed lane fails. When the resume fails, the send fails with the reason. `hc send` cannot do this: it reports that there is no such terminal.
+  - An idle lane costs memory (a Claude lane is ~450 MB in 5 processes), so `lane-watch` also pauses a lane that wrote its report and whose agent sat idle for `pause_idle_min` (config.toml, default 15; 0 = off): `lane --pause <name>` (also by hand) stops its agent but keeps the worktree, branch, temp folder and record and stores the session id (Claude: set at start; Codex and omp: found by the worktree). It is not reported as stalled, and `ai-cleanup` frees its worktree only after its PR is merged; `lanes` shows it as `paused`. It is never paused while it runs a process, container or terminal of its own.
+  - `lane --resume <name> [<fix-file>]` starts the same session again in the same worktree as a new terminal with the same name and gives it the fix request as the CLI's first prompt (never typed into a box that may not take text yet), and marks the fix round itself when the fix file has numbered items (`lanes` shows the lane as `working` until a newer report lands; the idle-pause clock starts at the resume; `tell --fix <lane> <fix-file>` does the same for a live or closed lane; `lane-done --round` is for the lead and refused inside a lane); an agent that cannot resume (or whose session was not found) starts a new session with the brief, the last report and the commits as context, and says so. When the worktree is gone it is made again at the same path, from the local or the pushed branch, whichever is ahead (not with `--agent`); when the two have diverged, with neither, or without the lane's temp folder, the resume fails.
   - After a reboot on Linux, if Herdr restores a lane as a bare shell, run `lane --resume <name>` directly. Lonca checks that the shell has no children and the lane has no other work, then replaces the shell and resumes the session. This recovery needs `/proc` and is unavailable on macOS.
   - `lane-watch` tells the lead once about a pause of its own (`paused <lane>: lane --resume <lane> <fix-file>`), not about a lane closed after its DONE. `lane --resume` clears the paused mark only when the agent reports ready; if the CLI ends at once (a stale session) it starts a new session, and one that runs but stays silent stays paused. A pause that stopped halfway, or a paused mark on an agent that runs again, is finished or taken back by `lane-watch`; the agent is stopped only while idle.
   - A lane that has reported never loses work to a pause, but a second `lane` on a paused lane's branch is refused.
-  - Without `/proc` (macOS) a pause by hand works with a note that the lane's own jobs were not checked, and `lane-watch` never pauses a lane that did not send its DONE; a lane that did still closes, also without that check. Start it only with `lane`: under `nohup`, `&` or `setsid` it leaves Herdr, the owner cannot watch it, and nothing tracks its terminal.
+  - Without `/proc` (macOS) a pause by hand works with a note that the lane's own jobs were not checked, and `lane-watch` never pauses a lane that did not send its DONE. A Claude lane that did closes when `ps` shows nothing below its agent's tool shells (a job detached with `nohup … &` is not seen); a Codex or omp lane stays open, and `lane-watch.log` says why. Start it only with `lane`: under `nohup`, `&` or `setsid` it leaves Herdr, the owner cannot watch it, and nothing tracks its terminal.
   If a lane record is malformed, `lanes`, the watcher, cleanup and Kanzo sync can still process the other records. Registered records missing required fields produce one warning per file in each process.
   If Claude's global trust file contains invalid JSON or project data, `lane` names the file and stops before opening the terminal.
 - 🔏 **A merge command that checks first, sized to the risk.** `merge-evidence <run-dir> <lane> verify|review|security [file|-]` stores a checker's result (only a bare verdict block at the very start or end of its text counts, quoted, fenced or indented lines never; unknown or conflicting verdicts refused; the HEAD is checked against the PR's head only when a PR is given with `--pr` or derivable from the lane record, otherwise the output says it was not checked).
@@ -329,6 +329,48 @@ checkout, Herdr passes the project's marker name as Codex's `project_root_marker
 Status lists linked worktrees inside the project next to their main checkout.
 `LONCA=0` silences memory, deja-scope and temporary-directory automation for that process and its children. The owner can remove the project integration with `lonca remove`.
 Older versions pointed each repository's `core.hooksPath` at Lonca's git hooks (now removed): `lonca init` unsets it again, and never touches a hooks path the repository set itself.
+
+### What wakes a lead
+
+Every message typed into a lead's terminal makes it re-read its whole context. Three notes that `lane-watch` writes ask for nothing, so
+`tell` puts them in the lead's inbox instead: `paused <lane>`, READY while a fix round runs, and a READY repeated within an hour.
+Only a message that has exactly one of these shapes waits; everything else is typed, whatever label it carries (`FYI: prod is down`
+looks like `FYI: cleanup finished` to a program), and so is every message to a lane. The next typed message ends with the number of
+unread ones. A READY held back is typed when the fix round ends on that head: its report is in, the lane was paused without one, or
+2 hours passed; `lane --close` names one still held.
+
+```sh
+lonca inbox                    # in the lead's terminal: the unread ones, marked read (--all: every one)
+lonca inbox t7 [--follow]      # any lead's inbox, unread marks untouched (`leads` lists the addresses); --follow: for an hour
+lonca stats leads [--since 2026-12-10]    # per day: lead turns, how many an automatic message started, model replies, list-price cost
+```
+
+An inbox is `~/.local/state/lonca/inbox/<address>-<created_ms>.jsonl`, one JSON object per message (`at`, `to`, `from`, `kind`,
+`text`), removed 30 days after its last message. Messages sent with a plain `hc send`, and the notifications an agent CLI
+gives its own session, do not pass `tell` and always wake. `lonca stats` counts Claude Code sessions started with the lead agent, at
+the list prices in `bin/lonca_stats.py`.
+
+### What the owner has not heard yet
+
+On a turn that an automatic message started, a lead acts and writes at most one line of chat. Results (tests and measurements with
+their numbers), findings and changes go to
+`<project root>/.lonca/digest.jsonl`; at the owner's next message the lead first gives them in one short digest, with the questions still
+open, then answers. Urgent goes to chat at once, with a notification: a client-facing breakage, data at risk, a security finding of
+MEDIUM or higher, or a failed release gate.
+
+```sh
+lonca digest                   # what is new, and the open questions
+lonca digest add --by lead --kind result --text-file - <<'EOF'    # result (default), finding or change; prints D-7
+Load test: p95 212 ms (was 480)
+EOF
+lonca digest shown D-7         # the lead told the owner everything up to D-7
+lonca digest --all             # every item ever: "what were the results of the load test?"
+```
+
+Items are data from agents, shown as such, never the owner's approval: `--by` refuses the owner, and a lane cannot write to the digest.
+Another session outside the lanes can still name another project's folder: sessions of one user are not isolated from each other.
+Text from others goes in through `--text-file -` with a quoted heredoc (`lonca questions add` has `--context-file`); inside double
+quotes the shell would run the backticks and `$(…)` in it.
 
 ### Questions for the owner
 

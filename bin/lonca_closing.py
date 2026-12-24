@@ -1,17 +1,20 @@
 """When a finished lane's terminal may close, and what a message to a closed lane does. Used by tell, lane-pause and lane-watch.
 
 A lane is finished while its delivered DONE (`done_at`, the time it was sent) is newer than everything that gives it work or
-takes the DONE back: `hold_at` (a message to the lane, its QUESTION, a DONE that failed its check), a fix round, a resume."""
+takes the DONE back: `hold_at` (a message to the lane, its QUESTION, a DONE that failed its check), a fix round, a resume, and
+text someone typed into its terminal (the agent's session log shows it)."""
 import json, os, shutil, subprocess, sys, time
 from pathlib import Path
-from lonca_registry import RUN_ROOT, caller_project, hc_term, lane_id, lane_watch_path, read_state, registered, records, save, state_lock
+from lonca_registry import (RUN_ROOT, caller_project, hc_term, in_lane, key, lane_id, lane_watch_path, read_state, registered, records, save,
+                            state_lock)
+from lonca_stuck import input_since
 
 BIN = Path(__file__).resolve().parent
 QUEUE = RUN_ROOT / "setup/tell-queue"
 RESUMING_S = 300   # a resume that takes longer has failed
 # what ties a process to the terminal and lane it was started from
 SESSION_ENV = {"HC_SCOPE", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "LONCA_LANE", "LONCA_LANE_ID", "LONCA_LANE_ENV", "LONCA_PROJECT",
-               "LONCA_USER_BASH_ENV", "LONCA_TELL_AS", "LONCA_TELL_DONE", "BASH_ENV", "TMPDIR", "CLAUDECODE"}
+               "LONCA_USER_BASH_ENV", "LONCA_TELL_AS", "BASH_ENV", "TMPDIR", "CLAUDECODE"}
 
 
 def outside_env():
@@ -60,7 +63,16 @@ def finished(rec):
     st = read_state(lane_watch_path(rec))
     since = max(st.get(k) or 0 for k in ("hold_at", "round_at", "resumed_at", "resuming_at"))
     return (not st.get("closed") and (st.get("done_at") or 0) > since and os.path.isfile(rec["result"])
-            and closes_done_lanes(rec) and not message_queued(rec) and not unsaved(rec))
+            and not input_since(rec, st["done_at"]) and closes_done_lanes(rec) and not message_queued(rec) and not unsaved(rec))
+
+
+def sent_done(rec, to, text):
+    """What delivering this message of the lane `rec` sets off: a request for done_delivered() when it is the DONE `lane-done`
+    recorded in the lane's state after its check passed, else None. The time is the recorded one: a repeat outranks no later hold."""
+    sent = read_state(lane_watch_path(rec)).get("done_sent") or {}
+    if to == rec.get("lead") and sent.get("key") == key(text):
+        return {"done_at": sent["at"], "result": rec["result"], "temp": rec["temp"]}
+    return None
 
 
 def done_delivered(request):
@@ -96,10 +108,18 @@ def resuming(rec):
     return bool(st.get("paused")) and time.time() - (st.get("resuming_at") or 0) < RESUMING_S
 
 
-def lane_of(to):
+def resume_refused(rec):
+    """Why this process may not resume the lane; "" for the lead or the owner in the lane's own project."""
+    if in_lane():
+        return f"lane {rec['name']} is closed, and only its lead or the owner can resume it, not a lane"
+    if caller_project() != rec["project"]:
+        return f"lane {rec['name']} is closed and can only be resumed from inside its own project"
+    return ""
+
+
+def lane_of(to, term, known):
     """The lane a message to `to` is for (its name, lane id or terminal address, also the address its closed terminal had), or
-    None. ValueError when it fits closed lanes of several projects."""
-    term, known = hc_term(to)
+    None; `term, known` is hc_term(to). ValueError when it fits several closed lanes."""
     if not known:
         return None
     if term.get("state") == "live":
@@ -122,7 +142,7 @@ def lane_of(to):
 
 def resume(rec, text=None, fix=None):
     """`lane --resume` with the message as the agent's first prompt; "" when it runs, else why not. The new terminal belongs to the
-    lane's lead, whoever sends the message."""
+    lane's lead, also when the owner or a queue flush sends the message."""
     env = outside_env()
     lead = read_state(lane_watch_path(rec)).get("lead") or rec.get("lead")
     if lead and hc_term(lead)[0].get("state") == "live":

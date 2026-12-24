@@ -314,7 +314,7 @@ check_worktree_path() {
     *) echo "lane: worktree destination is outside $worktree_root ($1)" >&2; exit 1 ;;
   esac
 }
-# A paused lane whose worktree is gone: made again at the same path, from the local branch or else the pushed one.
+# A paused lane whose worktree is gone: made again at the same path, from the local or the pushed branch, whichever is ahead.
 if [ $resume = 1 ] && [ ! -e "$r_worktree" ] && [ ! -L "$r_worktree" ]; then
   check_worktree_path "$r_worktree"
   git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin || echo "lane --resume: WARNING: could not fetch origin; using what this clone already has" >&2
@@ -322,7 +322,13 @@ if [ $resume = 1 ] && [ ! -e "$r_worktree" ] && [ ! -L "$r_worktree" ]; then
   mkdir -p "$(dirname "$r_worktree")"
   made=0
   if git -C "$repo" show-ref -q --verify "refs/heads/$branch"; then
-    from=$branch; add_worktree -q "$r_worktree" "$branch" >&2 || made=1
+    from=$branch local=refs/heads/$branch pushed=refs/remotes/origin/$branch
+    if git -C "$repo" show-ref -q --verify "$pushed" && ! git -C "$repo" merge-base --is-ancestor "$pushed" "$local"; then
+      git -C "$repo" merge-base --is-ancestor "$local" "$pushed" ||
+        { echo "lane --resume: the worktree $r_worktree of $name is gone, and its branch $branch and origin/$branch have diverged: bring them together first (git -C $repo log --oneline --left-right $branch...origin/$branch)" >&2; exit 1; }
+      from=origin/$branch; git -C "$repo" branch -q -f --no-track "$branch" "$pushed" >&2 || made=1
+    fi
+    [ $made = 1 ] || add_worktree -q "$r_worktree" "$branch" >&2 || made=1
   elif git -C "$repo" show-ref -q --verify "refs/remotes/origin/$branch"; then
     from=origin/$branch; add_worktree -q "$r_worktree" -b "$branch" "$from" >&2 || made=1
   else echo "lane --resume: the worktree $r_worktree of $name is gone and its branch $branch is neither here nor on origin" >&2; exit 1; fi

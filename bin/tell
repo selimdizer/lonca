@@ -9,7 +9,8 @@ A terminal that is merely `working` (a turn runs, no dialog) is waited for too, 
 (default 60): the message is typed as soon as it is idle; after that it is sent as before (the agent queues it).
 `tell --fix <lane> <fix-file>`: sends the fix request and marks the lane's fix round once delivery is confirmed.
 A message to a lane whose terminal is closed (`lane --pause`, or closed after its DONE) resumes the lane with the message as its
-first prompt and prints `resumed lane <name>`; when the resume fails the send fails.
+first prompt and prints `resumed lane <name>`; when the resume fails the send fails. Only the lead or the owner can do that, from
+inside the lane's project: a message from another lane or project to a closed lane fails.
 The text is typed after a sender line (`[LONCA lane <name> via tell: automatic message, not the owner ...]`).
 Every other failure is reported, never retried: no such terminal (3), finished (11), needs_target, status_mismatch, usage,
 hc missing or crashed. In the queue such an item becomes `.undeliverable` and the owner's setup session hears of it once;
@@ -18,12 +19,16 @@ A queued message records the target's identity (pid and creation time from `hc g
 terminal, so a reused name or address never gets another session's DONE/QUESTION. `tell --list` shows what waits and
 what could not be delivered (the notice about such a message is queued like any other, to the owner's setup session).
 Residual risk: when hc does not answer in time it may have typed the text already; the retry then starts with "[repeat?]".
+Three notes of lane-watch need nothing from the lead (lonca_inbox: a paused lane, READY while a fix round runs, a repeated READY): they are
+not typed but wait in its inbox (`lonca inbox`), and the next typed message says how many are unread. Everything else wakes the
+lead, whatever label it carries; a lane is always typed to.
 The text goes after `--`, so a message that starts with `-` is text, not a flag.
 """
 import json, os, re, subprocess, sys, time, uuid
 from pathlib import Path
-from lonca_closing import QUEUE, delivery_lock, done_delivered, lane_of, resume, resuming, stopped, update
-from lonca_registry import find_lane, framed, live_address, hc_call, hc_term, lane_id, records, registered
+import lonca_inbox
+from lonca_closing import QUEUE, delivery_lock, done_delivered, lane_of, resume, resume_refused, resuming, sent_done, stopped, update
+from lonca_registry import find_lane, framed, live_address, hc_call, hc_term, lane_id, printable, records, registered
 
 WAIT, STEP = float(os.environ.get("LONCA_TELL_WAIT", 120)), float(os.environ.get("LONCA_TELL_STEP", 5))
 WORKING_WAIT = float(os.environ.get("LONCA_TELL_WORKING_WAIT", 60))
@@ -47,12 +52,15 @@ def send(to, text):
     return FAIL, reason
 
 
-def deliver(to, text, rec=None, request=None):
-    """send(), for a lane (rec) under its delivery lock: a closed one is resumed with the message, a live one is held open."""
+def deliver(to, text, rec=None, request=None, refused=None):
+    """send(), for a lane (rec) under its delivery lock: a closed one is resumed with the message, a live one is held open.
+    `refused`: resume_refused() of the sender of a queued message; None: this process is the sender."""
     if rec is None:
         return send(to, text)
     with delivery_lock(rec):
         if stopped(rec):
+            if why := resume_refused(rec) if refused is None else refused:
+                return FAIL, why
             fix = (request or {}).get("fix")
             why = resume(rec, text, fix)
             if why:
@@ -121,11 +129,12 @@ def mark_fix_round(to, request):
     return subprocess.run([os.path.join(here, "lane-done"), "--round", result, fix]).returncode
 
 
-def queue(to, text, who, unsure=False, notice=False, request=None, lane=None):
+def queue(to, text, who, unsure=False, notice=False, request=None, rec=None):
     QUEUE.mkdir(parents=True, exist_ok=True)
     tmp = QUEUE / f".{uuid.uuid4().hex}.tmp"
+    lane = {"lane": rec["temp"], "refused": resume_refused(rec)} if rec else {}   # judged here: the flush runs as lane-watch
     tmp.write_text(json.dumps({"to": to, "text": text, "who": who, "unsure": unsure, "notice": notice, "at": time.time(),
-                               "request": request, "lane": lane}))
+                               "request": request, **lane}))
     tmp.rename(QUEUE / f"{time.time_ns()}-{os.getpid()}.json")   # name order = send order
 
 
@@ -157,7 +166,7 @@ def listing():
             try:
                 m = json.loads(f.read_text())
                 text = re.sub(r"\[LONCA [^\]]*\] ", "", m["text"])[:100]   # the sender line is not what the message says
-                print(f"{f.suffix[1:]}\t{f}\tto {m['to']}\t{text}")
+                print(f"{f.suffix[1:]}\t{f}\tto {printable(m['to'])}\t{printable(text)}")
             except (OSError, ValueError, KeyError, TypeError):
                 print(f"{f.suffix[1:]}\t{f}\tunreadable")
 
@@ -210,7 +219,8 @@ def flush_one(f, now):
             return claim.rename(f)
         if now_is != who and not same_lane:   # gone ([]) or another terminal under that name
             return retire(claim, "the terminal it was for is gone or replaced", m)
-        r, why = deliver(to, ("[repeat?] " if m.get("unsure") else "") + text, rec, m.get("request"))
+        r, why = deliver(to, ("[repeat?] " if m.get("unsure") else "") + text, rec, m.get("request"),
+                         m.get("refused", "the queued message does not say who may resume the lane"))
         if r == OK:
             claim.unlink()
             if delivered(to, m.get("request")):
@@ -225,6 +235,7 @@ def flush_one(f, now):
 
 def main():
     if sys.argv[1:] == ["--flush"]:
+        lonca_inbox.prune()
         return flush()
     if sys.argv[1:] == ["--list"]:
         return listing()
@@ -238,19 +249,24 @@ def main():
             sys.exit("tell --fix: for the lead, not for a lane")
         text, request, target, rec = fix_request(sys.argv[2], sys.argv[3])   # the record's terminal, however the lane was named
         sys.argv[1:] = [target, text]
-    lane = os.environ.get("LONCA_LANE")
-    as_ = os.environ.get("LONCA_TELL_AS")   # a Lonca tool that sends through tell names itself
-    to, text = sys.argv[1], framed(as_ or (f"lane {lane} via tell" if lane else f"terminal {os.environ.get('HC_TERMINAL_ID', '?')} via tell"), " ".join(sys.argv[2:]))
+    # Anyone can set these: they name a lane, a terminal or lane-watch, never the owner, and cannot end the sender line early.
+    lane, term_id = (re.sub(r"[^\w.~-]", "?", os.environ.get(k, "")) for k in ("LONCA_LANE", "HC_TERMINAL_ID"))
+    sender = (f"lane {lane} via tell" if lane else "lane-watch" if os.environ.get("LONCA_TELL_AS") == "lane-watch"
+              else f"terminal {term_id or '?'} via tell")
+    to, plain = sys.argv[1], " ".join(sys.argv[2:])
+    text, (term, known) = framed(sender, plain), hc_term(to)
+    if inbox := lonca_inbox.inbox_file(term):
+        if lonca_inbox.keep(inbox, term["address"], sender, plain):
+            return print(f"tell: needs nothing from {to}: kept in its inbox (lonca inbox {term['address']}), not typed")
+        text += lonca_inbox.unread_line(inbox)
     try:
-        rec = rec or lane_of(to)
+        rec = rec or lane_of(to, term, known)
     except ValueError as e:
         sys.exit(f"tell: not delivered to {to}: {e}")
-    if lane and re.match(r"(QUESTION|BLOCKED)\b", sys.argv[2]):   # it waits for an answer: an earlier DONE no longer closes it
-        for _, own in records(registered()):
-            if lane_id(own) == os.environ.get("LONCA_LANE_ID"):
-                update(own, hold_at=time.time())
-    if result := os.environ.get("LONCA_TELL_DONE"):   # lane-done: this message is the DONE of the lane with that result file
-        request = next(({"done_at": time.time(), "result": result, "temp": r["temp"]} for _, r in records(registered()) if r["result"] == result), None)
+    if lane and (own := next((r for _, r in records(registered()) if lane_id(r) and lane_id(r) == os.environ.get("LONCA_LANE_ID")), None)):
+        if re.match(r"(QUESTION|BLOCKED)\b", plain):   # it waits for an answer: an earlier DONE no longer closes it
+            update(own, hold_at=time.time())
+        request = request or sent_done(own, to, plain)
     who, end = identity(to), time.monotonic() + WAIT
     busy_end = time.monotonic() + min(WORKING_WAIT, WAIT)   # a caller that does not wait (WAIT 0, lane-watch) does not wait here either
     while True:
@@ -266,9 +282,11 @@ def main():
     if r == FAIL:
         sys.exit(f"tell: not delivered to {to}: {why}")
     if r != OK:
-        queue(to, text, who, unsure=r == UNSURE, request=request, lane=rec and rec["temp"])
+        queue(to, text, who, unsure=r == UNSURE, request=request, rec=rec)
         print(f"tell: {to} is blocked or silent; queued for retry to the original terminal")
     else:
+        if inbox:
+            lonca_inbox.typed(inbox, plain)
         sys.exit(delivered(to, request))
 
 

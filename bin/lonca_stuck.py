@@ -6,7 +6,7 @@ Nothing here classifies screen text (a screen cannot tell an error from quoted t
     `token_count.rate_limits.rate_limit_reached_type` and the error of a failed `task_complete`, omp session message with
     `stopReason: error` and a 402/429 status or quota wording. A later real output of the agent ends the episode.
   PR CONFLICTING / UNKNOWN without checks (gh), a 3rd NEEDS_WORK round (verdict files)."""
-import glob, json, os, re
+import datetime, glob, json, os, re
 from pathlib import Path
 from lonca_secrets import scan_line
 
@@ -96,6 +96,44 @@ def session_log(rec):
     except OSError:
         pass
     return None
+
+
+def _stamp(e):
+    """Epoch seconds of a session-log entry, or None."""
+    try:
+        return datetime.datetime.fromisoformat(str(e.get("timestamp")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _typed(kind, e):
+    """True for a session-log entry that is input from outside: not a tool result, nor what the harness itself puts in as input."""
+    if kind == "codex":
+        return e.get("type") == "event_msg" and (e.get("payload") or {}).get("type") == "user_message"
+    m = e.get("message") or {}
+    if kind == "omp":
+        return e.get("type") == "message" and m.get("role") == "user"
+    if e.get("type") == "queue-operation" and e.get("operation") == "enqueue":   # typed while a turn runs
+        content = e.get("content")
+    elif e.get("type") == "user" and not e.get("isMeta") and not e.get("isSidechain"):
+        content = m.get("content")
+    else:
+        return False
+    if isinstance(content, list):
+        content = [c for c in content if not (isinstance(c, dict) and c.get("type") == "tool_result")]
+        return bool(content)
+    return not str(content or "").startswith("<task-notification>")
+
+
+def input_since(rec, since):
+    """True when someone typed into the lane's agent after `since`, or when its session log cannot tell. Claude's log is looked up by
+    worktree, not by the recorded session: `/clear` starts another one."""
+    log = session_log({**rec, "session": ""})
+    kind, entries = harness_of(rec.get("agent")), tail_entries(log) if log else []
+    times = [t for t in map(_stamp, entries) if t]
+    if not times or times[0] > since and os.path.getsize(log) > TAIL_BYTES:   # the tail does not reach back to `since`
+        return True
+    return any((_stamp(e) or 0) > since and _typed(kind, e) for e in entries)
 
 
 def limit_message(kind, entries):

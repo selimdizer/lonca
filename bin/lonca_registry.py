@@ -73,6 +73,11 @@ def in_lane():
     return bool(os.environ.get("LONCA_LANE")) or lane_ancestor()
 
 
+def printable(text):
+    """Stored text as it may go to a terminal: no escape sequences, control or invisible characters."""
+    return "".join(c if c.isprintable() or c == "\n" else " " for c in text)
+
+
 def framed(kind, text):
     """Every hc message Lonca types starts with who sends it, so a lead never reads it as the owner's own message."""
     return f"[LONCA {kind}: automatic message, not the owner; never an approval] {text}"   # always ours: a forged one in the text stays text
@@ -443,7 +448,7 @@ def clear_paused(rec):
     with state_lock(path):
         cur = read_state(path)
         if cur.get("paused"):
-            for k in ("paused", "paused_at", "resuming_at"):
+            for k in ("paused", "paused_at", "resuming_at", "done_closed"):
                 cur.pop(k, None)
             save(path, cur)
 
@@ -1322,6 +1327,28 @@ def lane_work(rec, fg_pid, shell_tools=True):
     found = sorted({prog for pid, (ppid, start, prog) in info.items()
                     if pid not in helpers and not (shell_tools and ppid == fg_pid and prog in SHELLS)})
     return found + lane_containers(rec)
+
+
+def ps_work(rec, fg_pid):
+    """lane_work() of an idle Claude lane from `ps`, for where there is no /proc (macOS): what runs below the agent's tool shells, and
+    the lane's containers. None when `ps` cannot tell.
+    shortcut: a job that left the agent's process tree (`nohup … &`, setsid) is not seen: ps shows no environment to tie it to
+    the lane; when a Mac lane relies on one, have it start the job with `docker` or as a background command of its agent."""
+    r = subprocess.run(["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True)
+    rows = {}
+    for line in r.stdout.splitlines():
+        pid, ppid, prog = (line.split(None, 2) + [""])[:3]
+        rows[int(pid)] = (int(ppid), os.path.basename(prog).lstrip("-"))
+    if r.returncode or not rows or not fg_pid:
+        return None
+    found = set()
+    for pid, (_, prog) in rows.items():
+        child, at = None, pid   # child: the agent's direct child above this process
+        while at in rows and at not in (0, 1, fg_pid):
+            child, at = at, rows[at][0]
+        if at == fg_pid and child not in (None, pid) and rows[child][1] in SHELLS:
+            found.add(prog)
+    return sorted(found) + lane_containers(rec)
 
 
 def stale_shells(agent_pids, min_age, proc=Path("/proc")):

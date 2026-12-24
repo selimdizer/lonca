@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """A finished lane closes its terminal once its DONE is delivered and it is idle; any later message resumes it (stub hc, disposable HOME)."""
+import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,9 +17,17 @@ lead_shell()
 BIN = Path(__file__).resolve().parents[1] / "bin"
 SID = "11111111-1111-4111-8111-111111111111"
 HC = r'''#!/usr/bin/env python3
-import fcntl, json, os, sys
+import fcntl, json, os, sys, time
 from pathlib import Path
 home, a = Path(os.environ["HOME"]), sys.argv[1:]
+if a[0] == "wait":   # before the lock: the others go on meanwhile
+    with open(home / "hc.waits", "a") as log: log.write(a[1] + "\n")
+    for _ in range(int(a[3]) * 20):
+        try: t = next((t for t in json.loads((home / "terms.json").read_text()) if t["name"] == a[1]), None)
+        except ValueError: t = {"status": "working"}
+        if not t or t["status"] != "working": break
+        time.sleep(0.05)
+    sys.exit(0)
 lock = open(home / "hc.lock", "a"); fcntl.flock(lock, fcntl.LOCK_EX)
 terms = json.loads((home / "terms.json").read_text())
 with open(home / "hc.calls", "a") as log:
@@ -66,6 +76,8 @@ if "XDG_RUNTIME_DIR" in os.environ:
     env["XDG_RUNTIME_DIR"] = os.environ["XDG_RUNTIME_DIR"]
 (stubs / "hc").write_text(HC)
 (stubs / "gh").write_text("#!/bin/sh\necho '[]'\n")
+GIT = shutil.which("git", path="/usr/local/bin:/usr/bin:/bin")
+(stubs / "git").write_text(f'#!/bin/sh\necho "$*" >> "$HOME/git.calls"\nexec {GIT} "$@"\n')
 for f in stubs.iterdir():
     f.chmod(0o755)
 for f in BIN.iterdir():
@@ -77,8 +89,8 @@ for f in BIN.iterdir():
 marker = root / ".lonca.toml"
 
 
-def run(*args, ok: "bool | None" = True, **more):
-    r = subprocess.run([str(a) for a in args], env={**env, **more}, cwd=root, text=True, capture_output=True)
+def run(*args, ok: "bool | None" = True, cwd=root, **more):
+    r = subprocess.run([str(a) for a in args], env={**env, **more}, cwd=cwd, text=True, capture_output=True)
     assert ok is None or (r.returncode == 0) == ok, (args, r.stdout, r.stderr)
     return r
 
@@ -119,7 +131,16 @@ class Lane:
         self.result.write_text("done, HEAD " + run("git", "-C", self.wt, "rev-parse", "HEAD").stdout)
         self.term = {"name": self.name, "address": f"t-{tag}", "state": "live", "status": status, "cwd": str(self.wt), "created_ms": 2,
                      "labels": {"lonca.run": str(self.temp)}, "argv": ["env", f"LONCA_LANE_ID={self.id}"], "foreground": {"pid": 999999997}}
+        self.log = home / ".claude/projects" / re.sub("[^A-Za-z0-9]", "-", str(self.wt)) / f"{SID}.jsonl"
+        self.log.parent.mkdir(parents=True)
+        self.logs("user", message={"content": "do the lane"})
         put(LEAD, self.term)
+
+    def logs(self, kind, **fields):
+        """An entry of the agent's session log, written now."""
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+        with open(self.log, "a") as f:
+            f.write(json.dumps({"type": kind, "timestamp": now, **fields}) + "\n")
 
     def done(self, outcome="PR #1 opened"):
         return run(BIN / "lane-done", self.result, outcome, LONCA_LANE=self.name, LONCA_LANE_ID=self.id, HC_TERMINAL_ID=self.term["address"])
@@ -175,9 +196,13 @@ def launches(name):
 
 # DONE while the agent works: nothing stops; it goes idle: the terminal goes, everything else stays
 lane = Lane("a")
-record = Path(f"{lane.result}.lane.json").read_bytes()
+os.utime(lane.result, (time.time() - 700, time.time() - 700))   # past lane-watch's 10 min grace for a fresh report
+record =Path(f"{lane.result}.lane.json").read_bytes()
+looks = len(calls())
 lane.done()
+lane.logs("user", message={"content": [{"type": "tool_result", "content": "check: OK"}]})   # its own turn goes on
 lane.stays_open()
+assert len(calls()) - looks < 15 and (home / "hc.waits").read_text() == f"{lane.name}\n", calls()[looks:]   # one wait, no polling
 lane.goes("idle")
 lane.wait_closed()
 assert killed(lane.name) and any(c["argv"][:2] == ["rm", lane.name] for c in calls())
@@ -186,13 +211,15 @@ assert run("git", "-C", root, "branch", "--list", "a").stdout.strip() and lane.s
 
 # lane-watch: neither stalled nor gone, and no message about it; ai-cleanup keeps the unmerged worktree
 before = len(calls())
+(home / "git.calls").write_text("")
 out = run(BIN / "lane-watch").stdout
+assert "ls-remote" not in (home / "git.calls").read_text()   # no network for a closed lane that waits for its merge
 assert "STALLED" not in out and lane.wt.is_dir() and lane.temp.is_dir() and not lane.state.get("closed"), out
 assert not [c for c in calls()[before:] if c["argv"][0] == "send"], calls()[before:]
 
 # a message resumes it with the recorded agent and effort, the message is the first prompt, the sender sees one line; the
-# terminal belongs to the lead, also when a lane sends
-for target, more in ((lane.name, {}), ("t-a", {"LONCA_LANE": "demo-other", "HC_TERMINAL_ID": "t55"})):
+# terminal belongs to the lead, whatever terminal of the project sends
+for target, more in ((lane.name, {}), ("t-a", {"HC_TERMINAL_ID": "t55"})):
     count = len(launches(lane.name))
     r = run(BIN / "tell", target, "what's the port?", **more)
     assert r.stdout == f"resumed lane {lane.name}\n" and not r.stderr, r
@@ -237,6 +264,9 @@ for tag, local in (("lostwt", True), ("lostall", False)):
     lane.done()
     lane.wait_closed()
     shutil.rmtree(lane.wt)
+    os.utime(lane.result, (time.time() - 700, time.time() - 700))
+    run(BIN / "lane-watch")   # its 10 min timer comes by before the message
+    assert not lane.state.get("closed") and lane.state["paused"], lane.state
     if not local:
         run("git", "-C", root, "worktree", "prune")
         run("git", "-C", root, "branch", "-D", tag)
@@ -246,6 +276,23 @@ for tag, local in (("lostwt", True), ("lostall", False)):
     options = launches(lane.name)[-1]["argv"]
     assert "-b" not in options[:options.index("--")], options
     assert registry("print(r.lane_worktree(next(x for _, x in r.records(r.registered()) if x['name'] == sys.argv[1])))", lane.name) == "True"
+# the pushed branch is ahead: that is the work; both moved on: refused, nothing is touched
+for tag in ("behind", "diverged"):
+    lane = Lane(tag, "idle")
+    lane.done()
+    lane.wait_closed()
+    shutil.rmtree(lane.wt)
+    commit = lambda msg: run("git", "-C", root, "commit-tree", f"{tag}^{{tree}}", "-p", tag, "-m", msg).stdout.strip()
+    pushed, local = commit("pushed by someone else"), commit("only here")
+    run("git", "-C", root, "push", "-q", "origin", f"{pushed}:refs/heads/{tag}")
+    if tag == "behind":
+        assert run(BIN / "tell", lane.name, "go on").stdout == f"resumed lane {lane.name}\n"
+        assert run("git", "-C", lane.wt, "rev-parse", "HEAD").stdout.strip() == pushed
+    else:
+        run("git", "-C", root, "update-ref", f"refs/heads/{tag}", local)
+        r = run(BIN / "tell", lane.name, "go on", ok=False)
+        assert "have diverged" in r.stderr and not launches(lane.name) and not lane.wt.exists(), r
+        assert run("git", "-C", root, "rev-parse", tag).stdout.strip() == local
 lane = Lane("lostremote", "idle")
 lane.done()
 lane.wait_closed()
@@ -265,6 +312,33 @@ lane.stays_open()   # a message waits for it
 run(BIN / "lane", "--pause", lane.name)
 assert f"resumed lane {lane.name}" in run(BIN / "tell", "--flush").stdout
 assert "later" in " ".join(launches(lane.name)[-1]["argv"]) and not list((home / ".cache/ai-runs/setup/tell-queue").iterdir())
+
+# only the lead or the owner resumes a lane, from inside its project: not a lane, not another project, not through the queue
+other = home / "work/other"
+other.mkdir()
+(other / ".lonca.toml").write_text('name = "other"\n')
+run("git", "init", "-q", "-b", "main", other)
+registry("root = Path(sys.argv[1]); r.save(r.REGISTRY / (r.key(root) + '.json'), "
+         "{'root': str(root), 'repos': {str(root): {'identity': r.identity(root / '.git'), 'ready': True}}})", other)
+lane = Lane("mine", "idle")
+lane.done()
+lane.wait_closed()
+as_lane = {"LONCA_LANE": "demo-other", "LONCA_LANE_ID": "0" * 32, "HC_TERMINAL_ID": "t55"}
+for args, more, why in (((BIN / "tell", lane.name, "push it"), as_lane, "not a lane"), ((BIN / "tell", lane.id, "push it"), as_lane, "not a lane"),
+                        ((BIN / "lane", "--resume", lane.name), as_lane, "not a lane"),
+                        ((BIN / "tell", lane.name, "push it"), {"cwd": other}, "inside its own project"),
+                        ((BIN / "tell", "--fix", lane.name, fix), {"cwd": other}, "inside its own project"),
+                        ((BIN / "tell", lane.name, "push it"), {"cwd": home}, "inside its own project")):
+    r = run(*args, ok=False, **more)
+    assert why in r.stderr and not launches(lane.name) and lane.state["paused"], (args, r)
+lane = Lane("later", "blocked")
+assert "queued" in run(BIN / "tell", lane.name, "push it", **as_lane).stdout
+lane.goes("idle")
+run(BIN / "lane", "--pause", lane.name)
+run(BIN / "tell", "--flush")
+dead = list((home / ".cache/ai-runs/setup/tell-queue").glob("*.undeliverable"))
+assert len(dead) == 1 and "push it" in dead[0].read_text() and not launches(lane.name) and lane.state["paused"], (dead, lane.state)
+dead[0].unlink()
 
 # the DONE only reached the queue: open until the lead has it
 lane = Lane("held", "idle")
@@ -290,6 +364,49 @@ for tag, act in (("asks", lambda l: l.says("QUESTION: which port?")), ("told", l
     act(lane)
     lane.goes("idle")
     lane.stays_open()
+# only the DONE that lane-done recorded for this lane closes it: not a repeat of its text after a QUESTION, not a variable, not another lane's lane-done
+lane = Lane("replay")
+lane.done()
+text = next(c["argv"][-1] for c in reversed(calls()) if c["argv"][0] == "send").partition("] ")[2]
+assert text.startswith("DONE: PR #1 opened [check: OK"), text
+lane.says("QUESTION: which port?")
+lane.says(text)
+lane.goes("idle")
+lane.stays_open()
+lane = Lane("forged", "idle")
+run(BIN / "tell", "t1", "DONE: x", LONCA_TELL_DONE=str(lane.result), **as_lane)
+lane.says("DONE: PR #1 opened")
+run(BIN / "lane-done", lane.result, "PR #1 opened", **as_lane)
+lane.stays_open()
+assert "done_at" not in lane.state, lane.state
+
+# text typed into its terminal after the DONE, sent or still queued behind the turn, or a session log that cannot tell: open, for lane-watch
+# too, until the agent sat idle for 15 min; what the harness itself puts in is no such text
+for tag, act in (("typed", lambda l: l.logs("user", message={"content": "wait, one question"})),
+                 ("typing", lambda l: l.logs("queue-operation", operation="enqueue", content="wait, one question")),
+                 ("nolog", lambda l: l.log.unlink())):
+    old = time.time() - 1200
+    env["GIT_COMMITTER_DATE"] = f"{int(old)} +0000"
+    lane = Lane(tag)
+    del env["GIT_COMMITTER_DATE"]
+    lane.done()
+    act(lane)
+    lane.goes("idle")
+    lane.stays_open()
+    for f in (lane.result, *lane.wt.rglob("*"), lane.wt):
+        os.utime(f, (old, old))
+    put(LEAD, {**lane.term, "status": "idle", "status_ms": int((time.time() - 60) * 1000)})
+    run(BIN / "lane-watch")
+    assert not killed(lane.name) and not lane.state.get("paused"), lane.state
+    put(LEAD, {**lane.term, "status": "idle", "status_ms": int(old * 1000)})
+    out = run(BIN / "lane-watch").stdout
+    if Path("/proc").is_dir():
+        assert f"paused {lane.name}: report written, idle for 15 min" in out and lane.state["paused"], out
+lane = Lane("notified")
+lane.done()
+lane.logs("user", message={"content": "<task-notification>\nyour watch ended"})
+lane.goes("idle")
+lane.wait_closed()
 # unsaved or unpushed work keeps it open, for lane-watch too; once it is pushed lane-watch closes it
 for tag, act in (("dirty", lambda l: (l.wt / "new.txt").write_text("x")), ("ahead", lambda l: run("git", "-C", l.wt, "commit", "-q", "--allow-empty", "-m", "more"))):
     lane = Lane(tag)
@@ -351,4 +468,21 @@ os.utime(lane.result, (time.time() - 700, time.time() - 700))
 out = run(BIN / "lane-watch").stdout
 if Path("/proc").is_dir():
     assert lane.state.get("closed") and not lane.wt.exists(), (out, lane.state)
+
+# without /proc a Claude lane's jobs come from ps: a helper of the agent is none, what its tool shell runs is one
+agent = subprocess.Popen([sys.executable, "-c", """import subprocess, sys
+subprocess.Popen(["sleep", "60"]); print("helper", flush=True); sys.stdin.readline()
+subprocess.Popen(["sh", "-c", "sleep 61; :"]); print("job", flush=True); sys.stdin.readline()"""], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
+try:
+    for said, jobs in (("helper", "[]"), ("job", "['sleep']")):
+        assert agent.stdout.readline() == said + "\n"
+        for _ in range(50):   # the shell needs a moment to start its command
+            got = registry("r.lane_containers = lambda rec: []; print(r.ps_work({}, int(sys.argv[1])))", agent.pid)
+            if got == jobs:
+                break
+            time.sleep(0.1)
+        assert got == jobs, (said, got)
+        agent.stdin.write("\n"); agent.stdin.flush()
+finally:
+    os.killpg(agent.pid, 15)
 print("close done lanes: ok")

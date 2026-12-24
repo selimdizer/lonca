@@ -12,6 +12,7 @@ import json, os, re, sys, time
 from pathlib import Path
 import subprocess
 from lonca_done import fix_items, line, update_state, _git
+from lonca_registry import key
 
 
 def load(result):
@@ -49,12 +50,12 @@ def main(argv):
     print("check: " + out)
     if len(argv) == 2 and rec.get("lead"):
         # `tell`: waits for a lead in a dialog, queues the message, never types into it
-        closes = out.startswith("OK") and not re.match(r"(blocked|question)\b", argv[1].strip(), re.I)
-        if not closes:   # an earlier DONE no longer closes it either
+        text = f"DONE: {argv[1]} [check: {out}] — {rec['result']}"
+        if out.startswith("OK") and not re.match(r"(blocked|question)\b", argv[1].strip(), re.I):
+            update_state(rec, done_sent={"at": time.time(), "key": key(text)})   # `tell` recognises the DONE by this, sent by the lane itself
+        else:   # an earlier DONE no longer closes it either
             update_state(rec, hold_at=time.time())
-        sent = subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "tell"), rec["lead"],
-                               f"DONE: {argv[1]} [check: {out}] — {rec['result']}"],
-                              env={**os.environ, **({"LONCA_TELL_DONE": rec["result"]} if closes else {})})
+        sent = subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "tell"), rec["lead"], text])
         if sent.returncode != 0:
             sys.exit("lane-done: could not send DONE to the lead; send it yourself")
         update_state(rec, checked=os.stat(rec["result"]).st_mtime_ns)
