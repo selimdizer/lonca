@@ -2,8 +2,10 @@
 
 Claude writes an `agent-setting` record into the transcript of every session started with `--agent`, so the lead's last
 session is the newest interactive transcript of this project whose agent is the lead: lanes, checkers and plain sessions
-name another agent or none. Codex records no role, so a Codex lead resumes with Codex's own `resume --last`.
+name another agent or none. Codex records neither a role nor which sessions are open, so a Codex lead is chosen in Codex's
+own picker.
 """
+import calendar
 import json
 import os
 import re
@@ -11,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from lonca_settings import config_path, read_settings
@@ -25,8 +28,8 @@ def skip_setting():
     """The user's `lead_skip_permissions`: false unless their config says true."""
     try:
         value = read_settings([SETTING]).get(SETTING, False)
-    except (SyntaxError, ValueError):
-        raise ValueError(f"invalid TOML in {config_path()}") from None
+    except (SyntaxError, ValueError) as error:
+        raise ValueError(f"cannot read {config_path()}: {error}") from None
     if not isinstance(value, bool):
         raise ValueError(f"{SETTING} in {config_path()} must be true or false")
     return value
@@ -61,18 +64,20 @@ def lead_folder(transcript):
                 record = json.loads(line)
             except ValueError:   # a line cut off by a crash
                 continue
+            if not isinstance(record, dict):
+                continue
             if record.get("type") == "agent-setting":
                 agent = record.get("agentSetting")
-            elif not folder and record.get("type") in ("user", "assistant") and record.get("cwd"):
+            elif not folder and record.get("type") in ("user", "assistant") and isinstance(record.get("cwd"), str):
                 if str(record.get("entrypoint", "")).startswith("sdk"):   # `claude -p` and the Agent SDK
                     return None
                 folder = record["cwd"]
     return folder if agent in ROLES else None
 
 
-def last_lead(root):
-    """(session id, folder) of the project's most recent Claude lead session, or None."""
-    store = claude_home() / "projects"
+def last_lead(root, home):
+    """(session id, folder) of the project's most recent Claude lead session in this account, or None."""
+    store = home / "projects"
     # Claude names a transcript folder after the working directory and shortens a name over 200 characters.
     name = re.sub(r"[^A-Za-z0-9]", "-", root)[:200]
     found = []
@@ -89,31 +94,69 @@ def last_lead(root):
     return None
 
 
-def claude_home():
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+def claude_account(program):
+    """(config folder, environment that keeps `program` on it): the account whose sessions the launched Claude will see.
+    The one place that decides this; Lonca follows the account that is active and never selects one."""
+    home = os.environ.get("CLAUDE_CONFIG_DIR")
+    if home:
+        return Path(home), {"CLAUDE_CONFIG_DIR": home}
+    helper = shutil.which("omarchy-agent-account-home")
+    if not helper:
+        return Path.home() / ".claude", {}
+    # Omarchy's switcher is a `claude` that sets CLAUDE_CONFIG_DIR when it starts; one found before it on PATH does not switch.
+    if os.path.dirname(shutil.which(program) or "").endswith("/omarchy/agent-accounts/bin"):
+        p = subprocess.run([helper, "claude"], stdout=subprocess.PIPE, text=True)
+        if p.returncode:
+            sys.exit("lonca lead: cannot tell which Claude account is active (omarchy-agent-account-home failed); "
+                     "set CLAUDE_CONFIG_DIR or use lonca lead --new")
+        home = p.stdout.rstrip("\n")
+    if home:
+        return Path(home), {"CLAUDE_CONFIG_DIR": home}
+    # The main account must stay implicit; an empty pin is the switcher's own way to say so.
+    return Path.home() / ".claude", {"OMARCHY_AGENT_CLAUDE_HOME": ""}
 
 
-def open_in(session):
-    """The pid of the running Claude that has this session open, or None."""
-    for path in (claude_home() / "sessions").glob("*.json"):
+def runs_claude(pid, started):
+    """Whether the Claude that wrote its session record at `started` (ms) still runs as `pid`. A crash leaves the record
+    behind, and a program that got the pid afterwards, another Claude too, started after the record was written."""
+    p = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=,args="], stdout=subprocess.PIPE, text=True,
+                       env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"})
+    if "claude" not in p.stdout:
+        return False
+    try:
+        born = calendar.timegm(time.strptime(" ".join(p.stdout.split()[:5]), "%a %b %d %H:%M:%S %Y"))
+        return born <= started / 1000 + 5   # ps rounds, and derives the time from the boot clock
+    except (TypeError, ValueError):
+        return True   # cannot tell: a false "open" costs a flag, a false "closed" costs messages
+
+
+def open_lead(root, home, session):
+    """The pid of a running Claude that has `session` open or is a lead of this project, or None. A lead without a first
+    message has no transcript to resume yet, but Claude's record of open sessions names its agent and folder."""
+    for path in (home / "sessions").glob("*.json"):
         try:
             record = json.loads(path.read_bytes())
-            if record["sessionId"] != session:
-                continue
-            pid = int(record["pid"])
-        except (OSError, ValueError, KeyError, TypeError):
+            pid, folder = int(record["pid"]), record.get("cwd")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-        # A crash leaves the record behind and its pid can go to another program.
-        p = subprocess.run(["ps", "-p", str(pid), "-o", "args="], stdout=subprocess.PIPE, text=True)
-        if "claude" in p.stdout:
-            return pid
+        lead = (record.get("agent") in ROLES and isinstance(folder, str)
+                and not str(record.get("entrypoint", "")).startswith("sdk"))
+        if session and record.get("sessionId") == session or lead and os.path.isdir(folder) and project_root(folder) == root:
+            if runs_claude(pid, record.get("startedAt")):
+                return pid
     return None
+
+
+def bypass(arg):
+    """Whether this word of LONCA_LEAD_CMD makes claude or codex run commands without asking."""
+    return bool(arg.startswith("--dangerously-") or arg in ("--yolo", "--full-auto", "--approve-for-me")
+                or re.search(r"(bypassPermissions|danger-full-access|(^|=|^-a)[\"']?never)[\"']?$", arg))
 
 
 def permission_flags(kind, args, custom):
     flag = SKIP.get(kind)
     if args.permissions == "ask":
-        own = next((a for a in custom if a.startswith("--dangerously-") or a == "--yolo" or a.endswith("bypassPermissions")), None)
+        own = next((a for a in custom if bypass(a)), None)
         if own:
             raise ValueError(f"LONCA_LEAD_CMD itself has {own}; take it out to be asked")
         return []
@@ -127,7 +170,8 @@ def permission_flags(kind, args, custom):
 def add_arguments(parser):
     which = parser.add_mutually_exclusive_group()
     which.add_argument("--new", dest="start", action="store_const", const="new", help="start a new session")
-    which.add_argument("--pick", dest="start", action="store_const", const="pick", help="choose the session in the agent's own resume picker")
+    which.add_argument("--pick", dest="start", action="store_const", const="pick", help="choose the session in the agent's own resume picker (Codex: always, since Lonca cannot tell which "
+                       "of its sessions was the lead or is still open; do not pick one that is open elsewhere)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--skip-permissions", dest="permissions", action="store_const", const="skip",
                       help="run every command without asking (Codex: also without its sandbox), whatever the setting says")
@@ -148,28 +192,31 @@ def lead(args):
     custom = os.environ.get("LONCA_LEAD_CMD", "").split()
     kind = os.path.basename(custom[0]) if custom else "claude"
     permissions = permission_flags(kind, args, custom)
-    resume = []
+    resume, env = [], {}
     if kind == "codex":
-        # Codex looks in the current folder only, and starts a new session when it has none there.
-        resume = {"new": [], "pick": ["resume"]}.get(args.start, ["resume", "--last"])
+        if args.start != "new":
+            resume = ["resume"]
+            print(f"lonca lead: Codex cannot tell which session was the lead: pick it from the sessions of {folder} "
+                  "(not one that is open elsewhere), or use lonca lead --new", file=sys.stderr)
     elif kind == "claude":
         if args.start == "pick":
             resume = ["--resume"]
         elif args.start != "new":
-            last = last_lead(root)
+            home, account = claude_account(custom[0] if custom else "claude")
+            last = last_lead(root, home)
+            pid = open_lead(root, home, last and last[0])
+            if pid:
+                sys.exit(f"lonca lead: this project's lead is already open (process {pid}): go to its terminal, "
+                         "or use lonca lead --new or --pick")
             if last:
                 session, folder = last
-                pid = open_in(session)
-                if pid:
-                    sys.exit(f"lonca lead: this project's last lead session is already open (process {pid}): go to its terminal, "
-                             "or use lonca lead --new or --pick")
-                resume = ["--resume", session]
-            print(f"lonca lead: resuming {session} in {folder}" if last else "lonca lead: no earlier lead session here, starting one",
+                resume, env = ["--resume", session], account
+            print(f"lonca lead: resuming {session} in {folder}" if last else f"lonca lead: no earlier lead session in {home}, starting one",
                   file=sys.stderr)
     elif args.start != "new":
         sys.exit(f"lonca lead: LONCA_LEAD_CMD starts {custom[0]}, and only claude and codex sessions can be resumed; use lonca lead --new")
 
-    env = {"DEJA_POLICY_FILE": tool("deja-scope", folder)}
+    env["DEJA_POLICY_FILE"] = tool("deja-scope", folder)
     if kind == "codex":
         command = custom
         if subprocess.run(["git", "-C", folder, "rev-parse", "--show-toplevel"], capture_output=True).returncode:

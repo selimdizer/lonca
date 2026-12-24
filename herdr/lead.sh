@@ -18,7 +18,13 @@ quoted() { python3 -I -c 'import shlex, sys; print(shlex.join(sys.argv[1:]))' "$
 
 if "$HOME/lonca/bin/lonca-project" --marker "$cwd" >/dev/null; then
   # Resolved here, not in the pane: LONCA_LEAD_CMD is Herdr's, and an error shows before a tab opens.
-  line=$(cd "$cwd" && "$HOME/lonca/bin/lonca" lead --new --print)
+  if ! line=$(cd "$cwd" && "$HOME/lonca/bin/lonca" lead --new --print); then
+    # Nobody sees an action's stderr. Asked again, so the lines above stay free of warnings.
+    rc=0
+    why=$(cd "$cwd" && "$HOME/lonca/bin/lonca" lead --new --print 2>&1) || rc=$?
+    "$H" notification show "Lonca: no lead started" --body "$why" || :
+    exit "$rc"
+  fi
   start "$line"
   exit
 fi

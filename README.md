@@ -416,9 +416,10 @@ skills go in `<project root>/.claude/skills/`, next to the repos rather than ins
 **Starting the lead.** Run `lonca lead` in the project folder or one of its repos. It passes the lead role, its `effort:`, the project's
 `claude_context_window` and its deja scope; Herdr's "start a lead" runs `lonca lead --new`. The model is the one the role file
 or `LONCA_LEAD_CMD` names; a resumed Claude session keeps the model it had. It resumes the newest interactive Claude session
-of the project that ran as the lead, never a lane, checker, headless or plain session, in the folder that session was started in. A session that is
-still open elsewhere is refused, because two terminals on one session lose messages. Codex does not record a role, so with
-`LONCA_LEAD_CMD=codex` it runs `codex resume --last`: the last interactive Codex session started in the current folder, lead or not.
+of the project that ran as the lead, never a lane, checker, headless or plain session, in the folder that session was started in. When a lead of
+the project is still open it refuses, because two terminals on one session lose messages. It looks only at the active Claude
+account: `CLAUDE_CONFIG_DIR`, or the one Omarchy's account switcher selects. Codex records neither a role nor which sessions
+are open, so with `LONCA_LEAD_CMD=codex` it opens Codex's picker for the current folder; do not pick a session that is open elsewhere.
 
 A lead asks before it runs commands, as your agent's own settings say. `lead_skip_permissions = true` in
 `~/.config/lonca/config.toml` starts every lead (Herdr's too) with `--dangerously-skip-permissions`; for Codex that is
