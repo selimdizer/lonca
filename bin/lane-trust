@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""lane-trust <repo root>: accept Claude's folder trust for a repo in ~/.claude.json, so a lane does not wait at the trust prompt."""
+import json
+import sys
+from pathlib import Path
+
+from lonca_plugins import rewrite
+
+FILE, ROOT = Path.home() / ".claude.json", sys.argv[1]
+
+
+def accept(old):
+    try:
+        data = {} if old is None else json.loads(old)
+    except (ValueError, RecursionError):
+        sys.exit(f"lane: invalid JSON in {FILE}; repair it before starting a Claude lane")
+    projects = data.get("projects", {}) if isinstance(data, dict) else None
+    if not isinstance(projects, dict) or not isinstance(projects.get(ROOT, {}), dict):
+        sys.exit(f"lane: invalid project trust data in {FILE}; repair it before starting a Claude lane")
+    project = data.setdefault("projects", {}).setdefault(ROOT, {})
+    if project.get("hasTrustDialogAccepted"):
+        return None
+    project["hasTrustDialogAccepted"] = True
+    return json.dumps(data, indent=2).encode()
+
+
+try:
+    rewrite(FILE, accept)
+except (OSError, ValueError) as error:
+    sys.exit(f"lane: cannot record the folder trust in {FILE}: {error}")
