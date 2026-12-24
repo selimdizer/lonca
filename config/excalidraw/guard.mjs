@@ -1,50 +1,96 @@
-// Loaded into the pinned canvas server with `node --import` (bin/lonca_excalidraw.py). The server has no authentication and
-// answers every origin (`Access-Control-Allow-Origin: *`), so any web page open in the browser could read and change the
-// diagrams. This refuses other origins and rebound host names, names the project the canvas belongs to, keeps the page from
-// loading or sending anything outside, and serves the package's own fonts, which the page would fetch from esm.sh.
-import { createHash } from 'node:crypto';
+// Loaded with `node --import` into the pinned canvas server and its command line (bin/lonca_excalidraw.py). Upstream has no
+// authentication and answers every origin, so any web page or local user could read and change the drawings.
+// The key in LONCA_CANVAS_KEY_FILE never leaves this machine's files: clients send a pass derived from it, and the server
+// proves with it who it is, so a program that took the port learns nothing and cannot pose as the canvas.
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 
-const FONTS = { Excalifont: 'Excalifont-Regular', Virgil: 'Virgil-Regular', Cascadia: 'CascadiaCode-Regular', Liberation: 'LiberationSans-Regular' };
-const SCRIPT = 'window.EXCALIDRAW_ASSET_PATH="/"';
+const { LONCA_CANVAS_KEY_FILE, LONCA_CANVAS_VERSION, EXPRESS_SERVER_URL, PORT } = process.env;
+const KEY = readFileSync(LONCA_CANVAS_KEY_FILE, 'utf8').trim();
+if (KEY.length < 32) throw new Error(`no key in ${LONCA_CANVAS_KEY_FILE}`);
+const sign = text => createHmac('sha256', KEY).update(text).digest('hex');
+const PASS = sign('pass');
+const COOKIE = `lonca_canvas_${PORT}`;   // browsers share cookies between the ports of a host
+
+const FONTS = new Map([['Excalifont', 'Excalifont-Regular'], ['Virgil', 'Virgil-Regular'],
+  ['Cascadia', 'CascadiaCode-Regular'], ['Liberation', 'LiberationSans-Regular']]);
+const SCRIPT = 'window.EXCALIDRAW_ASSET_PATH="/"';   // the page fetches fonts from here instead of esm.sh
 const CSP = [
   "default-src 'self'", `script-src 'self' 'sha256-${createHash('sha256').update(SCRIPT).digest('base64')}' 'wasm-unsafe-eval'`,
   "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "font-src 'self' data:", "connect-src 'self' data: blob:",
   "worker-src 'self' blob:", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
 ].join('; ');
 
-function allowed({ host = '', origin }) {
-  try {
-    const { hostname } = new URL(`http://${host}`);
-    // *.ts.net: the name `tailscale serve` forwards; nobody can point a name there at this machine's loopback address.
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname) && !hostname.endsWith('.ts.net')) return false;
-    return origin === undefined || new URL(origin).host === host;
-  } catch {
-    return false;
-  }
+// The command line and the server talk to this canvas only: an upload has no way out, whatever address it is given.
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(input instanceof Request ? input.url : input);
+  if (url.origin !== new URL(EXPRESS_SERVER_URL).origin) throw new Error(`refused: ${url.origin} is not this project's canvas`);
+  const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
+  headers.set('X-Lonca-Pass', PASS);
+  return realFetch(input, { ...init, headers, redirect: 'error' });
+};
+
+function samePage(req) {
+  const { host = '', origin } = req.headers;
+  const { hostname } = new URL(`http://${host}`);
+  // *.ts.net: the name `tailscale serve` forwards; nobody can point a name there at this machine's loopback address.
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname) && !hostname.endsWith('.ts.net')) return false;
+  if (origin !== undefined && new URL(origin).host !== host) return false;
+  // Images and scripts carry no Origin. A link to the page itself may come from anywhere.
+  if (!['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) return true;
+  return req.method === 'GET' && /^\/(\?|$)/.test(req.url) && req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document';
 }
 
-function send(res, status, type, body) {
-  res.writeHead(status, { 'Content-Type': type });
+const isPass = value => typeof value === 'string' && value.length === PASS.length && timingSafeEqual(Buffer.from(sign(value)), Buffer.from(sign(PASS)));
+
+function hasPass({ headers }) {
+  const cookie = (headers.cookie ?? '').split(';').map(c => c.trim()).find(c => c.startsWith(`${COOKIE}=`));
+  return isPass(headers['x-lonca-pass']) || isPass(cookie?.slice(COOKIE.length + 1));
+}
+
+function send(res, status, type, body, headers = {}) {
+  res.writeHead(status, { 'Content-Type': type, ...headers });
   res.end(body);
+}
+
+/** Answers what the guard itself decides; true means the request goes on to the canvas. */
+function guard(req, res) {
+  if (!samePage(req)) return send(res, 403, 'text/plain', 'Refused: not this canvas\'s own page.\n');
+  const nonce = req.headers['x-lonca-nonce'];
+  if (nonce) {
+    const state = `${PORT}:${process.pid}:${LONCA_CANVAS_VERSION}`;
+    return send(res, 200, 'text/plain', '', { 'X-Lonca-Canvas': state, 'X-Lonca-Proof': sign(`${nonce}:${state}`) });
+  }
+  const url = new URL(req.url, 'http://localhost');
+  if (req.method === 'GET' && url.pathname === '/' && isPass(url.searchParams.get('token'))) {
+    url.searchParams.delete('token');
+    return send(res, 303, 'text/plain', '', { Location: `/${url.search}`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+      'Set-Cookie': `${COOKIE}=${PASS}; HttpOnly; SameSite=Lax; Path=/` });
+  }
+  if (!hasPass(req)) return send(res, 401, 'text/plain', 'Open the full address that `lonca excalidraw open` prints.\n');
+  res.setHeader('Content-Security-Policy', CSP);
+  const root = path.dirname(path.dirname(process.argv[1]));   // <package>/dist/server.js
+  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+    const page = readFileSync(path.join(root, 'dist/frontend/index.html'), 'utf8');
+    return send(res, 200, 'text/html; charset=utf-8', page.replace('<head>', `<head><script>${SCRIPT}</script>`));
+  }
+  const font = FONTS.get(url.pathname.match(/^\/fonts\/(\w+)\//)?.[1]);
+  if (font) return send(res, 200, 'font/ttf', readFileSync(path.join(root, 'assets/fonts', `${font}.ttf`)));
+  return true;
 }
 
 const emit = http.Server.prototype.emit;
 http.Server.prototype.emit = function (event, req, res, ...rest) {
-  if (event === 'upgrade' && !allowed(req.headers)) return res.destroy();
-  if (event !== 'request') return emit.call(this, event, req, res, ...rest);
-  if (!allowed(req.headers)) return send(res, 403, 'text/plain', 'Refused: not this canvas\'s own page.\n');
-  res.setHeader('X-Lonca-Canvas', process.env.LONCA_CANVAS ?? '');
-  res.setHeader('Content-Security-Policy', CSP);
-  const root = path.dirname(path.dirname(process.argv[1]));   // <package>/dist/server.js
-  const { pathname } = new URL(req.url, 'http://localhost');
-  if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
-    const page = readFileSync(path.join(root, 'dist/frontend/index.html'), 'utf8');
-    return send(res, 200, 'text/html; charset=utf-8', page.replace('<head>', `<head><script>${SCRIPT}</script>`));
+  if (event !== 'request' && event !== 'upgrade') return emit.call(this, event, req, res, ...rest);
+  try {
+    if (event === 'request') return guard(req, res) === true ? emit.call(this, event, req, res, ...rest) : true;
+    res.on('error', () => res.destroy());
+    return samePage(req) && hasPass(req) ? emit.call(this, event, req, res, ...rest) : res.destroy();
+  } catch {   // a malformed request ends itself, never the server and the drawings in it
+    if (event === 'request' && !res.headersSent) return send(res, 400, 'text/plain', 'Bad request.\n');
+    return res.destroy();
   }
-  const font = FONTS[pathname.match(/^\/fonts\/(\w+)\//)?.[1]];
-  if (font) return send(res, 200, 'font/ttf', readFileSync(path.join(root, 'assets/fonts', `${font}.ttf`)));
-  return emit.call(this, event, req, res, ...rest);
 };

@@ -40,7 +40,7 @@ Done when a new screenshot shows none of these faults.
 
 ## Show the owner and read their edits
 
-`open` prints the address and the two ways to reach it from another computer. Give the owner those lines; do not run the SSH or Tailscale command yourself.
+`open` prints the address and the two ways to reach it from another computer. Give the owner those lines in the chat; do not run the SSH or Tailscale command yourself. The address holds a token that works as a password: never write it into a file, report, PR, issue or card.
 
 When the owner says they changed something:
 

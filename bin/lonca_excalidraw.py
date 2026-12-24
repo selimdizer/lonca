@@ -3,13 +3,18 @@
 It runs the pinned mcp-excalidraw-server (config/excalidraw) with one port and one data folder per project. `enable` and
 `disable` are in bin/lonca, which owns the project's files; everything here runs in the project's own state."""
 import hashlib
+import hmac
 import http.client
 import os
+import re
+import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -56,27 +61,67 @@ def install():
                 raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    for old in dest.parent.iterdir():   # other versions and broken-off installs; a canvas still running from one restarts at its next command
+        if old != dest and re.fullmatch(r"[0-9a-f]{12}|\.new-\w+", old.name) and not old.is_symlink():
+            shutil.rmtree(old, ignore_errors=True)
 
 
-def canvas_id(root):
-    return hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
+def version():
+    """What a running canvas must report: a Lonca update that changes the package or the guard restarts it."""
+    return hashlib.sha256(b"".join((CONFIG / name).read_bytes() for name in ("package-lock.json", "guard.mjs"))).hexdigest()[:12]
 
 
-def holder(port):
-    """The canvas id that answers on `port`; "" for another program, None when nothing listens."""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def state_folder(root):
+    folder = root / STATE
+    if folder.resolve() != folder:
+        raise ValueError(f"refusing symlink: {folder}")
+    return folder
+
+
+def stored_port(root):
+    """The project's port, None when the canvas is not enabled."""
     try:
-        with opener.open(f"http://127.0.0.1:{port}/health", timeout=5) as answer:
-            return answer.headers.get("X-Lonca-Canvas") or ""
+        return int((state_folder(root) / "port").read_text())
+    except FileNotFoundError:
+        return None
+
+
+def key(root):
+    return (state_folder(root) / "key").read_text().strip()
+
+
+def sign(root, text):
+    return hmac.new(key(root).encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+def holder(root, port):
+    """Who answers on `port`: (pid, version) of this project's canvas, () for any other program, None when nothing listens.
+    The canvas signs a fresh number with the project's key, so another program can neither pose as it nor learn the key."""
+    nonce = secrets.token_hex(16)
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/", headers={"X-Lonca-Nonce": nonce})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as answer:
+            state, proof = answer.headers.get("X-Lonca-Canvas") or "", answer.headers.get("X-Lonca-Proof") or ""
     except urllib.error.URLError as error:
-        return None if isinstance(error.reason, ConnectionRefusedError) else ""
+        return None if isinstance(error.reason, ConnectionRefusedError) else ()
     except (OSError, http.client.HTTPException):
-        return ""
+        return ()
+    try:
+        if not hmac.compare_digest(proof.encode(), sign(root, f"{nonce}:{state}").encode()):
+            return ()
+    except FileNotFoundError:   # no key: nothing here can be ours
+        return ()
+    its_port, pid, its_version = state.split(":")
+    return (int(pid), its_version) if int(its_port) == port else ()
 
 
-def bindable(port):
+def free(port):
+    """Nothing listens on `port`, on this address or on all of them. No SO_REUSEADDR: with it macOS lets two programs share a port."""
     with socket.socket() as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.settimeout(2)
+        if s.connect_ex(("127.0.0.1", port)) == 0:
+            return False
+    with socket.socket() as s:
         try:
             s.bind(("127.0.0.1", port))
         except OSError:
@@ -84,18 +129,16 @@ def bindable(port):
     return True
 
 
-def choose_port(root):
-    """Keep the project's port unless another program holds it. A new one is below the ports systems hand out by themselves."""
-    path = root / STATE / "port"
-    me = canvas_id(root)
-    if path.exists() and holder(int(path.read_text())) in (me, None):
-        return int(path.read_text())
-    first = int(me, 16) % 10000
+def choose_port(root, taken):
+    """Keep the project's port unless another program holds it or it is in `taken`, the ports of the other projects.
+    A new one is below the ports systems hand out by themselves. The caller holds the registry lock until it is stored."""
+    port = stored_port(root)
+    if port and port not in taken and holder(root, port) != ():
+        return port
+    first = int(hashlib.sha256(os.fsencode(root)).hexdigest(), 16) % 10000
     for n in range(100):
         port = 20000 + (first + n) % 10000
-        if bindable(port):
-            (root / STATE).mkdir(mode=0o700, parents=True, exist_ok=True)
-            path.write_text(f"{port}\n")
+        if port not in taken and free(port):
             return port
     raise ValueError("no free port for the canvas between 20000 and 29999")
 
@@ -113,10 +156,8 @@ def canvas_env(root, port):
         EXPRESS_SERVER_URL=f"http://127.0.0.1:{port}",   # the server it starts binds this address
         EXCALIDRAW_DATA_DIR=str(root / STATE / "data"),
         LOG_FILE_PATH=str(root / STATE / "canvas.log"),
-        LONCA_CANVAS=canvas_id(root),
-        # Uploads stay off also for a path this command does not know: port 9 (discard) answers nothing.
-        EXCALIDRAW_SHARE_UPLOAD_URL="http://127.0.0.1:9/",
-        EXCALIDRAW_SHARE_BASE_URL="http://127.0.0.1:9",
+        LONCA_CANVAS_KEY_FILE=str(root / STATE / "key"),
+        LONCA_CANVAS_VERSION=version(),
         NODE_OPTIONS=f"--import={(CONFIG / 'guard.mjs').as_uri()}")
     for name in ("EXCALIDRAW_NO_AUTOSTART", "ENABLE_CANVAS_SYNC"):
         env.pop(name, None)
@@ -128,10 +169,32 @@ def tool():
 
 
 def stop(root):
-    """Stop the project's canvas if it runs."""
-    path = root / STATE / "port"
-    if path.exists() and holder(int(path.read_text())) == canvas_id(root):
-        subprocess.run([*tool(), "stop"], env=canvas_env(root, int(path.read_text())), check=True, stdout=subprocess.DEVNULL)
+    """Stop the project's canvas by the pid it signed, so it works without Node and after the package is gone.
+    Returns why it may still run, None when it does not: the caller decides, and removing a project goes on."""
+    try:
+        port = stored_port(root)
+        found = holder(root, port) if port else None
+        if found is None:
+            return None
+        if not found:
+            return f"port {port} does not answer as this project's canvas; nothing was stopped"
+        os.kill(found[0], signal.SIGTERM)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if holder(root, port) is None:
+                return None
+            time.sleep(0.1)
+        return f"the canvas (pid {found[0]}) did not stop within 10 s"
+    except (OSError, ValueError) as error:
+        return f"cannot stop the canvas: {error}"
+
+
+def forget(root):
+    """Turn the project's canvas off: its address and key go, its drawings stay."""
+    folder = root / STATE
+    if folder.resolve() == folder:
+        for name in ("port", "key"):
+            (folder / name).unlink(missing_ok=True)
 
 
 def main(argv):
@@ -144,21 +207,28 @@ def main(argv):
     if any(a == "--url" or a.startswith("--url=") for a in argv):
         sys.exit("lonca excalidraw: --url is off: a project has one canvas")
     root = project_root()
-    if not (root / STATE / "port").exists():
+    port = stored_port(root)
+    if not port:
         sys.exit(f"lonca excalidraw: not enabled for {root}; the lead or owner runs: lonca excalidraw enable")
+    if action == "stop":
+        problem = stop(root)
+        return sys.exit(f"lonca excalidraw: {problem}" if problem else None)
     if not installed().is_dir():
         sys.exit("lonca excalidraw: this Lonca version pins another canvas version; the lead or owner runs: lonca excalidraw enable")
-    port = int((root / STATE / "port").read_text())
-    if holder(port) not in (canvas_id(root), None):
+    found = holder(root, port)
+    if found == ():
         sys.exit(f"lonca excalidraw: another program holds port {port}; the lead or owner runs `lonca excalidraw enable` for a new one")
+    if found and found[1] != version() and (problem := stop(root)):   # started before a Lonca update: the next line starts the new one
+        sys.exit(f"lonca excalidraw: {problem}")
     env = canvas_env(root, port)
     if action == "open":
         subprocess.run([*tool(), "start"], env=env, check=True, stdout=subprocess.DEVNULL)
-        host = socket.gethostname()
-        print(f"http://127.0.0.1:{port}\n\n"
-              f"From a browser on another computer, run one of these; the canvas has no password, so never open the port itself:\n"
-              f"  there: ssh -N -L {port}:127.0.0.1:{port} {host}      then open the address above\n"
-              f"  here:  tailscale serve --bg --https={port} http://127.0.0.1:{port}      every device your tailnet lets in can then draw")
+        query = "/?token=" + sign(root, "pass")
+        print(f"http://127.0.0.1:{port}{query}\n\n"
+              f"The token lets a browser in once and is as good as a password: do not put this address in a file, a PR or a chat with others.\n"
+              f"From a browser on another computer, run one of these; never open the port itself:\n"
+              f"  there: ssh -N -L {port}:127.0.0.1:{port} {socket.gethostname()}      then open the address above\n"
+              f"  here:  tailscale serve --bg --https={port} http://127.0.0.1:{port}      then open the https address it prints, with {query[:8]}... from above")
         return
     if action == "save":
         if len(argv) != 2:

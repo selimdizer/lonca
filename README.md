@@ -394,13 +394,19 @@ lonca excalidraw help          # the drawing commands agents use
 - **Per project.** Each project has its own port and data folder (`<project root>/.lonca/excalidraw/`), and a command refuses a port that
   another project's canvas holds. `enable` adds an `excalidraw` skill for the project's Claude and Codex sessions; it adds no MCP server,
   whose 27 tools would fill every session's context. The package itself is installed once, in `~/.local/share/lonca/excalidraw/`.
-- **Who can reach it.** It listens on 127.0.0.1 only and has no password: every user and program on the machine can use it, and with
-  `tailscale serve` everyone your tailnet lets in. Upstream answers any web page; `config/excalidraw/guard.mjs` refuses other origins and host names.
-- **Nothing leaves the machine.** `share` is refused and its upload address points nowhere. The page may load and send nothing outside
-  itself: fonts come from the package instead of esm.sh, so Nunito, Lilita One, Comic Shanns and Chinese, Japanese and Korean text show in a system font.
+- **Who can reach it.** It listens on 127.0.0.1 only, and `config/excalidraw/guard.mjs` answers only who has the canvas's token: the address
+  `open` prints carries it once and leaves a cookie, and the commands send it by themselves. Treat that address as a password. Requests from
+  other web pages are refused with the cookie too; the host names it accepts are this machine's own and `*.ts.net` (for `tailscale serve`).
+  Browsers send cookies to every port of a host, so a program you open at another `127.0.0.1` port can see this one.
+- **Nothing leaves the machine.** `share` is refused, and the package's code can call no address but the canvas. The page may load and send
+  nothing outside itself: fonts come from the package instead of esm.sh, so Nunito, Lilita One, Comic Shanns and Chinese, Japanese and Korean text show in a system font.
 - **In Herdr.** Its app has no web view, so the canvas opens in your browser: click the address `open` prints.
 - **Slides.** Put each slide in a frame, export the frames as SVG and use them in Slidev or Marp.
 - An SVG carries its whole font (about 220 KB), so commit a diagram when it is settled, not after every change.
+- **Turning it off.** `disable` and `lonca remove` stop the canvas and keep its drawings in `.lonca/excalidraw/`, still hidden from Git; delete
+  that folder yourself when you do not need them. `enable` replaces the package (about 70 MB) of an older Lonca version, and uninstall removes it.
+- **Known advisories.** `npm audit` lists five high ones in the package's dependencies, without a fixed release: four concern an MCP HTTP server
+  that is never started, and `zod` and `parse5` can be made to use too much memory or CPU by a client that has the token.
 
 ### Questions for the owner
 
@@ -717,7 +723,7 @@ In a Claude Code session with the Lonca plugin, the messages that Lonca's tools 
 ```
 
 Uninstall restores the registered projects, removes installed tool links and timers, and cleans up
-legacy harness settings and migration backups. Your checkout, memory and private extensions stay in place.
+legacy harness settings, the drawing canvas's package and migration backups. Your checkout, memory and private extensions stay in place.
 
 ## FAQ
 
