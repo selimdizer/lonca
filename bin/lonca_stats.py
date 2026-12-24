@@ -1,5 +1,5 @@
 """`lonca stats leads`: lead turns and their list-price cost per day, from Claude Code's transcripts. Prints numbers only."""
-import argparse, collections, json, os, sys
+import argparse, collections, json, os, re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -40,8 +40,8 @@ def automatic(text, origin, meta):
 
 
 def lead_turns(path):
-    """{message id: turn} of a lead's transcript, {} for any other session."""
-    turns, lead, auto = {}, False, False
+    """{message id: reply} of a lead's transcript, {} for any other session. The first reply after a message to the lead opens a turn."""
+    turns, lead, auto, opens = {}, False, False, True
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             if not any(k in line for k in ('"assistant"', '"user"', "queued_command", '"agent-setting"')):
@@ -55,12 +55,12 @@ def lead_turns(path):
                 lead = lead or str(o.get("agentSetting", "")).split(":")[-1] == "lead"
             elif kind == "user" and not o.get("isCompactSummary"):
                 started = automatic(words(o["message"].get("content")), (o.get("origin") or {}).get("kind"), o.get("isMeta"))
-                auto = auto if started is None else started
+                auto, opens = (auto, opens) if started is None else (started, True)
             elif kind == "attachment" and (o.get("attachment") or {}).get("type") == "queued_command":
                 a = o["attachment"]
                 origin = (a.get("origin") or {}).get("kind") or a.get("commandMode")
                 started = automatic(words(a.get("prompt")), origin, a.get("isMeta"))
-                auto = auto if started is None else started
+                auto, opens = (auto, opens) if started is None else (started, True)
             elif kind == "assistant" and (u := o["message"].get("usage")) and o["message"].get("model") != "<synthetic>":
                 m = o["message"]
                 written = u.get("cache_creation_input_tokens") or 0
@@ -68,20 +68,22 @@ def lead_turns(path):
                 used = [u.get("input_tokens") or 0, written - hour, hour, u.get("cache_read_input_tokens") or 0, u.get("output_tokens") or 0]
                 day = datetime.fromisoformat(o["timestamp"].replace("Z", "+00:00")).astimezone().date().isoformat()
                 # one reply is logged once per content block, its output count growing
-                t = turns.setdefault(m.get("id") or o.get("uuid"), {"day": day, "model": m.get("model", "?"), "auto": auto, "used": used})
+                t = turns.setdefault(m.get("id") or o.get("uuid"), {"day": day, "model": m.get("model", "?"), "auto": auto, "opens": opens, "used": used})
+                opens = False
                 t["used"] = [max(a, b) for a, b in zip(t["used"], used)]
     return turns if lead else {}
 
 
 def main(argv):
-    p = argparse.ArgumentParser(prog="lonca stats", description="Lead turns and their cost at list price per day. A lead is a Claude Code "
+    p = argparse.ArgumentParser(prog="lonca stats", description="Lead turns, model replies and their cost at list price per day. "
+                                "A turn starts at each message to the lead, typed or queued; automatic: not from the owner. A lead is a Claude Code "
                                 "session started with the lead agent; its subagents, lanes and leads on other CLIs are not counted.")
     p.add_argument("what", choices=["leads"])
     p.add_argument("--since", type=date.fromisoformat, default=date.today() - timedelta(days=13), help="YYYY-MM-DD, default: the last 14 days")
     args = p.parse_args(argv)
     since, root = args.since.isoformat(), Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
     files = [(f.stat().st_mtime, f) for f in root.glob("*/*.jsonl")]
-    turns, days, unpriced = {}, collections.defaultdict(lambda: [0, 0, 0.0]), collections.Counter()
+    turns, days, unpriced = {}, collections.defaultdict(lambda: [0, 0, 0, 0.0]), collections.Counter()
     for changed, f in sorted(files):
         if date.fromtimestamp(changed).isoformat() >= since:
             turns = {**lead_turns(f), **turns}   # a resumed session repeats earlier replies: the first file keeps them
@@ -92,11 +94,13 @@ def main(argv):
         if rates is None:
             unpriced[t["model"]] += 1
         for row in (days[t["day"]], days["total"]):
-            row[0] += 1
-            row[1] += t["auto"]
-            row[2] += sum(n * r for n, r in zip(t["used"], rates or (0,) * 5)) / 1e6
-    print(f"{'day':<10} {'turns':>7} {'automatic':>9} {'usd':>9}")
+            row[0] += t["opens"]
+            row[1] += t["opens"] and t["auto"]
+            row[2] += 1
+            row[3] += sum(n * r for n, r in zip(t["used"], rates or (0,) * 5)) / 1e6
+    print(f"{'day':<10} {'turns':>7} {'automatic':>9} {'replies':>8} {'usd':>9}")
     for day in sorted(days):   # "total" sorts after every date
-        print(f"{day:<10} {days[day][0]:>7} {days[day][1]:>9} {days[day][2]:>9.2f}")
+        turned, auto, replies, usd = days[day]
+        print(f"{day:<10} {turned:>7} {auto:>9} {replies:>8} {usd:>9.2f}")
     if unpriced:
-        print("no price known, counted as 0: " + ", ".join(f"{m} ({n} turns)" for m, n in sorted(unpriced.items())), file=sys.stdout)
+        print("no price known, counted as 0: " + ", ".join(f"{m if re.fullmatch(r'[A-Za-z0-9._-]+', m) else '?'} ({n} replies)" for m, n in sorted(unpriced.items())))
