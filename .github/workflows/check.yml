@@ -46,6 +46,8 @@ jobs:
           python3 .github/per-project.py
       - name: lonca doctor (healthy and broken homes - tools, links, hooks, timers, checkout, plugin version)
         run: python3 .github/doctor.py
+      - name: lonca lead (which session it resumes, flags, permission setting, Codex, Herdr action)
+        run: python3 .github/lead-start.py
       - name: Survey fixes (card slug, memory group, rmtemp, lane memory cap)
         run: python3 .github/small-fixes.py
       - name: Project job boundaries
@@ -260,6 +262,7 @@ jobs:
           python3 .github/machine-load.py --smoke
           python3 .github/small-fixes.py
           python3 .github/plugin-records.py
+          python3 .github/lead-start.py
           python3 .github/gh-wait.py
       - name: lonca doctor (launchd timers stubbed)
         run: python3 .github/doctor.py
