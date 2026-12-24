@@ -587,6 +587,11 @@ def force_with_lease_check():
     switch_check("allow_force_with_lease", "false", "no lane starts")
 
 
+def close_done_lanes_check():
+    print("close_done_lanes (a lane's terminal closes after its DONE)")
+    switch_check("close_done_lanes", "true", "no lane closes on DONE")
+
+
 def lead_permissions_check():
     print("lonca lead")
     from lonca_lead import SETTING, skip_setting
@@ -649,6 +654,7 @@ def doctor():
     boards_check()
     lane_approve_check()
     force_with_lease_check()
+    close_done_lanes_check()
     lead_permissions_check()
     checkout_check()
     plugin_check()

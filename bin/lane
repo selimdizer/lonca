@@ -35,6 +35,8 @@
 #     the last report and the branch's commits as context. The agent and its recorded helper models are re-checked against the
 #     project's allowed_providers (refused with the handoff command when they no longer pass); helpers named here, before or
 #     after --agent, are written back to the lane record
+#   lane --resume <name> --message <text>
+#     the text is its first prompt instead (what `tell` does with a message for a paused lane)
 #   lane --resume <name> --agent <agent> [--slow ...] [--smol ...] [<fix-file>]
 #     the lane's own agent cannot go on (quota, credit, account switch, provider down): the same worktree and branch go to
 #     another agent as a NEW session. A paused, stuck or gone lane works; an agent that is still working is refused (an idle live
@@ -82,13 +84,14 @@ done
 case ${1:-} in -h|--help|"") sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;; esac
 [ $read = 0 ] || [ $review = 0 ] || { echo "lane: --read and --review are one or the other" >&2; exit 2; }
 if [ "${1:-}" = --resume ]; then
-  shift; newagent=; rname= fix=
-  usage="usage: lane --resume <name> [--agent <agent>] [--slow <provider/model>] [--smol <provider/model>] [<fix-file>]   (lane --help)"
+  shift; newagent=; rname= fix= message=
+  usage="usage: lane --resume <name> [--agent <agent>] [--slow <provider/model>] [--smol <provider/model>] [<fix-file> | --message <text>]   (lane --help)"
   while [ $# -gt 0 ]; do
     case $1 in
       --agent) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; newagent=$2; shift 2 ;;
       --slow)  [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; slow=$2; shift 2 ;;
       --smol)  [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; smol=$2; shift 2 ;;
+      --message) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; message=$2; shift 2 ;;
       --*) echo "lane --resume: unknown option $1 ($usage)" >&2; exit 2 ;;
       *) if [ -z "$rname" ]; then rname=$1
          elif [ -z "$fix" ]; then fix=$1
@@ -97,6 +100,7 @@ if [ "${1:-}" = --resume ]; then
     esac
   done
   [ -n "$rname" ] || { echo "$usage" >&2; exit 2; }
+  [ -z "$fix" ] || [ -z "$message" ] || { echo "$usage" >&2; exit 2; }
   [ -z "$fix" ] || [ -f "$fix" ] || { echo "lane --resume: no fix file $fix" >&2; exit 1; }
   [ -z "$fix" ] || fix=$(realpath "$fix")
   info=$(python3 "$(dirname "$(realpath "$0")")/lane-pause" info "$rname" ${newagent:+--handoff "$newagent"}) || exit 1
@@ -110,6 +114,7 @@ if [ "${1:-}" = --resume ]; then
   resume=1 browser=$r_browser repo=$r_repo branch=$r_branch agent=$r_agent brief=$r_brief result=$r_result base=$r_base name=$r_name
   # The message is the agent's first prompt, never typed into a box that may not take text yet (lonca#1557).
   if [ -n "$fix" ]; then msg="Your lead resumed you for a fix round. Read $fix and fix what it lists in this worktree. Then update your report at $result and send DONE as before."
+  elif [ -n "$message" ]; then msg=$message
   else msg="Your lead resumed you. Continue the lane; when you are done update your report at $result and send DONE as before."; fi
 else
 newagent=
@@ -309,6 +314,28 @@ check_worktree_path() {
     *) echo "lane: worktree destination is outside $worktree_root ($1)" >&2; exit 1 ;;
   esac
 }
+# A paused lane whose worktree is gone: made again at the same path, from the local or the pushed branch, whichever is ahead.
+if [ $resume = 1 ] && [ ! -e "$r_worktree" ] && [ ! -L "$r_worktree" ]; then
+  check_worktree_path "$r_worktree"
+  git -C "$repo" -c gc.worktreePruneExpire=never fetch -q origin || echo "lane --resume: WARNING: could not fetch origin; using what this clone already has" >&2
+  git -C "$repo" worktree remove -- "$r_worktree" 2>/dev/null || true   # Git may still list the missing folder
+  mkdir -p "$(dirname "$r_worktree")"
+  made=0
+  if git -C "$repo" show-ref -q --verify "refs/heads/$branch"; then
+    from=$branch local=refs/heads/$branch pushed=refs/remotes/origin/$branch
+    if git -C "$repo" show-ref -q --verify "$pushed" && ! git -C "$repo" merge-base --is-ancestor "$pushed" "$local"; then
+      git -C "$repo" merge-base --is-ancestor "$local" "$pushed" ||
+        { echo "lane --resume: the worktree $r_worktree of $name is gone, and its branch $branch and origin/$branch have diverged: bring them together first (git -C $repo log --oneline --left-right $branch...origin/$branch)" >&2; exit 1; }
+      from=origin/$branch; git -C "$repo" branch -q -f --no-track "$branch" "$pushed" >&2 || made=1
+    fi
+    [ $made = 1 ] || add_worktree -q "$r_worktree" "$branch" >&2 || made=1
+  elif git -C "$repo" show-ref -q --verify "refs/remotes/origin/$branch"; then
+    from=origin/$branch; add_worktree -q "$r_worktree" -b "$branch" "$from" >&2 || made=1
+  else echo "lane --resume: the worktree $r_worktree of $name is gone and its branch $branch is neither here nor on origin" >&2; exit 1; fi
+  [ $made = 0 ] && python3 "$(dirname "$(realpath "$0")")/lane-pause" rehomed "$name" ||
+    { echo "lane --resume: could not make the missing worktree $r_worktree of $name again from $from" >&2; exit 1; }
+  echo "lane --resume: the worktree of $name was gone; made again from $from ($(git -C "$r_worktree" rev-parse --short HEAD))" >&2
+fi
 if [ $resume = 1 ] && [ -z "$r_session" ]; then   # no session to pick up: a new one, told what happened
   [ -f "$brief" ] || { echo "lane --resume: its session cannot be resumed and the brief $brief is gone" >&2; exit 1; }
   if [ -n "$newagent" ]; then
@@ -592,7 +619,7 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
       if [ -n "$r_session" ]; then   # the CLI ended at once: its session is gone or stale; the documented fallback is a new session
         echo "lane --resume: $name ended at once: session $r_session could not be resumed; starting a NEW session" >&2
         hc rm "$name" >/dev/null 2>&1; python3 "$pause" forget "$name"
-        exec "$0" --resume "$name" ${fix:+"$fix"}
+        exec "$0" --resume "$name" ${fix:+"$fix"} ${message:+--message "$message"}
       fi
       python3 "$pause" abort "$name"
       echo "lane: $name ended before it was ready: it stays paused (hc read $name; lane --resume $name tries again)" >&2; exit 1

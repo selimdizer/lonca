@@ -13,7 +13,8 @@ FOLLOW = 3600   # seconds --follow runs
 # them against what lane-watch sends.
 WORD = r"[\w@%+=:,./-]+"   # what shlex.join leaves unquoted
 READY = rf"[\w.-]+#\d+ head [0-9a-f]{{7,40}} — checks complete for this head \(lane [\w.-]+\)\. Run: merge-pr {WORD} \d+ {WORD} {WORD}"
-NOTES = {"paused": re.compile(r"paused ([\w.-]+): lane --resume \1 <fix-file>", re.A),
+PAUSED = "paused {}: lane --resume {} <fix-file>"   # lane-watch's note; {}: the lane's name
+NOTES = {"paused": re.compile(PAUSED.format(r"([\w.-]+)", r"\1"), re.A),
          "ready-in-fix-round": re.compile(rf"READY \(fix round running\): {READY}", re.A)}
 REPEATABLE = re.compile(f"READY: {READY}", re.A)   # the same words about the same head; any other repeat can be a new event
 LONGEST = 1000
