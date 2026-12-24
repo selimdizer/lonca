@@ -26,6 +26,12 @@ def fail(kind, code):
     print(json.dumps({"error": {"kind": kind, "message": kind}}), file=sys.stderr); sys.exit(code)
 def find(who):
     return next((t for t in terms if who in (t["name"], t["address"])), None) or fail("not_found", 3)
+if a[0] == "get" and (home / "closing.json").exists():   # the lane is closed while its caller looks: marked first, then its terminal goes
+    c = json.loads((home / "closing.json").read_text())
+    if a[1] == c["name"]:
+        (home / "closing.json").unlink()
+        Path(c["state"]).write_text(json.dumps({**json.loads(Path(c["state"]).read_text()), "paused": True, "done_closed": True}))
+        terms = [t for t in terms if t["name"] != c["name"]]; keep()
 if a[0] == "ls":
     print(json.dumps({"terminals": terms}))
 elif a[0] == "get":
@@ -268,6 +274,33 @@ marker.write_text('name = "demo"\n')
 before = len(calls())
 assert "closed the terminal of" in run(BIN / "lane-watch").stdout and lane.state["paused"]
 assert not [c for c in calls()[before:] if c["argv"][0] == "send"]
+
+# lane-watch removes the pushed worktree of a lane whose terminal died (a bare `hc kill` + `hc rm` looks like that), never that of
+# a closed one, also when it is closed while lane-watch looks. The lanes are older than its 10 min grace for fresh starts.
+def aged(tag):
+    lane = Lane(tag, "idle")
+    f = Path(f"{lane.result}.lane.json")
+    f.write_text(json.dumps({**json.loads(f.read_text()), "started": time.time() - 3600}))
+    return lane
+
+
+marker.write_text('name = "demo"\nclose_done_lanes = false\n')   # only the steps below stop a terminal
+died, raced = aged("died"), aged("raced")
+for lane in (died, raced):
+    put(LEAD, lane.term)
+    lane.done()
+put(LEAD, raced.term)
+(home / "closing.json").write_text(json.dumps({"name": raced.name, "state": str(raced.state_file)}))
+marker.write_text('name = "demo"\n')
+closed = aged("closed")
+put(LEAD, closed.term, raced.term)
+closed.done()
+closed.wait_closed()
+out = run(BIN / "lane-watch").stdout
+assert not (home / "closing.json").exists() and raced.state["paused"], raced.state
+assert closed.wt.is_dir() and closed.temp.is_dir() and raced.wt.is_dir() and raced.temp.is_dir(), out
+if Path("/proc").is_dir():
+    assert not died.wt.exists() and f"removed worktree {died.wt}" in out, out
 
 # a closed lane that left nothing behind is cleaned up 10 min after its report, as an open one is
 lane = Lane("empty", "idle", work=False)
