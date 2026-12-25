@@ -4,7 +4,7 @@
 
 ## Risk tiers
 
-A script reads the diff and sets the risk tier (docs/tests = low, auth/payments/migrations/CI/dependencies = high, the rest medium). Low needs fewer checks, and you choose per project which tiers merge themselves (none, low, medium or all). Other PRs wait for your approval in chat; the lead runs `merge-pr` only after it.
+A script reads the diff and sets the risk tier (docs/tests = low, auth/payments/migrations/CI/dependencies = high, the rest medium). Low needs fewer checks, and you choose per project which tiers merge themselves (`auto_merge`: `off`, `low`, `medium` or `all`). Other PRs wait for your approval in chat; the lead runs `merge-pr` only after it.
 
 ## What merge-pr refuses
 

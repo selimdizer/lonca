@@ -297,12 +297,12 @@ All keys, agent files, roles and project isolation: [Configuration](docs/configu
 | `lonca lead`, `init`, `status`, `remove`, `migrate` | start a lead; set up, inspect and undo a project |
 | `lonca questions`, `digest`, `tasks`, `inbox`, `stats leads`, `excalidraw` | what a lead and you keep track of ([Everyday use](#everyday-use)) |
 | `lonca doctor` | a read-only check of the installation, with one fix line per problem |
-| `lonca cleanup-merged`, `prune-plugins`, `ai-cleanup` | [clean up](docs/maintenance.md#worktree-cleanup) worktrees, temp folders and plugin records |
+| `lonca cleanup-merged`, `lonca prune-plugins`, `ai-cleanup` | [clean up](docs/maintenance.md#worktree-cleanup) worktrees, temp folders and plugin records |
 | `lonca redact` | [remove a secret](docs/guards.md#secrets-in-lane-reports-and-diffs) from a report or transcript |
 | `lane`, `lanes`, `tell`, `lane-done`, `lonca-role` | [start, list, message and check lanes](docs/lanes.md) |
 | `leads` | list the open leads, or [ask and notify them](docs/configuration.md#each-project-sees-only-itself) |
 | `merge-pr`, `merge-evidence`, `gh-wait-comments` | [merge](docs/merging.md) |
-| `test-slot` | [take turns](#test-slots-and-shared-resources) with heavy suites |
+| `~/lonca/bin/test-slot` | [take turns](#test-slots-and-shared-resources) with heavy suites |
 
 ## Test slots and shared resources
 
