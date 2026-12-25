@@ -599,6 +599,18 @@ def lead_permissions_check():
         fail(str(error), "by hand: correct it; `lonca lead` refuses to start until then")
 
 
+def old_logins_check():
+    print("lonca account")
+    from lonca_accounts import old_unfinished
+    try:
+        for path in old_unfinished():
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(path.lstat().st_mtime))
+            info(f"{path}, last changed {when}, can hold a login: an older Lonca's unfinished file, or your own copy. "
+                 f"Lonca never removes it; if you do not need it: rm -- {q(path)}")
+    except OSError as error:
+        info(f"could not look for unfinished login files: {error}")
+
+
 def doctor():
     tools_check()
     providers_check()
@@ -611,6 +623,7 @@ def doctor():
     force_with_lease_check()
     close_done_lanes_check()
     lead_permissions_check()
+    old_logins_check()
     checkout_check()
     plugin_check()
     from lonca_health import report as health_report

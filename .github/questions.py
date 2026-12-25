@@ -68,6 +68,13 @@ with tempfile.TemporaryDirectory() as tmp:
                                 env=lane, capture_output=True, text=True)
         assert inside.returncode == 0, inside
     assert q(asked).count(" by “shop-fix-page” · ") == 3, q(asked)
+    # Nor does one that also left its parents: the session leader still carries the lane. $(…) waits for it, the sleep lets its parent end first.
+    if sys.platform == "linux":
+        away = """echo "$( (env -i PATH="$PATH" HOME="$HOME" sh -c 'sleep 1; exec "$@"' sh "$@" 2>&1 &) )" """
+        for who, env in (("“shop-fix-page”", lane), ("lead", dict(os.environ))):
+            left = subprocess.run(["sh", "-c", away, "sh", LONCA, "questions", "add", asked, "--by", "lead", "--title", "Away?", *WHY],
+                                  env=env, capture_output=True, text=True, start_new_session=True)
+            assert left.stdout.startswith("Q-") and f" by {who} · " in q(asked).split("Away?")[-1], (who, left, q(asked))
     q("add", root, "--by", "lead", "--title", "x", *WHY, env=dict(os.environ, LONCA_LANE="lane\nAsked: x"), ok=False)   # no lane has such a name
     q("add", root, "--title", "x", *WHY, ok=False)   # outside a lane nobody else knows who asks
 

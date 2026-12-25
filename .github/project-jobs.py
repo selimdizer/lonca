@@ -2001,6 +2001,8 @@ tree([(25, 26, b"A=1\\0"), (26, 27, b"A=1\\0"), (27, 1, b"A=1\\0")])
 tree([(35, 1, b"A=1\\0")])   # detached: only its session leader still leads to the agent
 tree([(45, 46, b"MY_CLAUDECODE=1\\0"), (46, 1, b"A=1\\0")])   # the owner's shell
 print(json.dumps([bool(agent_session(fake, *p)) for p in ((20, 20), (25, 25), (35, 20), (45, 45), (50, 45), (90, 90), (97, 97), (85, 85))] + [lane_ancestor(fake, 20)]))
+from lonca_registry import own_lane   # (parent, session leader): attached, detached with only the leader in the lane, the lead, a leader that is gone
+print(json.dumps([own_lane(fake, *p) for p in ((50, 45), (35, 50), (35, 45), (45, 45), (35, 999))]))
 # no /proc, as on macOS: `ps` names the programs above, by their whole path there
 import lonca_registry
 ps = fake / "ps"
@@ -2034,9 +2036,10 @@ print(json.dumps(bool(agent_session(gone, 13, 13))))
 """
     fake = home / "fakeproc"
     fake.mkdir()
-    lanes, agents, mac, no_ps = map(json.loads, run("python3", "-c", walk, str(BIN), str(fake)).splitlines())
+    lanes, agents, own, mac, no_ps = map(json.loads, run("python3", "-c", walk, str(BIN), str(fake)).splitlines())
     assert lanes == [True, False, False, False, False, False, False, True, False], lanes
     assert agents == [True, True, True, False, True, False, True, True, False], agents
+    assert own == ["lane-x", "lane-x", None, None, None], own
     assert mac == [True] * 5 + [False] * 6 and no_ps is False, (mac, no_ps)
     # an hc that does not answer is unknown, never "the terminal is gone"
     cwt, ctemp = new_lane("hung")

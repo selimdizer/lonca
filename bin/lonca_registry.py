@@ -130,9 +130,12 @@ def in_agent():
     return not known or (term.get("labels") or {}).get("lonca.role") == "lead"
 
 
-def own_lane():
-    """The name of the lane we run in; "" when it cannot be told. The process above us goes first: a command can change its own variable."""
-    return lane_above() or os.environ.get("LONCA_LANE", "")
+def own_lane(proc=Path("/proc"), pid=None, leader=None):
+    """The name of the lane we run in; None outside one, "" when it cannot be told. The processes above us go first: a command can change
+    its own variable. Then the session leader, as in agent_session."""
+    found = [lane_above(proc, os.getppid() if pid is None else pid), lane_above(proc, os.getsid(0) if leader is None else leader),
+             os.environ.get("LONCA_LANE") or None]
+    return next(filter(None, found), None if found == [None] * 3 else "")
 
 
 def lane_names(root):
