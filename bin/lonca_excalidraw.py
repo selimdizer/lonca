@@ -225,9 +225,12 @@ def stop(root):
         if not found:
             return f"{foreign(port)}; nothing was stopped"
         os.kill(found[0], signal.SIGTERM)
+        # Its end, not its closed port: with a page open it lives on for some seconds and keeps the drawings locked.
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            if holder(root, port) is None:
+            try:
+                os.kill(found[0], 0)
+            except ProcessLookupError:
                 return None
             time.sleep(0.1)
         return f"the canvas (pid {found[0]}) did not stop within 10 s"

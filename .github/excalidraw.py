@@ -218,6 +218,14 @@ with tempfile.TemporaryDirectory() as tmp:
         fresh = request(port, again[len(own):])[1]["Set-Cookie"].split(";")[0]
         assert b"Shop" in request(port, Cookie=fresh)[2]
 
+        # with a page open the server closes its port first and lives on for a moment: `stop` waits for its end, or the next start fails
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as page:
+            page.sendall((f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {own}\r\nCookie: {fresh}\r\nConnection: Upgrade\r\n"
+                          "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").encode())
+            assert b" 101 " in page.recv(1024)
+            draw("stop", cwd=shop)
+            assert "Shop" in draw("describe", cwd=shop)
+
         # a canvas started before a Lonca update is replaced at the next command
         draw("stop", cwd=shop)
         subprocess.run(["node", tool, "start"], env={**direct, "LONCA_CANVAS_VERSION": "0" * 12}, check=True, capture_output=True)
