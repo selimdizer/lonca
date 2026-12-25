@@ -47,7 +47,7 @@ Not reproduced: the "This session belongs to another account" dialog. It did not
 ## 1. Commands and files
 
 ```text
-lonca account add    claude|codex <name>            sign in once more; the login already there becomes "main"
+lonca account add    claude|codex <name>            sign in once more; the login already there becomes "main" (not with Omarchy, section 7)
 lonca account list                                  accounts, which one each seat uses, limits and reset times, pins
 lonca account use    claude|codex <name>            switch now, and continue the stopped sessions
 lonca account remove claude|codex <name>            forget the login on this machine
@@ -61,6 +61,8 @@ lonca account run    claude|codex [args...]         start the CLI by hand in the
 `add` runs the CLI's own login in a new folder with a permanent, random name. The folder is **never renamed**: on macOS the Keychain item is named after the folder path. The command asks the user to open the sign-in page in a private window, because the normal browser would silently reuse the account it is signed in to (from Omarchy).
 
 The output of `add` says that the automatic switch is now on and how to turn it off (`account_auto_switch = false` in `~/.config/lonca/config.toml`). For Claude it also says that the account dialog is now off for the whole user (section 3).
+
+When Omarchy owns `~/.claude` (section 7), `add` only does the new sign-in, into a new Lonca seat. No "main" is taken, and no login moves into or out of `~/.claude`.
 
 ### Where things live
 
@@ -194,7 +196,7 @@ Lonca's rule is that nothing types into a blocked terminal. These two cases, and
 | **"This session belongs to another account"** | `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`, named in Claude's changelog for this. `lonca account add` puts it in `env` of `~/.claude/settings.json` and says so; `bin/lane` also sets it for each lane. claude-swap uses the same switch. It counts only for sessions started afterwards, so `add` asks the user to restart open leads once | Choose the row that starts with "Continue, and don't ask again", with that row's own key, never Enter (the live test records which key that is). Claude stores the answer per pair of accounts, in one direction |
 | **The usage-limit menu** (weekly limits) | No setting found | Press `Esc`. **Never Enter or a number:** one row switches to paid usage credits |
 
-Lonca presses a key only if the session's last transcript entry fits, `hc` says the terminal is blocked, and the exact row is on the screen. Otherwise it tells the lead.
+Lonca presses a key only if the session's last transcript entry fits, `hc` says the terminal is blocked, and the exact row is on the screen. Otherwise it tells the lead. In the account dialog, if the row has no key of its own, or the live test has not yet recorded the key and the row's text, nothing is pressed and the lead is told.
 
 The first dialog matters most for `lane --resume`: a lane stopped on account A and resumed after the switch is where it was seen on 17 December.
 
@@ -244,7 +246,7 @@ Account "work" may be pinned to project X while unpinned projects use it too. Th
 
 `bin/lonca-role` and `bin/memory-review` also start Claude and use the same lookup.
 
-**A pin is a promise, so it is checked.** Lonca's prompt hook compares the session's config folder with the pin. In a pinned project on the wrong seat it stops the prompt and shows the command that opens the same conversation in the right one. The hook cannot move a running session: the folder is fixed at start, and Claude ignores `CLAUDE_CONFIG_DIR` in project settings.
+**A pin is a promise, so it is checked.** Lonca's prompt hook compares the session's config folder with the pin, and the seat's `accountUuid` with the project's account list. In a pinned project on the wrong seat it stops the prompt and shows the command that opens the same conversation in the right one. If a `/login` put an account from outside the list into the pinned seat, it stops the prompt and asks for a `/login` with an account of the list. The hook cannot move a running session: the folder is fixed at start, and Claude ignores `CLAUDE_CONFIG_DIR` in project settings.
 
 **Changing a pin** does not touch running sessions. The command lists them; lanes move at their next pause and resume, leads when restarted.
 
@@ -263,7 +265,7 @@ Account "work" may be pinned to project X while unpinned projects use it too. Th
 | **All accounts at their limit** | No switch; one message with the earliest reset time; continued when it passes |
 | **Refresh token rotation** | One sign-in in one place, always moved and never copied. Lonca never renews a token itself |
 | **A parked login has expired** | Claude renews it on first use. If that fails, the session reports `authentication_failed`, the account is marked "sign in again", and the next one is used |
-| **The user runs `/login` in a seat** | Seen before the next move by comparing the seat's `accountUuid` with the state. Lonca takes the new login as it is, and shows the overwritten account as signed out |
+| **The user runs `/login` in a seat** | Seen before the next move by comparing the seat's `accountUuid` with the state. Lonca takes the new login as it is, and shows the overwritten account as signed out. In a pinned seat, an account outside the project's list is not used: the prompt hook stops the prompt (section 5) |
 | **A new Claude version stores logins differently** | An unknown layout stops the move and changes nothing. `lonca doctor` reports it. The mock test below runs against the installed version |
 
 No command prints a token, writes one to a log, or passes one as an argument, except the large macOS item in section 2.
@@ -274,7 +276,7 @@ No command prints a token, writes one to a log, or passes one as an argument, ex
 
 Both tools would move logins in and out of `~/.claude`, and each would undo what the other one recorded. **One owner per folder:**
 
-- If Omarchy has more than one Claude account in `~/.local/state/omarchy/agents/accounts/claude.json`, it owns `~/.claude`. Lonca then refuses `add` and `use` for the normal seat, does not switch it automatically, and says why. The automatic switch then works only in Lonca's own seats, those of pinned projects. It still continues stopped sessions after a switch made in Omarchy.
+- If Omarchy has more than one Claude account in `~/.local/state/omarchy/agents/accounts/claude.json`, it owns `~/.claude`. Lonca then never moves a login into or out of `~/.claude`: `add` only does a new sign-in into a new Lonca seat and takes no "main", `use` for the normal seat is refused, it is not switched automatically, and Lonca says why. `add` still sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` in `~/.claude/settings.json` ([decision 4](#decisions-25-dec)): that is a setting, not a login. The automatic switch then works only in Lonca's own seats, those of pinned projects. It still continues stopped sessions after a switch made in Omarchy.
 - **Pinned seats keep working.** Omarchy's dispatcher leaves an explicit `CLAUDE_CONFIG_DIR` or `CODEX_HOME` alone, and Lonca always sets one for them.
 - If Omarchy has no extra accounts, Lonca owns `~/.claude`. It checks again before every move and holds Omarchy's `.claude.lock` during it if that folder exists. An account added in Omarchy later makes Lonca step back, and `lonca doctor` says so.
 - Codex needs no such rule. Neither tool moves a Codex login, and each has its own extra homes.
@@ -290,8 +292,8 @@ Both tools would move logins in and out of `~/.claude`, and each would undo what
 - The switch is on when `account_auto_switch` is absent, and off when it is `false`; the output of `add` says it is on and how to turn it off.
 - Decision table: which account a stop belongs to, late replies, all out, a reset passing, overload (529) causing no switch, a pin never left.
 - Continuing: only sessions whose last entry is the limit; `Esc` only on the menu; never Enter.
-- Pins: seat in the lane record, on resume and after a pin change; the sync of `.claude.json`; the prompt hook.
-- Omarchy's registry present: nothing in `~/.claude` changes.
+- Pins: seat in the lane record, on resume and after a pin change; the sync of `.claude.json`; the prompt hook, also after a `/login` to an account outside the list.
+- Omarchy's registry with more than one account: the login and `oauthAccount` in `~/.claude` and `~/.claude.json` do not change.
 - macOS: the same tests with a fake `security` that has the 4096-byte limit, a locked state and a leftover file.
 
 **On a developer's machine, before a release.** The real Claude CLI in a throwaway home against a mock API without network, as in the measurements above. This catches a new Claude version that changes a file, lock or menu.
