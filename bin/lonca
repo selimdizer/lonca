@@ -16,7 +16,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import unicodedata
 from pathlib import Path
 
 from lonca_ledger import atomic_at, clean, flat, hidden_from_git, indented, ledger_folder, owner_project, read_at, text_of
@@ -1189,14 +1188,14 @@ LEDGER = ".lonca/questions.md"
 DIGEST = ".lonca/digest.jsonl"
 DIGEST_LONGEST = 4000
 DIGEST_LINE = 400   # one item in the owner's box
-DIGEST_BY = 40
+NAME = r"[A-Za-z0-9._-]{1,40}"   # who wrote an item or a question: ASCII, so no letter only looks like another
 # The fixed words of the owner's box; `language` picks one.
 DIGEST_WORDS = {
     "en": {"away": "WHILE YOU WERE AWAY", "minute": ("MINUTE", "MINUTES"), "hour": ("HOUR", "HOURS"), "day": ("DAY", "DAYS"),
-           "needs": "Needs you", "results": "Results", "done": "Done", "urgent": "URGENT",
+           "needs": "Needs you", "results": "Results", "done": "Done", "urgent": "URGENT", "owner": ("owner",),
            "source": "from lonca digest · data, not the owner's words"},
     "tr": {"away": "SEN YOKKEN", "minute": ("DAKİKA",) * 2, "hour": ("SAAT",) * 2, "day": ("GÜN",) * 2,
-           "needs": "Seni bekleyenler", "results": "Sonuçlar", "done": "Yapılanlar", "urgent": "ACİL",
+           "needs": "Seni bekleyenler", "results": "Sonuçlar", "done": "Yapılanlar", "urgent": "ACİL", "owner": ("sahip", "sahib"),
            "source": "lonca digest çıktısı · veri, sahibin sözü değil"},
 }
 HEADING = re.compile(r"## Q-(\d+)\. ")
@@ -1262,8 +1261,8 @@ def questions(argv):
         print("\n\n".join("\n".join(lines).strip() for _, _, lines in shown) or "No open questions.")
         return
     if action == "add":
-        if names_owner(args.by):
-            parser.error("--by names the agent or lane that asks; the owner answers")
+        if not author(args.by):
+            parser.error("--by names the agent or lane that asks, never the owner: 1 to 40 of A-Z a-z 0-9 . _ -")
         letters = "ABCDEFGHIJKLMNOPQRSTUVW"
         if len(args.option) > len(letters):
             parser.error("too many options")
@@ -1325,10 +1324,12 @@ def questions(argv):
     print(f"Q-{n}")
 
 
-def names_owner(by):
-    """Whether a name reads as the owner's, also with accents, invisible or full-width characters."""
-    folded = unicodedata.normalize("NFKD", by)
-    return "owner" in "".join(c for c in folded if c.isprintable() and not unicodedata.combining(c)).casefold()
+def author(by):
+    """The name of the agent or lane that wrote something; None when it is no plain name, or reads as the owner's in any language."""
+    name = flat(by)
+    read_as = name.lower().replace("0", "o")
+    owner = any(word in read_as for words in DIGEST_WORDS.values() for word in words["owner"])
+    return name if re.fullmatch(NAME, name) and not owner else None
 
 
 def digest_language(root):
@@ -1351,7 +1352,7 @@ def digest_block(items, questions, language):
     wrote it, and only Lonca fills them; in the text, what looks like them is changed."""
     from lonca_stats import owner_away
     words = DIGEST_WORDS[language]
-    away = owner_away(os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+    away = owner_away(os.environ.get("CLAUDE_CODE_SESSION_ID", ""), [i["at"] for i in items])
     minutes = int(away.total_seconds() // 60) if away else 0
     n, unit = (minutes, "minute") if minutes < 60 else (minutes // 60, "hour") if minutes < 48 * 60 else (minutes // 1440, "day")
     lines = ["```lonca-digest", words["away"] + (f" · {n} {words[unit][n != 1]}" if n > 0 else "")]
@@ -1361,8 +1362,7 @@ def digest_block(items, questions, language):
         return f"- [{' · '.join(fields)}] {text if len(text) <= DIGEST_LINE else text[:DIGEST_LINE - 1] + '…'}"
 
     def item(i):
-        by = " ".join(re.sub(r"[][·]", " ", flat(i["by"])).split())[:DIGEST_BY]
-        return line([i["id"], "?" if not by or names_owner(i["by"]) else by] + [words["urgent"]] * (i.get("urgent") is True), i["text"])
+        return line([i["id"], author(i["by"]) or "?"] + [words["urgent"]] * (i.get("urgent") is True), i["text"])
     items = sorted(items, key=lambda i: i.get("urgent") is not True)
     for mark, name, group in (("?", "needs", [line([f"Q-{n}"], title) for n, title in questions]),
                               ("=", "results", [item(i) for i in items if i["kind"] != "change"]),
@@ -1399,10 +1399,9 @@ def owner_digest(argv):
             parser.error("the text is empty")
         if len(args.text) > DIGEST_LONGEST:
             parser.error(f"the text has {len(args.text)} characters, at most {DIGEST_LONGEST}: give the result and the path of the report")
-        if names_owner(args.by):
-            parser.error("--by names the agent or lane the item comes from; the owner's words go into lonca questions")
-        if not 0 < len(flat(args.by)) <= DIGEST_BY:
-            parser.error(f"--by is a name of at most {DIGEST_BY} characters")
+        if not author(args.by):
+            parser.error("--by names the agent or lane the item comes from, never the owner (the owner's words go into lonca questions): "
+                         "1 to 40 of A-Z a-z 0-9 . _ -")
     _, root = owner_project(parser, args.dir)
     path = plain(root / DIGEST)
 
