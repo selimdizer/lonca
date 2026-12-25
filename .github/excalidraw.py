@@ -389,6 +389,24 @@ exec {shutil.which("node")} "$@"
         (blog / ".lonca/excalidraw/port").write_text(f"{moved}\n")
         draw("enable", cwd=shop)
         assert port_of(shop) != moved and closed(moved)
+        # and says so when it cannot: here the canvas on the old port signs the pid of a process that ignores SIGTERM
+        stubborn = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(15, signal.SIG_IGN); print(flush=True); time.sleep(600)"],
+                                    stdout=subprocess.PIPE)
+        stubborn.stdout.readline()
+        moved = port_of(shop)
+        (blog / ".lonca/excalidraw/port").write_text(f"{moved}\n")
+        Recorder.pid, Recorder.project = stubborn.pid, canvas.project_id(shop)
+        Recorder.proof = lambda nonce, state: (state, canvas.sign(shop, f"proof:{nonce}:{state}"))
+        old = recorder(moved)
+        try:
+            said = draw("enable", cwd=shop)
+        finally:
+            old.shutdown()
+            old.server_close()
+            stubborn.kill()
+            stubborn.wait()
+            Recorder.pid, Recorder.proof = victim.pid, None
+        assert f"warning: the canvas (pid {stubborn.pid}) did not stop within 10 s" in said and str(port_of(shop)) in said and port_of(shop) != moved, said
         # another project's broken port file does not stop `enable`
         (blog / ".lonca/excalidraw/port").write_text("x\n")
         draw("enable", cwd=shop)

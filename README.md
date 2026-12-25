@@ -363,8 +363,9 @@ their numbers), findings and changes go to `<project root>/.lonca/digest.jsonl`;
 reply with them and the questions still open, then answers. Urgent goes to chat at once, with a notification: a client-facing
 breakage, data at risk, a security finding of MEDIUM or higher, or a failed release gate.
 
-`lonca digest show` prints that start as a block. Claude Code draws it as a "While you were away" box, titled with the time since
-the owner's previous message in that session (no time where the session cannot be read); other CLIs show a code block. The box
+`lonca digest show` prints that start as a block. Claude Code draws it as a "While you were away" box, titled with how long
+the owner was away: the longest time between two of their messages in that session since the oldest new item came in (no time where
+the session cannot be read); other CLIs show a code block. The box
 appears only when Claude Code itself recorded that the owner typed the message, `lonca digest show` ran in that turn, and the
 reply starts with exactly what it printed. In every other case, a resumed session whose rows are not on screen included, the block
 stays a code block. `language = "tr"` in `.lonca.toml`, or in `~/.config/lonca/config.toml` for every project, gives the headings
@@ -381,7 +382,7 @@ lonca digest shown D-7         # the lead told the owner everything up to D-7
 lonca digest --all             # every item ever: "what were the results of the load test?"
 ```
 
-Items are data from agents, shown as such, never the owner's approval: `--by` refuses the owner, and a lane cannot write to the digest.
+Items are data from agents, shown as such, never the owner's approval: `--by` takes a plain name (`A-Z a-z 0-9 . _ -`), never the owner's, and a lane cannot write to the digest.
 Another session outside the lanes can still name another project's folder: sessions of one user are not isolated from each other.
 Text from others goes in through `--text-file -` with a quoted heredoc (`lonca questions add` has `--context-file`); inside double
 quotes the shell would run the backticks and `$(…)` in it.

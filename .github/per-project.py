@@ -1462,7 +1462,15 @@ path.write_text(json.dumps(data))
          "VERDICT: SHIP; VERDICT: NEEDS_WORK; **SECURITY:** FINDINGS (1), highest: HIGH; - perf: slow; VERDICT: SHIP with nits"),
         ("\n# Review\nverdict: fix\n", "# Review; verdict: fix"),
         ("VERDICT: SHIP\nThe verdict is below.\nPERF: OK\n**SECURITY: CLEAN**\n## VERDICT: PASS\n", "VERDICT: SHIP"),
+        # a result in other words, or behind a color code
+        ("VERDICT: SHIP\nFinal verdict: FIX\n", "VERDICT: SHIP; Final verdict: FIX"),
+        ("VERDICT: SHIP\nVerdict — FIX\nPerf – slow\n**Security** - one hole\n", "VERDICT: SHIP; Verdict — FIX; Perf – slow; **Security** - one hole"),
+        ("VERDICT: SHIP\n- [x] VERDICT: FIX\n", "VERDICT: SHIP; - [x] VERDICT: FIX"),
+        ("\x1b[32mVERDICT: SHIP\x1b[0m\n\x1b[1;31mVERDICT: FIX\x1b[0m\n\x1b[32mPERF: OK\x1b[0m\n", "VERDICT: SHIP; VERDICT: FIX"),
+        ("VERDICT: SHIP\nRan security-check and perf-check.\ncybersecurity: a word\n", "VERDICT: SHIP"),
         ("PR #" + "9" * 200 + " opened\n", "PR #" + "9" * 116 + "…"),
+        ("a" * 119 + "ğ and more\n", "a" * 119 + "…"),   # the cut, at 120 bytes, keeps characters whole
+        ("a" * 118 + "ğ and more\n", "a" * 118 + "ğ…"),
         ("VERDICT: SHIP\n" + "PERF: slow\n" * 23, "VERDICT: SHIP" + "; PERF: slow" * 20 + "; +3 more result lines"),
     ):
         (home / "report").write_bytes(report.encode())
