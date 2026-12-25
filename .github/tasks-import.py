@@ -118,7 +118,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Refused as a whole: a number that another task has, a card that cannot be mapped, another prefix, a failed export.
     for bad, why in ((card(13, "todo"), "shop#13"), (card(21, "blocked"), "blocked"), (card(21, "todo", created_at="soon"), "soon"),
-                     ({**card(21, "todo"), "id": "21"}, "whole number"), ({**card(21, "todo"), "id": True, "key": "shop#True"}, "whole number"),
+                     ({**card(21, "todo"), "id": "21"}, "whole number"), ({**card(21, "todo"), "id": True}, "whole number"),
                      (card(21, "todo", board="other"), "other#21")):
         export(*cards, card(22, "todo"), bad)
         assert why in lonca("import-kanzo", "--board", "shop", ok=False)
