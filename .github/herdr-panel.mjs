@@ -77,6 +77,17 @@ assert.deepEqual(all.groups[0].leads, [{ address: "box/t1", label: "t1", state: 
 assert.deepEqual(all.groups[0].lanes[0].open, { terminal: "box/t9" });
 assert.deepEqual(all.boards.map(b => [b.name, b.tasks.map(t => t.id), b.counts]), [["shop", ["shop#1", "shop#2"], "1 waiting · 1 doing · 3 to do"]]);
 
+// Closed lanes are one number with a list behind it. Projects with a live lane or an open question come first.
+{
+  const closed = Array.from({ length: 50 }, (_, i) => ({ name: `cart-check-security-auditor-${i}`, model: "security-auditor" }));
+  const at = (name, fields) => project({ name, root: `/w/${name}`, ...fields });
+  const { groups } = overview([{ machine: null, data: data([
+    at("dormant", { closed }), at("led", { leads: shop.leads, closed: closed.slice(0, 1) }), at("asks", { leads: shop.leads, questions: shop.questions }), at("empty"), at("runs", { lanes: [lane()], closed })]) }], [], en);
+  assert.deepEqual(groups.map(g => [g.name, g.lanes.length, g.closed.length]), [["asks", 0, 0], ["runs", 1, 50], ["dormant", 0, 50], ["led", 0, 1]]);
+  assert.deepEqual(groups[1].closed[0], closed[0]);
+  assert.deepEqual([en.closed(1), WORDS.tr.closed(58)], ["1 closed", "58 kapandı"]);
+}
+
 // A lane without a terminal opens its report; without either, nothing pretends to be a link.
 const rows = overview([{ machine: null, data: data([project({ lanes: [
   lane({ name: "a", state: "report", address: null, report: "/r/a.md" }), lane({ name: "b", state: "gone", address: null })] })]) }], [], en).groups[0].lanes;
@@ -101,7 +112,7 @@ assert.deepEqual(mail.quotas.map(q => [q.name, q.pct, q.note, q.low]), [
   ["Codex", 87, `resets ${stamp(NOW + 500).slice(11)} · read 2h ago`, true], ["Later", 5, `resets Jan 5 ${stamp(NOW).slice(11)}`, false]]);
 
 // An older Lonca on another machine sends none of the new fields.
-const old = data([{ ...shop, inbox: undefined }]);
+const old = data([{ ...shop, inbox: undefined }]);   // nor `closed`
 delete old.quotas; delete old.cleanup;
 assert.deepEqual((({ inbox, quotas, unread }) => [inbox, quotas, unread])(overview([{ machine: "box", data: old }], [], en, NOW)), [[], [], 0]);
 

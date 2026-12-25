@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """lanes [--all] [--mine] [--json]: the lanes `lane` started, newest first: name, agent, state, card, report. Open ones only
-unless --all; --mine: only the lanes this terminal (the lead calling it) started, hiding gone lanes. --json: every lane as a JSON
+unless --all (a closed lane or a checker's copy is not open, also without a report); --mine: only the lanes this terminal (the lead calling it) started, hiding gone lanes. --json: every lane as a JSON
 list with the record's fields, `open` for the ones shown here, what holds it up (`stuck`, `stuck_since`), its PR's CI (`pr_ci`) and the PR head
 that passed all checks (`ready_head`).
 
@@ -38,7 +38,8 @@ for f in glob.glob(str(RUN_ROOT / "**/*.lane.json"), recursive=True):
         state = "working"   # on a fix round: the report is the old one until a newer one lands (never for a closed, gone or finished lane)
     if watch.get("paused") and not watch.get("closed"):
         state, term = "paused", {"state": "paused"}   # its terminal is gone on purpose; `lane --resume <name>` continues it
-    ended = (not term or term.get("state") == "finished") and done
+    # A lane closed without a report never gets one, and neither does a checker's copy (`lane --check`), which has no terminal either.
+    ended = (not term or term.get("state") == "finished") and bool(done or watch.get("closed") or r.get("check_of"))
     if not ALL and ended:
         continue
     if JSON:
@@ -46,7 +47,7 @@ for f in glob.glob(str(RUN_ROOT / "**/*.lane.json"), recursive=True):
         held = [] if state == "working" else [k for k in ("limit", "pr", "nw") if k in told]
         times = [since[k] for k in (*held, *(["blocked"] * (state == "blocked"))) if k in told and isinstance(since.get(k), (int, float))]
         plan = r.get("plan")
-        rows.append((r.get("started", 0), {**{k: r.get(k) or None for k in ("name", "agent", "project", "repo", "worktree", "branch", "card", "part_of", "lead", "started", "result")},
+        rows.append((r.get("started", 0), {**{k: r.get(k) or None for k in ("name", "agent", "project", "repo", "worktree", "branch", "card", "part_of", "check_of", "lead", "started", "result")},
                                            "effort": plan.get("effort") if isinstance(plan, dict) else None, "address": term.get("address"), "state": state, "open": not ended,
                                            "stuck": held, "stuck_since": min(times, default=None), "pr_ci": watch.get("pr_ci"), "ready_head": watch.get("ready_head")}))
         continue
