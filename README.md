@@ -302,15 +302,18 @@ lonca init ~/work/shop                    # one repo, or a folder containing sev
 lonca status ~/work/shop                  # includes newly cloned repos and configuration conflicts
 lonca init ~/work/shop                    # pick up new repos
 lonca status                              # all registered projects
-lonca status --json                       # not the settings but the work: every project's open questions, ready PRs, leads, lanes, unread digest and tasks
+lonca status --json                       # not the settings but the work of this folder's project: open questions, ready PRs, leads, lanes, unread digest and tasks
 lonca remove ~/work/shop
 
 cd ~/work/shop/api && lonca init          # no folder: the project containing this folder, else its git top level, else this folder
 ```
 
-`lonca status --json` is for programs. It only reads this machine: the lane records, `hc`, each project's `.lonca` folder, and for a project whose
-board is Kanzo one `kanzo export`. What could not be read is named in `problems`, so an empty list means that there is nothing. `lanes --json` is
-its list of lanes alone. A lane gets no answer from `lonca status --json`: it would see the other projects.
+`lonca status --json` is for programs. It shows the project of the current folder and nothing of any other. It only reads this machine: the lane
+records, `hc`, the project's `.lonca` folder, its leads' message inbox, for a project whose board is Kanzo one `kanzo export`, and for the Codex
+quota the usage numbers in Codex's own session files (never their text). What could not be read is named in `problems`, so an empty list means
+that there is nothing. A lane's report is given only from the project's run folders or `.lonca`, never through a link.
+The owner's Herdr panel reads every project at once; that view is refused in an agent's session (a lane, Claude, Codex) and in a lead's terminal.
+On a Mac, an agent that hides its own environment is not recognised there.
 
 The default agents are Claude and Codex. Start with `--agents codex` or `--agents claude` to select one.
 Running init again can add an agent. The other agent CLIs are opt-in (`--agents claude,codex,pi`): init gives

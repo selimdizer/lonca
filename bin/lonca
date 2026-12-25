@@ -1523,7 +1523,8 @@ def main():
     status_cmd = commands.add_parser("status")
     status_cmd.add_argument("--agent", help=argparse.SUPPRESS)
     status_cmd.add_argument("--lane", action="store_true", help=argparse.SUPPRESS)
-    status_cmd.add_argument("--json", action="store_true", help="instead of the settings: what every project is doing (questions, leads, lanes, digest, tasks), for the Herdr panel")
+    status_cmd.add_argument("--json", action="store_true", help="instead of the settings: what the project of this folder is doing (questions, leads, lanes, digest, tasks)")
+    status_cmd.add_argument("--all", action="store_true", help="with --json: every project, for the owner's Herdr panel; refused in an agent's session")
     status_cmd.add_argument("dir", type=Path, nargs="?")
     merged = commands.add_parser("cleanup-merged", help="remove the lanes' worktrees whose PR is merged now (ai-cleanup's checks)")
     merged.add_argument("--dry-run", action="store_true")
@@ -1569,14 +1570,22 @@ def main():
     if args.command == "migrate" and args.dry_run:
         migrate(args)
         return
-    if args.command == "status" and args.json:
+    if args.command == "status" and (args.json or args.all):
+        if args.all and not args.json:
+            parser.error("--all goes with --json; without a folder `lonca status` lists every project's settings")
         if args.dir:
-            parser.error("--json is about every registered project; leave the folder out")
-        from lonca_registry import in_lane
-        if in_lane():
-            parser.error("only the lead or the owner looks at every project")
+            parser.error("--json is about the project of the current folder; leave the folder out")
+        from lonca_registry import in_agent
+        if args.all and in_agent():
+            parser.error("--all shows every project and is the owner's alone; an agent sees the project it works in, without --all")
+        only = None
+        if not args.all:
+            p = subprocess.run([SRC / "bin/lonca-project", Path.cwd()], capture_output=True, text=True)
+            if p.returncode:
+                sys.exit(p.stderr.strip() or f"lonca: not in a Lonca project: {Path.cwd()}")
+            only = Path(p.stdout.rstrip("\n").split("\t")[1]).resolve()
         from lonca_status import status_json
-        return print(json.dumps(status_json(), ensure_ascii=False))
+        return print(json.dumps(status_json(only), ensure_ascii=False))
     root = args.dir.resolve() if getattr(args, "dir", None) else None
     if root is None and args.command in ("init", "remove"):
         root = default_root()

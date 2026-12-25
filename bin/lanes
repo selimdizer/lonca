@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """lanes [--all] [--mine] [--json]: the lanes `lane` started, newest first: name, agent, state, card, report. Open ones only
 unless --all; --mine: only the lanes this terminal (the lead calling it) started, hiding gone lanes. --json: every lane as a JSON
-list with the record's fields, `open` for the ones shown here, what holds it up (`stuck`) and the PR head that passed all checks (`ready_head`).
+list with the record's fields, `open` for the ones shown here, what holds it up (`stuck`, `stuck_since`), its PR's CI (`pr_ci`) and the PR head
+that passed all checks (`ready_head`).
 
 Reads ~/.cache/ai-runs/**/*.lane.json (written by `lane`) and one `hc ls` for the terminals' state.
 """
@@ -38,10 +39,13 @@ for f in glob.glob(str(RUN_ROOT / "**/*.lane.json"), recursive=True):
     if not ALL and ended:
         continue
     if JSON:
-        held = [] if state == "working" else [k for k in ("limit", "pr", "nw") if k in watch.get("screen_told", {})]
+        told, since = (v if isinstance(v, dict) else {} for v in (watch.get("screen_told"), watch.get("stuck_since")))
+        held = [] if state == "working" else [k for k in ("limit", "pr", "nw") if k in told]
+        times = [since[k] for k in (*held, *(["blocked"] * (state == "blocked"))) if k in told and isinstance(since.get(k), (int, float))]
+        plan = r.get("plan")
         rows.append((r.get("started", 0), {**{k: r.get(k) or None for k in ("name", "agent", "project", "repo", "worktree", "branch", "card", "part_of", "lead", "started", "result")},
-                                           "effort": (r.get("plan") or {}).get("effort"), "address": term.get("address"), "state": state, "open": not ended,
-                                           "stuck": held, "ready_head": watch.get("ready_head")}))
+                                           "effort": plan.get("effort") if isinstance(plan, dict) else None, "address": term.get("address"), "state": state, "open": not ended,
+                                           "stuck": held, "stuck_since": min(times, default=None), "pr_ci": watch.get("pr_ci"), "ready_head": watch.get("ready_head")}))
         continue
     if not ALL and MINE is not None and state == "gone":
         continue

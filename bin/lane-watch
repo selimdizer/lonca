@@ -445,7 +445,8 @@ PR_MIN = 300   # a PR that cannot go on for this long (seconds) while the lane w
 
 def stuck(rec):
     """Tell the lead once per episode what holds a lane up (lonca_stuck). State in rec: screen_told (episode key blocked, limit, pr
-    or nw -> signature), pr_bad (PR id and when first seen), nw_seen (NEEDS_WORK heads kept as history)."""
+    or nw -> signature), stuck_since (episode key -> when it was first told), pr_bad (PR id and when first seen), pr_ci (its head and what its
+    checks say, for `lanes --json`), nw_seen (NEEDS_WORK heads kept as history)."""
     if rec.get("paused") or rec.get("closed"):
         return
     lane = os.path.basename(rec["result"])
@@ -482,6 +483,8 @@ def stuck(rec):
             rec.pop("pr_bad", None)
             told.pop("pr", None)
         if prs is not None:
+            for pr in open_prs(prs)[:1]:
+                rec["pr_ci"] = {"head": pr.get("headRefOid"), "state": lonca_stuck.ci_state(pr)}
             bad = lonca_stuck.pr_issue(open_prs(prs))
             if not bad:
                 rec.pop("pr_bad", None)
@@ -510,6 +513,9 @@ def stuck(rec):
         print(msg)
         if not DRY and subprocess.run([os.path.join(HERE, "tell"), lead, msg],
                                       env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_QUEUE": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
+            since = rec.setdefault("stuck_since", {})
+            if f not in told or f not in since:   # a new message about the same episode does not restart its clock
+                since[f] = rec["pr_bad"]["since"] if f == "pr" else time.time()
             told[f] = sig   # not delivered: tell again next run
             log([msg])
             if f == "limit":   # the last limit notice per provider: `lonca doctor` shows it (no quota spent to ask)
@@ -740,7 +746,7 @@ for _, rec in lanes:
                 notified.add(cause)
                 rec["notified_causes"] = sorted(notified)
                 delivery = msg
-        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "ready_held", "lead", "checked", "screen_told", "pr_bad", "nw_seen") if k in rec}
+        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "ready_held", "lead", "checked", "screen_told", "stuck_since", "pr_bad", "pr_ci", "nw_seen") if k in rec}
         if not DRY and state != previous:
             if "pr_bad" in previous and "pr_bad" not in state and current.get("pr_bad") == previous["pr_bad"]:
                 current.pop("pr_bad")
