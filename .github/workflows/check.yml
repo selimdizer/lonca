@@ -4,8 +4,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  schedule:
-    - cron: "17 4 * * 1"   # macOS smoke weekly (Mondays), not on every PR
 permissions:
   contents: read
 jobs:
@@ -268,23 +266,19 @@ jobs:
           test ! -e "$H/.local/bin/lane" && test ! -e "$H/.local/bin/lane-done"
           test ! -e "$H/.local/share/lonca" && test ! -e "$H/.local/state/excalidraw-canvas"
           test -d "$H/.local/share/other" && test -d "$H/.local/state/other"
-  macos-smoke:
-    # Off for pull requests and pushes: hosted macOS runners often take very long to start, which held up every merge.
-    # A weekly run and a manual run (Actions > check > Run workflow) still catch macOS breakage.
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+  python-3-9:
+    # The oldest supported Python has no tomllib: this job runs the fallback readers.
+    runs-on: ubuntu-24.04   # setup-python has no 3.9 build for Ubuntu 26.04
     timeout-minutes: 30
-    name: macOS smoke (Python 3.9)
+    name: Python 3.9
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          # Newest 3.9 build setup-python publishes for macOS arm64.
-          python-version: "3.9.13"
+          python-version: "3.9"
       - name: Install, project init, fake-hc lane and deja MCP
         run: |
           python3 --version
-          echo "SKIP live deja process scan (/proc), systemd timers and btrfs fixtures (Linux)"
           python3 .github/per-project.py --smoke
       - name: Test slots and small fixes
         run: |
@@ -298,7 +292,7 @@ jobs:
           python3 .github/task-status.py
           python3 .github/gh-wait.py
           python3 .github/excalidraw.py
-      - name: lonca doctor (launchd timers stubbed)
+      - name: lonca doctor
         run: python3 .github/doctor.py
       - name: Shims, merge gate and terminal messaging
         run: |

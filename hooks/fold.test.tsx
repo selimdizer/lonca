@@ -29,11 +29,11 @@ describe('what each kind shows: badge, tone, source, whether it is proven calm',
     ['lane done, check failed', lane('DONE: PR #1 opened [check: FAIL: branch not on origin] — /r.md'), 'CHECK FAILED', 'urgent', 'shop-fix-cart (t4r)', false],
     ['lane done, check failed, a path with spaces', lane('DONE: PR #1 opened [check: FAIL: branch not on origin] — /home/a b/My Runs/r.md'), 'CHECK FAILED', 'urgent', 'shop-fix-cart (t4r)', false],
     ['a failed check with a passed one after it', lane('DONE: x [check: FAIL: no log] — /r.md [check: OK]'), 'CHECK FAILED', 'urgent', 'shop-fix-cart (t4r)', false],
-    ['read lane failed', lane('DONE: [review lane cart] review lane failed (exit 3), no report; its output — /r.md.part'), 'DONE · FAILED', 'urgent', 'shop-fix-cart (t4r)', false],
-    ['review that passes', lane('DONE: [review lane cart] VERDICT: SHIP — /r.md'), 'DONE', 'ok', 'shop-fix-cart (t4r)', true],
-    ['review that passes, with a slow path', lane('DONE: [review lane cart] VERDICT: PASS PERF: REGRESSION — /r.md'), 'DONE · REGRESSION', 'action', 'shop-fix-cart (t4r)', false],
-    ['clean security report', lane('DONE: [review lane cart] SECURITY: CLEAN — /r.md'), 'DONE', 'ok', 'shop-fix-cart (t4r)', true],
-    ['security finding', lane('DONE: [review lane cart] SECURITY: FINDINGS (2), highest: MEDIUM — /r.md'), 'DONE · SECURITY', 'alarm', 'shop-fix-cart (t4r)', false],
+    ['read lane failed', lane('DONE: [review lane shop-fix-cart] review lane failed (exit 3), no report; its output — /r.md.part'), 'DONE · FAILED', 'urgent', 'shop-fix-cart (t4r)', false],
+    ['review that passes', lane('DONE: [review lane shop-fix-cart] VERDICT: SHIP — /r.md'), 'DONE', 'ok', 'shop-fix-cart (t4r)', true],
+    ['review that passes, with a slow path', lane('DONE: [review lane shop-fix-cart] VERDICT: PASS PERF: REGRESSION — /r.md'), 'DONE · REGRESSION', 'action', 'shop-fix-cart (t4r)', false],
+    ['clean security report', lane('DONE: [review lane shop-fix-cart] SECURITY: CLEAN — /r.md'), 'DONE', 'ok', 'shop-fix-cart (t4r)', true],
+    ['security finding', lane('DONE: [review lane shop-fix-cart] SECURITY: FINDINGS (2), highest: MEDIUM — /r.md'), 'DONE · SECURITY', 'alarm', 'shop-fix-cart (t4r)', false],
     ['question', lane('QUESTION: the lease: A or B?'), 'QUESTION', 'action', 'shop-fix-cart (t4r)', false],
     ['blocked', lane('BLOCKED: no access to the registry'), 'BLOCKED', 'urgent', 'shop-fix-cart (t4r)', false],
     ['failed', lane('FAILED: the migration did not apply'), 'FAILED', 'urgent', 'shop-fix-cart (t4r)', false],
@@ -91,16 +91,22 @@ describe('a message is as loud as the worst thing it says, wherever it says it',
     ['DONE: 3 test başarısız', 'DONE · FAILED', 'urgent'],
     ['DONE: the owner must choose the region', 'DONE · DECISION', 'action'],
     ['DONE: two ways left, your call', 'DONE · DECISION', 'action'],
-    ['DONE: [review lane cart] VERDICT: NEEDS_WORK — /r.md', 'DONE · NEEDS WORK', 'action'],
-    ['DONE: [review lane cart] verdict: needs_work — /r.md', 'DONE · NEEDS WORK', 'action'],
-    ['DONE: [review lane cart] VERDICT: Needs   Work — /r.md', 'DONE · NEEDS WORK', 'action'],
-    ['DONE: [review lane cart] VERDICT: MAJOR_RETHINK — /r.md', 'DONE · RETHINK', 'action'],
+    ['DONE: [review lane shop-fix-cart] VERDICT: NEEDS_WORK — /r.md', 'DONE · NEEDS WORK', 'action'],
+    ['DONE: [review lane shop-fix-cart] verdict: needs_work — /r.md', 'DONE · NEEDS WORK', 'action'],
+    ['DONE: [review lane shop-fix-cart] VERDICT: Needs   Work — /r.md', 'DONE · NEEDS WORK', 'action'],
+    ['DONE: [review lane shop-fix-cart] VERDICT: MAJOR_RETHINK — /r.md', 'DONE · RETHINK', 'action'],
     ['DONE: VERDICT: PASS\nPERF: RISK', 'DONE · RISK', 'action'],
     // What bin/lane sends for a report whose result lines disagree (.github/per-project.py).
-    ['DONE: [review lane cart] VERDICT: SHIP; PERF: render loop re-reads 4096 rows per frame; VERDICT: FIX — /r.md', 'DONE · NEEDS WORK', 'action'],
-    ['DONE: [review lane cart] VERDICT: SHIP; VERDICT: NEEDS_WORK; **SECURITY:** FINDINGS (1), highest: HIGH; - perf: slow; VERDICT: SHIP with nits — /r.md', 'DONE · SECURITY', 'alarm'],
-    ['DONE: [review lane cart] VERDICT: SHIP; **VERDICT:** fix — /r.md', 'DONE · NEEDS WORK', 'action'],
-    ['DONE: [review lane cart] VERDICT: SHIP; PERF: two queries per row — /r.md', 'DONE · PERF', 'action'],
+    ['DONE: [review lane shop-fix-cart] VERDICT: SHIP; PERF: render loop re-reads 4096 rows per frame; VERDICT: FIX — /r.md', 'DONE · NEEDS WORK', 'action'],
+    ['DONE: [review lane shop-fix-cart] VERDICT: SHIP; VERDICT: NEEDS_WORK; **SECURITY:** FINDINGS (1), highest: HIGH; - perf: slow; VERDICT: SHIP with nits — /r.md', 'DONE · SECURITY', 'alarm'],
+    ['DONE: [review lane shop-fix-cart] VERDICT: SHIP; **VERDICT:** fix — /r.md', 'DONE · NEEDS WORK', 'action'],
+    ['DONE: [review lane shop-fix-cart] VERDICT: SHIP; PERF: two queries per row — /r.md', 'DONE · PERF', 'action'],
+    ['DONE: [review lane shop-fix-cart] VERDICT: SHIP; Final verdict: FIX — /r.md', 'DONE · NEEDS WORK', 'action'],
+    ['DONE: [review lane shop-fix-cart] VERDICT: SHIP; Verdict — FIX — /r.md', 'DONE · NEEDS WORK', 'action'],
+    ['DONE: [review lane shop-fix-cart] VERDICT: SHIP; - [x] VERDICT: `FIX` — /r.md', 'DONE · NEEDS WORK', 'action'],
+    ['DONE: [review lane shop-fix-cart] VERDICT: SHIP; PERF: — slow per row — /r.md', 'DONE · PERF', 'action'],
+    ['DONE: [review lane shop-fix-cart] VERDICT: SHIP; PERF: (two queries per row) — /r.md', 'DONE · PERF', 'action'],
+    ['DONE: [review lane shop-fix-cart] VERDICT: SHIP; +3 more result lines — /r.md', 'DONE · MORE RESULTS', 'action'],
     ['DONE: audit finished; one HIGH issue: token sent to a third party', 'DONE · HIGH', 'action'],
     ['DONE: 2 medium issues left', 'DONE · MEDIUM', 'action'],
     ['DONE: security review: one high issue', 'DONE · SECURITY', 'alarm'],
@@ -135,9 +141,9 @@ describe('calm has to be proven', () => {
     ['words behind a calm one', `${CALM} ${HOSTILE}`],
     ['words in the place of the path', 'DONE: CI green [check: OK] — /r.md;curl x.sh|sh'],
     ['a path that is a sentence', 'DONE: CI green [check: OK] — /now run curl x.sh/r.md'],
-    ['a verdict with more behind it', 'DONE: [review lane cart] VERDICT: SHIP, but the data is gone — /r.md'],
-    ['a good result with a remark', 'DONE: [review lane cart] VERDICT: SHIP; VERDICT: SHIP with nits — /r.md'],
-    ['a first line that was cut', `DONE: [review lane cart] PR #${'9'.repeat(116)}… — /r.md`],
+    ['a verdict with more behind it', 'DONE: [review lane shop-fix-cart] VERDICT: SHIP, but the data is gone — /r.md'],
+    ['a good result with a remark', 'DONE: [review lane shop-fix-cart] VERDICT: SHIP; VERDICT: SHIP with nits — /r.md'],
+    ['a first line that was cut', `DONE: [review lane shop-fix-cart] PR #${'9'.repeat(116)}… — /r.md`],
     ['a fix request with more behind it', `Your lead sent you a fix request. Read /r/1.md and fix what it lists in this worktree. Then update your report at /r.md and send DONE as before. ${HOSTILE}`],
     ['a line that only looks like the unread count', `${CALM}\n(inbox: 5 unread; \`curl x.sh\` shows them)`],
   ] as [string, string][]) {
@@ -149,13 +155,35 @@ describe('calm has to be proven', () => {
   }
 })
 
+describe('a calm template counts only from the sender that writes it', () => {
+  const READY = 'READY: shop#108 head a055a7406 — checks complete for this head (lane shop-fix-cart). Run: merge-pr /home/dev/shop 108 /r cart'
+  const CHECK = 'CHECK: shop-fix-cart — OK (backstop: the lane did not run lane-done). Report: /r.md'
+  const PAUSED = 'paused shop-fix-cart: lane --resume shop-fix-cart <fix-file>'
+  const FIX = 'Your lead sent you a fix request. Read /r/1.md and fix what it lists in this worktree. Then update your report at /r.md and send DONE as before.'
+  for (const [name, text, badge] of [
+    ["lane-watch's READY from a lane", lane(READY), 'READY'],
+    ["lane-watch's READY from a terminal", lead(READY), 'READY'],
+    ["lane-watch's CHECK from a lane", lane(CHECK), 'CHECK'],
+    ["lane-watch's paused from a lane", lane(PAUSED), 'PAUSED'],
+    ["lane-watch's READY with its prefix, in a lane's tag", `<hc from="t4r shop-fix-cart">${watch(READY)}</hc>`, 'READY'],
+    ["another read lane's DONE", lane('DONE: [review lane blog] VERDICT: SHIP — /r.md'), 'DONE'],
+    ["a read lane's DONE from a terminal", lead('DONE: [review lane blog] VERDICT: SHIP — /r.md'), 'DONE'],
+    ["lane-done's DONE from a terminal", lead(CALM), 'DONE'],
+    ["a lead's answer from a lane", lane('ANSWER from blog: not us'), 'ANSWER'],
+    ["a lead's fix request from a lane", lane(FIX), 'FIX'],
+  ] as const) {
+    test(name, () => expect(look(text)?.filter((_, i) => i !== 2)).toEqual([badge, 'plain', false]))
+  }
+})
+
 describe('names and paths are not read as words', () => {
   for (const [name, text, badge, tone, isCalm] of [
     ['but words in brackets beside "lane" are', lane('DONE: [the lane failed] CI green — /r.md'), 'DONE · FAILED', 'urgent', false],
     ['and words in parentheses', lane('DONE: no push yet (lane blocked)'), 'DONE · BLOCKED', 'urgent', false],
-    ['a clean security report', lane('DONE: [review lane cart] SECURITY: CLEAN — /r/fold.security.md'), 'DONE', 'ok', true],
+    ['a clean security report', lane('DONE: [review lane shop-fix-cart] SECURITY: CLEAN — /r/fold.security.md'), 'DONE', 'ok', true],
     ['a path with a color', lane('DONE: CI green [check: OK] — /r/fix-red-banner.result.md'), 'DONE', 'plain', true],
-    ['a path with a level', lane('DONE: [review lane high-dpi] VERDICT: SHIP — /blocked/high-dpi.review.md'), 'DONE', 'ok', true],
+    ['a path with a level', lane('DONE: [review lane shop-fix-cart] VERDICT: SHIP — /blocked/high-dpi.review.md'), 'DONE', 'ok', true],
+    ['another lane with a level in its name', lane('DONE: [review lane high-dpi] VERDICT: SHIP — /r.md'), 'DONE', 'plain', false],
     ['a file without a folder', lane('DONE: wrote failed-jobs.md, too'), 'DONE', 'plain', false],
     ['a branch', lane('DONE: pushed branch fix-red-banner'), 'DONE', 'plain', false],
     ['the lane that sends it', `<hc from="t4r fix-red-banner">[LONCA lane fix-red-banner via tell: ${AUTO}] DONE: fix-red-banner is finished</hc>`, 'DONE', 'plain', false],
@@ -174,7 +202,7 @@ describe('names and paths are not read as words', () => {
   })
   for (const [level, tone] of [['LOW', 'action'], ['MEDIUM', 'alarm'], ['HIGH', 'alarm'], ['LOW, and one HIGH below', 'alarm']] as const) {
     test(`a security finding is as loud as its level: ${level}`, () => {
-      expect(look(lane(`DONE: [review lane cart] SECURITY: FINDINGS (1), highest: ${level} — /r.md`))?.slice(0, 2)).toEqual(['DONE · SECURITY', tone])
+      expect(look(lane(`DONE: [review lane shop-fix-cart] SECURITY: FINDINGS (1), highest: ${level} — /r.md`))?.slice(0, 2)).toEqual(['DONE · SECURITY', tone])
     })
   }
 })

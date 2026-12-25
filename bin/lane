@@ -521,11 +521,12 @@ esac
     # The report path is data: it reaches the lane's shell only as the single-quoted value of $R, never as code.
     rq=$(printf '%s' "$result" | sed "s/'/'\\\\''/g")
     # The first line, and every VERDICT, PERF or SECURITY line below it but the exact good ones: "VERDICT: SHIP" alone would hide
-    # a "VERDICT: FIX" or a "PERF: <issue>" under it. What is cut says so.
-    outcome='function short(s) { return length(s) > 120 ? substr(s, 1, 120) "…" : s }'
-    outcome="$outcome"' { gsub(/\r/, ""); sub(/^[ \t]+/, "") } $0 == "" { next } !seen++ { printf "%s", short($0); next }'
+    # a "VERDICT: FIX" or a "PERF: <issue>" under it. A result is the word, wherever it stands in the line, with a colon or a dash
+    # behind it. What is cut says so; awk counts bytes here, so a character the cut would split goes whole.
+    outcome='function short(s, t) { if (length(s) <= 120) return s; t = substr(s, 1, 120); if (substr(s, 121, 1) ~ /[\200-\277]/) sub(/[\300-\377][\200-\277]*$/, "", t); return t "…" }'
+    outcome="$outcome"' { gsub(/\r|\033\[[0-?]*[@-~]/, ""); sub(/^[ \t]+/, "") } $0 == "" { next } !seen++ { printf "%s", short($0); next }'
     outcome="$outcome"' /^[#*_ ]*(VERDICT:[*_ ]*(SHIP|PASS)|PERF:[*_ ]*OK|SECURITY:[*_ ]*CLEAN)[*_. ]*$/ { next }'
-    outcome="$outcome"' tolower($0) ~ /^[^a-z]*(verdict|perf|security)[^a-z0-9:]*:/ { if (++told <= 20) printf "; %s", short($0) }'
+    outcome="$outcome"' tolower($0) ~ /(^|[^a-z])(verdict|perf|security)([^a-z0-9:]*(:|—|–)|[^a-z0-9:]* -+>? )/ { if (++told <= 20) printf "; %s", short($0) }'
     outcome="$outcome"' END { if (told > 20) printf "; +%d more result lines", told - 20 }'
     [ -n "${HC_TERMINAL_ID:-}" ] && ok="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [$mode lane $name] \$(LC_ALL=C awk '$outcome' < \"\$R\") — \$R\"" &&
       failed="\"$HOME/lonca/bin/tell\" $HC_TERMINAL_ID \"DONE: [$mode lane $name] $mode lane failed (exit \$rc), no report; its output — \$R.part\"; exit 1"

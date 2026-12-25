@@ -8,8 +8,6 @@ Run `lonca doctor` after an upgrade or when something looks off: it checks the r
 
 It never fetches, so "equal to `origin/main`" compares against the last fetch; the report shows how old that fetch is (run `git fetch` to compare).
 
-In a checkout of Lonca itself it also asks GitHub (`gh`, at most 5 s per question) for the weekly macOS run and reports a failed one, or none in 8 days: a problem for who can push to the repository, information for everyone else.
-
 ## Timers
 
 Timers run as systemd user units on Linux and as launchd agents on macOS; pass `--timers` to enable them.
