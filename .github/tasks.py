@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lead_shell import lead_shell  # noqa: E402
 
 lead_shell()   # a lead's process tree, also when a lane runs this
+sys.path.insert(0, str(BIN))
+import lonca_tasks  # noqa: E402
 
 with tempfile.TemporaryDirectory() as tmp:
     h = Path(tmp).resolve()
@@ -140,6 +142,17 @@ with tempfile.TemporaryDirectory() as tmp:
     # Task text cannot write control characters to the terminal.
     (tasks / "50-esc.md").write_text('---\nid: shop#50\ntitle: "a\\u001b[2Jb"\nstatus: todo\nurl: \x1b]0;x\n---\nbody \x1b[2J\n')
     assert "\x1b" not in t() + t("show", "50") and "\\u001b" not in t("--json")
+
+    # A header value stays on its own line, whatever text it comes from.
+    lonca_tasks.update(root, "3", "test", lambda task: (None, "", {"url": "https://example.com\nstatus: done\n---\x1b"}))
+    held = lonca_tasks.find([(os.open(tasks, os.O_RDONLY), tasks)], "3")
+    assert held["status"] == "todo" and held["url"] == "https://example.com status: done ---", held
+    for key in ("status: done\nurl", "a b", ""):
+        try:
+            lonca_tasks.update(root, "3", "test", lambda task: (None, "", {key: "x"}))
+        except ValueError:
+            continue
+        raise AssertionError(f"wrote the header key {key!r}")
 
     # A lane reads; it does not create, change or look at other projects.
     for args in (("add", "x"), ("set", "3", "done"), ("--projects",)):

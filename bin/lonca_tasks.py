@@ -93,11 +93,15 @@ def add_log(task, text):
 
 
 def set_field(task, key, value):
+    line = f"{key}: {flat(value)}"
+    match = FIELD.fullmatch(line)
+    if not match or match[1] != key:
+        raise ValueError(f"not a header key: {flat(key)!r}")
     lines, eol = task["lines"], "\r" if task["lines"][0].endswith("\r") else ""
     if key in task["at"]:
-        lines[task["at"][key]] = f"{key}: {value}{eol}"
+        lines[task["at"][key]] = line + eol
     else:
-        lines.insert(task["header_end"], f"{key}: {value}{eol}")
+        lines.insert(task["header_end"], line + eol)
         task["header_end"] += 1
 
 
