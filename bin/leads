@@ -128,6 +128,8 @@ try:
     ls = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, env=env)
 except FileNotFoundError:
     sys.exit("leads: herdr-core (hc) is not installed")
+if "--json" in cli and ls.returncode:   # a program that reads this must not take a silent hc for "no leads"
+    sys.exit(f"leads: hc did not answer: {ls.stderr.strip()}")
 terms = json.loads(ls.stdout).get("terminals", []) if ls.returncode == 0 and ls.stdout.strip() else []
 me = "" if health_sender else os.environ.get("HC_TERMINAL_ID", "")
 rows, roots, unresolved = [], {}, set()

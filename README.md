@@ -302,10 +302,15 @@ lonca init ~/work/shop                    # one repo, or a folder containing sev
 lonca status ~/work/shop                  # includes newly cloned repos and configuration conflicts
 lonca init ~/work/shop                    # pick up new repos
 lonca status                              # all registered projects
+lonca status --json                       # not the settings but the work: every project's open questions, ready PRs, leads, lanes, unread digest and tasks
 lonca remove ~/work/shop
 
 cd ~/work/shop/api && lonca init          # no folder: the project containing this folder, else its git top level, else this folder
 ```
+
+`lonca status --json` is for programs. It only reads this machine: the lane records, `hc`, each project's `.lonca` folder, and for a project whose
+board is Kanzo one `kanzo export`. What could not be read is named in `problems`, so an empty list means that there is nothing. `lanes --json` is
+its list of lanes alone. A lane gets no answer from `lonca status --json`: it would see the other projects.
 
 The default agents are Claude and Codex. Start with `--agents codex` or `--agents claude` to select one.
 Running init again can add an agent. The other agent CLIs are opt-in (`--agents claude,codex,pi`): init gives

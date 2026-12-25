@@ -11,9 +11,8 @@
 Human cards are left alone, and so are projects with `board = "files"`. Writes go through `kanzo mcp`; reads use `kanzo export`. Log: ~/.cache/ai-runs/setup/kanzo-sync.log
 """
 from pathlib import Path
-from urllib.parse import urlsplit
 from kanzo_mcp import Kanzo
-from lonca_registry import files_board, names, registered, records, identity, timeout_from_env, STATE, save, state_lock
+from lonca_registry import files_board, names, registered, records, identity, origin_of, timeout_from_env, STATE, save, state_lock
 import datetime, json, os, re, subprocess, sys, time
 
 DRY = "--dry-run" in sys.argv
@@ -116,19 +115,6 @@ def record_closed(key, why):
             closed[key].append(why)
         save(CLOSED_STATE, closed)
         return closed
-
-
-def origin_of(path):
-    """(host, owner/name) of a checkout's origin remote, lowercased; None when it has none or an odd one."""
-    url = command("git", "-C", path, "remote", "get-url", "origin").stdout.strip()
-    if "://" not in url:
-        match = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(.+)", url)
-        if not match:
-            return None
-        url = f"ssh://{match[1]}/{match[2]}"
-    parsed = urlsplit(url)
-    full_name = parsed.path.strip("/").removesuffix(".git").lower()
-    return (parsed.hostname.lower(), full_name) if parsed.hostname and full_name.count("/") == 1 else None
 
 
 if sys.argv[1:2] == ["cards"]:

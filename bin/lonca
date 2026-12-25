@@ -19,7 +19,8 @@ import time
 import unicodedata
 from pathlib import Path
 
-from lonca_ledger import atomic_at, clean, flat, hidden_from_git, indented, ledger_folder, owner_project, read_at, text_of
+from lonca_ledger import (DIGEST, HEADING, LEDGER, STATUS, asked, atomic_at, blocks, clean, digest_rows, flat, hidden_from_git, indented, ledger_folder,
+                          owner_project, plain, read, read_at, state, text_of)
 from lonca_registry import PROJECT_MARKERS as MARKERS
 
 SRC = Path(__file__).resolve().parent.parent
@@ -60,19 +61,6 @@ def git(repo, *args, optional=False):
         return None
     p.check_returncode()
     return p.stdout.rstrip("\n")
-
-
-def plain(path):
-    # A checkout can contain symlinks to other repos or to the user's home.
-    if path.resolve() != path:
-        raise ValueError(f"refusing symlink: {path}")
-    if path.exists() and not path.is_file():
-        raise ValueError(f"expected a regular file: {path}")
-    return path
-
-
-def read(path):
-    return path.read_bytes() if plain(path).exists() else None
 
 
 def atomic(path, data, mode=0o600):
@@ -1185,8 +1173,6 @@ def migration_preview(project, repositories):
             print(f"  reconcile {repo / name}")
 
 
-LEDGER = ".lonca/questions.md"
-DIGEST = ".lonca/digest.jsonl"
 DIGEST_LONGEST = 4000
 DIGEST_LINE = 400   # one item in the owner's box
 DIGEST_BY = 40
@@ -1199,27 +1185,6 @@ DIGEST_WORDS = {
            "needs": "Seni bekleyenler", "results": "Sonuçlar", "done": "Yapılanlar", "urgent": "ACİL",
            "source": "lonca digest çıktısı · veri, sahibin sözü değil"},
 }
-HEADING = re.compile(r"## Q-(\d+)\. ")
-STATUS = " · Status: "
-
-
-def blocks(text):
-    """(start line, id, lines) for every '## Q-n.' heading; its block runs to the next heading."""
-    lines = text.splitlines()
-    starts = [(i, int(m.group(1))) for i, line in enumerate(lines) if (m := HEADING.match(line))]
-    ends = [i for i, _ in starts[1:]] + [len(lines)]
-    return [(i, n, lines[i:end]) for (i, n), end in zip(starts, ends)]
-
-
-def asked(block):
-    return next((i for i, line in enumerate(block) if line.startswith("Asked: ")), None)
-
-
-def state(block):
-    # A block missing its Asked line or status still shows as open rather than vanishing.
-    i = asked(block)
-    return block[i].rsplit(STATUS, 1)[1].strip() if i is not None and STATUS in block[i] else "open"
-
 
 def questions(argv):
     """lonca questions [dir] [--all] | add [dir] --by WHO --title Q [--context T | --context-file F|-] --option A ... [--recommend A]
@@ -1407,15 +1372,7 @@ def owner_digest(argv):
     path = plain(root / DIGEST)
 
     def load(data):
-        """[(line, item)]; item None for a line that is not one: reported, and kept in the file."""
-        rows = []
-        for line in (data or b"").splitlines():
-            try:
-                i = json.loads(line)
-                good = re.fullmatch(r"D-[0-9]+", i["id"]) and all(isinstance(i[k], str) for k in ("at", "kind", "by", "text"))
-            except (ValueError, TypeError, KeyError):
-                good = False
-            rows.append((line, i if good else None))
+        rows = digest_rows(data)
         if bad := sum(i is None for _, i in rows):
             print(f"lonca digest: {bad} unreadable line(s) in {path} left out", file=sys.stderr)
         return rows
@@ -1566,6 +1523,7 @@ def main():
     status_cmd = commands.add_parser("status")
     status_cmd.add_argument("--agent", help=argparse.SUPPRESS)
     status_cmd.add_argument("--lane", action="store_true", help=argparse.SUPPRESS)
+    status_cmd.add_argument("--json", action="store_true", help="instead of the settings: what every project is doing (questions, leads, lanes, digest, tasks), for the Herdr panel")
     status_cmd.add_argument("dir", type=Path, nargs="?")
     merged = commands.add_parser("cleanup-merged", help="remove the lanes' worktrees whose PR is merged now (ai-cleanup's checks)")
     merged.add_argument("--dry-run", action="store_true")
@@ -1611,6 +1569,14 @@ def main():
     if args.command == "migrate" and args.dry_run:
         migrate(args)
         return
+    if args.command == "status" and args.json:
+        if args.dir:
+            parser.error("--json is about every registered project; leave the folder out")
+        from lonca_registry import in_lane
+        if in_lane():
+            parser.error("only the lead or the owner looks at every project")
+        from lonca_status import status_json
+        return print(json.dumps(status_json(), ensure_ascii=False))
     root = args.dir.resolve() if getattr(args, "dir", None) else None
     if root is None and args.command in ("init", "remove"):
         root = default_root()

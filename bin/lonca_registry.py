@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import types
+from urllib.parse import urlsplit
 
 HOME = Path.home().resolve()
 WORKTREE_ROOT = (HOME / ".herdr/worktrees").resolve()
@@ -200,6 +201,19 @@ def files_board(root):
     """True when the project's work list is `lonca tasks` (`board = "files"`); a marker that cannot be read has no such board."""
     proc = subprocess.run([BIN / "lonca-project", "--board", root], capture_output=True, text=True)
     return proc.returncode == 0 and proc.stdout.strip() == "files"
+
+
+def origin_of(path):
+    """(host, owner/name) of a checkout's origin remote, lowercased; None when it has none or an odd one."""
+    url = subprocess.run(["git", "-C", path, "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
+    if "://" not in url:
+        match = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(.+)", url)
+        if not match:
+            return None
+        url = f"ssh://{match[1]}/{match[2]}"
+    parsed = urlsplit(url)
+    full_name = parsed.path.strip("/").removesuffix(".git").lower()
+    return (parsed.hostname.lower(), full_name) if parsed.hostname and full_name.count("/") == 1 else None
 
 
 def save(path, data, *, sync=False):
