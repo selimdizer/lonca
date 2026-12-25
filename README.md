@@ -132,7 +132,7 @@ open the folder from Herdr to see the setup hint when the session starts.
 - The 15-minute health timer logs a sample to `~/.local/state/lonca/health.log`. `lonca doctor` displays the same live metrics. A metric must breach its limit for two consecutive samples before the timer sends a machine FYI. Two consecutive healthy readings re-arm that metric. Failed notices retry after 30, 60, then 120 minutes while the metric is still breached.
   - Linux alerts use the 60-second averages for memory and I/O PSI, available RAM, swap use, disk use and btrfs space. Defaults require substantial stalls (20% memory `some` or 10% `full`, 30% I/O `some` or 15% `full`) or low headroom (available RAM below 10%, swap or disk at 90%, or btrfs unallocated space below `min_unallocated_gb` together with metadata usage over 90%). Load per CPU, Docker container count and age, and suspected orphan browser and MCP processes are informational.
   - macOS checks estimated RAM headroom, swap and disk space. It displays sampled disk transaction latency, including external disks. Set `health_io_ms` above zero to enable latency alerts. All probes are read-only and mark unavailable measurements. Set limits and sample counts in `~/.config/lonca/config.toml` (see `lonca-config --help`).
-- If you already installed timers, run `~/lonca/install.sh --yes --timers` once after updating to install the new cache and health jobs.
+- If you already installed timers, run `~/lonca/install.sh --yes --timers` once after updating to install the new cache, health and `.lonca` backup jobs.
 - `--timers --memory-review` also reviews recent owner messages from registered projects. It uses your Claude plan.
 - `--sui` installs the Sui version selector and Move LSP launcher. In an initialized project, run
   `claude plugin install move-lsp@lonca --scope local` to use the language server from the same marketplace.
@@ -403,6 +403,16 @@ lonca tasks --projects                    # every registered project; --json: fo
 You can edit the files by hand: `status` in the header decides, and the next write moves the file to the right folder. Unknown header
 keys and the text stay as they are; a file that cannot be read is listed as `broken` with the reason. Writes are refused while Git would
 show the folder. Lanes can read the list, not change it, and a lane's worktree reaches the main checkout's files.
+
+`lonca tasks import-kanzo --board shop --dry-run` shows what a Kanzo board would become; without `--dry-run` it writes the tasks, closed
+cards included, with the same numbers. It only reads Kanzo, and a second run adds only cards that have no file yet. The project's
+`task_prefix` must be the board's name. An open card that mirrors a GitHub issue goes to `done/` with the issue in its log. A board that
+several registered projects share is refused while it has open cards.
+
+Git does not hold `.lonca/`. With `--timers`, a nightly job copies it for each registered project to
+`~/lonca-backups/<project>/<date and time>/` and keeps 30 days. To restore, move the damaged `.lonca` away and copy a backup in its place:
+`cp -R ~/lonca-backups/shop/<date and time> <project root>/.lonca`. The drawing canvas's port and key are
+left out (the key is a secret), so run `lonca excalidraw enable` again after a restore; its drawings are in the copy.
 
 ### A drawing canvas for you and the agents
 

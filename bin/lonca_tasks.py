@@ -4,6 +4,7 @@
   lonca tasks show ID                                 one task, open or closed (shop#44, or 44)
   lonca tasks add TITLE [--priority P3] [--body-file F|-]   prints the new id
   lonca tasks set ID STATUS [--note WHY]              todo, doing, waiting, review or done
+  lonca tasks import-kanzo --board SLUG [--dry-run]   a Kanzo board's cards as tasks with the same numbers; Kanzo is only read
 """
 import argparse
 from contextlib import contextmanager
@@ -52,7 +53,7 @@ def parse(name, data):
     if not re.fullmatch(r"[^\s#]+#0*" + str(int(number[1])), value.get("id", "")):
         raise ValueError("the id is missing or is not the number in the file name")
     if value.get("status") not in STATUSES:
-        raise ValueError(f"the status is not one of {', '.join(STATUSES)}")
+        raise ValueError(f"the status {value.get('status', '')!r} is not one of {', '.join(STATUSES)}")
     try:
         title = flat(title_of(found["title"][1]))
     except (KeyError, ValueError, TypeError):
@@ -173,9 +174,9 @@ def file_name(number, title):
     return f"{number}-{words[:60].strip('-')}".rstrip("-") + ".md"
 
 
-def new_text(task_id, title, status, created, priority=None, body=""):
-    header = [f"id: {task_id}", f"title: {json.dumps(title, ensure_ascii=False)}", f"status: {status}",
-              *([f"priority: {priority}"] if priority else []), f"created: {created}"]
+def new_text(fields, body):
+    """A task file from (key, value) pairs; empty values are left out."""
+    header = [f"{key}: {value}" for key, value in fields if value]
     return "\n".join(["---", *header, "---", *([clean(body).strip("\n")] if body.strip() else []), ""])
 
 
@@ -205,7 +206,8 @@ def add(root, title, priority, body):
     with shelves(root) as folders:
         shelve(folders)
         number = max((int(m[1]) for fd, _ in folders for m in map(NUMBERED.fullmatch, names_in(fd)) if m), default=0) + 1
-        text = new_text(f"{prefix}#{number}", title, "todo", f"{datetime.now():%Y-%m-%d %H:%M}", priority, body)
+        text = new_text([("id", f"{prefix}#{number}"), ("title", json.dumps(title, ensure_ascii=False)), ("status", "todo"),
+                         ("priority", priority), ("created", f"{datetime.now():%Y-%m-%d %H:%M}")], body)
         atomic_at(folders[0][0], folders[0][1] / file_name(number, title), text.encode())
     return f"{prefix}#{number}"
 
@@ -253,7 +255,7 @@ def show_list(roots, args):
 
 
 def main(argv):
-    action = argv.pop(0) if argv and argv[0] in ("show", "add", "set") else "list"
+    action = argv.pop(0) if argv and argv[0] in ("show", "add", "set", "import-kanzo") else "list"
     parser = argparse.ArgumentParser(prog="lonca tasks" + ("" if action == "list" else f" {action}"), description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     if action == "list":
@@ -265,6 +267,9 @@ def main(argv):
         parser.add_argument("title")
         parser.add_argument("--priority", help="P1 (first) to P9")
         parser.add_argument("--body-file", metavar="FILE", help="the text from a file, - for stdin")
+    elif action == "import-kanzo":
+        parser.add_argument("--board", required=True, metavar="SLUG")
+        parser.add_argument("--dry-run", action="store_true", help="print what would be written, and what does not map")
     else:
         parser.add_argument("id")
     if action == "set":
@@ -272,7 +277,7 @@ def main(argv):
         parser.add_argument("--note", default="", help="why, for the task's log")
     args = parser.parse_args(argv)
     from lonca_registry import in_lane, registered
-    if action in ("add", "set") and in_lane():
+    if (action in ("add", "set") or action == "import-kanzo" and not args.dry_run) and in_lane():
         parser.error("only the lead changes the task list; a lane puts new work in its report")
     if action == "list" and args.projects:
         if in_lane():
@@ -289,6 +294,9 @@ def main(argv):
         print(clean("\n".join(task["lines"]).replace("\r\n", "\n")).strip())
         return
     hidden_from_git(parser, root, TASKS)
+    if action == "import-kanzo":
+        from lonca_kanzo_import import import_kanzo
+        return import_kanzo(root, args.board, args.dry_run)
     if action == "set":
         print(change(root, args.id, args.status, "lonca tasks set", args.note))
         return
