@@ -7,6 +7,27 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 Pending changes are in `changelog.d/` (one fragment per PR); the release step folds them in.
 
+## [0.9.5] - 2026-12-25
+
+A "While you were away" box at the start of the lead's reply; `lonca tasks`, a project's work list as Markdown files with automatic status, a Kanzo import and a nightly backup; a local Excalidraw canvas per project.
+
+### Added
+
+- `lonca digest show` prints what the owner has not heard as a block for the start of the lead's reply, and Claude Code draws it as a "While you were away" box: the time since the owner's previous message, then what needs them, results and what is done. Only the command's own output, in the reply to a message the owner typed, gets the box.
+- `lonca digest add --urgent` marks an item in red in that box. `--by` takes at most 40 characters, and `lonca questions add` refuses the owner's name there, as the digest does.
+- `language = "tr"` (or `"en"`, the default) in `.lonca.toml` or `~/.config/lonca/config.toml` sets the headings of the box.
+- `lonca tasks import-kanzo --board <slug> [--dry-run]` writes a Kanzo board's cards as task files with the same numbers, closed ones included. Open cards that only mirror a GitHub issue go to `done/`. Kanzo is only read, and a second run changes no existing task.
+- A nightly `lonca-backup` timer copies the `.lonca` folder of each registered project to `~/lonca-backups/<project>/` and keeps 30 days. To restore, copy one of the dated folders in place of `.lonca`. Run `install.sh --timers` once to switch it on.
+- `board = "files"` in `.lonca.toml` makes `lonca tasks` the project's work list in place of Kanzo, and Lonca's commands keep the status of the tasks a lane's brief names: `lane` sets `doing`, `merge-pr` sets `done`, and `lane-watch` sets `done` for a PR merged on GitHub by hand and `todo` for one closed without a merge. A task you reopen stays open. `kanzo-sync` skips the project.
+- Briefs in such a project name their work as `Task: shop#44` (`Card:` still works), or `Part of: shop#44` when the PR does not finish the task: its merge sets the task back to `todo`.
+- With `board = "files"`, a task is `waiting` while its lane has an open `QUESTION:` or `BLOCKED:` (the message is in the task's log), goes on when the lead answers, and is in `review` with the PR in `url` once the lane's PR is open. A lane that is closed without ever having a PR gives its task back: `todo`. `BLOCKED: <why>` is a new message a lane may send its lead in such a project.
+- `lonca tasks`: a project's work list as Markdown files in `.lonca/tasks/`, one per task and hidden from Git. It lists and searches (`--all`, `--projects`, `--json`), and has `show`, `add` and `set`. Ids look like `shop#44`; `task_prefix` in `.lonca.toml` changes the first part. No project uses it in place of its board yet.
+- `lonca excalidraw enable` gives a project a local Excalidraw canvas that agents and the owner draw on together: its own port and data folder, 127.0.0.1 only, a token per canvas, other web pages refused, uploads off, diagrams saved as `.excalidraw` and `.svg` in `docs/diagrams/`. It adds an `excalidraw` skill for the project's Claude and Codex sessions.
+
+### Fixed
+
+- Listing or showing tasks no longer creates `.lonca/tasks/done/`.
+
 ## [0.9.4] - 2026-12-25
 
 Leads stay quiet on automatic turns and keep an owner digest; Lonca's automatic messages fold to one line in Claude Code, with Lonca dark and light themes; `lonca lead` starts or resumes the lead; finished lanes close at once and resume on the next message; the Go cache trim no longer breaks running builds; lane starts write `~/.claude.json` under Claude's lock.
@@ -624,7 +645,8 @@ First public release.
 - `kanzo-sync`, `lane-watch`, `ai-cleanup` and their timers.
 - `install.sh` (with `--uninstall`) and the Herdr plugin.
 
-[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.4...HEAD
+[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.5...HEAD
+[0.9.5]: https://github.com/selimdizer/lonca/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/selimdizer/lonca/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/selimdizer/lonca/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/selimdizer/lonca/compare/v0.9.1...v0.9.2
