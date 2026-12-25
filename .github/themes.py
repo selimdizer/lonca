@@ -40,6 +40,22 @@ for base, grounds in GROUNDS.items():
     pairs += [("promptBorder", c["promptBorder"], g, 3) for g in grounds]
     bad += [f"lonca-{base}: {what} {a} on {b} is {contrast(a, b):.2f}, needs {need}" for what, a, b, need in pairs if contrast(a, b) < need]
 assert names["dark"] == names["light"], names["dark"] ^ names["light"]
+
+
+def mix(a, b, share):
+    return "#" + "".join(f"{round(int(a[i:i + 2], 16) * (1 - share) + int(b[i:i + 2], 16) * share):02x}" for i in (1, 3, 5))
+
+
+# The Herdr app's themes. The app derives its bars' color (`chrome`) from the background as here; the panel draws chips on the background, notes on the chrome.
+for base, (toward, share) in {"dark": ("#000000", 0.32), "light": ("#e8e8e2", 0.6)}.items():
+    theme = json.loads((THEMES.parent / f"herdr/app/themes/lonca-{base}.json").read_text())
+    bg, c = theme["background"], theme["colors"]
+    assert len(theme["ansi"]) == 16 and set(c) == {"accent", "working", "blocked", "done"}
+    chrome = mix(bg, toward, share)
+    words = {k: c[k] for k in ("working", "blocked", "done")} | {"ansi3": theme["ansi"][3]}
+    pairs = [(f"{k} chip", v, bg, 4.5) for k, v in words.items()]
+    pairs += [("a problem's text", words["ansi3"], chrome, 4.5),("text on the accent", bg, c["accent"], 4.5), ("foreground", theme["foreground"], bg, 4.5), ("cursor", theme["cursor"], bg, 3)]
+    bad += [f"herdr/app lonca-{base}: {what} {a} on {b} is {contrast(a, b):.2f}, needs {need}" for what, a, b, need in pairs if contrast(a, b) < need]
 assert not bad, "\n" + "\n".join(bad)
 # A dim style is blended by the terminal, so its contrast is anyone's guess: about 3:1 for a faint reply on white.
 # The faint replies and the frame of an opened message take `inactive` and `promptBorder`, checked above.
