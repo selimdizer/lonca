@@ -60,6 +60,9 @@ with tempfile.TemporaryDirectory() as tmp:
         ids = list(pool.map(lambda i: t("add", f"Parallel {i}"), range(8)))
     assert sorted(ids) == [f"shop#{n}" for n in range(2, 10)], ids
     assert len(list(tasks.glob("*.md"))) == 9
+    done.rmdir()
+    t(), t("--all"), t("show", "1", LONCA_LANE="1")
+    assert not done.exists()   # reading creates no folder
 
     # set: the status, a log line, and the shelf. The number of a closed task is not used again.
     assert t("set", "shop#9", "done", "--note", "dropped:\nnot needed") == "shop#9"

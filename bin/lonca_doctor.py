@@ -552,11 +552,11 @@ def boards_check():
     print("kanzo boards")
     if not shutil.which("kanzo"):
         return
-    from lonca_registry import names, registered
+    from lonca_registry import files_board, names, registered
     exported = run("kanzo", "export", "--format", "json", timeout=30)
     try:
         boards = json.loads(exported.stdout)["projects"] if exported and exported.returncode == 0 else []
-        used = names(registered())
+        used = names(root for root in registered() if not files_board(root))
         bare = sorted(b["slug"] for b in boards if not b.get("repos") and b["slug"] in used)
     except (ValueError, KeyError, TypeError):
         return

@@ -21,6 +21,8 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
                                    closes once its DONE is delivered and its agent is idle.
   lonca-project --task-prefix <dir> the `shop` of task ids like shop#44 (lonca tasks): the marker's `task_prefix`, else the
                                    project's name; exit 3 outside any project. LONCA_PROJECT does not change it.
+  lonca-project --board <dir>      prints files when the marker sets `board = "files"` (the work list is `lonca tasks`, and Lonca's
+                                   commands move a lane's tasks), else nothing.
   lonca-project --language <dir>   the marker's `language` (the fixed words of the owner's digest box), or nothing.
   lonca-project --claude-effort <role> <dir> the `effort:` of the agent file `--claude-agent` names; exit 0 with no output
                                    when it sets none, exit 2 when it is not low, medium, high or xhigh. `lane`, `lonca-role` and the Herdr lead start use it.
@@ -277,13 +279,14 @@ want_lang = args[:1] == ["--language"]
 want_close = args[:1] == ["--close-done-lanes"]
 want_res = args[:1] == ["--resources"]
 want_prefix = args[:1] == ["--task-prefix"]
+want_board = args[:1] == ["--board"]
 want_marker = args[:1] == ["--marker"]
 shims = None
 if args[:1] == ["--resource-shims"]:
     if len(args) != 3:
         sys.exit("usage: lonca-project --resource-shims <folder> <dir>")
     shims, args = Path(args[1]), args[2:]
-if want_env or want_mem or want_ctx or want_lang or want_lease or want_close or want_res or want_marker or want_prefix:
+if want_env or want_mem or want_ctx or want_lang or want_lease or want_close or want_res or want_marker or want_prefix or want_board:
     args = args[1:]
 want_effort = args[:1] == ["--claude-effort"]
 if args[:1] in (["--claude-agent"], ["--claude-effort"]) and len(args) >= 2:
@@ -319,6 +322,10 @@ while True:
             sys.exit(0)
         if want_prefix:
             print(task_prefix(os.path.join(d, n)))
+            sys.exit(0)
+        if want_board:
+            if marker_value(os.path.join(d, n), "board") == "files":
+                print("files")
             sys.exit(0)
         if want_env:
             lane_env(os.path.join(d, n))
@@ -381,4 +388,4 @@ while True:
     if d == "/":
         break
     d = os.path.dirname(d)
-sys.exit(0 if want_env or want_mem or want_ctx or want_lang or want_lease or want_close or want_res else NONE)   # --marker, --task-prefix and the plain lookup: exit 3 matches "no project"
+sys.exit(0 if want_env or want_mem or want_ctx or want_lang or want_lease or want_close or want_res or want_board else NONE)   # --marker, --task-prefix and the plain lookup: exit 3 matches "no project"

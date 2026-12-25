@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""With `board = "files"` Lonca's own commands move a lane's tasks (real lane, merge-pr and lane-watch; stub hc and gh, disposable HOME)."""
+import json
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from lead_shell import lead_shell
+
+lead_shell()
+BIN = Path(__file__).resolve().parents[1] / "bin"
+HC = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+home, a = Path(os.environ["HOME"]), sys.argv[1:]
+file = home / "terms.json"
+terms = json.loads(file.read_text())
+def fail(kind, code):
+    print(json.dumps({"error": {"kind": kind, "message": kind}}), file=sys.stderr); sys.exit(code)
+def find(who):
+    return next((t for t in terms if who in (t["name"], t["address"])), None) or fail("not_found", 3)
+if a[0] == "ls": print(json.dumps({"terminals": terms}))
+elif a[0] == "get": print(json.dumps(find(a[1])))
+elif a[0] == "send" and find(a[1])["status"] == "blocked": fail("blocked", 9)
+elif a[0] in ("kill", "rm"):
+    terms.remove(find(a[1])); file.write_text(json.dumps(terms))
+elif a[0] == "run":
+    opt = lambda k: a[a.index(k) + 1]
+    terms.append({"name": opt("--name"), "address": "t%d" % (100 + len(terms)), "state": "live", "status": "working", "cwd": opt("--cwd"),
+                  "labels": dict(a[i + 1].split("=", 1) for i, x in enumerate(a) if x == "--label"), "argv": a[a.index("--") + 1:],
+                  "created_ms": 9, "foreground": {"pid": 999999999}})
+    file.write_text(json.dumps(terms))
+'''
+GH = r'''#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+file, a = Path(os.environ["HOME"]) / "prs.json", sys.argv[1:]
+prs = json.loads(file.read_text())
+opt = lambda k: a[a.index(k) + 1] if k in a else None
+if a[:2] == ["repo", "view"]: print("own/shop" if "nameWithOwner" in a else "merge")
+elif a[:2] == ["pr", "list"]:
+    with open(os.environ["HOME"] + "/gh.lists", "a") as f: f.write(opt("--head") + "\n")
+    print(json.dumps([p for p in prs if p["headRefName"] == opt("--head") and opt("--base") in (None, p["baseRefName"])
+                      and (opt("--state") == "all" or p["state"] == "OPEN")]))
+elif a[:2] == ["pr", "view"]: print(json.dumps(next(p for p in prs if str(p["number"]) == a[2])))
+elif a[:2] == ["pr", "merge"]:
+    next(p for p in prs if str(p["number"]) == a[2]).update(state="MERGED", closedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    file.write_text(json.dumps(prs))
+else: sys.exit(1)
+'''
+
+tmp = tempfile.TemporaryDirectory()
+home = Path(tmp.name).resolve()
+stubs, root, run_dir = home / "stubs", home / "work/shop", home / ".cache/ai-runs/shop/run"
+for d in (stubs, root, run_dir, home / "lonca/bin", home / ".config/lonca"):
+    d.mkdir(parents=True)
+env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "GIT_CONFIG_GLOBAL": str(home / ".gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
+       "PATH": f"{stubs}:/usr/local/bin:/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@e.invalid",
+       "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@e.invalid", "HC_TERMINAL_ID": "t1", "LONCA_ACK_WAIT": "0", "LONCA_READY_WAIT": "5",
+       "LONCA_CLOSE_WAIT": "1", "LONCA_TELL_WAIT": "0", "LONCA_TELL_STEP": "0.1"}
+(home / ".config/lonca/config.toml").write_text("min_free_gb = 0\nmin_unallocated_gb = 0\n")
+(stubs / "hc").write_text(HC)
+(stubs / "gh").write_text(GH)
+(stubs / "kanzo").write_text('#!/bin/sh\necho "$*" >> "$HOME/kanzo.calls"\necho \'{"projects":[]}\'\n')
+# the checks before a merge have their own test (merge-gate.py)
+gates = {"lonca": "exit 0", "merge-tier": '[ "$1" = --config ] && echo "{}" || printf "low\\tdocs\\n"', "merge-checks": "",
+         "merge-reviews": "", "merge-evidence": "echo ok"}   # an empty one also runs in Python
+for f in BIN.iterdir():
+    if f.name not in gates and f.name != "__pycache__":
+        (home / "lonca/bin" / f.name).symlink_to(f)
+for name, body in gates.items():
+    (home / "lonca/bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+for f in [*stubs.iterdir(), *(home / "lonca/bin" / name for name in gates)]:
+    f.chmod(0o755)
+(home / "lonca/shims").symlink_to(BIN.parent / "shims")
+L = home / "lonca/bin"
+(home / "prs.json").write_text("[]")
+(home / "terms.json").write_text(json.dumps([{"name": "boss", "address": "t1", "state": "live", "status": "idle", "cwd": str(root), "labels": {},
+                                              "agent": "claude", "created_ms": 1, "foreground": {"pid": 999999998, "cwd": str(root)}}]))
+
+
+def run(*args, ok=True, cwd=root, **more):
+    r = subprocess.run([str(a) for a in args], env={**env, **more}, cwd=cwd, text=True, capture_output=True, stdin=subprocess.DEVNULL)
+    assert (r.returncode == 0) == ok and "Traceback" not in r.stderr, (args, r.stdout, r.stderr)
+    return r
+
+
+def git(*args):
+    return run("git", *args).stdout.strip()
+
+
+def registry(code, *args):
+    return run(sys.executable, "-c", f"import json, sys; sys.path.insert(0, {str(BIN)!r}); from pathlib import Path; import lonca_registry as r; {code}",
+               *args).stdout.strip()
+
+
+def tasks(*args):
+    return run(BIN / "lonca", "tasks", *args).stdout.strip()
+
+
+def add(title="Work"):
+    return tasks("add", title)
+
+
+def file_of(ref):
+    return next((root / ".lonca/tasks").rglob(f"{ref.split('#')[1]}-*.md"))
+
+
+def status(ref):
+    return next(line[8:] for line in file_of(ref).read_text().splitlines() if line.startswith("status: "))
+
+
+def logged(ref):
+    """The entries of the task's log, without their time."""
+    return [line[19:] for line in file_of(ref).read_text().splitlines() if line.startswith("- 20")]
+
+
+class Lane:
+    def __init__(self, tag, brief, *options, base="main"):
+        self.tag, self.result = tag, run_dir / f"{tag}.result.md"
+        (run_dir / f"{tag}.brief.md").write_text(brief + "\n")
+        self.start = run(L / "lane", *options, root, tag, "omp:example/small", run_dir / f"{tag}.brief.md", self.result, base)
+        self.rec = json.loads(Path(f"{self.result}.lane.json").read_bytes())
+        self.name = self.rec["name"]
+        self.term = next(t for t in terms() if t["name"] == self.name)
+        self.state_file = Path(registry("print(r.lane_watch_path(json.load(open(sys.argv[1]))))", f"{self.result}.lane.json"))
+
+    def pr(self, number, state="OPEN", ago=0, **fields):
+        """The lane's branch as pull request `number`; ago: minutes since it was opened and closed."""
+        wt = self.rec["worktree"]
+        git("-C", wt, "commit", "-q", "--allow-empty", "-m", f"work {number}")
+        git("-C", wt, "push", "-q", "origin", self.tag)
+        when = f"{datetime.now(timezone.utc) - timedelta(minutes=ago):%Y-%m-%dT%H:%M:%SZ}"
+        prs = [p for p in json.loads((home / "prs.json").read_text()) if p["number"] != number]
+        prs.append({"number": number, "headRefName": self.tag, "baseRefName": "main", "headRefOid": git("-C", wt, "rev-parse", "HEAD"),
+                    "url": f"https://github.com/own/shop/pull/{number}", "state": state, "isDraft": False, "isCrossRepository": False,
+                    "mergeable": "MERGEABLE", "statusCheckRollup": [{"x": 1}], "body": "", "createdAt": when,
+                    "closedAt": None if state == "OPEN" else when, **fields})
+        (home / "prs.json").write_text(json.dumps(prs))
+
+    def merge(self, number):
+        return run(L / "merge-pr", root, number, run_dir, self.tag)
+
+    def saves(self, **fields):
+        old = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        self.state_file.write_text(json.dumps({**old, **fields}))
+
+
+def terms():
+    return json.loads((home / "terms.json").read_text())
+
+
+def watch():
+    return run(L / "lane-watch")
+
+
+marker = root / ".lonca.toml"
+marker.write_text('name = "shop"\nboard = "files"\n')
+git("init", "-q", "-b", "main", root)
+with (root / ".git/info/exclude").open("a") as f:
+    f.write("/.lonca\n")
+git("add", ".lonca.toml")
+git("commit", "-qm", "start")
+git("init", "-q", "--bare", home / "origin.git")
+git("remote", "add", "origin", home / "origin.git")
+git("push", "-q", "origin", "main")
+registry("root = Path(sys.argv[1]); r.save(r.REGISTRY / (r.key(root) + '.json'), "
+         "{'root': str(root), 'repos': {str(root): {'identity': r.identity(root / '.git'), 'ready': True}}})", root)
+
+
+# from todo to done, and no agent wrote a status
+one = add()
+lane = Lane("one", f"# Lane\nTask: {one}")
+assert status(one) == "doing" and logged(one) == [f"lane {lane.name}: doing"], logged(one)
+prompt = " ".join(lane.term["argv"])
+assert f"Your task(s): {one}" in prompt and "Kanzo card(s)" not in prompt, prompt
+lane.pr(1)
+lane.merge(1)
+assert status(one) == "done" and file_of(one).parent.name == "done" and logged(one)[1:] == [f"lane {lane.name}: done, PR 1 merged"], logged(one)
+
+# reopened by hand it stays open: lane-watch knows that PR; a later PR of the lane counts
+tasks("set", one, "todo")
+before = file_of(one).read_text()
+watch()
+watch()
+assert file_of(one).read_text() == before
+
+# a part of a larger task: the merge does not close it
+two = add()
+lane = Lane("two", f"Part of: {two}")
+assert status(two) == "doing" and f"Your task(s): {two}" in " ".join(lane.term["argv"])
+lane.pr(2)
+lane.merge(2)
+watch()
+assert status(two) == "todo" and logged(two)[1:] == [f"lane {lane.name}: todo, PR 2 merged, a part of this task"], logged(two)
+
+# closed without a merge: open again, once; a status set later is newer than that PR
+three = add()
+lane = Lane("three", f"Card: {three}")   # the old label
+lane.pr(3, "CLOSED")
+watch()
+assert status(three) == "todo" and logged(three)[1:] == [f"lane {lane.name}: todo, PR 3 closed without a merge"], logged(three)
+tasks("set", three, "doing")
+watch()
+assert status(three) == "doing"
+# merged on GitHub by hand, for a lane that its lead closed; after that GitHub is not asked again
+lane.saves(closed=True)
+lane.pr(4, "MERGED")
+watch()
+assert status(three) == "done" and logged(three)[-1] == f"lane {lane.name}: done, PR 4 merged"
+asked = (home / "gh.lists").read_text().count("three\n")
+watch()
+assert (home / "gh.lists").read_text().count("three\n") == asked
+
+# a second lane took the task over before lane-watch saw the first one's PR closed: its status is newer
+four = add()
+lane = Lane("four", f"Task: {four}")
+file_of(four).write_text(file_of(four).read_text().replace("- 20", "- 19"))   # started long before
+lane.saves()
+lane.rec["started"] -= 7200
+Path(f"{lane.result}.lane.json").write_text(json.dumps(lane.rec))
+lane.pr(5, "CLOSED", ago=30)
+other = Lane("four-again", f"Task: {four}")
+tasks("set", four, "doing", "--note", "second lane")
+watch()
+assert status(four) == "doing", logged(four)
+# a PR that ended before the lane started says nothing about its task; neither does a closed one next to the open one
+other.pr(6, "MERGED", ago=60)
+other.pr(7, "CLOSED")
+other.pr(8)
+watch()
+assert status(four) == "doing", logged(four)
+# the base moved (a stacked PR): still the lane's PR
+other.pr(8, "MERGED", baseRefName="release")
+watch()
+assert status(four) == "done", logged(four)
+
+# only a new lane reopens a closed task: not a resume
+paused = next(t for t in terms() if t["name"] == other.name)
+(home / "terms.json").write_text(json.dumps([t for t in terms() if t is not paused and t["name"] != other.name]))
+other.saves(paused=True, session=None)
+run(L / "lane", "--resume", other.name)
+assert status(four) == "done"
+tasks("set", four, "todo")
+(home / "terms.json").write_text(json.dumps([t for t in terms() if t["name"] != other.name]))
+other.saves(paused=True)
+run(L / "lane", "--resume", other.name)
+assert status(four) == "doing"
+tasks("set", four, "done")
+Lane("four-more", f"Task: {four}")
+assert status(four) == "doing"
+
+# nothing here stops a lane or a merge: an unknown task, another project's, a broken file; one line each
+five = add()
+file_of(five).write_text("broken")
+lane = Lane("five", f"Tasks: shop#99, other#1 and {five}")
+said = [line for line in lane.start.stderr.splitlines() if "not changed" in line]
+assert len(said) == 3 and "no task shop#99" in said[0] and "no task other#1" in said[1] and "broken" in said[2], lane.start.stderr
+lane.pr(9)
+assert "not changed" in lane.merge(9).stderr
+file_of(five).unlink()
+
+# a lane that only reads moves nothing
+six = add()
+run(L / "lane", "--read", root, "look", "omp:example/small", run_dir / "one.brief.md", run_dir / "look.result.md")
+assert status(one) == "todo"
+
+# which references a brief names; `Part of:` wins, a sentence about a task is no reference
+brief = home / "brief.md"
+brief.write_text("Task: a.b#1, a.b#2 and a#3\nTask: a#4 is not used\n- Part of: a#3; a#5 (design)\nSubTask: a#6\nCard: a#1\n(Cards: a#7)\nTask: fix it\n")
+refs = lambda what: run(sys.executable, L / "lonca_task_status.py", what, brief).stdout.split()
+assert refs("task") == ["a.b#1", "a.b#2", "a#1", "a#7"] and refs("part-of") == ["a#3", "a#5"], (refs("task"), refs("part-of"))
+
+# Kanzo is never asked about this project
+run(L / "kanzo-sync")
+assert not (home / "kanzo.calls").exists(), (home / "kanzo.calls").read_text()
+
+# any other board: as before. `Task:` is no label, cards go to Kanzo, and no task moves
+for board in ("", 'board = "none"\n'):
+    marker.write_text('name = "shop"\n' + board)
+    lane = Lane(f"kanzo{len(board)}", f"Task: {six}\nPart of: {six}\nCard: {six}")
+    assert f"Your Kanzo card(s): {six} " in " ".join(lane.term["argv"]) and "part_of" not in lane.rec and lane.rec["card"] == six, lane.rec
+    lane.pr(20 + len(board))
+    lane.merge(20 + len(board))
+    watch()
+    assert status(six) == "todo" and "export" in (home / "kanzo.calls").read_text()
+    (home / "kanzo.calls").unlink()
+run(L / "kanzo-sync")
+assert "export" in (home / "kanzo.calls").read_text()
+print("task status: ok")

@@ -196,6 +196,12 @@ def names(projects):
     return result
 
 
+def files_board(root):
+    """True when the project's work list is `lonca tasks` (`board = "files"`); a marker that cannot be read has no such board."""
+    proc = subprocess.run([BIN / "lonca-project", "--board", root], capture_output=True, text=True)
+    return proc.returncode == 0 and proc.stdout.strip() == "files"
+
+
 def save(path, data, *, sync=False):
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent)
@@ -367,7 +373,7 @@ def read_lane_record(file, receipt=None):
     """Read one lane record, including older ones that lack optional fields; a rejected one is reported once. With its
     registry receipt the pinned fields come from there, and a record that differs is reported once."""
     strings = ("name", "worktree", "result", "repo", "project", "temp", "base", "branch",
-               "card", "agent", "lead", "brief", "check_of", "session", "start_head")
+               "card", "part_of", "agent", "lead", "brief", "check_of", "session", "start_head")
     try:
         rec = json.loads(file.read_bytes())
         if not isinstance(rec, dict):

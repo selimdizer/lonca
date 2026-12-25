@@ -429,7 +429,7 @@ def info(name, handoff=None):
         save(path, {**st, "resuming_at": time.time()})
     fields = {"r_repo": rec["repo"], "r_branch": rec.get("branch", ""), "r_agent": rec.get("agent", ""), "r_brief": rec.get("brief", ""),
               "r_result": rec["result"], "r_base": rec.get("base", ""), "r_name": rec["name"], "r_temp": rec["temp"], "r_lane_id": run_id,
-              "r_session": "" if handoff else st.get("session") or "", "r_card": rec.get("card", ""), "r_worktree": rec["worktree"], "r_browser": "1" if rec.get("browser") else "0",
+              "r_session": "" if handoff else st.get("session") or "", "r_card": rec.get("card", ""), "r_part_of": rec.get("part_of", ""), "r_worktree": rec["worktree"], "r_browser": "1" if rec.get("browser") else "0",
               "r_slow": rec.get("slow", ""), "r_smol": rec.get("smol", ""), "r_tools": rec.get("tools", ""),
               "r_has_effort": int("effort" in plan), "r_effort": effort,
               "r_plan_agent": (rec.get("plan") or {}).get("agent", ""), "r_plan_slow": (rec.get("plan") or {}).get("slow", ""),

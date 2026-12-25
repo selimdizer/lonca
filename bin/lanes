@@ -35,7 +35,7 @@ for f in glob.glob(str(RUN_ROOT / "**/*.lane.json"), recursive=True):
     if not ALL and MINE is not None and state == "gone":
         continue
     age = int((time.time() - r.get("started", time.time())) / 60)
-    rows.append((r.get("started", 0), r["name"], r.get("agent", ""), state, r.get("card") or "-",
+    rows.append((r.get("started", 0), r["name"], r.get("agent", ""), state, " ".join(filter(None, (r.get("card"), r.get("part_of")))) or "-",
                  f"{age // 60}h{age % 60:02d}m", os.path.basename(r.get("result", ""))))
 rows.sort(reverse=True)
 if not rows:

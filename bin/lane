@@ -231,9 +231,18 @@ prompt="$prompt Use only containers you started yourself and name them after you
 # Project skills live in the project root (the folder with .lonca.toml, not a team repo): point the lane at them
 psk="$proot/.claude/skills"
 [ -n "$proot" ] && [ "$proot" != "$(realpath "$repo")" ] && [ -d "$psk" ] && prompt="$prompt This project's own skills (follow the one that fits, e.g. its verify skill before you report done): $(ls -d "$psk"/*/SKILL.md 2>/dev/null | tr '\n' ' ')"
-# Every Kanzo card the brief names after "Card:" or "Cards:" anywhere in it (e.g. shop#44, space-separated here): the lane keeps them current itself
-if [ $resume = 1 ]; then card=$r_card; else card=$(python3 "$HOME/lonca/bin/kanzo-sync" cards "$brief" 2>/dev/null) || card=; fi
-[ -n "$card" ] && prompt="$prompt Your Kanzo card(s): $card (kanzo MCP tools; in Claude load them with ToolSearch first): set each to doing now, add a short comment on what you did at each milestone, set its url to your PR when you open it, and move it to review when you finish or get stuck."
+# The work list: with `board = "files"` the lane works on the tasks after "Task:" (or the older "Card:") and "Part of:", and
+# Lonca's commands keep their status. Else every Kanzo card the brief names after "Card:" or "Cards:" anywhere in it (e.g. shop#44, space-separated here): the lane keeps them current itself
+board=$("$HOME/lonca/bin/lonca-project" --board "$proot") || exit 1
+part_of=
+if [ $resume = 1 ]; then card=$r_card part_of=$r_part_of
+elif [ "$board" = files ]; then
+  card=$(python3 "$HOME/lonca/bin/lonca_task_status.py" task "$brief") && part_of=$(python3 "$HOME/lonca/bin/lonca_task_status.py" part-of "$brief") || exit 1
+else card=$(python3 "$HOME/lonca/bin/kanzo-sync" cards "$brief" 2>/dev/null) || card=; fi
+if [ "$board" = files ]; then
+  [ -z "$card$part_of" ] || prompt="$prompt Your task(s): $card${card:+${part_of:+ }}$part_of (read one with: ~/lonca/bin/lonca tasks show <id>). Lonca's commands keep their status: never write it yourself."
+elif [ -n "$card" ]; then prompt="$prompt Your Kanzo card(s): $card (kanzo MCP tools; in Claude load them with ToolSearch first): set each to doing now, add a short comment on what you did at each milestone, set its url to your PR when you open it, and move it to review when you finish or get stuck."
+fi
 [ $ro = 1 ] || prompt="$prompt Right after you have read the brief, run: ~/lonca/bin/lane-done --ack '$result' (the lead's lane start waits for it). If your branch changes bin/lane-done, bin/lonca_done.py or bin/lonca_secrets.py, run the copy in your worktree (bin/lane-done) instead of the installed one, which is the old code."
 prompt="$prompt Wait for CI with gh pr checks <n> --watch or gh run watch --exit-status, never a sleep loop over the GitHub API (5000 requests/h). For new comments on a PR or issue, run ~/lonca/bin/gh-wait-comments <repo> <n> --timeout 1800: it uses conditional requests (a 304 does not count against the limit) and gives up when the timeout runs out."
 prompt="$prompt Never print secret files or the values of secret-looking env names (*_KEY, *_SECRET, *_TOKEN, *PASSWORD*) in a command or the report: name them instead."
@@ -557,7 +566,7 @@ esac
   else
     lane_id=$(python3 "$HOME/lonca/bin/lane-record" "$name" "$wt" "${HC_TERMINAL_ID:-}" "$agent" "$base" "$result" "$card" \
       "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief" "$sid" "$browser" \
-      "$slow" "$smol" "$plan_tools" "$plan_effort") || exit 1
+      "$slow" "$smol" "$plan_tools" "$plan_effort" "$part_of") || exit 1
   fi
   [ $resume = 1 ] || rm -f "$result.ack"   # an earlier run's confirmation must not count
   set -- "$@" --label "lonca.run=$ltmp"
@@ -580,6 +589,11 @@ esac
         git -C "$repo" worktree remove -- "$wt" 2>/dev/null || true
       fi
       echo "lane: hc could not start terminal $name; left for cleanup: $ltmp and $result.lane.json" >&2; exit 1; }
+  # Before the waits below: what the agent does next (a question, a PR) must come after this in its tasks' log.
+  if [ "$board" = files ]; then
+    [ $resume = 1 ] && moved=resumed || moved=started
+    python3 "$HOME/lonca/bin/lonca_task_status.py" $moved "$result.lane.json" || true
+  fi
   # The no-ready-wait lane (read/review) has used its plan once the terminal starts; confirm it here.
   [ $ro = 0 ] || python3 "$HOME/lonca/bin/lane-pause" confirm "$name" >/dev/null 2>&1 || true
   if [ $resume = 1 ] && [ -n "$fix" ]; then   # marked once the terminal is up (a failed launch leaves no round): the old report no longer counts; a prose fix file is sent without a round
@@ -640,7 +654,7 @@ sys.exit(0 if st == "live" else 1 if st == "finished" else 2)' "$name" || state=
   fi
   # the cards: kanzo-sync runs beside the lane start and is waited for at most 5 s (a hung kanzo must not hold it). Its lines go to the log;
   # those ready in time are told here too (a card left alone because its board has no linked repos must not pass unseen). Its exit status never ends the lane.
-  if [ -n "$card" ]; then
+  if [ "$board" != files ] && [ -n "$card" ]; then
     setup="$HOME/.cache/ai-runs/setup"; ksl="$setup/kanzo-sync.log"; mkdir -p "$setup"
     # No lock: the background job hands its output over once, into $kout, and the waiter reads only that. The hand-off is exclusive:
     # the job creates $kout with `ln` (fails if it exists) and the waiter, when it gives up (timeout, kill), creates it empty with `set -C` (noclobber: an exclusive create)
