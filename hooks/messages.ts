@@ -102,10 +102,10 @@ const FLAGS: [flag: string, tone: Tone, words: RegExp][] = [
   ['RED', 'urgent', /\bred\b|\bkirmizi\w*/],
   ['CLAIMS OWNER', 'action', /\b(?:from|by) (?:the )?owner\b|\bowner (?:\w+ )?(?:approv\w*|agree\w*|confirm\w*|said|says|ok)\b/],
   ['RETHINK', 'action', /\bmajor ?rethink\b/],
-  ['NEEDS WORK', 'action', /\bneeds? ?work\b|\bverdict[* ]*:[* ]*(?!(?:ship|pass)\b)\w/],   // any verdict but the good ones
+  ['NEEDS WORK', 'action', /\bneeds? ?work\b|\bverdict[^\w:—–]*[:—–]\W*(?!(?:ship|pass)\b)\w/],   // any verdict but the good ones
   ['REGRESSION', 'action', /\bregress\w*|\bgerileme\w*/],
   ['RISK', 'action', /\bperf[* ]*:[* ]*risk\b/],
-  ['PERF', 'action', /\bperf[* ]*:[* ]*(?!ok\b)\w/],
+  ['PERF', 'action', /\bperf[^\w:—–]*[:—–]\W*(?!ok\b)\w/],
   ['NOT OPENED', 'action', /\bnot (?:been )?open(?:ed)?\b|\bno pr\b|\bacil(?:a)?madi\b/],
   ['DECISION', 'action', /\bowner (?:must|has to|needs? to|should)\b|\byour (?:call|decision|choice)\b|\bi need\b|\bkarar\w*/],
   ['SECURITY', 'action', /\bsecurity\b|\bguvenlik\w*/],
@@ -114,6 +114,7 @@ const FLAGS: [flag: string, tone: Tone, words: RegExp][] = [
   ['MEDIUM', 'action', /\bmedium\b/],
   ['ACTION', 'action', /\baction needed\b/],
   ['WARNING', 'action', /\bwarn\w*/],
+  ['MORE RESULTS', 'action', /\+\d+ more result lines\b/],   // `lane` tells 20 result lines and counts the rest, none of them a good one
 ]
 // What Lonca's checkers write when there is nothing: "0 failed", "0 high findings", "SECURITY: CLEAN".
 const NOTHING = /(?<!\b(?:exit|code) )\b0 (?:(?:high|medium|critical) )*(?:fail\w*|findings?|blockers?|regressions?|warnings?|high|medium|critical)(?=\s*(?:[^\w\s]|$))|\bsecurity: clean\b/g
