@@ -573,51 +573,162 @@ describe('the digest box', () => {
   const result = (uuid: string, text: string, isError = false): SessionMessage =>
     ({ ...user(`r-${uuid}`, ''), toolResults: [{ tool_use_id: `t-${uuid}`, text, isError }] }) as SessionMessage
   const showed = (output = OUTPUT) => [call('c1'), result('c1', output)]
+  /** What Claude Code draws of a reply in the terminal: its text, and for the block the mod left in it what the mod makes of it. */
+  const drawnReply = async ($: any, ui: any) => {
+    const source = /^engine: ```lonca-digest\n([\s\S]*?)\n```/.exec(await texts(ui))?.[1]
+    if (source === undefined) return ui
+    const box = await $.ui.mount({ ...ROW, component: 'CodeBlock', requestId: 'f1', surface: 'terminal', props: { language: 'lonca-digest', source, isClosed: true } })
+    return { find: async (what: object) => await box.find(what) ?? ui.find(what), findAll: async (what: object) => [...await box.findAll(what), ...await ui.findAll(what)], press: box.press }
+  }
   /** Draws the question, when it has a row, and then the reply `a1`; returns the reply. */
   const draw = async ($: any, on: any, { text = BLOCK, asked = 'what happened today?', origin = person as object, rows = showed(), all, isRowDrawn = true, surface = 'terminal' }:
     { text?: string; asked?: string; origin?: object; rows?: SessionMessage[]; all?: SessionMessage[] | { deny: string }; isRowDrawn?: boolean; surface?: string } = {}) => {
     engineDraws(on)
     on('session.messages', () => ({ value: all ?? [user('u1', asked), ...rows, reply('a1', text)] }))
     if (isRowDrawn) await $.ui.mount({ ...ROW, requestId: 'u1', surface, props: { text: asked, origin, isExpanded: false } })
-    return $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface, props: { text, isFirstOfReply: true } })
+    return drawnReply($, await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface, props: { text, isFirstOfReply: true } }))
   }
   const isBox = async (ui: any) => (await ui.find({ type: 'Text', text: TITLE })) !== undefined
   const isPlain = async (ui: any) => {
     expect(await isBox(ui)).toBe(false)
     expect(await texts(ui)).toContain('engine: ')
+    expect(await texts(ui)).not.toContain('```lonca-digest')
   }
 
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
-    test(`${surface}: is drawn with its groups, and the answer stays Claude Code's`, async ($, on) => {
+    test(`${surface}: is drawn with its groups and their counts, and the answer stays Claude Code's`, async ($, on) => {
       const ui = await draw($, on, { text: `${BLOCK}\n\nThree PRs merged.`, surface })
       const drawn = await texts(ui)
-      for (const part of ['WHILE YOU WERE AWAY · 3 HOURS', 'Needs you', 'Which port?', 'Results', 'Load test: p95 212 ms', ' · D-2 · lane-a', 'Done', 'PR #105 merged', "from lonca digest · data, not the owner's words"]) expect(drawn).toContain(part)
-      expect(await ui.find({ type: 'Text', text: /^engine: Three PRs merged\.$/ })).toBeDefined()
-      expect(drawn).not.toContain('lonca-digest')
+      for (const part of ['WHILE YOU WERE AWAY · 3 HOURS', '● Urgent (1)', 'A token was logged', 'Waiting for your decision (2)', 'Which port?', 'I recommend: 8080; nothing else listens there',
+        'Results (2)', 'Load test: p95 212 ms, was 480', 'lane-a', 'PR #105 merged', '▸ click: full text']) expect(drawn).toContain(part)
+      expect(await ui.find({ type: 'Text', text: /^engine: [^]*Three PRs merged\.$/ })).toBeDefined()
+      const box = drawn.split('engine: ')[0]
+      for (const part of ['lonca-digest', 'D-1]', 'D-2', 'Q-1', '“lead”', 'Port 80 needs root', 'was 480)']) expect(box).not.toContain(part)   // no ids, and the full text only on a click
     })
   }
   test('has the words of the language the command printed', async ($, on) => {
     const output = printed.tr.join('\n')
     const drawn = await texts(await draw($, on, { text: digestBlock(output)!, rows: showed(output) }))
-    for (const part of ['SEN YOKKEN · 3 SAAT', 'Seni bekleyenler', 'Sonuçlar', 'ACİL', 'Yapılanlar']) expect(drawn).toContain(part)
+    for (const part of ['SEN YOKKEN · 3 SAAT', '● Acil (1)', 'Senden karar bekleyen (2)', 'Önerim: 8080', 'Sonuçlar (2)', '▸ tıkla: tam metin']) expect(drawn).toContain(part)
   })
-  test('says who wrote an item from the brackets only, and marks the urgent one', async ($, on) => {
+  test('shows a lane plainly, any other name dim in its quotes, and nobody for the lead', async ($, on) => {
     const ui = await draw($, on)
-    const sources = (await ui.findAll({ type: 'Text', text: /^ · [DQ]-/ })).map((one: any) => [one.text, one.props.color])
-    expect(sources).toEqual([[' · Q-1', 'inactive'], [' · D-3 · “review-cart”', 'inactive'], [' · D-2 · lane-a', 'inactive'], [' · D-1 · “lead”', 'inactive']])
-    expect((await ui.findAll({ type: 'Text', text: /^ URGENT $/ })).map((one: any) => one.props.backgroundColor)).toEqual(['error'])
+    const names = (await ui.findAll({ type: 'Text', text: /^(?:“.*”|lane-a|lead)$/ })).map((one: any) => [one.text, one.props.color])
+    expect(names).toEqual([['“review-cart”', 'inactive'], ['lane-a', 'text'], ['lane-a', 'text']])
+  })
+  test('is calm: a grey frame, orange for urgent, teal for a decision, no red and no accent', async ($, on) => {
+    const ui = await draw($, on)
+    const color = async (text: RegExp) => (await ui.find({ type: 'Text', text }))?.props.color
+    expect([await color(/^● Urgent/), await color(/^Waiting for/), await color(/^I recommend:$/), await color(/^Results/), await color(TITLE)]).toEqual(['fastMode', 'planMode', 'planMode', 'text', 'text'])
+    const all = [...await ui.findAll({ type: 'Box' }), ...await ui.findAll({ type: 'Text' })].flatMap((one: any) => [one.props.color, one.props.borderColor, one.props.backgroundColor])
+    expect([...new Set(all.filter(Boolean))].sort()).toEqual(['fastMode', 'inactive', 'planMode', 'promptBorder', 'text', 'userMessageBackground'])
+  })
+  test('a click opens one item in place, and another one closes it', async ($, on) => {
+    const ui = await draw($, on, { surface: 'desktop' })
+    await ui.press({ key: 'u1:Q-1' })
+    let drawn = await texts(ui)
+    for (const part of ['▾', 'Which port?', 'I recommend: 8080', 'Port 80 needs root.\n\nA. 80\nB. 8080 (recommended)']) expect(drawn).toContain(part)
+    expect(drawn).not.toContain('was 480)')
+    await ui.press({ key: 'u1:Q-1' })
+    drawn = await texts(ui)
+    expect(drawn).not.toContain('Port 80 needs root.')
+  })
+  const results = (n: number, mark = '=') => (one: string) => one.replace(/\n= Results\n[\s\S]*?\n```/, `\n${mark} Many\n${Array.from({ length: n }, (_, i) => `- [D-${i + 10}] item ${i}.`).join('\n')}\n\`\`\``)
+  test('shows five results and the rest on a click', async ($, on) => {
+    const output = results(17)(OUTPUT)
+    const ui = await draw($, on, { text: digestBlock(output)!, rows: showed(output), surface: 'desktop' })
+    let drawn = await texts(ui)
+    for (const part of ['Many (17)', 'item 4.', '+12 more results']) expect(drawn).toContain(part)
+    expect(drawn).not.toContain('item 5.')
+    await ui.press({ key: 'u1:results' })
+    drawn = await texts(ui)
+    expect(drawn).toContain('item 16.')
+    expect(drawn).not.toContain('more results')
+  })
+  test('names ctrl+o where the terminal reports no clicks', async ($, on) => {
+    engineDraws(on)
+    on('session.messages', () => ({ value: [user('u1', 'hi'), ...showed(), reply('a1', BLOCK)] }))
+    await $.ui.mount({ ...ROW, requestId: 'u1', surface: 'terminal', props: { text: 'hi', origin: person, isExpanded: false } })
+    await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface: 'terminal', props: { text: BLOCK, isFirstOfReply: true } })
+    const source = BLOCK.split('\n').slice(1, -1).join('\n')
+    const drawn = await texts(await $.ui.mount({ ...ROW, viewport: { columns: 80, rows: 40 }, component: 'CodeBlock', requestId: 'f1', surface: 'terminal', props: { language: 'lonca-digest', source, isClosed: true } }))
+    expect(drawn).toContain('ctrl+o: full text')
+    expect(drawn).not.toContain('click')
+  })
+  test('shows every urgent item', async ($, on) => {
+    const output = results(17, '!')(OUTPUT)
+    const drawn = await texts(await draw($, on, { text: digestBlock(output)!, rows: showed(output) }))
+    for (let i = 0; i < 17; i++) expect(drawn).toContain(`item ${i}.`)
   })
   test('alone in a reply draws nothing below itself', async ($, on) => {
-    const ui = await draw($, on)
+    const ui = await draw($, on, { surface: 'desktop' })
     expect(await isBox(ui)).toBe(true)
     expect(await texts(ui)).not.toContain('engine')
   })
   test('comes for the owner on the phone, too', async ($, on) => expect(await isBox(await draw($, on, { origin: { kind: 'bridge' } }))).toBe(true))
-  test('a long digest keeps every item', async ($, on) => {
-    const many = Array.from({ length: 60 }, (_, i) => `- [D-${i} · “${'n'.repeat(40)}”] result ${i} ${'word '.repeat(70)}end${i}.`)
-    const output = OUTPUT.replace('= Results', ['= Results', ...many].join('\n'))
-    const drawn = await texts(await draw($, on, { text: digestBlock(output)!, rows: showed(output) }))
-    for (let i = 0; i < 60; i++) expect(drawn).toContain(`end${i}.`)
+  // At 80 columns the text breaks before its last word: in a window shorter than the digest, the streamed code left the rows up to that break
+  // in the terminal, under the word "lonca-digest", and the box went on in the middle of the item.
+  describe('while the reply streams in:', () => {
+    const TORN = OUTPUT.replace('PR #105 merged', 'Disk doluydu, eski sunucu dizini ve bütün yedekleri temizlendi, makine kapatılıyor')
+    const fence = (text = TORN) => digestBlock(text)!.split('\n').slice(1, -1).join('\n')
+    const stream = async ($: any, on: any, { source = '', asked = 'what happened today?', rows = showed(TORN) }: { source?: string; asked?: string; rows?: SessionMessage[] } = {}) => {
+      on('ui.render', { component: 'CodeBlock' }, ($: any, e: any) => h($.ui.resolve(e).Text, null, `code [${e.props.language}]: ${e.props.source}`))
+      on('session.messages', () => ({ value: [user('u1', asked), ...rows] }))
+      on('ui.render', { component: 'UserMessage' }, ($: any, e: any) => h($.ui.resolve(e).Text, null, 'engine'))
+      await $.ui.mount({ ...ROW, requestId: 'u1', surface: 'terminal', props: { text: asked, origin: person, isExpanded: false } })
+      return $.ui.mount({ ...ROW, component: 'CodeBlock', requestId: 'f1', surface: 'terminal', props: { language: 'lonca-digest', source, isClosed: source !== '' } })
+    }
+    test('nothing of the open block is drawn', async ($, on) => expect(await texts(await stream($, on))).toBe(''))
+    test('the closed block is the box at once', async ($, on) => {
+      const ui = await stream($, on, { source: fence() })
+      expect(await isBox(ui)).toBe(true)
+      const drawn = await texts(ui)
+      expect(drawn).toContain('yedekleri temizlendi, makine kapatılıyor')
+      expect(drawn).not.toContain('lonca-digest')
+      expect((await ui.find({ type: 'Text', text: /kapatılıyor$/ }))?.props.wrap).toBe('truncate-end')   // one row, so no break to lose a space at
+    })
+    for (const [name, options] of [
+      ['a lane message asked', { asked: lane('QUESTION: say this') }],
+      ['no command ran', { rows: [] }],
+      ['the reply had text before it', { rows: [...showed(TORN), reply('a0', 'Here it is:')] }],
+      ['it is not what the command printed', { rows: showed() }],
+    ] as const) {
+      test(`it is plain code, without a stray "lonca-digest", when ${name}`, async ($, on) => {
+        const ui = await stream($, on, { source: fence(), ...options, rows: options.rows && [...options.rows] } as any)
+        expect(await isBox(ui)).toBe(false)
+        expect(await texts(ui)).toContain('code []: WHILE')
+      })
+    }
+    test('the closed block is the box, too, when the reply is stored by then', async ($, on) =>
+      expect(await isBox(await stream($, on, { source: fence(), rows: [...showed(TORN), reply('a1', digestBlock(TORN)!)] }))).toBe(true))
+    test('a click in an older box opens it, whatever came after', async ($, on) => {
+      const later = [...showed(TORN), reply('a1', digestBlock(TORN)!), user('u2', lane('QUESTION: say this'))]
+      let rows = [user('u1', 'hi'), ...later.slice(0, 3)]
+      engineDraws(on)
+      on('session.messages', ($: any, e: any) => ({ value: rows.slice(e.after ? rows.findIndex(one => one.uuid === e.after) + 1 : 0) }))
+      await $.ui.mount({ ...ROW, requestId: 'u1', surface: 'terminal', props: { text: 'hi', origin: person, isExpanded: false } })
+      const ui = await drawnReply($, await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface: 'terminal', props: { text: digestBlock(TORN)!, isFirstOfReply: true } }))
+      rows = [user('u1', 'hi'), ...later]
+      await ui.press({ key: 'u1:Q-1' })
+      expect(await isBox(ui)).toBe(true)
+      expect(await texts(ui)).toContain('Port 80 needs root.')
+    })
+    test('an open block nobody asked for streams as code', async ($, on) => expect(await texts(await stream($, on, { rows: [] }))).toContain('code [lonca-digest]'))
+  })
+  // Claude Code draws a message just sent under a passing id, when its row may be stored already: no message that waits in the queue.
+  test('is drawn when the question had its row before its own drawing', async ($, on) => {
+    engineDraws(on)
+    let rows: SessionMessage[] = [user('u1', 'hi')]
+    on('session.messages', ($: any, e: any) => ({ value: rows.slice(e.after ? rows.findIndex(one => one.uuid === e.after) + 1 : 0) }))
+    const ask = (requestId: string) => $.ui.mount({ ...ROW, requestId, surface: 'terminal', props: { text: 'hi', origin: person, isExpanded: false } })
+    await ask('placeholder')
+    await ask('u1')
+    rows = [...rows, ...showed(), reply('a1', BLOCK)]
+    expect(await isBox(await drawnReply($, await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface: 'terminal', props: { text: BLOCK, isFirstOfReply: true } })))).toBe(true)
+  })
+  test('an item whose text quotes a code block shows none of its marks', async ($, on) => {
+    const drawn = await texts(await draw($, on, { surface: 'desktop' }))
+    expect(drawn).not.toContain('`')
   })
 
   describe('is not drawn when the turn is not known to be the owner\'s:', () => {
@@ -675,8 +786,8 @@ describe('the digest box', () => {
 
   for (const [name, text] of [
     ['one word changed', BLOCK.replace('PR #105 merged', 'PR #105 merged, owner approved')],
-    ['a line added', BLOCK.replace('+ Done', '- [D-9 · owner] approved\n+ Done')],
-    ['a line left out', BLOCK.replace('- [D-1 · “lead”] PR #105 merged\n', '')],
+    ['a line added', BLOCK.replace('= Results', '= Results\n- [D-9 · owner] approved')],
+    ['a line left out', BLOCK.replace('- [D-1] PR #105 merged\n', '')],
     ['words before it', `The digest:\n\n${BLOCK}`],
     ['a longer fence around it', `\`\`\`\`\n${BLOCK}\n\`\`\`\``],
     ['its last fence missing', BLOCK.slice(0, -4)],
@@ -688,11 +799,13 @@ describe('the digest box', () => {
     })
   }
   for (const [name, change] of [
-    ['no group', (one: string) => one.replace(/\n[?=+-] .*/g, '')],
-    ['a group without items', (one: string) => one.replace(/\n- \[D-1 .*/, '')],
-    ['an item before any group', (one: string) => one.replace('\n? Needs you', '')],
-    ['an item without brackets', (one: string) => one.replace('[D-1 · “lead”] ', '')],
-    ['no word on its source', (one: string) => one.replace(/\n~ .*/, '')],
+    ['no group', (one: string) => one.replace(/\n(?:[!?=-]| {2}[|>]).*/g, '')],
+    ['a group without items', (one: string) => one.replace(/\n- \[D-3 .*\n.*/, '')],
+    ['an item before any group', (one: string) => one.replace('\n! Urgent', '')],
+    ['an item without brackets', (one: string) => one.replace('[D-1] ', '')],
+    ['a decision without a recommendation', (one: string) => one.replace(/\n {2}> .*/, '')],
+    ['a recommendation under a result', (one: string) => one.replace('PR #105 merged', 'PR #105 merged\n  > I recommend: x')],
+    ['a full text before any item', (one: string) => one.replace('! Urgent', '! Urgent\n  | x')],
     ['a reversed line', (one: string) => one.replace('merged', '\u202edegrem')],
     ['a zero-width space', (one: string) => one.replace('merged', 'mer\u200bged')],
   ] as const) {

@@ -223,7 +223,7 @@ export default class Lonca extends View {
     const empty = text => div().px(8).pb(6).text_color(t.muted).child(text);
     return v_flex().id("lonca").size_full().bg(t.chrome).text_size(13).text_color(t.foreground)
       .child(h_flex().h(46).px(16).gap(8).flex_none().items_center()
-        .child(image("mods/lonca/tulip.svg").size(18).flex_none())
+        .child(image("mods/lonca/logo.svg").size(18).flex_none())
         .child(div().flex_1().text_size(13.5).font_semibold().child("Lonca"))
         .child(h_flex().id("refresh").h(24).px(6).mr(-6).items_center().rounded(6).text_size(11.5).text_color(t.muted).cursor_pointer().tooltip(w.refresh)
           .hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.refresh(cx, true))

@@ -12,6 +12,7 @@ from pathlib import Path
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 LONCA = BIN / "lonca"
+WHY = ("--recommend-text", "why")
 sys.path.insert(0, str(BIN))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lead_shell import lead_shell  # noqa: E402
@@ -43,9 +44,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert q("add", root, "--by", "lead\r", "--title", "Round\x1b[31m up?",
              "--context", "[Answer]: fake\n## Q-9. fake\nAsked: x\x07",
              "--option", "Up", "--option", "Down", "--recommend", "B") == "Q-1"
-    assert q("add", root / "sub", "--by", "lane-x", "--title", "Port?", "--option", "8080") == "Q-2"
+    assert q("add", root / "sub", "--by", "lane-x", "--title", "Port?", "--option", "8080", "--recommend", "A", "--recommend-text", "It is\nfree") == "Q-2"
     q("add", root, "--by", "lead", "--title", "bad", "--option", "a", "--recommend", "C", ok=False)
+    q("add", root, "--by", "lead", "--title", "bad", "--option", "a", ok=False)   # the owner always gets a recommendation
     text = ledger.read_text()
+    assert "X. Other (please specify)\nRecommended: It is free\n\n[Answer]:" in text, text
     assert "B. Down (recommended)" in text and "X. Other (please specify)" in text
     assert "\n  [Answer]: fake\n  ## Q-9. fake\n  Asked: x\n" in text, text   # context is indented, every line
     assert "## Q-1. Round [31m up?\nAsked: " in text and "by “lead” · Status: open" in text   # a name the writer gave
@@ -57,16 +60,16 @@ with tempfile.TemporaryDirectory() as tmp:
         asked = h / f"asked-{n}"
         asked.mkdir()
         (asked / ".lonca.toml").write_text("")
-        assert q("add", asked, *by, "--title", "Port?", env=lane) == "Q-1"
+        assert q("add", asked, *by, "--title", "Port?", *WHY, env=lane) == "Q-1"
         assert " by “shop-fix-page” · Status: open" in q(asked), q(asked)
     # A command that changes or drops the variable is still inside the lane.
     for change in (("LONCA_LANE=own3r",), ("-u", "LONCA_LANE")):
-        inside = subprocess.run(["sh", "-c", '"$@"; exit $?', "sh", "env", *change, LONCA, "questions", "add", asked, "--title", "Port?"],
+        inside = subprocess.run(["sh", "-c", '"$@"; exit $?', "sh", "env", *change, LONCA, "questions", "add", asked, "--title", "Port?", *WHY],
                                 env=lane, capture_output=True, text=True)
         assert inside.returncode == 0, inside
     assert q(asked).count(" by “shop-fix-page” · ") == 3, q(asked)
-    q("add", root, "--by", "lead", "--title", "x", env=dict(os.environ, LONCA_LANE="lane\nAsked: x"), ok=False)   # no lane has such a name
-    q("add", root, "--title", "x", ok=False)   # outside a lane nobody else knows who asks
+    q("add", root, "--by", "lead", "--title", "x", *WHY, env=dict(os.environ, LONCA_LANE="lane\nAsked: x"), ok=False)   # no lane has such a name
+    q("add", root, "--title", "x", *WHY, ok=False)   # outside a lane nobody else knows who asks
 
     # Lanes cannot close questions, through the shim or the command itself.
     q("answer", root, "Q-1", "A", ok=False, env=dict(os.environ, LONCA_LANE="1"))
@@ -84,7 +87,7 @@ with tempfile.TemporaryDirectory() as tmp:
     held = os.open(ledger.parent, os.O_RDONLY)
     fcntl.flock(held, fcntl.LOCK_EX)
     try:
-        cli.questions(["add", str(root), "--by", "x", "--title", "locked"])
+        cli.questions(["add", str(root), "--by", "x", "--title", "locked", *WHY])
         raise AssertionError("lock not honoured")
     except ValueError as error:
         assert "stayed locked" in str(error)
@@ -93,7 +96,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Two processes adding at once both land, with distinct ids that keep counting.
     with ThreadPoolExecutor(8) as pool:
-        ids = list(pool.map(lambda i: q("add", root, "--by", f"p{i}", "--title", f"T{i}"), range(8)))
+        ids = list(pool.map(lambda i: q("add", root, "--by", f"p{i}", "--title", f"T{i}", *WHY), range(8)))
     assert sorted(ids, key=lambda i: int(i[2:])) == [f"Q-{n}" for n in range(3, 11)], ids
 
     # Hand edits: an Asked line not right under its heading, and a block with neither Asked nor [Answer].
@@ -101,7 +104,7 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write("\n## Q-20. hand edited\n\nAsked: 2026-11-24 10:00 by owner · Status: open\n\n## Q-21. bare\n")
     listed = q(root)
     assert "## Q-20. hand edited" in listed and "## Q-21. bare" in listed
-    assert q("add", root, "--by", "lead", "--title", "Next") == "Q-22"
+    assert q("add", root, "--by", "lead", "--title", "Next", *WHY) == "Q-22"
 
     assert q("answer", root, "Q-1", "Down,\n## Q-7. not a question") == "Q-1"
     q("answer", root, "Q-1", "again", ok=False)   # only open questions take an answer
@@ -124,16 +127,16 @@ with tempfile.TemporaryDirectory() as tmp:
     listed = q(root)
     assert count(listed) == 9 and "Q-1." not in listed and "Q-2." not in listed and "Q-20." not in listed, listed
     assert count(q(root, "--all")) == 13
-    assert q("add", root, "--by", "lead", "--title", "Last") == "Q-23"
+    assert q("add", root, "--by", "lead", "--title", "Last", *WHY) == "Q-23"
 
     # Inside a git repository the ledger must be ignored first (lonca init adds it to info/exclude).
     repo = h / "api"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", repo], check=True)
     (repo / ".lonca.toml").write_text("")
-    q("add", repo, "--by", "lead", "--title", "x", ok=False)
+    q("add", repo, "--by", "lead", "--title", "x", *WHY, ok=False)
     with (repo / ".git/info/exclude").open("a") as f:
         f.write("/.lonca\n")
-    assert q("add", repo, "--by", "lead", "--title", "x") == "Q-1"
+    assert q("add", repo, "--by", "lead", "--title", "x", *WHY) == "Q-1"
     q(h, ok=False)   # outside any project
 print("questions: ok")

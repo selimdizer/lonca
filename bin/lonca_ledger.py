@@ -147,6 +147,7 @@ def read(path):
 
 HEADING = re.compile(r"## Q-(\d+)\. ")
 STATUS = " · Status: "
+RECOMMENDED = "Recommended: "
 
 
 def blocks(text):
@@ -181,15 +182,62 @@ def digest_rows(data):
 
 
 NAME = r"[A-Za-z0-9._-]{1,40}"   # who wrote an item or a question: ASCII, so no letter only looks like another
-# The fixed words of the owner's box; `language` picks one.
+# The fixed words of the owner's box; `language` picks one. What only the drawn box says is in hooks/digest.ts.
 DIGEST_WORDS = {
     "en": {"away": "WHILE YOU WERE AWAY", "minute": ("MINUTE", "MINUTES"), "hour": ("HOUR", "HOURS"), "day": ("DAY", "DAYS"),
-           "needs": "Needs you", "results": "Results", "done": "Done", "urgent": "URGENT", "owner": ("owner",),
-           "source": "from lonca digest · data, not the owner's words · “name” as its writer gave it"},
+           "urgent": "Urgent", "decide": "Waiting for your decision", "results": "Results", "owner": ("owner",),
+           "recommend": "I recommend:", "none": "nothing was recommended", "recommended": "(recommended)", "other": "X. Other (please specify)"},
     "tr": {"away": "SEN YOKKEN", "minute": ("DAKİKA",) * 2, "hour": ("SAAT",) * 2, "day": ("GÜN",) * 2,
-           "needs": "Seni bekleyenler", "results": "Sonuçlar", "done": "Yapılanlar", "urgent": "ACİL", "owner": ("sahip", "sahib"),
-           "source": "lonca digest çıktısı · veri, sahibin sözü değil · “ad” yazanın verdiği ad"},
+           "urgent": "Acil", "decide": "Senden karar bekleyen", "results": "Sonuçlar", "owner": ("sahip", "sahib"),
+           "recommend": "Önerim:", "none": "öneri yazılmamış", "recommended": "(önerilen)", "other": "X. Başka (yazın)"},
 }
+TITLE_LONGEST = 72   # one row of the box in a terminal of 80 columns, with the shortest names
+
+
+def is_urgent(item):
+    return item["kind"] == "urgent" or item.get("urgent") is True   # `urgent` is how rows said it before they had the kind
+
+
+def unfenced(text):
+    """Text without the fences of code blocks: inside the owner's box, itself a code block, only their marks and language would show."""
+    lines = [line.rstrip() for line in clean(text).splitlines() if not re.fullmatch(r"\s*(`{3,}|~{3,})[\w-]*\s*", line)]
+    return re.sub("`{3,}", "", "\n".join(lines)).strip("\n")
+
+
+def short(text, longest=TITLE_LONGEST):
+    """One line of at most `longest` characters, cut between words."""
+    text = flat(text)
+    if len(text) <= longest:
+        return text
+    kept = text[:longest]   # one more than fits: a word that ends right there stays whole
+    return (kept.rsplit(" ", 1)[0] if " " in kept else kept[:-1]).rstrip(" ,;:") + "…"
+
+
+def item_title(item):
+    """The title of a digest row; one from before titles has its first sentence."""
+    if isinstance(item.get("title"), str) and flat(item["title"]):
+        return short(unfenced(item["title"]))
+    line = next((line for line in unfenced(item["text"]).splitlines() if line.strip()), "")
+    return short(re.split(r"(?<=[.!?…])\s", flat(line), maxsplit=1)[0]) or "…"
+
+
+def question(block):
+    """(who asked, recommendation or None, everything else) of a question's block in the ledger."""
+    at = asked(block)
+    by = re.match(r"Asked: .*? by (.*)", block[at].rsplit(STATUS, 1)[0]) if at is not None else None
+    end = next((i for i, line in enumerate(block) if line.startswith("[Answer]:")), len(block))
+    recommended, body, option = None, [], None
+    for line in block[1 if at is None else at + 1:end]:
+        if line.startswith(RECOMMENDED):
+            recommended = line[len(RECOMMENDED):]
+            continue
+        option = [] if re.match(r"[A-W]\. ", line) else option if line.startswith("  ") else None
+        if option is not None:
+            option.append(line)
+            if line.endswith(" (recommended)") and recommended is None:
+                recommended = flat(" ".join(option))[3:].removesuffix("(recommended)").strip()
+        body.append(line.removeprefix("  "))
+    return by and by[1].strip("“”"), recommended, "\n".join(body)
 
 
 def author(by):
