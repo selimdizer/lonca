@@ -106,6 +106,22 @@ def number(key, default):
     raise ValueError(f"{key} in ~/.config/lonca/config.toml is not a number: {raw!r}")
 
 
+def open_cache(raw):
+    """The real path of the Go cache at `raw` and its open folder. That folder itself has to hold Go's README: what the path names
+    can change until it is open."""
+    if not os.path.isabs(raw):
+        raise FileNotFoundError(raw)
+    cache = Path(os.path.realpath(raw))
+    root = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISREG(os.stat("README", dir_fd=root).st_mode):
+            raise FileNotFoundError(raw)
+    except OSError:
+        os.close(root)
+        raise
+    return cache, root
+
+
 def go_cache_trim(say, dry, *, cache_only=False):
     try:
         cap_gb = number("go_cache_max_gb", "50")
@@ -121,23 +137,22 @@ def go_cache_trim(say, dry, *, cache_only=False):
     if not configured and not shutil.which("go"):
         return "skipped (no go)"
     raw = configured or command("go", "env", "GOCACHE").stdout.strip()
-    if not os.path.isabs(raw) or not os.path.isfile(os.path.join(raw, "README")):
+    try:
+        cache, root = open_cache(raw)
+    except (FileNotFoundError, NotADirectoryError):
         say(f"Go build cache not trimmed: {raw!r} ({'gocache config key' if configured else 'go env GOCACHE'}) is not an existing Go cache")
         return "none"
-    cache = Path(os.path.realpath(raw))
-    lock = nullcontext(True) if dry else state_lock(STATE / "go-cache.json", blocking=False)
-    with lock as acquired:
-        if not acquired:
-            return "skipped (cache check already running)"
-        try:
-            root = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        except OSError as error:
-            say(f"Go build cache not trimmed: cannot open {cache}: {error}")
-            return "error"
-        try:
+    except OSError as error:
+        say(f"Go build cache not trimmed: cannot open {raw}: {error}")
+        return "error"
+    try:
+        lock = nullcontext(True) if dry else state_lock(STATE / "go-cache.json", blocking=False)
+        with lock as acquired:
+            if not acquired:
+                return "skipped (cache check already running)"
             return measure_and_trim(cache, root, cap_gb, floors, say, dry, cache_only)
-        finally:
-            os.close(root)
+    finally:
+        os.close(root)
 
 
 def notice_due(key, now, interval):

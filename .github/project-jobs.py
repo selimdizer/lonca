@@ -700,6 +700,29 @@ assert swapped
         if by_link:
             gocache.unlink()
 
+    # The cache folder is replaced before it is opened: the folder that was opened has to be a Go cache itself.
+    fresh_cache()
+    [entry(i, "d", 72 + i, "file") for i in range(6)]
+    before_open = """import os, sys
+sys.path.insert(0, sys.argv[1])
+import lonca_go_cache as cache
+path, moved, other = sys.argv[2:]
+real = os.path.realpath
+def swapping(name, **options):
+    found = real(name, **options)
+    if str(name) == path and not os.path.exists(moved):
+        os.rename(path, moved)
+        os.rename(other, path)
+    return found
+os.path.realpath = swapping
+print(cache.go_cache_trim(print, False, cache_only=True))
+assert os.path.exists(moved)
+"""
+    moved, other = home / "moved-early", home / "no-cache"
+    shutil.copytree(gocache, other, ignore=shutil.ignore_patterns("README"))
+    out = run("python3", "-c", before_open, BIN, gocache, moved, other)
+    assert "not an existing Go cache" in out and len(names()) == 6 and len(list(moved.rglob("*-d"))) == 6, (out, names())
+
     # An executable entry that another user owns (sudo go run), or that holds such a folder, cannot be emptied:
     # it is never tried, and reported once a day.
     fresh_cache()
