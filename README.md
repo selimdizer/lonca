@@ -117,7 +117,6 @@ after an upgrade or when something looks off: it checks the required tools and v
 the timers, the state of `~/lonca` (dirty, off `main`, ahead of or behind `origin/main`) and each project's plugin
 version, prints one fix line per problem and changes nothing (exit 0 when healthy). It never fetches, so "equal to
 `origin/main`" compares against the last fetch; the report shows how old that fetch is (run `git fetch` to compare).
-In a checkout of Lonca itself it also asks GitHub (`gh`, at most 5 s per question) for the weekly macOS run and reports a failed one, or none in 8 days: a problem for who can push to the repository, information for everyone else.
 Run `lonca init <folder>`
 in your shell, or tell your lead **“set this up for Lonca.”** The bundled `lonca` skill walks through
 agent selection and reports which guards are active. Each project's init registers the `~/lonca` marketplace with local scope;
@@ -811,7 +810,7 @@ stop an agent you can't see.
 
 Issues and PRs are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately: [SECURITY.md](SECURITY.md).
 
-CI runs the full suite on Ubuntu for every pull request. A macOS smoke suite on Python 3.9 (the TOML fallbacks) runs weekly and on demand (Actions > check > Run workflow), not per pull request.
+CI runs the full suite on Ubuntu for every pull request. A second Ubuntu job runs part of it on Python 3.9, the oldest supported version (the TOML fallbacks).
 
 ## License
 
