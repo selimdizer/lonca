@@ -6,13 +6,15 @@
   lane-done --round <result-file> <fix-file>   the lead (`lane --resume <name> <fix-file>` and `tell --fix` do it themselves; a lane is refused): remembers the lane's HEAD and the numbered items; the next DONE
                                         says so when there is no new commit since (the lead decides)
 A DONE whose check passed closes the lane's terminal once it is delivered and the agent is idle (`close_done_lanes`); an outcome
-that starts with BLOCKED or QUESTION does not.
+that starts with BLOCKED or QUESTION does not. With `board = "files"` the lane's tasks go to waiting for such an outcome, else to
+review when its PR is open.
 lane-watch runs the same check for a result nobody ran it for (10 min after the report), so it cannot be skipped."""
 import json, os, re, sys, time
 from pathlib import Path
 import subprocess
+import lonca_task_status
 from lonca_done import fix_items, line, update_state, _git
-from lonca_registry import key
+from lonca_registry import key, records, registered
 
 
 def load(result):
@@ -20,6 +22,16 @@ def load(result):
         return json.loads(Path(str(result) + ".lane.json").read_bytes())
     except (OSError, ValueError):
         sys.exit(f"lane-done: no lane record {result}.lane.json (use the result path from your brief)")
+
+
+def move_tasks(result, blocked):
+    """The lane can write to its record, so only one that is registered for its own project moves tasks. No failure here holds back the DONE."""
+    try:
+        file = Path(os.path.realpath(result) + ".lane.json")
+        if rec := next((r for f, r in records(registered()) if f == file), None):
+            lonca_task_status.waiting(rec, blocked) if blocked else lonca_task_status.reported(rec)
+    except Exception as e:
+        print(f"lonca tasks: not changed: {type(e).__name__}: {e}", file=sys.stderr)
 
 
 def main(argv):
@@ -48,10 +60,13 @@ def main(argv):
     rec = load(argv[0])
     out = line(rec)
     print("check: " + out)
+    waits = len(argv) == 2 and re.match(r"(blocked|question)\b", argv[1].strip(), re.I)
+    if len(argv) == 2:
+        move_tasks(argv[0], argv[1] if waits else None)
     if len(argv) == 2 and rec.get("lead"):
         # `tell`: waits for a lead in a dialog, queues the message, never types into it
         text = f"DONE: {argv[1]} [check: {out}] — {rec['result']}"
-        if out.startswith("OK") and not re.match(r"(blocked|question)\b", argv[1].strip(), re.I):
+        if out.startswith("OK") and not waits:
             update_state(rec, done_sent={"at": time.time(), "key": key(text)})   # `tell` recognises the DONE by this, sent by the lane itself
         else:   # an earlier DONE no longer closes it either
             update_state(rec, hold_at=time.time())

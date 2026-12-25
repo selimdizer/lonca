@@ -10,16 +10,20 @@ once and a task reopened by hand stays open: `closed_by` the merged ones, `unmer
 """
 from datetime import datetime, timezone
 from functools import lru_cache
+import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 from lonca_done import update_state
 from lonca_ledger import flat, shown_in_git
-from lonca_registry import files_board, read_lane_record, records, registered
+from lonca_registry import files_board, lane_key, lane_watch_path, read_lane_record, read_state, records, registered, timeout_from_env
 from lonca_tasks import TASKS, local, update
 
+TICK = 600   # seconds between two runs of lane-watch
 ID = r"[A-Za-z][A-Za-z0-9_.-]*#\d+"
 files_board = lru_cache(maxsize=None)(files_board)
 
@@ -56,18 +60,88 @@ def move(rec, decide):
     return ok
 
 
+def state_of(rec):
+    """The lane's watch state. Its `task_pr` is the open PR its tasks are in review for, `task_waiting` when it asked its open question."""
+    return read_state(lane_watch_path(rec))
+
+
 def started(rec):
-    move(rec, lambda task, part: ("doing", "", {}))
+    # the note makes a log line where the status stays: closed_without_pr() reads there that a lane has the task, not the owner
+    move(rec, lambda task, part: ("doing", "lane started" if task["status"] == "doing" else "", {}))
 
 
 def resumed(rec):
-    update_state(rec, task_settled=False)
-    move(rec, lambda task, part: (None if task["status"] == "done" else "doing", "", {}))
+    update_state(rec, task_settled=False, task_waiting=0)
+    status = "review" if state_of(rec).get("task_pr") else "doing"
+    move(rec, lambda task, part: (None if task["status"] == "done" else status, "", {}))
+
+
+def waiting(rec, message):
+    """The lane asked its lead something, or is blocked."""
+    if tasks_of(rec):
+        update_state(rec, task_waiting=time.time())
+        move(rec, lambda task, part: (None if task["status"] == "done" else "waiting", message, {}))
+
+
+def answered(rec):
+    """The lane goes on after a question."""
+    if tasks_of(rec):
+        update_state(rec, task_waiting=0)
+        status = "review" if state_of(rec).get("task_pr") else "doing"
+        move(rec, lambda task, part: (status if task["status"] == "waiting" else None, "", {}))
+
+
+def answered_there(rec, term):
+    """Someone typed the answer into the lane's own terminal: it began to work after its question, and still does a full tick later."""
+    status = term.get("status")
+    since, asked = (term.get("status_ms") or 0) / 1000, state_of(rec).get("task_waiting") or 0
+    if asked and (status.get("state") if isinstance(status, dict) else status) == "working" and asked < since <= time.time() - TICK:
+        answered(rec)
+
+
+def pr_opened(rec, url, asks=False):
+    """The lane has an open PR. asks: the lane may still wait for an answer, and then so does the task."""
+    again = state_of(rec).get("task_pr") == url
+
+    def decide(task, part):
+        if task["status"] == "done":
+            return None, "", {}
+        fields = {"url": url} if not task["url"] or "/pull/" in task["url"] else {}   # a link to something else is the owner's
+        if url in task["unmerged"]:   # reopened on GitHub
+            fields["unmerged"] = " ".join(u for u in task["unmerged"] if u != url)
+        if asks and task["status"] == "waiting" or again and task["status"] == "review":
+            return None, "", fields
+        return "review", pull(url), fields
+
+    move(rec, decide)
+    update_state(rec, task_pr=url)   # also when one task could not be written: lane-watch would log the PR in the others at every run
+
+
+def reported(rec):
+    """The lane sent its DONE. When GitHub does not answer, lane-watch finds the PR."""
+    if not tasks_of(rec):
+        return
+    try:
+        p = subprocess.run(["gh", "pr", "list", "--head", rec["branch"], "--state", "open", "--json", "url,isCrossRepository"], cwd=rec["worktree"],
+                           capture_output=True, text=True, timeout=timeout_from_env("LONCA_GH_TIMEOUT", 20))
+        urls = [pr["url"] for pr in json.loads(p.stdout) if not pr["isCrossRepository"]] if p.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        urls = None
+    if urls:
+        update_state(rec, task_waiting=0)
+        pr_opened(rec, urls[0])
+    elif urls is not None:
+        answered(rec)
+
+
+def pull(url):
+    return f"PR {url.rsplit('/', 1)[-1]}"
 
 
 def pr_ended(rec, url, closed_at=None):
     """The lane's PR merged, or was closed without a merge at `closed_at`."""
-    pull = f"PR {url.rsplit('/', 1)[-1]}"
+    if state_of(rec).get("task_pr") == url:
+        update_state(rec, task_pr="")
 
     def decide(task, part):
         key = "unmerged" if closed_at else "closed_by"
@@ -75,23 +149,61 @@ def pr_ended(rec, url, closed_at=None):
             return None, "", {}
         fields = {key: " ".join([*task[key], url])}
         since = re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d", task["last"] or "")
-        if task["status"] == "done" or closed_at and since and since[0] > local(closed_at):   # another lane or the owner moved it since
+        # another lane or the owner moved it since; "in review" for this very PR is no newer news
+        newer = closed_at and since and since[0] > local(closed_at) and (task["status"], task["url"]) != ("review", url)
+        if task["status"] == "done" or newer:
             return None, "", fields
         if closed_at:
-            return "todo", f"{pull} closed without a merge", fields
-        return ("todo", f"{pull} merged, a part of this task", fields) if part else ("done", f"{pull} merged", fields)
+            return "todo", f"{pull(url)} closed without a merge", fields
+        return ("todo", f"{pull(url)} merged, a part of this task", fields) if part else ("done", f"{pull(url)} merged", fields)
 
     return move(rec, decide)
 
 
+def began(rec):
+    """When the lane started, as GitHub writes a time. A PR that ended before it belongs to earlier work on the branch."""
+    return f"{datetime.fromtimestamp(rec.get('started', 0), timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
+
+
+def had_pr(rec, prs):
+    return any(pr["state"] == "OPEN" or pr["closedAt"] >= began(rec) for pr in prs)
+
+
+def number_of(ref):
+    """An id as the task list compares it: SHOP#044 is shop#44."""
+    prefix, _, number = ref.rpartition("#")
+    return prefix.casefold(), number.lstrip("0")
+
+
+def closed_without_pr(rec):
+    """The lane was closed and never had a PR. False also while another open lane has one of its tasks: look again when that one is
+    over, or the task stays `doing` with nobody on it. A task whose last log line is not a lane's was moved by the owner since."""
+    busy = {number_of(ref) for _, other in records(registered())
+            if other["project"] == rec["project"] and lane_key(other) != lane_key(rec)
+            and os.path.isdir(other["worktree"]) and not state_of(other).get("closed")
+            for ref, _ in tasks_of(other)}
+    free = not any(number_of(ref) in busy for ref, _ in tasks_of(rec))
+
+    def decide(task, part):
+        by_lane = re.match(r"[\d-]+ [\d:]+ lane \S+: ", task["last"] or "")
+        over = by_lane and task["status"] in ("doing", "waiting") and number_of(task["id"]) not in busy
+        return ("todo" if over else None), "lane closed without a PR", {}
+
+    return move(rec, decide) and free
+
+
 def follow(rec, prs):
     """What GitHub says about the lane's PRs; False when a task could not be written. One that ended before the lane started
-    belongs to earlier work on the branch, and a closed one next to an open one was replaced."""
+    belongs to earlier work on the branch, one that was open by then is what the lane works on until its DONE, and a closed
+    one next to an open one was replaced."""
     still_open = any(pr["state"] == "OPEN" for pr in prs)
-    began = f"{datetime.fromtimestamp(rec.get('started', 0), timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
     ok = True
     for pr in sorted(prs, key=lambda pr: pr["number"]):
-        if pr["state"] == "OPEN" or pr["closedAt"] < began:
+        if pr["state"] == "OPEN":
+            if pr["createdAt"] >= began(rec) and state_of(rec).get("task_pr") != pr["url"]:
+                pr_opened(rec, pr["url"], asks=True)
+            continue
+        if pr["closedAt"] < began(rec):
             continue
         if pr["state"] == "MERGED":
             ok = pr_ended(rec, pr["url"]) and ok
