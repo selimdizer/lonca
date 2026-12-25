@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """herdr/panel.sh: install, update and remove the panel, against a fake Herdr app and a real git checkout (throwaway HOME)."""
 import json
-import os
 import shutil
 import subprocess
 import tempfile
@@ -30,8 +29,8 @@ state.write_text(json.dumps(s))
 with tempfile.TemporaryDirectory() as tmp:
     h = Path(tmp).resolve()
     (h / "bin").mkdir()
-    # `ssh box <command>` runs it in the server's home.
-    for name, text in (("herdr-app", APP), ("ssh", '#!/bin/sh\n[ "$1" = box ] || exit 255\ncd "$HOME/server" && HOME=$PWD exec sh -c "$2"\n')):
+    # `ssh box <command>` runs it in the server's home. Like the real one it reads its stdin to the end.
+    for name, text in (("herdr-app", APP), ("ssh", '#!/bin/sh\ncat >/dev/null\n[ "$1" = box ] || exit 255\ncd "$HOME/server" && HOME=$PWD exec sh -c "$2"\n')):
         (h / "bin" / name).write_text(text)
         (h / "bin" / name).chmod(0o755)
     env = {"HOME": str(h), "PATH": f"{h / 'bin'}:/usr/local/bin:/usr/bin:/bin", "GIT_CONFIG_GLOBAL": str(h / ".gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
@@ -41,7 +40,7 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["git", "-C", folder, "-c", "user.name=t", "-c", "user.email=t@t", *args], env=env, check=True, capture_output=True)
 
     def panel(*args, ok=True):
-        p = subprocess.run(["sh", SRC / "herdr/panel.sh", *args], env=env, capture_output=True, text=True, cwd=h)
+        p = subprocess.run(["sh", SRC / "herdr/panel.sh", *args], env=env, capture_output=True, text=True, cwd=h, stdin=subprocess.DEVNULL)
         assert (p.returncode == 0) == ok, (args, p.stdout, p.stderr)
         assert not list(app.glob("lonca-new*")), "a half-made copy stayed"
         return p.stdout + p.stderr
@@ -52,6 +51,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # What is merged is in `origin`; the checkout on this computer has work in progress.
     origin, checkout, app = h / "origin", h / "lonca", h / ".config/herdr-app"
     shutil.copytree(SRC / "herdr/app", origin / "herdr/app")
+    shutil.copy(SRC / "herdr/panel.sh", origin / "herdr/panel.sh")
     (origin / "herdr/app/mods/lonca/old.js").write_text("// goes upstream\n")
     (origin / "herdr/app/themes/lonca-old.json").write_text("{}")
     (origin / "herdr/app/themes/lonca-worn.json").write_text("{}")
@@ -62,6 +62,8 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copytree(checkout, h / "server/lonca")
     (checkout / "herdr/app/mods/lonca/main.js").write_text("// half-written\n")
     (checkout / "herdr/app/mods/lonca/draft.js").write_text("// untracked\n")
+    for lonca in (checkout, h / "server/lonca"):
+        (lonca / "herdr/panel.sh").write_text("echo from the working tree; exit 9\n")
     for name in ("main", "mine"):
         (app / "layouts").mkdir(parents=True, exist_ok=True)
         (app / "layouts" / f"{name}.json").write_text(json.dumps({"mods": [name]}))
@@ -117,5 +119,14 @@ with tempfile.TemporaryDirectory() as tmp:
     panel("remove")
     assert shown() == "main"
     assert "usage" in panel(ok=False)
+
+    # The README's own lines: script and files from origin/main, whatever the working trees hold.
+    lines = [line for line in (SRC / "README.md").read_text().splitlines() if "panel.sh" in line and line.startswith(("git ", "ssh "))]
+    assert len(lines) == 2, lines
+    for line in lines:
+        line = line.replace("ssh server", "ssh box").replace("install server", "install box")
+        for command, there in ((line, True), (line.replace("install box", "remove").replace("install", "remove"), False)):
+            p = subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True, cwd=h, stdin=subprocess.DEVNULL)
+            assert p.returncode == 0 and mod.exists() == there and (shown() == "lonca") == there, (command, p)
 
 print("herdr install: ok")

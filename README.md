@@ -815,18 +815,20 @@ It is a Herdr mod, so install it on the computer where the app runs, with the ap
 in `~/lonca`:
 
 ```sh
-sh ~/lonca/herdr/panel.sh install                                                                      # Lonca on this computer
-ssh server 'cd lonca && git fetch -q && git show origin/main:herdr/panel.sh' | sh -s -- install server     # or Lonca on a server
-herdr-app do app.theme '{"name":"lonca-dark"}'                                                           # optional; lonca-light for the light appearance
+# Lonca on this computer
+git -C ~/lonca fetch -q && git -C ~/lonca show origin/main:herdr/panel.sh | sh -s -- install
+# or Lonca on a server
+ssh server 'cd lonca && git fetch -q && git show origin/main:herdr/panel.sh' | sh -s -- install server
+# optional; lonca-light for the light appearance
+herdr-app do app.theme '{"name":"lonca-dark"}'
 ```
 
-A mod runs with your full rights, so the files come from a clean `git archive` of `origin/main`, which holds only merged work, never from the
+A mod runs with your full rights, so the script and the files it installs come from `origin/main`, which holds only merged work, never from the
 working tree of `~/lonca`. The install copies the layout you see to a new one named `lonca` and switches to it: Herdr adds panels to your own
 layouts only, not to the ones it ships.
 
 - **Update**: run the same install line again. It replaces the panel's folder, so files that are gone upstream go here too. The app picks the change up by itself.
-- **Remove**: `sh ~/lonca/herdr/panel.sh remove` (with a server: the second line with `remove` in place of `install server`). It first goes back to the
-  layout from before the install and stops if the app does not; only then it deletes the layout `lonca`, the panel and its themes. A theme that another
+- **Remove**: the same line with `remove` in place of `install` (or of `install server`). It first goes back to the layout from before the install and stops if the app does not; only then it deletes the layout `lonca`, the panel and its themes. A theme that another
   layout still uses stays, and it says so.
 
 The app has no web view, so the panel is drawn with the app's own elements. The Herdr TUI does not show it.
