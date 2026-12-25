@@ -201,7 +201,7 @@ What the import does:
 - **Closed cards** go to `done/` once, one file each, so old references resolve with the same lookup.
 - **A card marked for a human** gets the tag `owner`. **"Waits on"** becomes a line in the body.
 - **An open card whose URL is a GitHub issue** goes to `done/` with a pointer to the issue, because GitHub holds that work. The dry run lists these first.
-- **A board shared by several Lonca projects** is not split by guessing: a card does not say which repo it belongs to. The command stops and asks for the target of each open card.
+- **A board shared by several Lonca projects** is not split by guessing: a card does not say which repo it belongs to. The command stops, writes nothing and lists the open cards. **To decide before the first shared board switches:** how its cards are divided. Card numbers keep the board's prefix, and two projects may not have the same prefix, so only one project can hold the old references as they are.
 
 The Lonca board on 25 December: 167 cards, 24 of them open (10 todo, 2 doing, 12 review), 143 done, 506 comments, one card with "waits on", no human cards and no open card with an issue URL. The numbers run from 329 to 2716. Other boards were not read.
 
