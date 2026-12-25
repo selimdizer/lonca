@@ -634,13 +634,14 @@ describe('the digest box', () => {
     expect(drawn).not.toContain('Port 80 needs root.')
   })
   const results = (n: number, mark = '=') => (one: string) => one.replace(/\n= Results\n[\s\S]*?\n```/, `\n${mark} Many\n${Array.from({ length: n }, (_, i) => `- [D-${i + 10}] item ${i}.`).join('\n')}\n\`\`\``)
+  const moreResults = 'u1:results'
   test('shows five results and the rest on a click', async ($, on) => {
     const output = results(17)(OUTPUT)
     const ui = await draw($, on, { text: digestBlock(output)!, rows: showed(output), surface: 'desktop' })
     let drawn = await texts(ui)
     for (const part of ['Many (17)', 'item 4.', '+12 more results']) expect(drawn).toContain(part)
     expect(drawn).not.toContain('item 5.')
-    await ui.press({ key: 'u1:results' })   // lonca:allow-secret (a button's key, not a credential)
+    await ui.press({ key: moreResults })
     drawn = await texts(ui)
     expect(drawn).toContain('item 16.')
     expect(drawn).not.toContain('more results')
