@@ -59,7 +59,7 @@ Backlog.md 2.0.6 was installed at that exact version in a throwaway folder and r
 - **The project root** is the folder with `.lonca.toml`. A project with several repos has one task folder.
 - **Private by default.** `lonca init` lists `.lonca` in `.git/info/exclude`, which linked worktrees share. `lonca tasks` refuses to write when Git would show the folder, with the check `lonca questions` uses (`hidden_from_git`).
 - **One copy.** Commands find the folder through the lane record or `lonca-project`, never through the current folder, so a lane in a worktree reaches the same files.
-- **Backup.** Ignored files have no Git history, and `git clean -fdx` deletes them. The nightly `kanzo-backup` job becomes `lonca-backup`: it copies `.lonca/` of each registered project to `~/lonca-backups/<project>/` and keeps 30 days. This also covers the questions ledger, which has no backup today.
+- **Backup.** Ignored files have no Git history, and `git clean -fdx` deletes them. A nightly `lonca-backup` job copies the `.lonca/` of each registered project that has one to `~/lonca-backups/<project>/<date and time>/` and keeps 30 days. This also covers the questions ledger. The drawing canvas's port and key are left out. `install.sh --timers` switches the job on. It runs beside `kanzo-backup`, which step 5 removes.
 - **Limit:** private means "not in Git". Any process of the same user can read the files.
 
 ## A task file
@@ -147,11 +147,13 @@ A private task that must become public is closed with the issue's link in its lo
 - **Plain files:** open `.lonca/tasks/` in any editor, on the machine or over SSH. Its top level holds only open work.
 
 ```text
-waiting  shop#42  Import old orders          QUESTION: keep cancelled ones? (lane import-orders, 2 h)
-doing    shop#43  Faster product search      lane search-index
-review   shop#44  Cart: round prices once    PR 118
-todo     shop#45  Coupon field loses focus
+waiting  shop#42  Import old orders  2026-12-25 09:40 lonca tasks set: waiting, keep cancelled ones?
+doing    shop#43  Faster product search
+review   shop#44  Cart: round prices once  P3  PR 118
+todo     shop#45  Coupon field loses focus  P3
 ```
+
+A line shows the status, id, title, priority and PR or URL, and for a waiting task the last log line. It shows no lane or age; that would be later work.
 
 ## Kanzo in Lonca today
 
@@ -191,7 +193,7 @@ The switch is per project, through the existing `board` setting:
 
 Steps for one project:
 
-1. `lonca tasks import-kanzo --board <slug> --dry-run` prints what would be written, and what it cannot map. Its input is `kanzo export`, which only reads.
+1. `lonca tasks import-kanzo --board <slug> --dry-run` prints the counts, the cards that mirror a GitHub issue and the cards with images. It stops with an error on a card that does not map. The command refuses to run unless the project's `task_prefix` (by default its name) equals the board's name. Its input is `kanzo export`, which only reads.
 2. The same command without `--dry-run` writes the files, keeps the export as `tasks/kanzo-export.json`, and compares the counts. A second run changes nothing that exists.
 3. Set `board = "files"` in `.lonca.toml`. Do this right after the import, with no lane start in between, so no new card appears in Kanzo.
 
@@ -200,21 +202,23 @@ What the import does:
 - **Open cards** become open tasks with the same number, status, priority, tags, URL, text and comments (in the log).
 - **Closed cards** go to `done/` once, one file each, so old references resolve with the same lookup.
 - **A card marked for a human** gets the tag `owner`. **"Waits on"** becomes a line in the body.
+- **Images** stay in Kanzo; the task says how many.
+- **Each imported file** carries a `kanzo:` header key, the card's creation time, so a second run can tell it is the same card.
 - **An open card whose URL is a GitHub issue** goes to `done/` with a pointer to the issue, because GitHub holds that work. The dry run lists these first.
-- **A board shared by several Lonca projects** is not split by guessing: a card does not say which repo it belongs to. The command stops, writes nothing and lists the open cards. **To decide before the first shared board switches:** how its cards are divided. Card numbers keep the board's prefix, and two projects may not have the same prefix, so only one project can hold the old references as they are.
+- **A board shared by several Lonca projects** is not split by guessing: a card does not say which repo it belongs to. While the board has open cards, the command stops, writes nothing and lists them; a shared board with only closed cards is imported. **To decide before the first shared board switches:** how its cards are divided. Card numbers keep the board's prefix, and two projects may not have the same prefix, so only one project can hold the old references as they are.
 
-The Lonca board on 25 December: 167 cards, 24 of them open (10 todo, 2 doing, 12 review), 143 done, 506 comments, one card with "waits on", no human cards and no open card with an issue URL. The numbers run from 329 to 2716. Other boards were not read.
+The Lonca board at an earlier count on 25 December: 167 cards, 24 of them open (10 todo, 2 doing, 12 review), 143 done, 506 comments, one card with "waits on", no human cards and no open card with an issue URL. The numbers run from 329 to 2716. Other boards were not read. The import's later read of the same board found 178 cards: 23 open, 155 done.
 
 **Going back** before the last step: remove the `board` line. Kanzo's data is untouched; tasks created since the switch must be copied by hand.
 
 ## PR plan
 
-Each step works alone. Steps 1 to 4 change nothing for a project that has not switched. #112, #114 and #116 change the same files (`lane`, `lane-done`, `lane-watch`, `tell`), so step 3 starts after they merge.
+Each step works alone. Steps 1 and 2 are merged (#122, #123). Steps 1 to 4 change nothing for a project that has not switched, except the backup: step 2 adds a nightly one for every registered project (after `install.sh --timers`). #112, #114 and #116, which change the same files as step 3 (`lane`, `lane-done`, `lane-watch`, `tell`), are merged too.
 
 | # | PR | Done when |
 |---|---|---|
-| 1 | `lonca tasks`: list, search, `show`, `add`, `set`, `--json`; the file format and lock | tests cover parallel adds, hand edits, a broken file, a call from a worktree and a folder Git would show |
-| 2 | `import-kanzo`, and the nightly `lonca-backup` | a stub export gives the same counts; a second run changes nothing; a backup can be copied back |
+| 1 (merged, #122) | `lonca tasks`: list, search, `show`, `add`, `set`, `--json`; the file format and lock | tests cover parallel adds, hand edits, a broken file, a call from a worktree and a folder Git would show |
+| 2 (merged, #123) | `import-kanzo`, and the nightly `lonca-backup` | a stub export gives the same counts; a second run changes nothing; a backup can be copied back |
 | 3a | `board = "files"`: `lane` sets `doing`, `merge-pr` sets `done`, `kanzo-sync` skips the project, `Task:` and `Part of:` in briefs | a test lane goes from `todo` to `done` with no agent writing a status |
 | 3b | `waiting` and `review`: `tell`, `lane-done`, `lane-watch` | every row of the status table has a test, plus "reopened stays open" |
 | 4 | Rules, agents and skills describe both boards; `merge-evidence` checks that LOW tasks exist for `board = "files"` | a lead on a switched project never calls Kanzo |
@@ -233,7 +237,8 @@ Step 5 needs a clean-up on installed machines: `install.sh` must stop and remove
 
 ## Not verified
 
-- The own format: nothing is built, and the line count is an estimate.
+- Steps 3 to 6 are not built. Steps 1 and 2 are merged (#122, #123).
+- Steps 1 and 2 were not run on macOS.
 - Backlog.md on macOS, and its terminal board. Its web board was tested through its local API only, not in a browser.
 - "No telemetry" comes from a search of the source and runs without network, not from a traffic capture.
 - Kanzo boards other than Lonca's: shared boards, human cards, images and issue cards may need more import rules.
