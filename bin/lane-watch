@@ -40,6 +40,7 @@ from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 import lonca_done, lonca_inbox, lonca_stuck, lonca_secrets, lonca_task_status
+from lonca_accounts import finish_unfinished
 from lonca_closing import RESUMING_S, finished
 from lonca_plugins import forget as forget_plugins
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
@@ -817,6 +818,10 @@ tell_stale_shells()
 # messages `tell` queued while their terminal was blocked
 if not DRY:
     subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "tell"), "--flush"])
+
+# a Claude account switch that a crash cut off: finished before Claude renews one of the logins
+if not DRY and (line := finish_unfinished()):
+    log([line])
 
 # keep every project's deja scope current (a project that appeared since the last run is left out of the others)
 if not DRY:

@@ -1542,6 +1542,9 @@ def main():
     if sys.argv[1:2] == ["tasks"]:
         from lonca_tasks import main as tasks
         return tasks(sys.argv[2:])
+    if sys.argv[1:2] == ["account"]:
+        from lonca_accounts import main as account
+        return account(sys.argv[2:])
     if sys.argv[1:2] == ["inbox"]:
         from lonca_inbox import main as inbox
         return inbox(sys.argv[2:])
@@ -1549,7 +1552,7 @@ def main():
         from lonca_stats import main as stats
         return stats(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__, epilog="more, each with --help: lonca questions (the owner's ledger), digest (what the owner has not heard), "
-                                                                 "tasks (the project's work list), "
+                                                                 "tasks (the project's work list), account (several Claude accounts: add, list, use, remove), "
                                                                  "inbox (messages that did not wake a lead), stats leads (turns and cost per day), excalidraw (a drawing canvas for the project)")
     commands = parser.add_subparsers(dest="command", required=True)
     migration = commands.add_parser("migrate")
