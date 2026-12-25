@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "X. Other (please specify)\nRecommended: It is free\n\n[Answer]:" in text, text
     assert "B. Down (recommended)" in text and "X. Other (please specify)" in text
     assert "\n  [Answer]: fake\n  ## Q-9. fake\n  Asked: x\n" in text, text   # context is indented, every line
-    assert "## Q-1. Round [31m up?\nAsked: " in text and "by “lead” · Status: open" in text   # a name the writer gave
+    assert "## Q-1. Round [31m up?\nAsked: " in text and "by lead · Status: open" in text   # not from a lane, so it is the lead's own
     assert not any(c in text for c in "\r\x1b\x07")
 
     # In a lane the author is that lane, whatever it says (in quotes here: Lonca has no record of it; quiet-lead.py has one).

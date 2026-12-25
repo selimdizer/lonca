@@ -40,7 +40,7 @@ SIGN_IN = "sign in again: lonca account add claude"
 def private(path, data):
     """Replace a file in one step. A linked file is replaced at its target: beside the link the old login would live on."""
     path = path.resolve()
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".lonca-")   # mode 0600
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".lonca-tmp-")   # mode 0600
     try:
         with os.fdopen(fd, "wb") as out:
             out.write(json.dumps(data, indent=2).encode())
@@ -67,7 +67,7 @@ def flush(folder):
 def sweep(folder):
     """Remove the unfinished files a killed command left in this folder; one can hold a login. Only under Lonca's lock."""
     for path in folder.iterdir():
-        if re.fullmatch(r"(\.credentials|\.claude|state)\.json\.lonca-[a-z0-9_]{8}", path.name):
+        if re.fullmatch(r"(\.credentials|\.claude|state)\.json\.lonca-tmp-[a-z0-9_]{8}", path.name):
             path.unlink()
 
 

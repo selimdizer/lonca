@@ -503,6 +503,10 @@ for name in sys.argv[4:]:
             assert (p.returncode == 0) == (shown is not None), (name, p)
             if shown:
                 assert f" by {shown} · Status: open" in run("questions").split("## ")[-1], (name, run("questions"))
+                asked = [line for line in run("digest", "show").splitlines() if line.startswith("- [Q-")][-1]
+                assert asked.endswith(f" · {shown}] Port?"), asked   # “lead” in quotes, so it does not read as the lead's own
+    run("questions", "add", "--by", "lead", "--title", "Mine?", "--recommend-text", "yes")
+    assert re.fullmatch(r"- \[Q-\d+\] Mine\?", [line for line in run("digest", "show").splitlines() if line.startswith("- [Q-")][-1])
 
 
 def swapped_folder(home):

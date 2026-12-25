@@ -54,7 +54,7 @@ if sys.argv[1:] == ["--version"]:
     print("2.0.0 (Claude Code)"); sys.exit(0)
 if sys.argv[1:3] == ["plugin", "list"]:
     print(json.dumps([{"id": "lonca@lonca", "scope": "local", "version": os.environ["FAKE_PLUGIN_VERSION"],
-                       "projectPath": os.getcwd()}]))
+                       "projectPath": os.getcwd(), **json.loads(os.environ.get("FAKE_PLUGIN_FOLDER", "{}"))}]))
     sys.exit(0)
 sys.exit(1)
 ''',
@@ -216,6 +216,10 @@ def healthy(base):
     assert "last limit notice for codex" in result.stdout and "demo-lane" in result.stdout and "usage limit reached" in result.stdout, result.stdout
     assert "omp: not configured or not installed" in result.stdout, result.stdout
     assert "lead_skip_permissions: off" in result.stdout, result.stdout
+    # a plugin Claude Code reads from ~/lonca is as new as that folder, whatever version its record names
+    for folder_version, code in ((env["FAKE_PLUGIN_VERSION"], 0), ("0.0.2", 1)):
+        got = doctor(home, {**env, "FAKE_PLUGIN_VERSION": "0.0.1", "FAKE_PLUGIN_FOLDER": json.dumps({"readFromFolder": str(live), "folderVersion": folder_version})})
+        assert got.returncode == code and ("plugin 0.0.2 in" in got.stdout) == bool(code), (folder_version, got.stdout)
     config = home / ".config/lonca/config.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     kept = config.read_bytes() if config.exists() else None
