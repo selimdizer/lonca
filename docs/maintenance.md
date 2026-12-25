@@ -63,6 +63,12 @@ A confirmed merged PR can also retire a local branch created by the recorded lan
 
 Git removes each deleted worktree's metadata. Cleanup preserves the records of missing checkouts and logs prunable entries once.
 
+### Lane records
+
+A lane's record (`<report>.lane.json` in its run folder, with its registration and watch state) goes in the same `ai-cleanup` run, a day after the lane ended: its PR merged or was closed, or it never had one; its worktree, temp folder and terminal are gone; and it was closed, wrote its report, or its lead was told that it stopped. A checker's copy goes with its lane.
+
+A record stays while the lane has an open PR, is paused and can be resumed, or still has a task or containers to settle, and also when `gh`, `hc` or Docker does not answer. Reports stay until their run folder has been unused for 30 days. `lonca cleanup-merged` removes no records.
+
 ### Merged PRs right away
 
 `lonca cleanup-merged [--dry-run] [dir]` runs the same checks for the worktrees of merged PRs now (merged, clean including untracked files, nothing running, no live terminal), without waiting for the idle age.

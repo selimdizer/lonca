@@ -116,15 +116,12 @@ with tempfile.TemporaryDirectory() as tmp:
     lane(shop, "merged", report=True, watch={"closed": True, "ready_head": f"117:{head}"})   # its worktree went with the merge
     lane(shop, "merged-kept", report=True, worktree=ready, watch={"closed": True, "ready_head": f"116:{head}"})
     (registry.STATE / "merge.log").write_text(f"2026-12-25 10:00:00 merged [auto:yes] {shop} #116 -> main (lane merged-kept, tier low)\n")
-    # Lanes that ended. A checker's copy (`lane --check`) has no terminal and never a report of its own; its end is that the copy is gone.
+    # No terminal, so no row, whatever they left behind; lane-watch tells the lead about the one that crashed.
     lane(shop, "stopped", watch={"closed": True})
-    lane(shop, "crashed", worktree=ready)   # never closed, and its work is still there: somebody has to decide
-    lane(shop, "crashed-empty")
-    lane(shop, "crashed-read", base="-", worktree=shop)   # read only, so nothing of it is left
+    lane(shop, "crashed", worktree=ready)
+    lane(shop, "crashed-visible", state="finished", worktree=ready)
     lane(shop, "cart-check-reviewer-1a", agent="claude:reviewer", base="-", check_of="cart")
-    lane(shop, "cart-check-verifier-2b", agent="claude:verifier", base="-", check_of="cart", worktree=ready)   # may run now: nothing says
     lane(shop, "open-pr", worktree=ready, watch={"closed": True, "pr_ci": {"head": head, "state": "failed"}})
-    lane(shop, "merged-pr", worktree=ready, watch={"closed": True, "ready_head": f"116:{head}", "pr_ci": {"head": head, "state": "passed"}})
     # Lanes that stopped: what CI and the review say counts for the commit the worktree is on, and only for that one.
     for name, ci, review in (("ci-runs", (head, "running"), ""), ("ci-old", ("1" * 40, "failed"), f"VERDICT: SHIP\nHEAD: {'1' * 40}\n"),
                              ("shipped", (head, "passed"), f"VERDICT: NEEDS_WORK\nHEAD: {'1' * 40}\n\nVERDICT: SHIP\nHEAD: {head[:10]}\n"),
@@ -208,16 +205,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert {row["name"]: (row["ci"], row["ship"]) for row in by_name["quiet"]["lanes"]} == {
         "ci-runs": ("running", False), "ci-old": (None, False), "shipped": ("passed", True), "sent-back": ("failed", False)}
     lanes = {row["name"]: row for row in s["lanes"]}
-    assert [row["name"] for row in s["lanes"]][0] == "search" and set(lanes) == {"cart", "search", "stock", "paused", "ready", "stale", "open-pr", "crashed"}, lanes   # newest first
-    assert {row["name"]: row["model"] for row in s["closed"]} == {
-        "old": "opus", "merged": "opus", "merged-kept": "opus", "merged-pr": "opus", "stopped": "opus",
-        "crashed-empty": "opus", "crashed-read": "opus", "cart-check-reviewer-1a": "reviewer"}, s["closed"]
-    assert lanes["crashed"]["state"] == "gone", lanes["crashed"]
-    assert lanes["open-pr"]["ci"] == "failed" and by_name["quiet"]["closed"] == []
+    assert [row["name"] for row in s["lanes"]][0] == "search" and set(lanes) == {"cart", "search", "stock"}, lanes   # newest first
     assert (lanes["cart"]["state"], lanes["cart"]["model"], lanes["cart"]["title"]) == ("working", "opus high", "Round prices once")
     assert (lanes["search"]["state"], lanes["search"]["model"]) == ("blocked", "gpt-6 xhigh")
     assert (lanes["stock"]["stuck"], round(lanes["stock"]["stuck_since"]), lanes["stock"]["model"]) == (["limit"], round(now - 720), "deep-1")
-    assert (lanes["paused"]["state"], lanes["paused"]["address"]) == ("paused", None)
 
     # A board belongs to the project whose repository it links, whatever its name; other boards stay out.
     assert [(t["id"], t["status"]) for t in g["tasks"]] == [("plants#2", "waiting"), ("plants#3", "waiting"), ("plants#4", "doing")] and g["todo"] == 1, g

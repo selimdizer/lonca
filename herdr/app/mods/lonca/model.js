@@ -18,12 +18,12 @@ export function readEach(machines, busy, read) {
 export const WORDS = {
   en: {
     waits: "Waits for you", noWaits: "Nothing waits for you", lanes: "Lanes", noLanes: "No lead or lane is open", tasks: "Tasks", digest: "New for you",
-    lead: "lead", noLead: "no lead", laneCount: n => `${n} ${n === 1 ? "lane" : "lanes"}`, closed: n => `${n} closed`, fresh: n => `${n} new`, more: n => `${n} more`, less: "Show fewer",
+    lead: "lead", noLead: "no lead", laneCount: n => `${n} ${n === 1 ? "lane" : "lanes"}`, fresh: n => `${n} new`, more: n => `${n} more`, less: "Show fewer",
     askedBy: by => `asked by ${by}`, readyPr: n => `PR #${n} is ready to merge`, urgent: "Urgent", outside: "Outside a project", here: "this computer",
     inbox: "Inbox of the leads", prReady: n => `PR #${n} is ready`, prReadyFix: n => `PR #${n} is ready (fix round running)`, isPaused: lane => `${lane} is paused`,
     quotas: "Quotas", percent: n => `${n}%`, resets: at => `resets ${at}`, readAt: ago => `read ${ago}`, cleanup: "Cleanup",
     ci: "CI", ciFailed: "CI failed", ciPassed: "CI passed", ship: "SHIP",
-    blocked: "needs you", working: "working", stuck: "stuck", ready: "ready", report: "report in", idle: "idle", done: "idle", paused: "paused", gone: "stopped", finished: "stopped", live: "open",
+    blocked: "needs you", working: "working", stuck: "stuck", ready: "ready", report: "report in", idle: "idle", done: "idle", paused: "paused", gone: "gone", finished: "gone", live: "open",
     limit: "usage limit", pr: "its PR cannot go on", nw: "three reviews asked for changes",
     waiting: "waiting", doing: "doing", review: "review", todo: "to do",
     disk: "Disk", load: "Load", memory: "Memory", refresh: "Refresh", loading: "Reading…", now: "now", ago: span => `${span} ago`, minutes: n => `${n}m`, hours: n => `${n}h`, days: n => `${n}d`,
@@ -33,12 +33,12 @@ export const WORDS = {
   },
   tr: {
     waits: "Seni bekleyen", noWaits: "Seni bekleyen bir şey yok", lanes: "Lane'ler", noLanes: "Açık lead veya lane yok", tasks: "Görevler", digest: "Senin için yeni",
-    lead: "lead", noLead: "lead kapalı", laneCount: n => `${n} lane`, closed: n => `${n} kapandı`, fresh: n => `${n} yeni`, more: n => `${n} tane daha`, less: "Daha az göster",
+    lead: "lead", noLead: "lead kapalı", laneCount: n => `${n} lane`, fresh: n => `${n} yeni`, more: n => `${n} tane daha`, less: "Daha az göster",
     askedBy: by => `soran: ${by}`, readyPr: n => `PR #${n} birleştirmeye hazır`, urgent: "Acil", outside: "Proje dışında", here: "bu bilgisayar",
     inbox: "Lead'lerin gelen kutusu", prReady: n => `PR #${n} hazır`, prReadyFix: n => `PR #${n} hazır (düzeltme turu sürüyor)`, isPaused: lane => `${lane} duraklatıldı`,
     quotas: "Kotalar", percent: n => `%${n}`, resets: at => `sıfırlanma: ${at}`, readAt: ago => `${ago} okundu`, cleanup: "Temizlik",
     ci: "CI", ciFailed: "CI başarısız", ciPassed: "CI geçti", ship: "SHIP",
-    blocked: "seni bekliyor", working: "çalışıyor", stuck: "takıldı", ready: "hazır", report: "rapor geldi", idle: "boşta", done: "boşta", paused: "duraklatıldı", gone: "durdu", finished: "durdu", live: "açık",
+    blocked: "seni bekliyor", working: "çalışıyor", stuck: "takıldı", ready: "hazır", report: "rapor geldi", idle: "boşta", done: "boşta", paused: "duraklatıldı", gone: "kapandı", finished: "kapandı", live: "açık",
     limit: "kullanım sınırı", pr: "PR'ı ilerleyemiyor", nw: "üç inceleme düzeltme istedi",
     waiting: "bekliyor", doing: "sürüyor", review: "incelemede", todo: "sırada",
     disk: "Disk", load: "Yük", memory: "Bellek", refresh: "Yenile", loading: "Okunuyor…", now: "şimdi", ago: span => `${span} önce`, minutes: n => `${n} dk`, hours: n => `${n} sa`, days: n => `${n} gün`,
@@ -86,7 +86,6 @@ export function chip(w, state, lane, ready, now) {
   if (state === "working") return { text: w.working, tone: state };
   if (state === "blocked") return { text: w.blocked + since, tone: state };
   if (ready) return { text: w.ready, tone: "done" };
-  if (state === "gone" || state === "finished") return { text: w[state], tone: "warn" };
   if (state !== "paused") {
     if (lane.stuck.length) return { text: w.stuck + since, tone: "warn", why: lane.stuck.map(k => w[k] ?? k).join(", ") };
     if (lane.ci === "failed") return { text: w.ciFailed, tone: "blocked" };
@@ -123,9 +122,8 @@ export function overview(sources, terminals, w, now = Date.now() / 1000) {
       for (const q of p.questions) waits.push({ kind: "question", key: `${key}:${q.id}`, title: q.title, detail: [name, q.id, q.by && w.askedBy(q.by)].filter(Boolean).join(" · "), open: lead });
       for (const r of p.ready) waits.push({ kind: "ready", key: `${key}:pr${r.pr}`, title: w.readyPr(r.pr), detail: `${name} · ${r.lane}`, open: report(r.report, r.lane) });
       for (const t of p.tasks) if (t.status === "waiting") waits.push({ kind: "task", key: `${key}:${t.id}`, title: t.title, detail: [t.id, t.note].filter(Boolean).join(" · "), open: lead });
-      const closed = p.closed ?? [];
-      if (leads.length || p.lanes.length || closed.length) groups.push({
-        key, name, machine: where, leads, closed, first: p.lanes.length > 0 || p.questions.length > 0,
+      if (leads.length || p.lanes.length) groups.push({
+        key, name, machine: where, leads, first: p.lanes.length > 0 || p.questions.length > 0,
         lanes: p.lanes.map(l => ({
           key: `${key}:${l.name}`, name: l.name, title: l.title, model: l.model,
           chip: chip(w, laneState(l, machine, terminals), l, p.ready.some(r => r.lane === l.name), now),

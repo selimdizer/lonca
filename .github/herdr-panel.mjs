@@ -35,8 +35,6 @@ assert.deepEqual(say("report", { ci: "failed", ship: true }), ["CI failed", "blo
 assert.deepEqual(say("report", { ci: "passed", ship: true }), ["SHIP", "done"]);
 assert.deepEqual(say("report", { ci: "passed" }), ["CI passed", "done"]);
 assert.deepEqual(say("paused", { stuck: ["pr"], ci: "failed" }), ["paused", "quiet"]);
-assert.deepEqual(say("gone", { stuck: ["limit"], stuck_since: 1, ci: "passed" }), ["stopped", "warn"], "its agent is gone, whatever held it up before");
-assert.deepEqual([say("finished", {}, false, WORDS.tr), say("gone", {}, true)], [["durdu", "warn"], ["ready", "done"]]);
 assert.equal(say("something-new")[0], "something-new", "a state this version does not know is shown as it is");
 
 // The panel is the owner's own view, so it asks for every project.
@@ -79,15 +77,12 @@ assert.deepEqual(all.groups[0].leads, [{ address: "box/t1", label: "t1", state: 
 assert.deepEqual(all.groups[0].lanes[0].open, { terminal: "box/t9" });
 assert.deepEqual(all.boards.map(b => [b.name, b.tasks.map(t => t.id), b.counts]), [["shop", ["shop#1", "shop#2"], "1 waiting · 1 doing · 3 to do"]]);
 
-// Closed lanes are one number with a list behind it. Projects with a live lane or an open question come first.
+// Projects with a live lane or an open question come first.
 {
-  const closed = Array.from({ length: 50 }, (_, i) => ({ name: `cart-check-security-auditor-${i}`, model: "security-auditor" }));
   const at = (name, fields) => project({ name, root: `/w/${name}`, ...fields });
   const { groups } = overview([{ machine: null, data: data([
-    at("dormant", { closed }), at("led", { leads: shop.leads, closed: closed.slice(0, 1) }), at("asks", { leads: shop.leads, questions: shop.questions }), at("empty"), at("runs", { lanes: [lane()], closed })]) }], [], en);
-  assert.deepEqual(groups.map(g => [g.name, g.lanes.length, g.closed.length]), [["asks", 0, 0], ["runs", 1, 50], ["dormant", 0, 50], ["led", 0, 1]]);
-  assert.deepEqual(groups[1].closed[0], closed[0]);
-  assert.deepEqual([en.closed(1), WORDS.tr.closed(58)], ["1 closed", "58 kapandı"]);
+    at("led", { leads: shop.leads }), at("asks", { leads: shop.leads, questions: shop.questions }), at("empty"), at("runs", { lanes: [lane()] })]) }], [], en);
+  assert.deepEqual(groups.map(g => [g.name, g.lanes.length]), [["asks", 0], ["runs", 1], ["led", 0]]);
 }
 
 // A lane without a terminal opens its report; without either, nothing pretends to be a link.
@@ -114,7 +109,7 @@ assert.deepEqual(mail.quotas.map(q => [q.name, q.pct, q.note, q.low]), [
   ["Codex", 87, `resets ${stamp(NOW + 500).slice(11)} · read 2h ago`, true], ["Later", 5, `resets Jan 5 ${stamp(NOW).slice(11)}`, false]]);
 
 // An older Lonca on another machine sends none of the new fields.
-const old = data([{ ...shop, inbox: undefined }]);   // nor `closed`
+const old = data([{ ...shop, inbox: undefined }]);
 delete old.quotas; delete old.cleanup;
 assert.deepEqual((({ inbox, quotas, unread }) => [inbox, quotas, unread])(overview([{ machine: "box", data: old }], [], en, NOW)), [[], [], 0]);
 

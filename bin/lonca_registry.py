@@ -348,7 +348,7 @@ def forget_activity(root):
     directory = STATE / "activity" / key(root)
     if directory.resolve() != directory:
         raise ValueError(f"refusing symlink: {directory}")
-    for kind in ("lane", "temp", "watch"):   # not "backup": the nightly job removes the copies later, and only what a receipt names
+    for kind in ("lane", "temp", "watch", "run"):   # not "backup": the nightly job removes the copies later, and only what a receipt names
         subdir = directory / kind
         if not subdir.is_dir() or subdir.is_symlink():
             continue

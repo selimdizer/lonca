@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """lanes [--all] [--mine] [--json]: the lanes `lane` started, newest first: name, agent, state, card, report. Open ones only
 unless --all (a closed lane or a checker's copy is not open, also without a report); --mine: only the lanes this terminal (the lead calling it) started, hiding gone lanes. --json: every lane as a JSON
-list with the record's fields, `open` for the ones shown here, what holds it up (`stuck`, `stuck_since`), its PR's CI (`pr_ci`) and the PR head
+list with the record's fields, `open` for the ones shown here, `live` while its terminal runs, what holds it up (`stuck`, `stuck_since`), its PR's CI (`pr_ci`) and the PR head
 that passed all checks (`ready_head`).
 
 Reads ~/.cache/ai-runs/**/*.lane.json (written by `lane`) and one `hc ls` for the terminals' state.
@@ -47,8 +47,8 @@ for f in glob.glob(str(RUN_ROOT / "**/*.lane.json"), recursive=True):
         held = [] if state == "working" else [k for k in ("limit", "pr", "nw") if k in told]
         times = [since[k] for k in (*held, *(["blocked"] * (state == "blocked"))) if k in told and isinstance(since.get(k), (int, float))]
         plan = r.get("plan")
-        rows.append((r.get("started", 0), {**{k: r.get(k) or None for k in ("name", "agent", "project", "repo", "worktree", "branch", "base", "card", "part_of", "check_of", "lead", "started", "result")},
-                                           "effort": plan.get("effort") if isinstance(plan, dict) else None, "address": term.get("address"), "state": state, "open": not ended,
+        rows.append((r.get("started", 0), {**{k: r.get(k) or None for k in ("name", "agent", "project", "repo", "worktree", "branch", "card", "part_of", "lead", "started", "result")},
+                                           "effort": plan.get("effort") if isinstance(plan, dict) else None, "address": term.get("address"), "state": state, "open": not ended, "live": term.get("state") == "live",
                                            "stuck": held, "stuck_since": min(times, default=None), "pr_ci": watch.get("pr_ci"), "ready_head": watch.get("ready_head")}))
         continue
     if not ALL and MINE is not None and state == "gone":

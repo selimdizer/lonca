@@ -88,6 +88,8 @@ jobs:
         run: python3 .github/gh-wait.py
       - name: tell (blocked terminal waits, then queues; never forced)
         run: python3 .github/tell.py
+      - name: ai-cleanup removes the records of lanes that are over, and only those (fake hc, gh and docker)
+        run: python3 .github/lane-records.py
       - name: A lane closes after its DONE, a message resumes it (fake hc)
         run: python3 .github/close-done.py
       - name: Quiet lead (inbox or wake, owner digest, lead stats)

@@ -139,27 +139,18 @@ export default class Lonca extends View {
     const lead = l => h_flex().id(`lead-${l.address}`).h(20).px(4).gap(2).items_center().rounded(5).flex_none().cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_click(() => this.go({ terminal: l.address })).tooltip([w[l.state] ?? l.state, l.doing].filter(Boolean).join(" · "))
       .child(this.dot(t, l.state in tones(t) ? l.state : "quiet")).child(`${w.lead} ${l.label}`);
-    const key = `closed-${group.key}`, open = this.open.has(key), closed = group.closed.length > 0;
-    const idle = closed && !group.leads.length && !group.lanes.length;   // nothing runs: the project is one line, and that line opens the list
-    const unfold = el => el.id(key).rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => this.toggle(key, cx));
-    const chevron = () => svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.muted);
     return v_flex().mb(8)
-      .child(h_flex().h(26).px(8).gap(6).items_center().when(idle, unfold).child(this.name(t, group))
+      .child(h_flex().h(26).px(8).gap(6).items_center().child(this.name(t, group))
         .child(h_flex().flex_none().gap(4).items_center().text_size(11).text_color(t.muted)
           .children(group.leads.length ? group.leads.map(lead) : [w.noLead])
-          .when(group.lanes.length > 0, el => el.child(`· ${w.laneCount(group.lanes.length)}`))
-          .when(idle, el => el.child(`· ${w.closed(group.closed.length)}`).child(chevron()))))
+          .when(group.lanes.length > 0, el => el.child(`· ${w.laneCount(group.lanes.length)}`))))
       .children(group.lanes.map(l => this.link(h_flex().id(`lane-${l.key}`).min_h(30).px(8).py(4).gap(7).items_center().rounded(7).hover(s => s.bg(t.hover)), l.open)
         .tooltip([l.name, l.title, l.model, l.chip.why].filter(Boolean).join(" · "))
         .child(this.dot(t, l.chip.tone))
         .child(v_flex().flex_1().min_w(0)
           .child(div().text_color(t.foreground).child(l.name))
           .child(div().text_size(11).text_color(t.muted).truncate().child([l.model, l.title].filter(Boolean).join(" · "))))
-        .child(this.chip(t, l.chip))))
-      .when(closed && !idle, el => el.child(unfold(h_flex()).h(24).px(8).gap(4).items_center().text_size(11.5).text_color(t.muted)
-        .child(div().ml(21).child(w.closed(group.closed.length))).child(chevron())))
-      .children(open ? group.closed.map(l => h_flex().px(8).py(2).gap(6).items_start().text_size(11.5).text_color(t.muted)
-        .child(div().ml(21).flex_1().min_w(0).child(l.name)).child(div().flex_none().child(l.model))) : []);
+        .child(this.chip(t, l.chip))));
   }
 
   board(t, w, board) {

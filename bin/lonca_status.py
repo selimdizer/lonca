@@ -84,7 +84,7 @@ def merged():
 
 def head(lane):
     """The commit the lane's worktree is on; None while it works (its commit is about to change) and without a worktree."""
-    if lane["state"] == "working" or not (lane["open"] or lane["ready_head"] or lane["pr_ci"]) or not os.path.isdir(lane["worktree"] or ""):
+    if lane["state"] == "working" or not (lane["live"] or lane["ready_head"]) or not os.path.isdir(lane["worktree"] or ""):
         return None
     return run("git", "-C", lane["worktree"], "rev-parse", "HEAD").stdout.strip() or None
 
@@ -98,16 +98,6 @@ def ready(lane, at, done):
     if not found:
         raise ValueError("its ready_head is not <PR>:<commit>")
     return int(found[1]) if at == found[2] and (lane["repo"], found[1]) not in done else None
-
-
-def live(lane, done):
-    """Whether the lane runs, waits or is paused, or left work: its worktree is there, which goes with the merge, and it was never closed or
-    lane-watch saw a PR of it. shortcut: as in ready(), a PR that ended on GitHub by hand counts until its worktree is gone."""
-    if lane["open"] and lane["state"] not in ("gone", "finished"):
-        return True
-    number = str(lane["ready_head"] or "").partition(":")[0]
-    left = lane["open"] and lane["base"] != "-" or number or lane["pr_ci"]   # base "-": a read lane, which makes nothing
-    return bool(left) and os.path.isdir(lane["worktree"] or "") and (lane["repo"], number) not in done
 
 
 def gates(lane, at, report):
@@ -260,11 +250,9 @@ def status_json(only=None):
                 "title": next((titles[c] for c in (lane["card"] or lane["part_of"] or "").split() if c in titles), None),
                 "report": report, **gates(lane, heads[id(lane)], report)}
 
-    for root in [*projects, *({folder(lane) for lane in lanes if lane["open"]} - set(projects))]:
+    for root in [*projects, *({folder(lane) for lane in lanes if lane["live"]} - set(projects))]:
         name, on_files = known.get(root, (root.name, None))
-        every = [lane for lane in lanes if folder(lane) == root]
-        own = [lane for lane in every if live(lane, done)]
-        shown = {id(lane) for lane in own}
+        own = [lane for lane in lanes if folder(lane) == root and (lane["live"] or lane["ready_head"])]
         allowed = attempt(f"{name}: lanes: ", [], run_dirs, root, name)
         numbers = {id(lane): attempt(f"{name}: lane {flat(lane['name'])}: ", None, ready, lane, heads[id(lane)], done) for lane in own}
         reports = {id(lane): attempt(f"{name}: lane {flat(lane['name'])}: ", None, report_path, lane["result"] or "", allowed)
@@ -282,15 +270,12 @@ def status_json(only=None):
             "questions": attempt(f"{name}: questions: ", [], questions, root),
             "ready": [{"pr": numbers[id(lane)], "lane": flat(lane["name"]), "report": reports[id(lane)]} for lane in own if numbers[id(lane)]],
             **led([lead for lead in leads if lead["root"] == str(root)]),
-            "lanes": [row(lane, titles) for lane in own],
-            # A checker's copy has no terminal, so nothing says that it runs; it is over once the copy is gone.
-            "closed": [{"name": flat(lane["name"]), "model": flat(model(lane["agent"], lane["effort"]))} for lane in every
-                       if id(lane) not in shown and not (lane["check_of"] and os.path.isdir(lane["worktree"] or ""))],
+            "lanes": [row(lane, titles) for lane in own if lane["live"]],
             "digest": attempt(f"{name}: digest: ", [], digest, root),
             "tasks": [t for t in tasks if t["status"] != "todo"], "todo": sum(t["status"] == "todo" for t in tasks)})
     outside = [lead for lead in leads if lead["root"] not in {p["root"] for p in result}] if only is None else []
     if outside:
-        result.append({"name": None, "root": None, "questions": [], "ready": [], "lanes": [], "closed": [], "digest": [], "tasks": [], "todo": 0, **led(outside)})
+        result.append({"name": None, "root": None, "questions": [], "ready": [], "lanes": [], "digest": [], "tasks": [], "todo": 0, **led(outside)})
     settings = attempt("config.toml: ", {}, read_settings, ("language",))
     return {"version": json.loads((BIN.parent / ".claude-plugin/plugin.json").read_bytes())["version"], "at": round(time.time()),
             "language": settings.get("language", "en"), "machine": attempt("machine: ", None, machine),
