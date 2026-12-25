@@ -683,6 +683,23 @@ assert swapped
     assert "trimmed Go build cache" in out and "could not" not in out and left < {*behind, program} and program not in left, (out, left)
     assert (outside / f"{99:064x}-d").exists()
 
+    # The same with the cache folder itself, by a link or by another real folder: the shards the trim has yet to open are those of the opened one.
+    for n, by_link in enumerate((True, False)):
+        fresh_cache()
+        for i in range(6):
+            name = f"{i:02x}{i:062x}-d"   # one entry in each of six shards
+            (gocache / name[:2] / name).write_bytes(b"x" * 400_000)
+            os.utime(gocache / name[:2] / name, (time.time() - (72 + i) * 3600,) * 2)
+        moved, decoy = home / f"moved-cache-{n}", home / f"decoy-cache-{n}"
+        shutil.copytree(gocache, decoy, copy_function=os.link)
+        behind = sorted(f.name for f in decoy.rglob("*-d"))
+        out = run("python3", "-c", swap if by_link else swap.replace("os.symlink(", "os.rename("), BIN, gocache, moved, decoy)
+        assert sorted(f.name for f in (decoy if by_link else gocache).rglob("*-d")) == behind and len(behind) == 6, (by_link, out)
+        left = len(list(moved.rglob("*-d")))
+        assert "trimmed Go build cache" in out and "could not" not in out and left == 2, (by_link, out, left)   # 80% of the cap
+        if by_link:
+            gocache.unlink()
+
     # An executable entry that another user owns (sudo go run), or that holds such a folder, cannot be emptied:
     # it is never tried, and reported once a day.
     fresh_cache()
