@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -143,6 +144,31 @@ class Lane:
     def merge(self, number):
         return run(L / "merge-pr", root, number, run_dir, self.tag)
 
+    def says(self, text):
+        return run(L / "tell", "t1", text, LONCA_LANE=self.name, LONCA_LANE_ID=self.rec["lane_id"], HC_TERMINAL_ID=self.term["address"])
+
+    def done(self, outcome):
+        head = git("-C", self.rec["worktree"], "rev-parse", "HEAD")
+        self.result.write_text(f"HEAD {head}\n")
+        return run(L / "lane-done", self.result, outcome, LONCA_LANE=self.name, LONCA_LANE_ID=self.rec["lane_id"], HC_TERMINAL_ID=self.term["address"])
+
+    def goes(self, status, minutes=0):
+        """The lane's terminal has this status since so many minutes."""
+        since = int((time.time() - minutes * 60) * 1000)
+        put([{**t, "status": status, "status_ms": since} if t["name"] == self.name else t for t in terms()])
+
+    def older(self):
+        """The lane started two hours ago."""
+        self.rec["started"] -= 7200
+        Path(f"{self.result}.lane.json").write_text(json.dumps(self.rec))
+
+    def asked(self, minutes):
+        self.saves(task_waiting=time.time() - minutes * 60)
+
+    def stop(self):
+        put([t for t in terms() if t["name"] != self.name])
+        self.saves(paused=True)
+
     def saves(self, **fields):
         old = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -151,6 +177,10 @@ class Lane:
 
 def terms():
     return json.loads((home / "terms.json").read_text())
+
+
+def put(rows):
+    (home / "terms.json").write_text(json.dumps(rows))
 
 
 def watch():
@@ -219,9 +249,7 @@ assert (home / "gh.lists").read_text().count("three\n") == asked
 four = add()
 lane = Lane("four", f"Task: {four}")
 file_of(four).write_text(file_of(four).read_text().replace("- 20", "- 19"))   # started long before
-lane.saves()
-lane.rec["started"] -= 7200
-Path(f"{lane.result}.lane.json").write_text(json.dumps(lane.rec))
+lane.older()
 lane.pr(5, "CLOSED", ago=30)
 other = Lane("four-again", f"Task: {four}")
 tasks("set", four, "doing", "--note", "second lane")
@@ -232,26 +260,130 @@ other.pr(6, "MERGED", ago=60)
 other.pr(7, "CLOSED")
 other.pr(8)
 watch()
-assert status(four) == "doing", logged(four)
+assert logged(four)[-2:] == ["lonca tasks set: doing, second lane", f"lane {other.name}: review, PR 8"], logged(four)
 # the base moved (a stacked PR): still the lane's PR
 other.pr(8, "MERGED", baseRefName="release")
 watch()
 assert status(four) == "done", logged(four)
 
 # only a new lane reopens a closed task: not a resume
-paused = next(t for t in terms() if t["name"] == other.name)
-(home / "terms.json").write_text(json.dumps([t for t in terms() if t is not paused and t["name"] != other.name]))
-other.saves(paused=True, session=None)
+other.stop()
 run(L / "lane", "--resume", other.name)
 assert status(four) == "done"
 tasks("set", four, "todo")
-(home / "terms.json").write_text(json.dumps([t for t in terms() if t["name"] != other.name]))
-other.saves(paused=True)
+other.stop()
 run(L / "lane", "--resume", other.name)
 assert status(four) == "doing"
 tasks("set", four, "done")
 Lane("four-more", f"Task: {four}")
 assert status(four) == "doing"
+
+# a question or a blocker waits; the lead's answer moves it on: to doing, or to review once there is an open PR
+ask = add()
+lane = Lane("ask", f"Task: {ask}")
+assert "BLOCKED: <why>" in " ".join(lane.term["argv"])
+lane.says("QUESTION: keep the old orders?\nThey are 3 years old.")
+assert status(ask) == "waiting" and logged(ask)[-1] == f"lane {lane.name}: waiting, QUESTION: keep the old orders?", logged(ask)
+assert "keep the old orders?" in tasks() and tasks().startswith("waiting")
+run(L / "tell", lane.name, "just looking", LONCA_LANE="shop-other")   # another lane is not the lead
+run(L / "tell", lane.name, "note", LONCA_TELL_AS="lane-watch")
+assert status(ask) == "waiting"
+run(L / "tell", lane.name, "yes, keep them")
+assert status(ask) == "doing"
+run(L / "tell", lane.name, "and one more thing")
+assert logged(ask)[-1] == f"lane {lane.name}: doing" and len(logged(ask)) == 3, logged(ask)
+lane.pr(30)
+watch()   # the lane still runs: lane-watch sees the PR
+assert status(ask) == "review" and logged(ask)[-1] == f"lane {lane.name}: review, PR 30", logged(ask)
+assert "url: https://github.com/own/shop/pull/30" in file_of(ask).read_text() and "PR 30" in tasks()
+lane.says("BLOCKED: the API key is missing")
+watch()   # the open PR does not end the wait
+assert status(ask) == "waiting"
+lane.goes("blocked")
+run(L / "tell", lane.name, "it is there now")   # queued: not answered before the lane has it
+assert status(ask) == "waiting"
+lane.goes("idle")
+run(L / "tell", "--flush")
+assert status(ask) == "review", logged(ask)
+# the answer was typed into the lane's own terminal: seen once the lane has worked again for a full tick
+lane.says("QUESTION: and the invoices?")
+for status_, minutes in (("idle", 11), ("working", 3), ("working", 11)):
+    assert status(ask) == "waiting"
+    lane.asked(20)
+    lane.goes(status_, minutes)
+    watch()
+assert status(ask) == "review", logged(ask)
+lane.says("QUESTION: sent in the middle of a long turn?")
+lane.goes("working", 30)   # working since before the question: no answer
+watch()
+assert status(ask) == "waiting"
+# the lane's DONE: blocked waits, a PR is in review, and so it stays through a resume and later messages
+lane.done("blocked on the API key")
+assert status(ask) == "waiting" and logged(ask)[-1] == f"lane {lane.name}: waiting, blocked on the API key", logged(ask)
+lane.done("PR 30 is ready")
+assert status(ask) == "review"
+count = len(logged(ask))
+lane.done("PR 30 is ready")
+watch()
+assert len(logged(ask)) == count, logged(ask)
+lane.says("QUESTION: merge it?")
+lane.stop()
+run(L / "lane", "--resume", lane.name)
+assert status(ask) == "review", logged(ask)
+# a closed PR whose lane got an answer before lane-watch looked: still todo; reopened on GitHub: in review again, and its merge counts
+lane.older()
+lane.pr(30, "CLOSED", ago=5)
+lane.says("QUESTION: why was it closed?")
+run(L / "tell", lane.name, "by mistake")
+watch()
+assert status(ask) == "todo", logged(ask)
+lane.pr(30)
+watch()
+assert status(ask) == "review", logged(ask)
+# done by hand: no automatic event opens it again, and the merge that follows is known when it is reopened
+tasks("set", ask, "done")
+for act in (lambda: lane.says("QUESTION: anything else?"), lambda: run(L / "tell", lane.name, "no"), lambda: lane.done("all done"), watch,
+            lambda: lane.merge(30)):
+    act()
+    assert status(ask) == "done", logged(ask)
+tasks("set", ask, "todo")
+watch()
+assert status(ask) == "todo", logged(ask)
+
+# DONE without a PR: a task that waited is worked on again; with a PR the lane-watch tick is not needed
+found = add()
+lane = Lane("found", f"Task: {found}")
+lane.says("QUESTION: which one?")
+lane.done("nothing to change")
+assert status(found) == "doing"
+lane.pr(31)
+lane.done("PR 31 opened")
+assert status(found) == "review"
+# opened while the lane waits for an answer: the task waits too, and the answer puts it in review
+early = add()
+lane = Lane("early", f"Task: {early}")
+lane.says("QUESTION: merge after the release?")
+lane.pr(33)
+watch()
+assert status(early) == "waiting", logged(early)
+run(L / "tell", lane.name, "yes")
+assert status(early) == "review"
+# a link to something else stays; the PR is in the log
+linked = add()
+file_of(linked).write_text(file_of(linked).read_text().replace("status: todo", "status: todo\nurl: https://example.com/spec"))
+lane = Lane("linked", f"Part of: {linked}")
+lane.pr(32)
+lane.done("PR 32 opened")
+assert status(linked) == "review" and "url: https://example.com/spec" in file_of(linked).read_text() and logged(linked)[-1].endswith("review, PR 32")
+# a new lane on a branch whose PR is already open: its work is not in review yet
+lane.stop()
+lane.saves(closed=True)
+lane.pr(32, ago=60)
+lane = Lane("linked", f"Part of: {linked}")
+watch()
+assert status(linked) == "doing", logged(linked)
+lane.done("PR 32 fixed")
+assert status(linked) == "review"
 
 # nothing here stops a lane or a merge: an unknown task, another project's, a broken file; one line each
 five = add()

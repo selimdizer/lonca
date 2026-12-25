@@ -409,10 +409,15 @@ the task. Lonca's commands then keep the status, and `kanzo-sync` skips the proj
 
 | Event | New status |
 |---|---|
-| `lane` started the lane's terminal, or resumed it | `doing` (a resume does not reopen a `done` task) |
+| `lane` started the lane's terminal | `doing` |
+| The lane sent `QUESTION:` or `BLOCKED:` with `tell`, or a DONE that starts with "blocked" | `waiting`, with the message in the log |
+| You or the lead answered with `tell`, or resumed the lane | `review` when its PR is open, else `doing` |
+| Someone answered in the lane's own terminal, and it has worked for 10 minutes since | the same, from `lane-watch` |
+| The lane's PR is open: at its DONE, or when `lane-watch` sees a new one | `review`, with the PR in `url` (another link there stays) |
 | `merge-pr` merged the lane's PR, or `lane-watch` sees that you merged it on GitHub | `done`; after `Part of:` it is `todo`, with the PR in the log |
 | `lane-watch` sees the PR closed without a merge | `todo` |
 
+- Only a new lane or `lonca tasks set` reopens a `done` task.
 - A task keeps the PRs whose end it has seen (`closed_by`, `unmerged` in its header), so one you reopen stays open.
 - A status set after a PR was closed without a merge is newer and stays.
 - Lanes that only read (`--read`, `--review`) move no task.
