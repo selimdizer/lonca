@@ -83,10 +83,11 @@ def own_lane():
     return lane_above() or os.environ.get("LONCA_LANE", "")
 
 
-def has_lane(root, name):
-    """True when the project at `root` has a lane record of that name."""
-    project = registered().get(root.resolve())
-    return project is not None and any(rec["name"] == name for _, rec in records({root.resolve(): project}))
+def lane_names(root):
+    """The names of the lanes the project at `root` has a record of."""
+    root = root.resolve()
+    project = read_state(REGISTRY / f"{key(root)}.json")
+    return {rec["name"] for _, rec in records({root: project})} if project else set()
 
 
 def printable(text):

@@ -51,20 +51,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "## Q-1. Round [31m up?\nAsked: " in text and "by “lead” · Status: open" in text   # a name the writer gave
     assert not any(c in text for c in "\r\x1b\x07")
 
-    # In a lane the author is that lane, whatever it says; its name may hold any word.
-    lane = dict(os.environ, LONCA_LANE="shop-fix-owner-page")
+    # In a lane the author is that lane, whatever it says (in quotes here: Lonca has no record of it; quiet-lead.py has one).
+    lane = dict(os.environ, LONCA_LANE="shop-fix-page")
     for n, by in enumerate((("--by", "own3r"), ("--by", "owner"), ())):
         asked = h / f"asked-{n}"
         asked.mkdir()
         (asked / ".lonca.toml").write_text("")
         assert q("add", asked, *by, "--title", "Port?", env=lane) == "Q-1"
-        assert " by shop-fix-owner-page · Status: open" in q(asked), q(asked)
+        assert " by “shop-fix-page” · Status: open" in q(asked), q(asked)
     # A command that changes or drops the variable is still inside the lane.
     for change in (("LONCA_LANE=own3r",), ("-u", "LONCA_LANE")):
         inside = subprocess.run(["sh", "-c", '"$@"; exit $?', "sh", "env", *change, LONCA, "questions", "add", asked, "--title", "Port?"],
                                 env=lane, capture_output=True, text=True)
         assert inside.returncode == 0, inside
-    assert q(asked).count(" by shop-fix-owner-page · ") == 3, q(asked)
+    assert q(asked).count(" by “shop-fix-page” · ") == 3, q(asked)
     q("add", root, "--by", "lead", "--title", "x", env=dict(os.environ, LONCA_LANE="lane\nAsked: x"), ok=False)   # no lane has such a name
     q("add", root, "--title", "x", ok=False)   # outside a lane nobody else knows who asks
 
