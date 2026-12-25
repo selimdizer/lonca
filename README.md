@@ -425,6 +425,9 @@ Run `lonca doctor` first, also after an upgrade: it changes nothing and prints o
 ```
 
 Run it in your own terminal (over ssh with `ssh -t`), not in an agent's session, and type `uninstall` when it asks.
+This stops accidents, and lanes, Claude Code and Codex that run it from their session. It cannot stop an agent that detaches, opens a terminal of its own and types
+the word itself; only a sandbox would, and Lonca runs agents without one. Details: [Guards](docs/guards.md#guards-not-boundaries).
+
 For a script of your own that removes Lonca, give it a terminal and the word (Linux; from another machine `ssh -tt` in place of `script`):
 
 ```sh

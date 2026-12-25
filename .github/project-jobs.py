@@ -2001,12 +2001,43 @@ tree([(25, 26, b"A=1\\0"), (26, 27, b"A=1\\0"), (27, 1, b"A=1\\0")])
 tree([(35, 1, b"A=1\\0")])   # detached: only its session leader still leads to the agent
 tree([(45, 46, b"MY_CLAUDECODE=1\\0"), (46, 1, b"A=1\\0")])   # the owner's shell
 print(json.dumps([bool(agent_session(fake, *p)) for p in ((20, 20), (25, 25), (35, 20), (45, 45), (50, 45), (90, 90), (97, 97), (85, 85))] + [lane_ancestor(fake, 20)]))
+# no /proc, as on macOS: `ps` names the programs above, by their whole path there
+import lonca_registry
+ps = fake / "ps"
+ps.write_text('''#!/bin/sh
+[ "$*" = "-axo pid=,ppid=,comm=" ] || exit 2
+cat <<'ROWS'
+    1     0 /sbin/launchd
+   10     1 /Applications/My Terminal.app/Contents/MacOS/Terminal
+   11    10 -zsh
+   12    11 /Users/me/.local/bin/claude
+   13    12 /bin/zsh
+   14     1 /bin/zsh
+   20    11 /opt/homebrew/bin/codex
+   21    20 /bin/zsh
+   30    11 /Users/me/.local/share/claude/versions/2.1.355
+   31    30 /bin/zsh
+   40    11 /usr/local/bin/codex-exec-server
+   41    40 /bin/zsh
+   50    11 /Users/me/claude/notes.sh
+   51    50 /bin/zsh
+   60    61 /bin/zsh
+   61    60 /bin/zsh
+ROWS
+''')
+ps.chmod(0o755)
+lonca_registry.PS = str(ps)
+gone = fake / "no-proc"
+print(json.dumps([bool(agent_session(gone, *p)) for p in ((13, 13), (14, 13), (21, 21), (31, 31), (41, 41), (11, 11), (14, 14), (51, 51), (60, 60), (999, 999))] + [lane_ancestor(gone, 13)]))
+lonca_registry.PS = str(fake / "no-ps")
+print(json.dumps(bool(agent_session(gone, 13, 13))))
 """
     fake = home / "fakeproc"
     fake.mkdir()
-    lanes, agents = map(json.loads, run("python3", "-c", walk, str(BIN), str(fake)).splitlines())
+    lanes, agents, mac, no_ps = map(json.loads, run("python3", "-c", walk, str(BIN), str(fake)).splitlines())
     assert lanes == [True, False, False, False, False, False, False, True, False], lanes
     assert agents == [True, True, True, False, True, False, True, True, False], agents
+    assert mac == [True] * 5 + [False] * 6 and no_ps is False, (mac, no_ps)
     # an hc that does not answer is unknown, never "the terminal is gone"
     cwt, ctemp = new_lane("hung")
     hres = Path(str(home / ".cache/ai-runs/test/close-hung/result"))

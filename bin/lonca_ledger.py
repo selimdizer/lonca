@@ -229,7 +229,7 @@ def item_title(item):
 
 
 def question(block):
-    """(who asked, recommendation or None, everything else) of a question's block in the ledger."""
+    """(who asked as the ledger has it, recommendation or None, everything else) of a question's block in the ledger."""
     at = asked(block)
     by = re.match(r"Asked: .*? by (.*)", block[at].rsplit(STATUS, 1)[0]) if at is not None else None
     end = next((i for i, line in enumerate(block) if line.startswith("[Answer]:")), len(block))
@@ -244,7 +244,7 @@ def question(block):
             if line.endswith(" (recommended)") and recommended is None:
                 recommended = flat(" ".join(option))[3:].removesuffix("(recommended)").strip()
         body.append(line.removeprefix("  "))
-    return by and by[1].strip("“”"), recommended, "\n".join(body)
+    return by and by[1], recommended, "\n".join(body)
 
 
 def author(by):

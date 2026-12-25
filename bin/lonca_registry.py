@@ -39,6 +39,7 @@ GENERATED_CONFIG = {".claude/settings.local.json", "CLAUDE.local.md", ".codex/co
                     ".agents/mcp_config.json", ".agents/rules/lonca.md"}
 HARNESS_CACHE = {(".codex", "cache"), (".omp", "cache"), (".omp", "agent", "cache")}
 AGENT_MARKS = ("LONCA_LANE", "CLAUDECODE", "CODEX_THREAD_ID")   # a lane; Claude Code and Codex set theirs for every command they run
+PS = "/bin/ps"
 AGENT_NAMES = ("claude", "codex", "codex-exec-serv", "codex-code-mode")   # process names; the kernel keeps 15 characters
 LOCAL_DATA = re.compile(r"^\.env|\.db$|\.sqlite|\.pem$|\.key$", re.IGNORECASE)
 
@@ -48,11 +49,13 @@ def lane_above(proc=Path("/proc"), pid=None, marked=lambda name: name == "LONCA_
     a lane that unset it (`env -i`) is still inside one. `proc` is the /proc to read (tests pass a fake tree).
     A process called one of `agents` counts by itself, as "".
     An ancestor whose environment we may not read is passed over: the owner's own `sshd-session` and `systemd --user` are such
-    (not dumpable), and an agent still shows by its name or by its tool shell. None where there is no /proc (macOS).
+    (not dumpable), and an agent still shows by its name or by its tool shell. Where there is no /proc (macOS) only the names count, from ps.
     This stops mistakes, not a determined agent: a process that left its parents (setsid, nohup &, a double fork, systemd-run) and no
     longer carries the name itself is not recognised. docs/configuration.md says so ("lonca status --json"); keep the two in line.
-    shortcut: a Mac lane that unsets LONCA_LANE is not recognised, until the walk is done there with ps."""
+    shortcut: a Mac lane that unsets LONCA_LANE is not recognised as a lane, until someone checks on a Mac that `ps -E` shows its environment."""
     pid = os.getppid() if pid is None else pid
+    if not proc.is_dir():
+        return "" if agents and named_above(pid, agents) else None
     for _ in range(256):   # deeper than any real tree; also ends a cyclic fake one
         if pid <= 1:
             return None
@@ -75,6 +78,23 @@ def lane_above(proc=Path("/proc"), pid=None, marked=lambda name: name == "LONCA_
             return None
         pid = parent
     return None
+
+
+def named_above(pid, agents):
+    """Whether `pid` or a process above it is called one of `agents`, from ps, which on macOS prints the whole path. False when ps does not run."""
+    try:
+        out = subprocess.run([PS, "-axo", "pid=,ppid=,comm="], capture_output=True, text=True, errors="replace").stdout
+    except OSError:
+        return False
+    rows = {int(p): (int(parent), called[0] if called else "") for p, parent, *called in (line.split(None, 2) for line in out.splitlines())}
+    for _ in range(256):   # as in lane_above
+        if pid <= 1 or pid not in rows:
+            return False
+        pid, called = rows[pid]
+        path = Path(called.strip())
+        if path.name[:15] in agents or path.parts[-3:-1] == ("claude", "versions"):   # Claude's installer names the program by its version
+            return True
+    return False
 
 
 def lane_ancestor(proc=Path("/proc"), pid=None, **marked):

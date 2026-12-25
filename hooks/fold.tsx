@@ -50,6 +50,8 @@ const foreignRows = new Set<string>()
 const ownerRows = new Set<string>()
 /** The turns whose `lonca digest show` has not answered yet, by the id of the call. */
 const digestCalls = new Map<string, Turn>()
+/** A digest block opened in the turn that runs: until the turn ends a block counts only as that turn's own. */
+let isStreaming = false
 let lastRow: string | undefined
 let reading: Promise<void> = Promise.resolve()
 
@@ -165,13 +167,17 @@ export const register: Register = on => {
     const { row = '', reply, digest: block } = turn
     const isOwners = ownerRows.has(row) && block !== undefined
     if (!e.props.isClosed) {
+      // Claude Code knows a closed block by its content and draws one it has seen without asking: an older box with these words is asked again.
+      if (!isStreaming && !isOwners && proven.size) $.ui.invalidate('ui.render')
+      isStreaming = true
       const { Box } = $.ui.resolve(e)
       return isOwners && reply === undefined ? <Box /> : next(e)
     }
     // The reply may be stored by the time its block closes.
-    if (isOwners && (reply === undefined || readDigest(reply, block))) proven.set(block, row)
+    const isProof = isOwners && (reply === undefined || readDigest(reply, block) !== undefined)
+    if (isProof) proven.set(block, row)
     const text = `\`\`\`lonca-digest\n${e.props.source.replace(/\n$/, '')}\n\`\`\``
-    const asked = proven.get(text)
+    const asked = isStreaming && !(isProof && text === block) ? undefined : proven.get(text)
     const found = asked !== undefined && readDigest(text, text)
     return found ? digestBox($, e, found.digest, asked) : next({ ...e, props: { ...e.props, language: '' } })
   })
@@ -218,7 +224,11 @@ export const register: Register = on => {
   let hasTurnEnded = false
   const isDurationHidden = new Map<string, boolean>()
   on('turn.complete', ($, e, next) => {
-    if (e.agentId === undefined) hasTurnEnded = true
+    if (e.agentId === undefined) {
+      hasTurnEnded = true
+      if (isStreaming) $.ui.invalidate('ui.render')   // the older boxes come back
+      isStreaming = false
+    }
     return next(e)
   })
   on('ui.render', { component: 'TurnDuration' }, async ($, e, next) => {
@@ -245,9 +255,10 @@ export const register: Register = on => {
     const line = message && layout(message, isOpen, e)
     if (!line?.isCalm && !userRows.has(e.requestId)) {
       await readRows($)
-      // Queued while a turn runs: drawn, but no row of the session. A message just sent is drawn under a passing id first, when its
-      // row may be there already: that row's turn stays.
-      if (!userRows.has(e.requestId) && turn.asked !== text) turn = { isAutomatic: message !== undefined && turn.isAutomatic }
+      // Queued while a turn runs: drawn, but no row of the session. What an automatic turn says from here on may answer it, so it is
+      // no longer faint; a person's turn stays theirs, with its digest. A message just sent is drawn under a passing id first, when
+      // its row may be there already: that row's turn stays.
+      if (!userRows.has(e.requestId) && turn.isAutomatic && turn.asked !== text) turn = { isAutomatic: message !== undefined }
     }
     if (!message || !line) return next(e)
 
