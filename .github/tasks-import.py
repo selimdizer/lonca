@@ -20,8 +20,8 @@ os.environ["TZ"] = "UTC"   # the commands below run in it too
 time.tzset()
 
 
-def card(n, status, **fields):
-    return {"id": n, "key": f"shop#{n}", "title": f"Card {n}", "description": "", "tags": [], "url": None, "human": False, "waits_on": [],
+def card(n, status, board="shop", **fields):
+    return {"id": n, "key": f"{board}#{n}", "title": f"Card {n}", "description": "", "tags": [], "url": None, "human": False, "waits_on": [],
             "images": [], "status": status, "created_at": "2026-12-03T14:30:03Z", "updated_at": "2026-12-04T14:30:03Z", "comments": [], **fields}
 
 
@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Refused as a whole: a number that another task has, a card that cannot be mapped, another prefix, a failed export.
     for bad, why in ((card(13, "todo"), "shop#13"), (card(21, "blocked"), "blocked"), (card(21, "todo", created_at="soon"), "soon"),
-                     (dict(card(21, "todo"), key="other#21"), "other#21")):
+                     (card(21, "todo", board="other"), "other#21")):
         export(*cards, card(22, "todo"), bad)
         assert why in lonca("import-kanzo", "--board", "shop", ok=False)
         assert snapshot(root / ".lonca") == after, why

@@ -49,7 +49,7 @@ if jobs == ["lonca-backup"]:
             temp = Path(tempfile.mkdtemp(dir=folder, prefix="."))
             with ledger_folder(root):   # no lonca command writes while the copy is made
                 shutil.copytree(root / ".lonca", temp / "copy", symlinks=True)
-            destination = folder / f"{datetime.now():%Y-%m-%d-%H%M%S}"
+            destination = folder / f"{datetime.now():%Y-%m-%d-%H%M%S-%f}"   # microseconds: two runs in one second keep both copies
             os.rename(temp / "copy", destination)
             remember(root, "backup", destination)
             for path in owned:
