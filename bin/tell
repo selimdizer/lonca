@@ -24,8 +24,8 @@ Residual risk: when hc does not answer in time it may have typed the text alread
 Three notes of lane-watch need nothing from the lead (lonca_inbox: a paused lane, READY while a fix round runs, a repeated READY): they are
 not typed but wait in its inbox (`lonca inbox`), and the next typed message says how many are unread. Everything else wakes the
 lead, whatever label it carries; a lane is always typed to.
-With `board = "files"` a lane's QUESTION or BLOCKED to its lead sets its tasks to waiting once it is delivered or queued, and a message
-of the lead or the owner to that lane moves them on.
+With `board = "files"` a lane's QUESTION, BLOCKED or blocked DONE to its lead sets its tasks to waiting once it is delivered or queued,
+and a message of the lead or the owner to that lane moves them on.
 The text goes after `--`, so a message that starts with `-` is text, not a flag.
 """
 import json, os, re, subprocess, sys, time, uuid
@@ -292,9 +292,11 @@ def main():
         rec = rec or lane_of(to, term, known)
     except ValueError as e:
         sys.exit(f"tell: not delivered to {to}: {e}")
-    asker = None   # the lane whose tasks wait once its lead has, or will get, this question
+    asker = asked = None   # the lane whose tasks wait once its lead has, or will get, this question
     if lane and (own := next((r for _, r in records(registered()) if lane_id(r) and lane_id(r) == os.environ.get("LONCA_LANE_ID")), None)):
-        if re.match(r"(QUESTION|BLOCKED)\b", plain):   # it waits for an answer: an earlier DONE no longer closes it
+        blocked = re.match(r"DONE:\s*((?:blocked|question)\b.*) \[check: ", plain, re.I | re.S)   # how lane-done sends such an outcome
+        asked = blocked[1] if blocked else plain
+        if blocked or re.match(r"(QUESTION|BLOCKED)\b", plain):   # it waits for an answer: an earlier DONE no longer closes it
             update(own, hold_at=time.time())
             leads = {own.get("lead"), read_state(lane_watch_path(own)).get("lead")} - {None, ""}
             if leads & {to, term.get("address"), term.get("name")} and (rec is None or rec["temp"] != own["temp"]):   # deliver() locks rec
@@ -312,7 +314,7 @@ def main():
         with asking():
             r, why = deliver(to, text, rec, request, answer=answer)
             if r == OK and asker:
-                move_tasks(lonca_task_status.waiting, asker, plain)
+                move_tasks(lonca_task_status.waiting, asker, asked)
         if r == BLOCKED and who and time.monotonic() < end:   # only a known terminal is waited for: a name could be anyone's later
             time.sleep(STEP)
             if identity(to) == who:   # only the same, identified terminal is tried again; anything else is queued for flush to judge
@@ -326,7 +328,7 @@ def main():
         with asking():
             queue(to, text, who, unsure=r == UNSURE, request=request, rec=rec, answer=answer)
             if asker:
-                move_tasks(lonca_task_status.waiting, asker, plain)
+                move_tasks(lonca_task_status.waiting, asker, asked)
         print(f"tell: {to} is blocked or silent; queued for retry to the original terminal")
     else:
         if inbox:

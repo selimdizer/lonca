@@ -16,7 +16,7 @@ from lead_shell import lead_shell
 lead_shell()
 BIN = Path(__file__).resolve().parents[1] / "bin"
 HC = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 home, a = Path(os.environ["HOME"]), sys.argv[1:]
 file = home / "terms.json"
@@ -30,6 +30,11 @@ elif a[0] == "get": print(json.dumps(find(a[1])))
 elif a[0] == "send":
     if find(a[1])["status"] == "blocked": fail("blocked", 9)
     with open(home / "sent", "a") as f: f.write(a[-1] + "\n")
+    if (home / "hold.send").exists():   # the text is there, and hc takes its time to say so
+        (home / "hold.send").rename(home / "typed")
+        for _ in range(100):
+            if (home / "answered").exists(): break
+            time.sleep(0.05)
 elif a[0] in ("kill", "rm"):
     terms.remove(find(a[1])); file.write_text(json.dumps(terms))
 elif a[0] == "run":
@@ -162,10 +167,10 @@ class Lane:
     def says(self, text):
         return run(L / "tell", "t1", text, LONCA_LANE=self.name, LONCA_LANE_ID=self.rec["lane_id"], HC_TERMINAL_ID=self.term["address"])
 
-    def done(self, outcome):
+    def done(self, outcome, ok=True, **more):
         head = git("-C", self.rec["worktree"], "rev-parse", "HEAD")
         self.result.write_text(f"HEAD {head}\n")
-        return run(L / "lane-done", self.result, outcome, LONCA_LANE=self.name, LONCA_LANE_ID=self.rec["lane_id"], HC_TERMINAL_ID=self.term["address"])
+        return run(L / "lane-done", self.result, outcome, ok=ok, **more, LONCA_LANE=self.name, LONCA_LANE_ID=self.rec["lane_id"], HC_TERMINAL_ID=self.term["address"])
 
     def goes(self, status, minutes=0):
         """The lane's terminal has this status since so many minutes."""
@@ -525,6 +530,11 @@ watch()
 lane.saves(task_pr="")   # the other one read this before the first wrote it
 run(*status_code("s.pr_opened(rec, sys.argv[2])", lane.record(), "https://github.com/own/shop/pull/42"))
 assert logged(twice)[1:] == [f"lane {lane.name}: review, PR 42"], logged(twice)
+# the same for a task whose url is the owner's link
+file_of(twice).write_text(file_of(twice).read_text().replace("url: https://github.com/own/shop/pull/42", "url: https://example.com/spec"))
+lane.saves(task_pr="")
+run(*status_code("s.pr_opened(rec, sys.argv[2])", lane.record(), "https://github.com/own/shop/pull/42"))
+assert logged(twice)[1:] == [f"lane {lane.name}: review, PR 42"], logged(twice)
 # merged while GitHub's older answer is on its way to lane-watch: it is not in review again, also not after an answer
 late = add()
 lane = Lane("late", f"Part of: {late}")
@@ -594,6 +604,8 @@ boss = lambda state: put([{**t, "status": state} if t["name"] == "boss" else t f
 boss("blocked")
 run(*asks, ok=False, LONCA_TELL_QUEUE="0", **as_lane)
 assert status(quiet) == "doing", logged(quiet)
+assert "could not send" in lane.done("blocked on the size", ok=False, LONCA_TELL_QUEUE="0").stderr
+assert status(quiet) == "doing", logged(quiet)
 run(*asks, **as_lane)   # queued: the lead gets it later
 assert status(quiet) == "waiting", logged(quiet)
 boss("idle")
@@ -602,6 +614,29 @@ run(L / "tell", lane.name, "XL")
 peer = Lane("peer", f"Task: {add()}")
 run(L / "tell", peer.name, "QUESTION: do you use this file?", **as_lane)
 assert status(quiet) == "doing", logged(quiet)
+# the answer is typed before hc told the lane that its question arrived: it still counts as the later one
+for ask_now in (asks, [L / "lane-done", lane.result, "blocked on the size"]):
+    (home / "hold.send").touch()
+    with subprocess.Popen([str(a) for a in ask_now], env={**env, **as_lane}, cwd=root, stdout=subprocess.DEVNULL) as question:
+        end = time.monotonic() + 60
+        while not (home / "typed").exists():
+            assert question.poll() is None and time.monotonic() < end
+            time.sleep(0.02)
+        reply = subprocess.Popen([str(L / "tell"), lane.name, "XL"], env=env, cwd=root, stdout=subprocess.DEVNULL)
+        try:
+            reply.wait(timeout=2)
+            (home / "answered").touch()
+        except subprocess.TimeoutExpired:
+            pass
+        assert question.wait(timeout=60) == 0 and reply.wait(timeout=60) == 0
+    (home / "typed").unlink()
+    (home / "answered").unlink(missing_ok=True)
+    assert status(quiet) == "doing" and [line.split(": ")[1].split(",")[0] for line in logged(quiet)[-2:]] == ["waiting", "doing"], logged(quiet)
+# a lane that got its lead's old address and writes to it does not wait for itself
+lane.saves(lead=lane.term["address"])
+subprocess.run([str(L / "tell"), lane.term["address"], "QUESTION: is this me?"], env={**env, **as_lane}, cwd=root, check=True, timeout=60)
+assert status(quiet) == "doing" and "is this me?" in (home / "sent").read_text(), logged(quiet)
+lane.saves(lead="t1")
 # trouble with the tasks keeps no message back, and a queued one is typed once
 (home / "broken").mkdir()
 (home / "broken/sitecustomize.py").write_text(f"""import sys

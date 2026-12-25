@@ -112,7 +112,9 @@ def pr_opened(rec, url, asks=False):
         fields = {"url": url} if not task["url"] or "/pull/" in task["url"] else {}   # a link to something else is the owner's
         if url in task["unmerged"]:   # reopened on GitHub
             fields["unmerged"] = " ".join(u for u in task["unmerged"] if u != url)
-        if asks and task["status"] == "waiting" or task["status"] == "review" and (again or task["url"] == url):
+        # the log says it where `url` is the owner's link, and another command may have written it since `again` was read
+        seen = again or task["url"] == url or (task["last"] or "").endswith(f": review, {pull(url)}")
+        if asks and task["status"] == "waiting" or task["status"] == "review" and seen:
             return None, "", fields
         return "review", pull(url), fields
 

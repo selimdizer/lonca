@@ -3,6 +3,7 @@
 from datetime import date, datetime, timedelta
 from pathlib import Path
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,16 @@ def prune_backups(directory, aged):
             (directory / (key(path) + ".json")).unlink(missing_ok=True)
 
 
+def prune_unrecorded(folder, recorded):
+    """The same rule for copies whose receipt an older `lonca remove` deleted: only the folder name still says that this job made them."""
+    copies = sorted(path for path in folder.iterdir()
+                    if re.fullmatch(r"\d{4}-\d\d-\d\d-\d{6}-\d{6}", path.name) and path.is_dir() and not path.is_symlink())
+    limit = (date.today() - timedelta(days=30)).isoformat()
+    for path in copies[:-1]:
+        if path not in recorded and path.name[:10] < limit:
+            shutil.rmtree(path)
+
+
 def lonca_backup():
     failed, uncopied = False, set()
     projects = {root: next(iter(names([root])), root.name) for root in registered()}   # a broken marker still gets its copy
@@ -74,7 +85,7 @@ def lonca_backup():
         except (OSError, ValueError) as error:   # one project does not stop the others
             print(f"lonca-backup: {root}: {error}", file=sys.stderr)
             failed = True
-            uncopied.add(key(root))
+            uncopied.update((key(root), folder))
         finally:
             if temp:
                 shutil.rmtree(temp, ignore_errors=True)
@@ -85,6 +96,14 @@ def lonca_backup():
             prune_backups(directory, directory.parent.name not in uncopied)
         except OSError as error:
             print(f"lonca-backup: {directory}: {error}", file=sys.stderr)
+            failed = True
+    recorded = {path for directory in (STATE / "activity").glob("*/backup") for path, _ in receipts_in(directory)}
+    for folder in sorted((HOME / "lonca-backups").glob("*")):
+        try:
+            if folder.is_dir() and folder.resolve() == folder and folder not in uncopied:
+                prune_unrecorded(folder, recorded)
+        except OSError as error:
+            print(f"lonca-backup: {folder}: {error}", file=sys.stderr)
             failed = True
     return failed
 

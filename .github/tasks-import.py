@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """lonca tasks import-kanzo against a stub export, and the nightly lonca-backup, in a throwaway home."""
 from datetime import date, timedelta
+import fcntl
 import hashlib
 import json
 import os
@@ -221,4 +222,38 @@ with tempfile.TemporaryDirectory() as tmp:
     run(BIN / "project-job", "lonca-backup", ok=False)
     assert [p.exists() for p in copies] == [False, False, True] and all(p.exists() for p in old), (copies, old)
     assert not left.exists()
+
+    # Copies without a receipt (an older `lonca remove` deleted it) are known by the job's own folder names. The newest one stays, so do
+    # those of a project whose copy failed today, a folder with another name and what a link leads to.
+    def named(folder, days, end="-030000-123456"):
+        path = backups / folder / f"{date.today() - timedelta(days=days)}{end}"
+        path.mkdir(parents=True)
+        return path
+
+    lost = [named("lost", days) for days in (60, 50, 40)]
+    mine = [named("lost", 60, "-before-the-move"), named("lost", 70, "")]
+    failed = [named("failing", days) for days in (80, 70)]
+    elsewhere = h / "elsewhere"
+    (elsewhere / lost[0].name).mkdir(parents=True)
+    (elsewhere / lost[1].name).mkdir()
+    (backups / "link").symlink_to(elsewhere)
+    (backups / "lost" / named("other", 90).name).symlink_to(elsewhere / lost[0].name)
+    run(BIN / "project-job", "lonca-backup", ok=False)
+    assert [p.exists() for p in lost] == [False, False, True] and all(p.exists() for p in [*mine, *failed]), (lost, mine, failed)
+    assert len(list(elsewhere.iterdir())) == 2 and len(list((backups / "lost").iterdir())) == 4
+
+    # A second run waits for the first one: it would take the unfinished copy for a leftover.
+    (failing / ".lonca").unlink()
+    unfinished = kept[0].parent / ".other"
+    unfinished.mkdir()
+    run(sys.executable, "-c", code, BIN, root, unfinished)
+    with (h / ".local/state/lonca/lonca-backup.lock").open("a") as first:
+        fcntl.flock(first, fcntl.LOCK_EX)
+        second = subprocess.Popen([BIN / "project-job", "lonca-backup"], env=env, cwd=h)
+        try:
+            second.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+        assert second.poll() is None and unfinished.exists()
+    assert second.wait(timeout=60) == 0 and not unfinished.exists()
 print("tasks import and backup: ok")

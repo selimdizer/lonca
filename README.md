@@ -434,7 +434,8 @@ file that has a card's number and leaves it as it is. An escalated card gets the
 several registered projects share is refused while it has open cards.
 
 Git does not hold `.lonca/`. With `--timers`, a nightly job copies it for each registered project to
-`~/lonca-backups/<project>/<date and time>/` and keeps 30 days, also after `lonca remove`; the newest copy of a project always stays. To restore, move the damaged `.lonca` away and copy a backup in its place:
+`~/lonca-backups/<project>/<date and time>/` and keeps 30 days, also after `lonca remove`; the newest copy of a project always stays. A copy you want
+to keep longer belongs outside that folder. To restore, move the damaged `.lonca` away and copy a backup in its place:
 `cp -R ~/lonca-backups/shop/<date and time> <project root>/.lonca`. The drawing canvas's port and key are
 left out (the key is a secret), so run `lonca excalidraw enable` again after a restore; its drawings are in the copy.
 
