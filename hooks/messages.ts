@@ -58,15 +58,17 @@ const NAME = String.raw`[\w.-]+`
 const PHRASE = String.raw`(?:PR #\d+ (?:opened|updated)|CI (?:green|passed)|(?:all )?(?:tests|checks) pass(?:ed)?|[1-9]\d* pass(?:ed)?|0 fail(?:ed)?|VERDICT: (?:SHIP|PASS)|PERF: OK|SECURITY: CLEAN|not us|no objections?)`
 const PHRASES = `${PHRASE}(?:(?:[,;.]| and) ${PHRASE}){0,5}`
 const ARGUMENT = String.raw`[\w@%+=:,./-]+`
-const CALM: [template: RegExp, tone: Tone, summary?: string][] = [
-  [new RegExp(String.raw`^DONE: \[(?:read|review) lane ${NAME}\] ${PHRASES} — ${PATH}$`), 'ok'],   // what `lane` sends for a read lane
-  [new RegExp(String.raw`^DONE: ${PHRASES} \[check: OK\] — ${PATH}$`), 'plain'],   // what `lane-done` sends
-  [new RegExp(String.raw`^CHECK: ${NAME} — OK \(backstop: the lane did not run lane-done\)\. Report: ${PATH}$`), 'ok'],
-  [new RegExp(String.raw`^READY: (${NAME})#(\d+) head (\w{7,40}) — checks complete for this head \(lane (${NAME})\)\. Run: merge-pr ${ARGUMENT} \2 ${ARGUMENT} ${ARGUMENT}$`),
+// Each counts only from the sender that writes it; `lane-watch` never has hc's tag, and a named `lane` has to be the sending one.
+type From = 'lane' | 'terminal' | 'lane-watch'
+const CALM: [from: From, template: RegExp, tone: Tone, summary?: string][] = [
+  ['lane', new RegExp(String.raw`^DONE: \[(?:read|review) lane (?<lane>${NAME})\] ${PHRASES} — ${PATH}$`), 'ok'],   // what `lane` sends for a read lane
+  ['lane', new RegExp(String.raw`^DONE: ${PHRASES} \[check: OK\] — ${PATH}$`), 'plain'],   // what `lane-done` sends
+  ['lane-watch', new RegExp(String.raw`^CHECK: ${NAME} — OK \(backstop: the lane did not run lane-done\)\. Report: ${PATH}$`), 'ok'],
+  ['lane-watch', new RegExp(String.raw`^READY: (${NAME})#(\d+) head (\w{7,40}) — checks complete for this head \(lane (${NAME})\)\. Run: merge-pr ${ARGUMENT} \2 ${ARGUMENT} ${ARGUMENT}$`),
     'info', '$1#$2 head $3 ready for merge-pr (lane $4)'],
-  [new RegExp(String.raw`^paused (${NAME}): lane --resume \1 <fix-file>$`), 'quiet'],
-  [new RegExp(String.raw`^ANSWER from ${NAME}: ${PHRASES}$`), 'info'],
-  [new RegExp(String.raw`^Your lead sent you a fix request\. Read ${PATH} and fix what it lists in this worktree\. Then update your report at ${PATH} and send DONE as before\.$`),
+  ['lane-watch', new RegExp(String.raw`^paused (${NAME}): lane --resume \1 <fix-file>$`), 'quiet'],
+  ['terminal', new RegExp(String.raw`^ANSWER from ${NAME}: ${PHRASES}$`), 'info'],
+  ['terminal', new RegExp(String.raw`^Your lead sent you a fix request\. Read ${PATH} and fix what it lists in this worktree\. Then update your report at ${PATH} and send DONE as before\.$`),
     'info', 'read …/$1, then update …/$2'],
 ]
 
@@ -163,8 +165,11 @@ function checkFirst(text: string): string {
   return `${text.slice(start + 1, end)} · ${text.slice(0, start)}${text.slice(end + 1)}`
 }
 
-function describe(body: string, sender: Sender): Message {
-  const [template, calmTone, calmSummary] = CALM.find(([template]) => template.test(body)) ?? []
+function describe(body: string, sender: Sender, from?: From): Message {
+  const [, template, calmTone, calmSummary] = CALM.find(([writer, template]) => {
+    const match = writer === from ? template.exec(body) : null
+    return match && (match.groups?.lane ?? sender.lane) === sender.lane
+  }) ?? []
   const make = (kind: string, text: string) => build(kind, calmTone ?? KINDS.get(kind) ?? 'plain', template && calmSummary ? body.replace(template, calmSummary) : text
     .replace(/^ \[\w+ lane ([\w.-]+)\] /, (whole, name) => (name === sender.lane ? '' : whole))
     .replace(new RegExp(`( — |Report: )${PATH}(?=\\n|$)`), '$1…/$2'), body, sender, template !== undefined)
@@ -203,14 +208,14 @@ export function readMessage(text: string): Message | undefined {
   if (SECOND_MESSAGE.test(body)) return undefined
   if (from === undefined) {
     if (!tool || !UNTAGGED.some(line => line.test(body))) return undefined
-    return { ...describe(body, { source: tool, isVerified: true, lane: /^(?:[A-Z]+:|paused) ([\w.-]+?):? /.exec(body)?.[1] }), unread }
+    return { ...describe(body, { source: tool, isVerified: true, lane: /^(?:[A-Z]+:|paused) ([\w.-]+?):? /.exec(body)?.[1] }, tool === 'lane-watch' ? tool : undefined), unread }
   }
 
   // hc writes "<address> <name>", or the address alone.
   const [, address, name] = /^([\w./-]+)(?: ([\w-]+))?$/.exec(from) ?? []
   const isClaimTrue = lane !== undefined ? lane === name : terminal === undefined || terminal === '?' || terminal === address?.split('/').pop()
   const isVerified = address !== undefined && isClaimTrue && !/owner|user|human/.test(plain(from))
-  return { ...describe(body, { source: address === undefined ? from : name ? `${name} (${address})` : address, isVerified, lane: name }), unread }
+  return { ...describe(body, { source: address === undefined ? from : name ? `${name} (${address})` : address, isVerified, lane: name }, lane !== undefined ? 'lane' : terminal !== undefined ? 'terminal' : undefined), unread }
 }
 
 /** A background task's own notification: Claude Code stamps where it came from. */
