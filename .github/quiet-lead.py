@@ -249,6 +249,11 @@ def ready_rounds(home):
     lane = {**rec, "agent": "claude:x", "worktree": "/w", "temp": "/t"}
     assert scope["pause_if_idle"]({**lane, "round_at": old - 5}) and scope["pause_if_idle"]({**lane, "round_at": old + 5})
     assert [informational(m) for m in sent] == ["paused", None] and "no report" in sent[1], sent
+    # a lane-pause that fails without a word is a failure all the same, told once
+    logged, failed = [], {**lane, "round_at": old - 5}
+    scope.update(log=logged.extend, subprocess=types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(returncode=3, stdout="", stderr="")))
+    assert not scope["pause_if_idle"](failed) and not scope["pause_if_idle"](failed)
+    assert len(logged) == 1 and logged[0].startswith("could not pause ") and logged[0].endswith("exit 3"), logged
     assert '"ready_held"' in src[src.index("state = {k: rec[k]"):], "the held mark must survive between runs"
 
 
