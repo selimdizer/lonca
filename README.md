@@ -393,7 +393,8 @@ quotes the shell would run the backticks and `$(…)` in it.
 ### Tasks as Markdown files
 
 `lonca tasks` keeps a project's work list in `<project root>/.lonca/tasks/`, one Markdown file per task; closed ones are in `done/`.
-With `board = "files"` in `.lonca.toml` it takes the place of the project's Kanzo board (below).
+With `board = "files"` in `.lonca.toml` it takes the place of the project's Kanzo board (below). Without that setting `add` is refused:
+a new task could get the number of a Kanzo card.
 
 ```sh
 lonca tasks                               # open tasks, waiting ones first; --all: closed ones too
@@ -414,7 +415,7 @@ the task. Lonca's commands then keep the status, and `kanzo-sync` skips the proj
 | Event | New status |
 |---|---|
 | `lane` started the lane's terminal | `doing` |
-| The lane sent `QUESTION:` or `BLOCKED:` with `tell`, or a DONE that starts with "blocked" | `waiting`, with the message in the log |
+| The lane sent `QUESTION:` or `BLOCKED:` to its lead with `tell` (once it is delivered or queued), or a DONE that starts with "blocked" | `waiting`, with the message in the log |
 | You or the lead answered with `tell`, or resumed the lane | `review` when its PR is open, else `doing` |
 | Someone answered in the lane's own terminal, and it has worked for 10 minutes since | the same, from `lane-watch` |
 | The lane's PR is open: at its DONE, or when `lane-watch` sees a new one | `review`, with the PR in `url` (another link there stays) |
@@ -424,18 +425,21 @@ the task. Lonca's commands then keep the status, and `kanzo-sync` skips the proj
 
 - Only a new lane or `lonca tasks set` reopens a `done` task.
 - A task keeps the PRs whose end it has seen (`closed_by`, `unmerged` in its header), so one you reopen stays open.
+- Once a lane is closed and none of its PRs is open, a later PR on a branch of the same name moves none of its tasks when `merge-pr` merges it.
 - An answer with `tell` counts from the lead's terminal or from inside the lane's project, never from another lane.
 - A status set after a PR was closed without a merge is newer and stays.
 - Lanes that only read (`--read`, `--review`) move no task.
 - A task that cannot be written gets one line on stderr; the lane start or merge goes on.
 
 `lonca tasks import-kanzo --board shop --dry-run` shows what a Kanzo board would become; without `--dry-run` it writes the tasks, closed
-cards included, with the same numbers. It only reads Kanzo, and a second run adds only cards that have no file yet. The project's
+cards included, with the same numbers. It only reads Kanzo, and a second run adds only cards that have no file yet; it names each broken
+file that has a card's number and leaves it as it is. An escalated card gets the tag `escalated`. The project's
 `task_prefix` must be the board's name. An open card that mirrors a GitHub issue goes to `done/` with the issue in its log. A board that
 several registered projects share is refused while it has open cards.
 
 Git does not hold `.lonca/`. With `--timers`, a nightly job copies it for each registered project to
-`~/lonca-backups/<project>/<date and time>/` and keeps 30 days. To restore, move the damaged `.lonca` away and copy a backup in its place:
+`~/lonca-backups/<project>/<date and time>/` and keeps 30 days, also after `lonca remove`; the newest copy of a project always stays. A copy you want
+to keep longer belongs outside that folder. To restore, move the damaged `.lonca` away and copy a backup in its place:
 `cp -R ~/lonca-backups/shop/<date and time> <project root>/.lonca`. The drawing canvas's port and key are
 left out (the key is a secret), so run `lonca excalidraw enable` again after a restore; its drawings are in the copy.
 
@@ -506,6 +510,38 @@ lonca excalidraw help          # the drawing commands agents use
   shows "Bad request" in the browser until the next command restarts it), and uninstall removes it.
 - **Known advisories.** `npm audit` lists five high ones in the package's dependencies, without a fixed release: four concern an MCP HTTP server
   that is never started, and `zod` and `parse5` can be made to use too much memory or CPU by a client that has the token.
+
+### Several Claude accounts
+
+Sign in to each of your Claude subscriptions once and switch between them; open sessions follow on their next message, without a
+restart. Linux only so far, and Claude only.
+
+```text
+lonca account add claude <name>       sign in once more; the login already in ~/.claude becomes "main"
+lonca account list                    the accounts and which one is in use
+lonca account use claude <name>       switch
+lonca account remove claude <name>    forget the login on this machine, without logging out; one in use is switched away from first
+lonca account forget <name>           drop an account that can no longer sign in, and its waiting login
+```
+
+- `add` prints a sign-in address. Open it in a private window, because your normal browser would reuse the account it is signed in to.
+  With the name of an account you have, it signs in to that account again, for example after the sign-in expired.
+- One person in two organisations has two accounts. One account has one name.
+- After `use`, a session that stopped at a usage limit goes on when you type "continue". If it shows a menu, press `Esc` first.
+  Sessions with an API key, `CLAUDE_CODE_OAUTH_TOKEN` or their own `CLAUDE_CONFIG_DIR` keep the account they have.
+- `add` turns Claude's "This session belongs to another account" dialog off for all your projects (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`
+  in `~/.claude/settings.json`). Restart open leads once for it to count.
+- With the second account, `add` also writes `account_auto_switch = true` to `~/.config/lonca/config.toml`. The automatic switch at a usage
+  limit that it controls is not in this version yet; `false` keeps it off when it comes.
+- Waiting logins are in `~/.local/state/lonca/accounts/`, readable only by you. A login is moved, never copied, because Claude's refresh
+  tokens work once. MCP and plugin sign-ins stay where they are. A switch that a crash cut off is finished by the next command or by
+  `lane-watch`; if it cannot tell whose login is left, it deletes nothing, switches nothing and asks you to sign in again to both accounts.
+- `forget` is for that case when one of the two can no longer sign in: the other one then settles it. It asks first; `--yes`
+  skips the question. `~/.claude` keeps its login, with one exception: if the switch is unsure and the other account has signed in again,
+  forgetting `<name>` puts the other account into use and drops `<name>`'s login in `~/.claude`, which can be its last working one.
+- A `/login` by hand in Claude is fine. Its login is kept and gets a name at the next switch: "main" if that is free, else one from its email.
+- When Omarchy manages more than one Claude account, `~/.claude` is Omarchy's: `add` keeps the new login in a folder of its own, and `use` is refused.
+- Using several subscriptions of your own to get past a limit is a grey area in Anthropic's terms. That decision is yours.
 
 ### Questions for the owner
 
@@ -589,7 +625,7 @@ skills go in `<project root>/.claude/skills/`, next to the repos rather than ins
 | Run folders (briefs, reports, evidence) | `~/.cache/ai-runs/<project>/` |
 | Merge log | `~/.local/state/lonca/merge.log` |
 | Per-project deja scope | `~/.local/state/lonca/deja/<project>.json` |
-| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `language`, `page_viewer`, `auto_merge`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `go_cache_floor_hours`, `go_cache_safe_floor_hours`, `gocache` (see `lonca-config --help`) |
+| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `language`, `page_viewer`, `auto_merge`, `account_auto_switch`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `go_cache_floor_hours`, `go_cache_safe_floor_hours`, `gocache` (see `lonca-config --help`) |
 
 **Starting the lead.** Run `lonca lead` in the project folder or one of its repos. It passes the lead role, its `effort:`, the project's
 `claude_context_window` and its deja scope; Herdr's "start a lead" runs `lonca lead --new`. The model is the one the role file

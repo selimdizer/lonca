@@ -15,7 +15,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 from lonca_ledger import atomic_at, clean, flat, hidden_from_git, indented, ledger_folder, owner_project, read_at, text_of
@@ -1568,6 +1567,9 @@ def main():
     if sys.argv[1:2] == ["tasks"]:
         from lonca_tasks import main as tasks
         return tasks(sys.argv[2:])
+    if sys.argv[1:2] == ["account"]:
+        from lonca_accounts import main as account
+        return account(sys.argv[2:])
     if sys.argv[1:2] == ["page"]:
         from lonca_page import main as page
         return page(sys.argv[2:])
@@ -1578,7 +1580,7 @@ def main():
         from lonca_stats import main as stats
         return stats(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__, epilog="more, each with --help: lonca questions (the owner's ledger), digest (what the owner has not heard), "
-                                                                 "tasks (the project's work list), page (HTML reports for the owner), "
+                                                                 "tasks (the project's work list), account (several Claude accounts: add, list, use, remove, forget), page (HTML reports for the owner), "
                                                                  "inbox (messages that did not wake a lead), stats leads (turns and cost per day), excalidraw (a drawing canvas for the project)")
     commands = parser.add_subparsers(dest="command", required=True)
     migration = commands.add_parser("migrate")

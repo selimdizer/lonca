@@ -177,9 +177,9 @@ TERM["status"] = "idle"
 gh["hang"] = True
 env["stuck"](rec)
 assert rec["pr_bad"] == aged and len(sent) == 4                          # a hung gh changes nothing
-env["lane_prs"].cache_clear()
+env["branch_prs"].cache_clear()
 gh["hang"] = False
-gh["prs"] = [{"number": 7, "headRefOid": "abc", "state": "OPEN", "isCrossRepository": False,
+gh["prs"] = [{"number": 7, "baseRefName": "main", "headRefOid": "abc", "state": "OPEN", "isCrossRepository": False,
               "mergeable": "CONFLICTING", "statusCheckRollup": []}]
 assert env["lane_prs"](rec["repo"], rec["branch"], rec["base"]) == gh["prs"]   # the READY lookup primes the shared snapshot
 env["stuck"](rec)

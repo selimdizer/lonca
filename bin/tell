@@ -24,15 +24,17 @@ Residual risk: when hc does not answer in time it may have typed the text alread
 Three notes of lane-watch need nothing from the lead (lonca_inbox: a paused lane, READY while a fix round runs, a repeated READY): they are
 not typed but wait in its inbox (`lonca inbox`), and the next typed message says how many are unread. Everything else wakes the
 lead, whatever label it carries; a lane is always typed to.
-With `board = "files"` a lane's QUESTION or BLOCKED sets its tasks to waiting, and a message of the lead or the owner to that lane moves
-them on.
+With `board = "files"` a lane's QUESTION, BLOCKED or blocked DONE to its lead sets its tasks to waiting once it is delivered or queued,
+and a message of the lead or the owner to that lane moves them on.
 The text goes after `--`, so a message that starts with `-` is text, not a flag.
 """
 import json, os, re, subprocess, sys, time, uuid
+from contextlib import nullcontext
 from pathlib import Path
 import lonca_inbox, lonca_task_status
 from lonca_closing import QUEUE, delivery_lock, done_delivered, lane_of, resume, resume_refused, resuming, sent_done, stopped, update
-from lonca_registry import caller_project, find_lane, framed, in_lane, live_address, hc_call, hc_term, lane_id, printable, records, registered
+from lonca_registry import (caller_project, find_lane, framed, in_lane, live_address, hc_call, hc_term, lane_id, lane_watch_path, printable,
+                            read_state, records, registered)
 
 WAIT, STEP = float(os.environ.get("LONCA_TELL_WAIT", 120)), float(os.environ.get("LONCA_TELL_STEP", 5))
 WORKING_WAIT = float(os.environ.get("LONCA_TELL_WORKING_WAIT", 60))
@@ -54,6 +56,14 @@ def send(to, text):
     except (ValueError, KeyError, TypeError):
         reason = "hc missing" if code == 127 else f"hc exit {code}"
     return FAIL, reason
+
+
+def move_tasks(change, *args):
+    """A failure here holds back no message, and never makes a delivered one look undelivered."""
+    try:
+        change(*args)
+    except Exception as e:
+        print(f"lonca tasks: not changed: {type(e).__name__}: {e}", file=sys.stderr)
 
 
 def deliver(to, text, rec=None, request=None, refused=None, answer=False):
@@ -78,7 +88,7 @@ def deliver(to, text, rec=None, request=None, refused=None, answer=False):
         update(rec, hold_at=time.time())
         r, why = send(live_address(rec)[0] or to, text)
         if r == OK and answer:
-            lonca_task_status.answered(rec)
+            move_tasks(lonca_task_status.answered, rec)
         return r, why
 
 
@@ -282,19 +292,29 @@ def main():
         rec = rec or lane_of(to, term, known)
     except ValueError as e:
         sys.exit(f"tell: not delivered to {to}: {e}")
+    asker = asked = None   # the lane whose tasks wait once its lead has, or will get, this question
     if lane and (own := next((r for _, r in records(registered()) if lane_id(r) and lane_id(r) == os.environ.get("LONCA_LANE_ID")), None)):
-        if re.match(r"(QUESTION|BLOCKED)\b", plain):   # it waits for an answer: an earlier DONE no longer closes it
+        blocked = re.match(r"DONE:\s*((?:blocked|question)\b.*) \[check: ", plain, re.I | re.S)   # how lane-done sends such an outcome
+        asked = blocked[1] if blocked else plain
+        if blocked or re.match(r"(QUESTION|BLOCKED)\b", plain):   # it waits for an answer: an earlier DONE no longer closes it
             update(own, hold_at=time.time())
-            lonca_task_status.waiting(own, plain)   # before it is delivered: the answer must come after it
-        request =request or sent_done(own, to, plain)
+            leads = {own.get("lead"), read_state(lane_watch_path(own)).get("lead")} - {None, ""}
+            if leads & {to, term.get("address"), term.get("name")} and (rec is None or rec["temp"] != own["temp"]):   # deliver() locks rec
+                asker = own
+        request = request or sent_done(own, to, plain)
     answer = from_lead(rec, term_id)
+    # An answer takes this lock too, so it comes after the question in the tasks' log, however fast it is.
+    asking = lambda: delivery_lock(asker) if asker else nullcontext()
     who, end = identity(to), time.monotonic() + WAIT
     busy_end = time.monotonic() + min(WORKING_WAIT, WAIT)   # a caller that does not wait (WAIT 0, lane-watch) does not wait here either
     while True:
         if who and time.monotonic() < busy_end and working(to):   # idle soon: typing into a running turn is the worse delivery
             time.sleep(STEP)
             continue
-        r, why = deliver(to, text, rec, request, answer=answer)
+        with asking():
+            r, why = deliver(to, text, rec, request, answer=answer)
+            if r == OK and asker:
+                move_tasks(lonca_task_status.waiting, asker, asked)
         if r == BLOCKED and who and time.monotonic() < end:   # only a known terminal is waited for: a name could be anyone's later
             time.sleep(STEP)
             if identity(to) == who:   # only the same, identified terminal is tried again; anything else is queued for flush to judge
@@ -307,7 +327,10 @@ def main():
             lonca_inbox.unsure(inbox, plain)
         sys.exit(f"tell: not delivered to {to}: {why or 'it is blocked'}; not queued")
     if r != OK:
-        queue(to, text, who, unsure=r == UNSURE, request=request, rec=rec, answer=answer)
+        with asking():
+            queue(to, text, who, unsure=r == UNSURE, request=request, rec=rec, answer=answer)
+            if asker:
+                move_tasks(lonca_task_status.waiting, asker, asked)
         print(f"tell: {to} is blocked or silent; queued for retry to the original terminal")
     else:
         if inbox:

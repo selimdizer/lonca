@@ -1584,7 +1584,7 @@ finally:
         pr_state = state_of(lane_temp)
         saved_pr_state = pr_state.read_bytes()
         saved_gh = gh.read_text()
-        bad_pr = {"number": 7, "headRefOid": "abc", "state": "OPEN", "mergeable": "CONFLICTING"}
+        bad_pr = {"number": 7, "baseRefName": "main", "headRefOid": "abc", "state": "OPEN", "mergeable": "CONFLICTING"}
         gh.write_text("#!/bin/sh\necho '" + json.dumps([bad_pr]) + "'\n")
         pr_state.write_text(json.dumps({**json.loads(saved_pr_state), "pr_bad": {"id": "7:abc", "since": time.time() - 600}}))
         try:
@@ -1631,7 +1631,7 @@ finally:
         wl_state.write_bytes(saved)
         demo_commit = run("git", "-C", wt, "rev-parse", "HEAD").strip()
         gh_script = gh.read_text()
-        gh.write_text("#!/bin/sh\necho '" + json.dumps([{"number": 44, "headRefOid": demo_commit, "state": "MERGED"}]) + "'\n")
+        gh.write_text("#!/bin/sh\necho '" + json.dumps([{"number": 44, "baseRefName": "main", "headRefOid": demo_commit, "state": "MERGED"}]) + "'\n")
         silent("merged lane whose worktree is kept")
         gh.write_text(gh_script)
         marker = root / ".lonca.toml"
@@ -2303,7 +2303,7 @@ print(json.dumps([bool(agent_session(fake, *p)) for p in ((20, 20), (25, 25), (3
     (home / ".config/lonca").mkdir(parents=True, exist_ok=True)
     (home / ".config/lonca/config.toml").write_text("worktree_age_hours = 0\n")
     for state, goes in (("CLOSED", False), ("MERGED", True)):
-        gh.write_text("#!/bin/sh\necho '" + json.dumps([{"headRefName": "close/pause", "headRefOid": oid, "number": 7, "state": state, "isCrossRepository": False}]) + "'\n")
+        gh.write_text("#!/bin/sh\necho '" + json.dumps([{"headRefName": "close/pause", "baseRefName": "main", "headRefOid": oid, "number": 7, "state": state, "isCrossRepository": False}]) + "'\n")
         dry = run(BIN / "ai-cleanup", "--dry-run")
         assert (f"would remove worktree {cwt}" in dry) == goes, (state, dry)
     gh.write_text("#!/bin/sh\necho '[]'\n")
@@ -3007,7 +3007,7 @@ print("record ok")
     (home / ".config/lonca/config.toml").write_text("worktree_age_hours = 0\n")
     oid = run("git", "-C", cwt, "rev-parse", "HEAD").strip()
     gh_old = gh.read_text()
-    gh.write_text("#!/bin/sh\necho '" + json.dumps([{"headRefName": "close/mrg", "headRefOid": oid, "number": 9, "state": "MERGED", "isCrossRepository": False}]) + "'\n")
+    gh.write_text("#!/bin/sh\necho '" + json.dumps([{"headRefName": "close/mrg", "baseRefName": "main", "headRefOid": oid, "number": 9, "state": "MERGED", "isCrossRepository": False}]) + "'\n")
     run(BIN / "ai-cleanup")
     gh.write_text(gh_old); (home / ".config/lonca/config.toml").unlink()
     assert not cwt.exists() and "paused" not in stat(state_of(ctemp)), (cwt.exists(), stat(state_of(ctemp)))

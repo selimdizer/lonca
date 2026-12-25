@@ -305,7 +305,7 @@ def forget_activity(root):
     directory = STATE / "activity" / key(root)
     if directory.resolve() != directory:
         raise ValueError(f"refusing symlink: {directory}")
-    for kind in ("lane", "temp", "watch", "backup"):
+    for kind in ("lane", "temp", "watch"):   # not "backup": the nightly job removes the copies later, and only what a receipt names
         subdir = directory / kind
         if not subdir.is_dir() or subdir.is_symlink():
             continue
@@ -329,12 +329,17 @@ def resources(root, kind):
 
 def receipts(root, kind):
     """(path, receipt) of each registered resource that is still the one registered."""
-    for receipt in (STATE / "activity" / key(root) / kind).glob("*.json"):
+    yield from receipts_in(STATE / "activity" / key(root) / kind)
+
+
+def receipts_in(directory):
+    """receipts() of a project that may no longer be registered, by its folder in the activity state."""
+    for receipt in directory.glob("*.json"):
         try:
             data = json.loads(receipt.read_bytes())
             path = Path(data["path"])
             if path.resolve() == path and receipt.stem == key(path) and (data["identity"] == identity(path) or identity(path) in data.get("alt", [])):
-                if kind == "temp":
+                if directory.name == "temp":
                     marker = path / ".lonca-temp-owner"
                     if marker.is_symlink() or not marker.is_file() or marker.read_text() != data["token"]:
                         continue

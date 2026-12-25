@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -34,7 +35,7 @@ def gone(path):
     return False
 
 
-def take(lock):
+def take(lock, stale=LOCK_STALE):
     """An open descriptor of the lock folder when it is ours, else None. A stale folder is taken over in place, never removed:
     every step acts on the folder we opened and judged, so a fresh lock that replaces it meanwhile is not touched."""
     try:
@@ -47,7 +48,7 @@ def take(lock):
     except FileNotFoundError:   # released meanwhile
         return None
     try:
-        if made or os.fstat(fd).st_mtime < time.time() - LOCK_STALE:
+        if made or os.fstat(fd).st_mtime < time.time() - stale:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # one Lonca process at a time; it ends with its holder
             except BlockingIOError:
@@ -67,28 +68,52 @@ def take(lock):
 
 
 @contextlib.contextmanager
+def claude_locks(wanted):
+    """Several of Claude's locks, [(lock folder, seconds until it is stale)], taken in this order within LOCK_WAIT in all. Yields a
+    function to call between steps: it keeps them fresh, and raises when one was lost (we were stopped so long that Claude took it over)."""
+    held, end = [], time.monotonic() + LOCK_WAIT
+
+    def ours(lock, fd):
+        try:
+            return os.path.samestat(os.fstat(fd), os.stat(lock))
+        except FileNotFoundError:
+            return False
+
+    def fresh():
+        for lock, fd in held:
+            if not ours(lock, fd):
+                raise ValueError(f"Claude's lock {lock} was lost")
+            os.utime(fd)
+
+    try:
+        for lock, stale in wanted:
+            while (fd := take(lock, stale)) is None:
+                if time.monotonic() > end:
+                    raise ValueError(f"Claude's lock {lock} is held")
+                fresh()
+                time.sleep(0.05)
+            held.append((lock, fd))
+        yield fresh
+    finally:
+        for lock, fd in reversed(held):
+            try:
+                if ours(lock, fd):
+                    os.rmdir(lock)
+            except FileNotFoundError:
+                pass
+            except OSError as error:   # not raised: the other locks have to go too, and the caller's own error stays the one that is seen
+                print(f"warning: Claude's lock {lock} could not be released ({error}); Claude takes it over later", file=sys.stderr)
+            finally:
+                os.close(fd)
+
+
 def claude_lock(file):
     """Claude's lock for this file, by its rules (measured on Claude Code 2.1.355): the folder `<file>.lock` beside the file's own
     name; one whose mtime is over 10 s old is stale and taken over. A linked file is not resolved, unlike the default of the
     `proper-lockfile` package it resembles: Claude waits for a lock beside the link and ignores one beside the target. The folder
     names no owner. For installed_plugins.json Claude waits about 3 s and then writes without it; for ~/.claude.json about 16 s and
     then does not save: hold it far shorter."""
-    lock = f"{file}.lock"
-    end = time.monotonic() + LOCK_WAIT
-    while (fd := take(lock)) is None:
-        if time.monotonic() > end:
-            raise ValueError(f"Claude's lock {lock} is held")
-        time.sleep(0.05)
-    try:
-        yield
-    finally:
-        try:
-            if os.path.samestat(os.fstat(fd), os.stat(lock)):   # else we were stopped for over 10 s and Claude took it over
-                os.rmdir(lock)
-        except FileNotFoundError:
-            pass
-        finally:
-            os.close(fd)
+    return claude_locks([(f"{file}.lock", LOCK_STALE)])
 
 
 def split(data, below):

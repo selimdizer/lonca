@@ -101,20 +101,29 @@ def answered_there(rec, term):
 
 def pr_opened(rec, url, asks=False):
     """The lane has an open PR. asks: the lane may still wait for an answer, and then so does the task."""
-    again = state_of(rec).get("task_pr") == url
+    again, merged_since = state_of(rec).get("task_pr") == url, []
 
     def decide(task, part):
+        if url in task["closed_by"]:   # GitHub answered before the merge
+            merged_since.append(url)
+            return None, "", {}
         if task["status"] == "done":
             return None, "", {}
         fields = {"url": url} if not task["url"] or "/pull/" in task["url"] else {}   # a link to something else is the owner's
         if url in task["unmerged"]:   # reopened on GitHub
             fields["unmerged"] = " ".join(u for u in task["unmerged"] if u != url)
-        if asks and task["status"] == "waiting" or again and task["status"] == "review":
+        # the log says it where `url` is the owner's link, and another command may have written it since `again` was read
+        seen = again or task["url"] == url or (task["last"] or "").endswith(f": review, {pull(url)}")
+        if asks and task["status"] == "waiting" or task["status"] == "review" and seen:
             return None, "", fields
         return "review", pull(url), fields
 
+    # Before the tasks, while pr_ended() writes them first and then clears this: whichever comes second sees the other. Also when one
+    # task cannot be written: lane-watch would log the PR in the others at every run.
+    update_state(rec, task_pr=url)
     move(rec, decide)
-    update_state(rec, task_pr=url)   # also when one task could not be written: lane-watch would log the PR in the others at every run
+    if merged_since:
+        clear_pr(rec, url)
 
 
 def reported(rec):
@@ -138,14 +147,17 @@ def pull(url):
     return f"PR {url.rsplit('/', 1)[-1]}"
 
 
-def pr_ended(rec, url, closed_at=None):
-    """The lane's PR merged, or was closed without a merge at `closed_at`."""
+def clear_pr(rec, url):
     if state_of(rec).get("task_pr") == url:
         update_state(rec, task_pr="")
 
+
+def pr_ended(rec, url, closed_at=None, reopened_only=False):
+    """The lane's PR merged, or was closed without a merge at `closed_at`. reopened_only: it counts only for a task that saw this PR
+    closed without a merge before."""
     def decide(task, part):
         key = "unmerged" if closed_at else "closed_by"
-        if url in task[key]:
+        if url in task[key] or reopened_only and url not in task["unmerged"]:
             return None, "", {}
         fields = {key: " ".join([*task[key], url])}
         since = re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d", task["last"] or "")
@@ -157,7 +169,9 @@ def pr_ended(rec, url, closed_at=None):
             return "todo", f"{pull(url)} closed without a merge", fields
         return ("todo", f"{pull(url)} merged, a part of this task", fields) if part else ("done", f"{pull(url)} merged", fields)
 
-    return move(rec, decide)
+    ok = move(rec, decide)
+    clear_pr(rec, url)
+    return ok
 
 
 def began(rec):
@@ -175,21 +189,27 @@ def number_of(ref):
     return prefix.casefold(), number.lstrip("0")
 
 
-def closed_without_pr(rec):
-    """The lane was closed and never had a PR. False also while another open lane has one of its tasks: look again when that one is
-    over, or the task stays `doing` with nobody on it. A task whose last log line is not a lane's was moved by the owner since."""
-    busy = {number_of(ref) for _, other in records(registered())
+def worked_on(rec):
+    """The tasks that another open lane of the project has."""
+    return {number_of(ref) for _, other in records(registered())
             if other["project"] == rec["project"] and lane_key(other) != lane_key(rec)
             and os.path.isdir(other["worktree"]) and not state_of(other).get("closed")
             for ref, _ in tasks_of(other)}
-    free = not any(number_of(ref) in busy for ref, _ in tasks_of(rec))
+
+
+def closed_without_pr(rec):
+    """The lane was closed and never had a PR. False also while another open lane has one of its tasks: look again when that one is
+    over, or the task stays `doing` with nobody on it. A task whose last log line is not a lane's was moved by the owner since."""
+    held = []
 
     def decide(task, part):
+        busy = number_of(task["id"]) in worked_on(rec)   # under the task's lock: a lane that starts later writes its `doing` after this
+        held.append(busy)
         by_lane = re.match(r"[\d-]+ [\d:]+ lane \S+: ", task["last"] or "")
-        over = by_lane and task["status"] in ("doing", "waiting") and number_of(task["id"]) not in busy
+        over = by_lane and task["status"] in ("doing", "waiting") and not busy
         return ("todo" if over else None), "lane closed without a PR", {}
 
-    return move(rec, decide) and free
+    return move(rec, decide) and not any(held)
 
 
 def follow(rec, prs):
@@ -213,10 +233,12 @@ def follow(rec, prs):
 
 
 def merged(repo, branch, url):
+    """merge-pr merged this PR. A lane whose tasks are settled (closed, and none of its PRs open) is over: another PR on a branch of
+    that name is not its work."""
     common = subprocess.run(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
     for _, rec in records(registered()):
         if rec["repo"] == str(Path(common).parent) and rec["branch"] == branch:
-            pr_ended(rec, url)
+            pr_ended(rec, url, reopened_only=state_of(rec).get("task_settled") is True)
 
 
 def main(action, *args):
