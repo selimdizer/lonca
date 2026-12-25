@@ -566,8 +566,9 @@ class Project:
         from lonca_registry import registered
         taken = canvas.stored_ports(root for root in registered() if root != self.root)
         port = canvas.choose_port(self.root, taken)
-        if port != canvas.stored_port(self.root):
-            canvas.stop(self.root)   # nothing would find it on its old port, and two canvases cannot share the drawings
+        # nothing would find it on its old port, and two canvases cannot share the drawings
+        if port != canvas.stored_port(self.root) and (problem := canvas.stop(self.root)):
+            print(f"warning: {problem}; this project's canvas moves to port {port}")
         atomic(folder / "port", f"{port}\n".encode())
 
     def policy(self):
