@@ -146,6 +146,6 @@ with tempfile.TemporaryDirectory() as tmp:
         odd.mkdir()
         (odd / ".lonca.toml").write_text("")
         (odd / ".lonca").symlink_to(root) if name == "link" else (odd / ".lonca").write_text("")
-        p = subprocess.run([LONCA, "questions", "add", odd, "--by", "lead", "--title", "x"], capture_output=True, text=True)
+        p = subprocess.run([LONCA, "questions", "add", odd, "--by", "lead", "--title", "x", *WHY], capture_output=True, text=True)
         assert p.returncode and why in p.stderr and "Traceback" not in p.stderr, p
 print("questions: ok")
