@@ -641,11 +641,20 @@ def remove(name):
 
 
 def forget(name, yes):
-    """For an account that cannot sign in any more: ~/.claude keeps its login, and an unsure move no longer waits for this account."""
-    named(load(), name)
+    """For an account that cannot sign in any more. ~/.claude keeps its login, except when an unsure move waits for this account only:
+    the move is settled then, and that login, which can be this account's last working one, is replaced by the other account's."""
+    state = load()
+    named(state, name)
     if not yes:
+        journal = state["journal"] or {}
+        other = next((n for n in (journal.get("from"), journal.get("to")) if n not in (None, name)), None)
+        if other and journal["unsure"] == [name]:
+            print(f"Attention: the switch is unsure and {other} has signed in again: forgetting {name} puts {other} into use and drops {name}'s login "
+                  "in ~/.claude too. It can be the last one that works.")
+        else:
+            print(f"This deletes the waiting login of {name} on this machine. ~/.claude keeps its login.")
         try:
-            answer = input(f"Forget {name} and delete its waiting login on this machine? [y/N] ")
+            answer = input(f"Forget {name}? [y/N] ")
         except EOFError:
             raise ValueError("nobody answered; nothing was changed. Without a question: --yes") from None
         if answer.strip().lower() not in ("y", "yes"):
@@ -719,7 +728,8 @@ def main(argv):
         command = commands.add_parser(name, help=about)
         command.add_argument("cli", choices=("claude", "codex"))
         command.add_argument("name")
-    command = commands.add_parser("forget", help="drop an account that cannot sign in any more, and its waiting login; the login in use stays")
+    command = commands.add_parser("forget", help="drop an account that cannot sign in any more, and its waiting login. If the switch is unsure "
+                                  "and the other account has signed in again, that one is put into use and the forgotten account's login in ~/.claude is dropped too")
     command.add_argument("name")
     command.add_argument("--yes", action="store_true", help="do not ask")
     args = parser.parse_args(argv)

@@ -528,8 +528,9 @@ lonca account forget <name>           drop an account that can no longer sign in
 - Waiting logins are in `~/.local/state/lonca/accounts/`, readable only by you. A login is moved, never copied, because Claude's refresh
   tokens work once. MCP and plugin sign-ins stay where they are. A switch that a crash cut off is finished by the next command or by
   `lane-watch`; if it cannot tell whose login is left, it deletes nothing, switches nothing and asks you to sign in again to both accounts.
-- `forget` is for that case when one of the two can no longer sign in: the other one then settles it. It never touches the login in use, and
-  it asks first; `--yes` skips the question.
+- `forget` is for that case when one of the two can no longer sign in: the other one then settles it. It asks first; `--yes`
+  skips the question. `~/.claude` keeps its login, with one exception: if the switch is unsure and the other account has signed in again,
+  forgetting `<name>` puts the other account into use and drops `<name>`'s login in `~/.claude`, which can be its last working one.
 - A `/login` by hand in Claude is fine. Its login is kept and gets a name at the next switch: "main" if that is free, else one from its email.
 - When Omarchy manages more than one Claude account, `~/.claude` is Omarchy's: `add` keeps the new login in a folder of its own, and `use` is refused.
 - Using several subscriptions of your own to get past a limit is a grey area in Anthropic's terms. That decision is yours.

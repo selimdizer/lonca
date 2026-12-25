@@ -388,9 +388,8 @@ def strangers(base):
     out = h.add("work", work := login("work")).stdout
     h.agree(work, main=main, third=third)
     assert "third@example.test" in out and "waits as third" in out, out
-    # as an account Lonca has: its older sign-in goes
+    # the accounts sign in again in the other order
     h, third = unsure.twin("strangers-known"), login("third")
-    (h.root / "state.json").read_text()
     h.sign_in(third)
     h.add("work", work := login("work"))
     h.add("main", main := login("main"))
@@ -435,8 +434,8 @@ def forgetting(base):
     assert "nobody" in h.run("forget", "nobody", "--yes", ok=False).stderr
     assert "lead" in h.run("forget", "work", "--yes", ok=False, LONCA_LANE="x").stderr
     assert "--yes" in h.run("forget", "work", ok=False, answer="").stderr
-    h.run("forget", "work", ok=False, answer="n\n")
-    assert h.snapshot() == before
+    asked = h.run("forget", "work", ok=False, answer="n\n").stdout
+    assert "keeps its login" in asked and "into use" not in asked and h.snapshot() == before, asked
     h.run("forget", "work", answer="y\n")
     h.agree(main)
     # both unsure windows, either account, before and after the other one signed in again
@@ -448,7 +447,10 @@ def forgetting(base):
                 h, fresh = unsure.twin(f"forgetting-{holds}-{lost}-{early}"), login(stays)
                 if early:
                     h.add(stays, fresh)
-                seat = h.seated()
+                seat, before = h.seated(), h.snapshot()
+                asked = h.run("forget", lost, ok=False, answer="n\n").stdout
+                warning = f"the switch is unsure and {stays} has signed in again: forgetting {lost} puts {stays} into use and drops {lost}'s login"
+                assert (warning in asked) == early and ("keeps its login" in asked) != early and h.snapshot() == before, asked
                 h.run("forget", lost, "--yes")
                 if not early:
                     assert h.seated() == seat and f"add claude {stays}" in h.run("use", "claude", stays, ok=False).stderr

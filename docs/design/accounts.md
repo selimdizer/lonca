@@ -51,7 +51,7 @@ lonca account add    claude|codex <name>            sign in once more; the login
 lonca account list                                  accounts, which one each seat uses, limits and reset times, pins
 lonca account use    claude|codex <name>            switch now, and continue the stopped sessions
 lonca account remove claude|codex <name>            forget the login on this machine
-lonca account forget <name>                         drop an account that cannot sign in any more; the login in use stays
+lonca account forget <name>                         drop an account that cannot sign in any more
 lonca account pin    claude|codex <name>[,<name>]   tie the current project to one account, or to a list
 lonca account unpin  claude|codex
 lonca account run    claude|codex [args...]         start the CLI by hand in the right seat for this folder
@@ -264,7 +264,7 @@ Account "work" may be pinned to project X while unpinned projects use it too. Th
 | **Two switches at once** | One file lock per CLI (`flock`). The second one waits, reads the state again, and usually finds nothing left to do |
 | **Claude renews a login during a move** | Both take Claude's locks, so one waits. If Lonca cannot get them in 15 s, it changes nothing and tries on the next run |
 | **A crash in the middle of a move** | The next command or `lane-watch` run reads the journal and compares the logins in memory. Seat equals the target's parked copy: finish steps 3 to 5. Seat equals the old account's parked copy: undo |
-| **The same, and Claude has renewed since** | Neither copy matches. The journal's step says who was seated, and the parked copy of that login is dead and is deleted. If the crash fell exactly between writing the seat and noting it, Lonca deletes nothing, switches nothing in this seat, and asks the user to sign in to both again; the seat's login is replaced only after that, because it can be either account's only living one. `lonca account forget <name>` drops an account that cannot sign in any more, so the other one can settle it. The seat is emptied before it is written then, so that a login found there after a crash can only be the new one |
+| **The same, and Claude has renewed since** | Neither copy matches. The journal's step says who was seated, and the parked copy of that login is dead and is deleted. If the crash fell exactly between writing the seat and noting it, Lonca deletes nothing, switches nothing in this seat, and asks the user to sign in to both again; the seat's login is replaced only after that, because it can be either account's only living one. `lonca account forget <name>` drops an account that cannot sign in any more, so the other one can settle it; if that one has signed in again already, it is put into use at once and the forgotten account's login in the seat is dropped. The seat is emptied before it is written then, so that a login found there after a crash can only be the new one |
 | **All accounts at their limit** | No switch; one message with the earliest reset time; continued when it passes |
 | **Refresh token rotation** | One sign-in in one place, always moved and never copied. Lonca never renews a token itself |
 | **A parked login has expired** | Claude renews it on first use. If that fails, the session reports `authentication_failed`, the account is marked "sign in again", and the next one is used |
