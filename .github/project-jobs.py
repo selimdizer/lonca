@@ -683,6 +683,46 @@ assert swapped
     assert "trimmed Go build cache" in out and "could not" not in out and left < {*behind, program} and program not in left, (out, left)
     assert (outside / f"{99:064x}-d").exists()
 
+    # The same with the cache folder itself, by a link or by another real folder: the shards the trim has yet to open are those of the opened one.
+    for n, by_link in enumerate((True, False)):
+        fresh_cache()
+        for i in range(6):
+            name = f"{i:02x}{i:062x}-d"   # one entry in each of six shards
+            (gocache / name[:2] / name).write_bytes(b"x" * 400_000)
+            os.utime(gocache / name[:2] / name, (time.time() - (72 + i) * 3600,) * 2)
+        moved, decoy = home / f"moved-cache-{n}", home / f"decoy-cache-{n}"
+        shutil.copytree(gocache, decoy, copy_function=os.link)
+        behind = sorted(f.name for f in decoy.rglob("*-d"))
+        out = run("python3", "-c", swap if by_link else swap.replace("os.symlink(", "os.rename("), BIN, gocache, moved, decoy)
+        assert sorted(f.name for f in (decoy if by_link else gocache).rglob("*-d")) == behind and len(behind) == 6, (by_link, out)
+        left = len(list(moved.rglob("*-d")))
+        assert "trimmed Go build cache" in out and "could not" not in out and left == 2, (by_link, out, left)   # 80% of the cap
+        if by_link:
+            gocache.unlink()
+
+    # The cache folder is replaced before it is opened: the folder that was opened has to be a Go cache itself.
+    fresh_cache()
+    [entry(i, "d", 72 + i, "file") for i in range(6)]
+    before_open = """import os, sys
+sys.path.insert(0, sys.argv[1])
+import lonca_go_cache as cache
+path, moved, other = sys.argv[2:]
+real = os.path.realpath
+def swapping(name, **options):
+    found = real(name, **options)
+    if str(name) == path and not os.path.exists(moved):
+        os.rename(path, moved)
+        os.rename(other, path)
+    return found
+os.path.realpath = swapping
+print(cache.go_cache_trim(print, False, cache_only=True))
+assert os.path.exists(moved)
+"""
+    moved, other = home / "moved-early", home / "no-cache"
+    shutil.copytree(gocache, other, ignore=shutil.ignore_patterns("README"))
+    out = run("python3", "-c", before_open, BIN, gocache, moved, other)
+    assert "not an existing Go cache" in out and len(names()) == 6 and len(list(moved.rglob("*-d"))) == 6, (out, names())
+
     # An executable entry that another user owns (sudo go run), or that holds such a folder, cannot be emptied:
     # it is never tried, and reported once a day.
     fresh_cache()
