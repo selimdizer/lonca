@@ -40,37 +40,53 @@ HARNESS_CACHE = {(".codex", "cache"), (".omp", "cache"), (".omp", "agent", "cach
 LOCAL_DATA = re.compile(r"^\.env|\.db$|\.sqlite|\.pem$|\.key$", re.IGNORECASE)
 
 
-def lane_ancestor(proc=Path("/proc"), pid=None):
-    """True when a process above `pid` (default: our parent) has LONCA_LANE in its environment: a lane that unset it
+def lane_above(proc=Path("/proc"), pid=None):
+    """LONCA_LANE of the nearest process above `pid` (default: our parent) that has it, None without one: a lane that unset it
     (`env -i`) is still inside one. `proc` is the /proc to read (tests pass a fake tree).
-    An ancestor of ours whose environment we may not read cannot be ruled out, so it counts as a lane; the one exception is
+    An ancestor of ours whose environment we may not read cannot be ruled out, so it counts as a lane without a name (""); the one exception is
     the top of the chain, a process whose parent is pid 1 (`systemd --user`: not dumpable, so never readable). Entries of
-    other users are not ours and are skipped. False where there is no /proc (macOS).
+    other users are not ours and are skipped. None where there is no /proc (macOS).
     This stops mistakes, not a determined agent: reparenting (setsid, nohup &, a double fork) escapes it.
     shortcut: a Mac lane that unsets LONCA_LANE is not recognised, until the walk is done there with ps."""
     pid = os.getppid() if pid is None else pid
     for _ in range(256):   # deeper than any real tree; also ends a cyclic fake one
         if pid <= 1:
-            return False
+            return None
         entry = proc / str(pid)
         try:
             parent = int((entry / "stat").read_text().rpartition(")")[2].split()[1])
         except (OSError, IndexError, ValueError):
-            return False   # gone meanwhile
+            return None   # gone meanwhile
         try:
-            if b"\0LONCA_LANE=" in b"\0" + (entry / "environ").read_bytes():
-                return True
+            for variable in (entry / "environ").read_bytes().split(b"\0"):
+                if variable.startswith(b"LONCA_LANE="):
+                    return os.fsdecode(variable.partition(b"=")[2])
         except PermissionError:
             if parent > 1 and entry.stat().st_uid == os.getuid():
-                return True   # ours and unreadable, below the top: cannot tell
+                return ""   # ours and unreadable, below the top: cannot tell
         except OSError:
-            return False
+            return None
         pid = parent
-    return False
+    return None
+
+
+def lane_ancestor(proc=Path("/proc"), pid=None):
+    return lane_above(proc, pid) is not None
 
 
 def in_lane():
     return bool(os.environ.get("LONCA_LANE")) or lane_ancestor()
+
+
+def own_lane():
+    """The name of the lane we run in; "" when it cannot be told. The process above us goes first: a command can change its own variable."""
+    return lane_above() or os.environ.get("LONCA_LANE", "")
+
+
+def has_lane(root, name):
+    """True when the project at `root` has a lane record of that name."""
+    project = registered().get(root.resolve())
+    return project is not None and any(rec["name"] == name for _, rec in records({root.resolve(): project}))
 
 
 def printable(text):
