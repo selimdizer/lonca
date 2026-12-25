@@ -56,8 +56,10 @@ def projects():
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
 
 
-def owner_away(session):
-    """The time between the owner's last two messages in this Claude Code session; None when it cannot be read there."""
+def owner_away(session, added=()):
+    """The longest time between two of the owner's messages in this Claude Code session since the oldest item was `added` (as the digest
+    writes it: local time), so that a second message soon after the first does not hide it. Without an item, the time between the last
+    two; None when it cannot be read."""
     path = next(projects().glob(f"*/{session}.jsonl"), None) if re.fullmatch(r"[\w-]+", session) else None
     times = []
     with open(path or os.devnull, encoding="utf-8", errors="replace") as f:
@@ -69,7 +71,14 @@ def owner_away(session):
                         times.append(datetime.fromisoformat(o["timestamp"].replace("Z", "+00:00")).astimezone())
                 except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
                     continue   # still being written, or not an entry as Claude Code writes them
-    return times[-1] - times[-2] if len(times) > 1 else None
+    since = []
+    for at in added:
+        try:
+            since.append(datetime.strptime(at, "%Y-%m-%d %H:%M").astimezone())
+        except (ValueError, OverflowError):
+            continue   # written by hand
+    gaps = [later - earlier for earlier, later in zip(times, times[1:])]
+    return max((gap for gap, end in zip(gaps, times[1:]) if since and end >= min(since)), default=gaps[-1] if gaps else None)
 
 
 def lead_turns(path):
