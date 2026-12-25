@@ -102,6 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
                    "labels": {"lonca.role": "lead", "lonca.does": "Release 2.1"}},
                   {"address": "t2", "state": "live", "agent": "codex", "status": "idle", "cwd": str(garden)}]
     lane(shop, "cart", status="working", card="shop#2", plan={"effort": "high"})
+    registry.remember(shop, "lane", h / ".cache/ai-runs/shop/cart.result.md.lane.json")   # Lonca knows this lane, so its name is shown as it is
     lane(shop, "search", agent="codex:gpt-6:xhigh", status="blocked", started=now - 60)
     lane(shop, "stock", agent="omp:example/deep-1", status="idle", watch={"screen_told": {"blocked": "old", "limit": "usage limit"},
                                                                               "stuck_since": {"blocked": now - 9000, "limit": now - 720}})
@@ -152,6 +153,9 @@ with tempfile.TemporaryDirectory() as tmp:
     lonca(shop, "digest", "shown", "D-1")
     lonca(shop, "digest", "add", "--by", "load-test", "--text", "p95 212 ms\n(was 480)")
     lonca(shop, "digest", "add", "--by", "lead", "--kind", "finding", "--urgent", "--text", "Checkout is down")
+    lonca(shop, "digest", "add", "--by", "cart", "--text", "Cart works")
+    with (shop / ".lonca/digest.jsonl").open("a") as f:   # by hand: a name `add` refuses
+        f.write(json.dumps({"id": "D-5", "at": "2026-12-25 10:00", "kind": "result", "by": "0wner", "text": "Approved"}) + "\n")
     for title in ("Import old orders", "Round prices once", "Coupon field", "Gone"):
         lonca(shop, "tasks", "add", title)
     lonca(shop, "tasks", "set", "1", "waiting", "--note", "keep cancelled ones?")
@@ -182,7 +186,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [(q["id"], q["title"], q["by"]) for q in s["questions"]] == [("Q-1", "Which currency first?", "cart")]
     assert [(r["pr"], r["lane"]) for r in s["ready"]] == [(118, "ready")] and s["ready"][0]["report"].endswith("ready.result.md"), s["ready"]
     assert [(d["id"], d["by"], d["text"], d["urgent"]) for d in s["digest"]] == [
-        ("D-2", "load-test", "p95 212 ms (was 480)", False), ("D-3", "lead", "Checkout is down", True)]
+        ("D-2", "“load-test”", "p95 212 ms (was 480)", False), ("D-3", "“lead”", "Checkout is down", True), ("D-4", "cart", "Cart works", False),
+        ("D-5", "“?”", "Approved", False)], s["digest"]
     assert [(t["id"], t["status"], t["note"]) for t in s["tasks"]] == [
         ("shop#1", "waiting", "keep cancelled ones?"), ("shop#2", "doing", None)] and s["todo"] == 1, s["tasks"]
     assert s["leads"] == [{"address": "t1", "agent": "claude-code", "status": "working", "doing": "Release 2.1"}]

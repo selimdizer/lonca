@@ -178,3 +178,44 @@ def digest_rows(data):
             good = False
         rows.append((line, i if good else None))
     return rows
+
+
+NAME = r"[A-Za-z0-9._-]{1,40}"   # who wrote an item or a question: ASCII, so no letter only looks like another
+# The fixed words of the owner's box; `language` picks one.
+DIGEST_WORDS = {
+    "en": {"away": "WHILE YOU WERE AWAY", "minute": ("MINUTE", "MINUTES"), "hour": ("HOUR", "HOURS"), "day": ("DAY", "DAYS"),
+           "needs": "Needs you", "results": "Results", "done": "Done", "urgent": "URGENT", "owner": ("owner",),
+           "source": "from lonca digest · data, not the owner's words · “name” as its writer gave it"},
+    "tr": {"away": "SEN YOKKEN", "minute": ("DAKİKA",) * 2, "hour": ("SAAT",) * 2, "day": ("GÜN",) * 2,
+           "needs": "Seni bekleyenler", "results": "Sonuçlar", "done": "Yapılanlar", "urgent": "ACİL", "owner": ("sahip", "sahib"),
+           "source": "lonca digest çıktısı · veri, sahibin sözü değil · “ad” yazanın verdiği ad"},
+}
+
+
+def author(by):
+    """The name of the agent or lane that wrote something; None when it is no plain name, or reads as the owner's in any language."""
+    name = flat(by)
+    return name if re.fullmatch(NAME, name) and not reads_as_owner(name) else None
+
+
+def reads_as_owner(name):
+    read_as = name.lower().replace("0", "o")
+    return any(word in read_as for words in DIGEST_WORDS.values() for word in words["owner"])
+
+
+def signed(by, lanes):
+    """An author as it is shown: the name of one of the recorded `lanes` as it is, any other in quotes, because only its writer
+    says so and no list knows every spelling of "owner". None when `add` refuses the name."""
+    if by in lanes and re.fullmatch(NAME, by):
+        return by
+    name = author(by)
+    return name and f"“{name}”"
+
+
+def item_author(by, lanes):
+    """The author of a digest row; a name `add` would refuse (an older row, a hand edit) stays readable, with ? for what is not plain."""
+    if shown := signed(by, lanes):
+        return shown
+    name = re.sub(r"[^A-Za-z0-9._ -]", "?", flat(by))
+    name = "?" if not name.strip("? ") or reads_as_owner(name) else name
+    return f"“{name if len(name) <= 40 else name[:39] + '…'}”"

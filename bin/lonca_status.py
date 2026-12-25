@@ -19,8 +19,8 @@ from pathlib import Path
 
 from lonca_health import config, memory_use, percent
 from lonca_inbox import entries, inbox_file
-from lonca_ledger import BIN, DIGEST, HEADING, LEDGER, asked, blocks, digest_rows, flat, read, state
-from lonca_registry import HOME, RUN_ROOT, STATE, origin_of, read_state, receipts, registered, timeout_from_env
+from lonca_ledger import BIN, DIGEST, HEADING, LEDGER, asked, blocks, digest_rows, flat, item_author, read, state
+from lonca_registry import HOME, RUN_ROOT, STATE, lane_names, origin_of, read_state, receipts, registered, timeout_from_env
 from lonca_settings import read_settings
 from lonca_stuck import tail_entries, verdicts
 from lonca_tasks import listing
@@ -153,7 +153,8 @@ def questions(root):
 
 
 def digest(root):
-    return [{**{k: flat(i[k]) for k in ("id", "at", "kind", "by", "text")}, "urgent": i.get("urgent") is True}
+    lanes = lane_names(root)
+    return [{**{k: flat(i[k]) for k in ("id", "at", "kind", "text")}, "by": item_author(i["by"], lanes), "urgent": i.get("urgent") is True}
             for _, i in digest_rows(read(root / DIGEST)) if i and not i.get("shown")]
 
 

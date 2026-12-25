@@ -526,10 +526,10 @@ sys.path.insert(0, sys.argv[1])
 import lonca_go_cache as cache
 walk = cache.tree_entries
 unreadable, mounted = sys.argv[2:]
-def fixture(path, st):
+def fixture(path, st, **parent):
     if path.endswith(unreadable):
         raise PermissionError("cache scan fixture")
-    yield from walk(path, st)
+    yield from walk(path, st, **parent)
     if path.endswith(mounted):
         yield None, SimpleNamespace(st_dev=st.st_dev + 1)
 cache.tree_entries = fixture
@@ -629,8 +629,9 @@ def measured(*args):
 def reader(*args):
     for found in scan(*args):
         if deleting and not used:
-            os.utime(found[0].path)          # Go's markUsed, after the trim read the old mtime
-            used.append(found[0].path)
+            path = os.path.join(sys.argv[2], found[0].name[:2], found[0].name)
+            os.utime(path)          # Go's markUsed, after the trim read the old mtime
+            used.append(path)
         yield found
 cache.lru_cutoff, cache.cache_entries = measured, reader
 print(cache.go_cache_trim(print, False, cache_only=True))
@@ -638,8 +639,89 @@ assert open(used[0], "rb").read(1) == b"x"
 """
     fresh_cache()
     [entry(i, "d", 72 + i, "file") for i in range(8)]
-    out = run("python3", "-c", race, BIN)
+    out = run("python3", "-c", race, BIN, gocache)
     assert "trimmed Go build cache" in out and len(names()) < 8, out
+
+    # The shard is swapped for a symlink while the trim deletes: nothing behind the link goes, the opened shard is still trimmed.
+    swap = """import os, sys
+sys.path.insert(0, sys.argv[1])
+import lonca_go_cache as cache
+shard, moved, decoy = sys.argv[2:]
+scan, cutoff, deleting, swapped = cache.cache_entries, cache.lru_cutoff, False, False
+def measured(*args):
+    global deleting
+    found = cutoff(*args)
+    deleting = True
+    return found
+def swapping(*args):
+    global swapped
+    for found in scan(*args):
+        if deleting and not swapped:
+            os.rename(shard, moved)
+            os.symlink(decoy, shard)
+            swapped = True
+        yield found
+cache.lru_cutoff, cache.cache_entries = measured, swapping
+print(cache.go_cache_trim(print, False, cache_only=True))
+assert swapped
+"""
+    fresh_cache()
+    [entry(i, "d", 72 + i, "file") for i in range(6)]
+    program = entry(6, "d", 240, "dir")
+    (gocache / "00" / program / "sub").mkdir()
+    (gocache / "00" / program / "sub/link").symlink_to(outside)
+    os.utime(gocache / "00" / program, (time.time() - 240 * 3600,) * 2)
+    moved, decoy = home / "moved-shard", home / "decoy-shard"
+    decoy.mkdir()
+    for f in (gocache / "00").iterdir():
+        if f.is_file():
+            os.link(f, decoy / f.name)   # the same inode, so only the way to it tells the two apart
+    behind = sorted(f.name for f in decoy.iterdir())
+    out = run("python3", "-c", swap, BIN, gocache / "00", moved, decoy)
+    assert sorted(f.name for f in decoy.iterdir()) == behind, out
+    left = {f.name for f in moved.iterdir()}
+    assert "trimmed Go build cache" in out and "could not" not in out and left < {*behind, program} and program not in left, (out, left)
+    assert (outside / f"{99:064x}-d").exists()
+
+    # The same with the cache folder itself, by a link or by another real folder: the shards the trim has yet to open are those of the opened one.
+    for n, by_link in enumerate((True, False)):
+        fresh_cache()
+        for i in range(6):
+            name = f"{i:02x}{i:062x}-d"   # one entry in each of six shards
+            (gocache / name[:2] / name).write_bytes(b"x" * 400_000)
+            os.utime(gocache / name[:2] / name, (time.time() - (72 + i) * 3600,) * 2)
+        moved, decoy = home / f"moved-cache-{n}", home / f"decoy-cache-{n}"
+        shutil.copytree(gocache, decoy, copy_function=os.link)
+        behind = sorted(f.name for f in decoy.rglob("*-d"))
+        out = run("python3", "-c", swap if by_link else swap.replace("os.symlink(", "os.rename("), BIN, gocache, moved, decoy)
+        assert sorted(f.name for f in (decoy if by_link else gocache).rglob("*-d")) == behind and len(behind) == 6, (by_link, out)
+        left = len(list(moved.rglob("*-d")))
+        assert "trimmed Go build cache" in out and "could not" not in out and left == 2, (by_link, out, left)   # 80% of the cap
+        if by_link:
+            gocache.unlink()
+
+    # The cache folder is replaced before it is opened: the folder that was opened has to be a Go cache itself.
+    fresh_cache()
+    [entry(i, "d", 72 + i, "file") for i in range(6)]
+    before_open = """import os, sys
+sys.path.insert(0, sys.argv[1])
+import lonca_go_cache as cache
+path, moved, other = sys.argv[2:]
+real = os.path.realpath
+def swapping(name, **options):
+    found = real(name, **options)
+    if str(name) == path and not os.path.exists(moved):
+        os.rename(path, moved)
+        os.rename(other, path)
+    return found
+os.path.realpath = swapping
+print(cache.go_cache_trim(print, False, cache_only=True))
+assert os.path.exists(moved)
+"""
+    moved, other = home / "moved-early", home / "no-cache"
+    shutil.copytree(gocache, other, ignore=shutil.ignore_patterns("README"))
+    out = run("python3", "-c", before_open, BIN, gocache, moved, other)
+    assert "not an existing Go cache" in out and len(names()) == 6 and len(list(moved.rglob("*-d"))) == 6, (out, names())
 
     # An executable entry that another user owns (sudo go run), or that holds such a folder, cannot be emptied:
     # it is never tried, and reported once a day.
@@ -653,10 +735,10 @@ import lonca_go_cache as cache
 foreign, nested, measure, walk = *sys.argv[2:], cache.allocated, cache.tree_entries
 def theirs(st):
     return SimpleNamespace(st_mode=stat.S_IFDIR, st_blocks=st.st_blocks, st_dev=st.st_dev, st_ino=st.st_ino, st_uid=os.geteuid() + 1)
-def allocated(found, st, skipped):
-    return measure(found, theirs(st) if found.name == foreign else st, skipped)
-def tree(path, st):
-    yield from walk(path, st)
+def allocated(found, st, skipped, shard):
+    return measure(found, theirs(st) if found.name == foreign else st, skipped, shard)
+def tree(path, st, **parent):
+    yield from walk(path, st, **parent)
     if path.endswith(nested):
         yield None, theirs(st)
 cache.allocated, cache.tree_entries = allocated, tree

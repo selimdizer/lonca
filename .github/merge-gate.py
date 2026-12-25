@@ -174,7 +174,7 @@ def main(home):
     (home / "changed_1").unlink()
 
     # A6: mobile/Firebase config and whole-word risky words in a path are high; a lookalike word is not
-    import importlib.machinery, importlib.util   # in process: each merge-pr dry run costs seconds on the macOS runner
+    import importlib.machinery, importlib.util   # in process: each merge-pr dry run costs seconds on macOS
     loader = importlib.machinery.SourceFileLoader("merge_tier", str(SRC / "bin/merge-tier"))
     mt = importlib.util.module_from_spec(importlib.util.spec_from_loader("merge_tier", loader)); loader.exec_module(mt)
     tier_of = mt.tier_of

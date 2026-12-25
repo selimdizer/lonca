@@ -9,8 +9,9 @@ export type Digest = {
 
 const KIND: Record<string, Digest['groups'][number]['kind']> = { '?': 'needs', '=': 'results', '+': 'done' }
 const BLOCK = /^```lonca-digest\n([\s\S]*?)\n```$/m
-// Lonca fills the brackets, with nothing in them that could end them early; the text behind them is an agent's.
-const ITEM = /^- \[([DQ]-\d+)(?: · ([^[\]·]{1,40}))?(?: · ([^[\]·]+))?\] (.+)$/
+// Lonca fills the brackets, with nothing in them that could end them early (a name has at most 40 characters, and quotes unless it is a
+// lane's); the text behind them is an agent's.
+const ITEM = /^- \[([DQ]-\d+)(?: · ([^[\]·]{1,42}))?(?: · ([^[\]·]+))?\] (.+)$/
 // The bare command: with a folder, a pipe or a second command the output could be anyone's.
 const COMMAND = /^\s*(?:~\/lonca\/bin\/)?lonca digest show\s*$/
 
