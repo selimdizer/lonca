@@ -379,8 +379,16 @@ class Project:
             raise ValueError(f"{PLUGIN} disabled in {path}")
         installed = plugin_installed(repo)
         if installed and values.get("enabledPlugins", {}).get(PLUGIN):
+            if installed.get("readFromFolder"):
+                self.plugins.append("folder")
+                return
+            # shortcut: a Claude Code that keeps a copy per folder, until Lonca requires one that reports readFromFolder.
+            if installed.get("version") == json.loads((SRC / ".claude-plugin/plugin.json").read_bytes())["version"]:
+                self.plugins.append("current")
+                return
             try:
-                plugin_cmd(repo, "update", PLUGIN, "--scope", "local")   # to ~/lonca's version; leaves the settings alone
+                plugin_cmd(repo, "update", PLUGIN, "--scope", "local", stdout=subprocess.DEVNULL)   # to ~/lonca's version; leaves the settings alone
+                self.plugins.append("updated")
             except subprocess.CalledProcessError:   # the installed version keeps working
                 print(f"warning: the Lonca plugin in {repo} was not updated and stays at its version; retry with: "
                       f"cd {shlex.quote(str(repo))} && claude plugin update {PLUGIN} --scope local", file=sys.stderr)
@@ -571,6 +579,7 @@ class Project:
     def init(self, agents, adopt_tmpdir=False):
         if agents:
             self.data["agents"] = sorted(set(self.data["agents"] + agents)) if self.file.exists() else agents
+        self.plugins = []   # what became of the plugin in each folder that had it
         found = list(repos(self.root))
         folder_lead = self.root not in dict(found) and "claude" in self.data["agents"]
         if "claude" in self.data["agents"]:
@@ -607,6 +616,10 @@ class Project:
                 self.write(path, append(old, RULES))
         for repo, common in found:
             self.init_repo(repo, common, self.data["agents"], policy)
+        if self.plugins:
+            updated = self.plugins.count("updated")
+            print("plugin: " + (f"updated in {updated} folder(s); restart Claude Code there" if updated else
+                                "read from ~/lonca, nothing to update" if "folder" in self.plugins else "up to date"))
         subprocess.run([Path(__file__).resolve().parent / "tmpdir-marker", "--adopt", *(["--force"] * adopt_tmpdir)], check=False)   # lets ai-cleanup sweep it
         self.save()
 
@@ -723,14 +736,15 @@ def check_marketplaces(repositories):
                 raise ValueError(f"marketplace 'lonca' in {path} uses another source; resolve the name before init")
 
 
-def plugin_cmd(repo, *args):
-    subprocess.run(["claude", "plugin", *args], cwd=repo, check=True)
+def plugin_cmd(repo, *args, **options):
+    subprocess.run(["claude", "plugin", *args], cwd=repo, check=True, **options)
 
 
 def plugin_installed(repo):
+    """Claude Code's record of the Lonca plugin in this folder, None without one."""
     result = subprocess.check_output(["claude", "plugin", "list", "--json"], cwd=repo)
-    return any(p.get("id") == PLUGIN and p.get("scope") == "local"
-               and Path(p.get("projectPath") or "/").resolve() == repo for p in json.loads(result))
+    return next((p for p in json.loads(result) if p.get("id") == PLUGIN and p.get("scope") == "local"
+                 and Path(p.get("projectPath") or "/").resolve() == repo), None)
 
 
 def codex_statements(data):
@@ -1223,6 +1237,8 @@ def questions(argv):
         from lonca_registry import in_lane, lane_names, own_lane
         lane = in_lane()
         by = signed(own_lane() if lane else args.by or "", lane_names(root))
+        if by == "“lead”" and not lane:
+            by = "lead"   # plain, as Lonca saw no lane ask; a lane that calls itself lead stays in quotes
         if not by:
             parser.error(f"cannot tell which lane asks: LONCA_LANE is {own_lane()!r}" if lane else
                          "--by names the agent or lane that asks, never the owner: 1 to 40 of A-Z a-z 0-9 . _ -")
@@ -1321,7 +1337,7 @@ def digest_block(items, questions, language, lanes):
 
     def entry(id, by, title, full, *more):
         nonlocal room
-        author = [item_author(by, lanes)] if by and (by != "lead" or by in lanes) else []
+        author = [item_author(by.strip("“”"), lanes)] if by and (by != "lead" or by in lanes) else []
         full = safe(full)
         if flat(full) == flat(title):
             full = ""

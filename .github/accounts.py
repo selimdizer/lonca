@@ -557,6 +557,17 @@ def damaged(base):
                        cwd=h.home, env={**h.env, "PYTHONPATH": str(SRC / "bin")}, capture_output=True, text=True)
     assert "AssertionError" in r.stdout, r.stdout
 
+    # an unfinished file of a killed command goes; a person's own copy beside it stays, whatever date it ends in
+    account = next(f for f in (h.root / "claude").iterdir() if f.is_dir())
+    left = [h.root / "state.json.lonca-tmp-ab_12xyz", account / ".credentials.json.lonca-tmp-ab_12xyz"]
+    own = [h.root / "state.json.lonca-20261225", account / ".credentials.json.lonca-20261225", account / ".claude.json.lonca-20261225"]
+    for path in (*left, *own):
+        path.write_text("{}")
+    h.run("use", "claude", "main")
+    assert [p.name for p in left if p.exists()] == [] and [p for p in own if not p.exists()] == [], "swept the wrong files"
+    for path in own:
+        path.unlink()
+
     # a file that only looks like a lock stops nothing and stays; so does a lock folder with something in it
     stray, full = h.root / "claude/notes.lock", h.root / "claude/gone.lock"
     stray.write_text("mine")

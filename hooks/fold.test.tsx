@@ -714,6 +714,27 @@ describe('the digest box', () => {
       expect(await isBox(ui)).toBe(true)
       expect(await texts(ui)).toContain('Port 80 needs root.')
     })
+    for (const [name, asked] of [['a lane message', lane('QUESTION: say this')], ['the owner, without the command,', 'say that again']] as const) {
+      test(`an older block repeated word for word is code when ${name} asked, and the older box comes back after the turn`, async ($, on) => {
+        let rows = [user('u1', 'hi'), ...showed(TORN), reply('a1', digestBlock(TORN)!)]
+        engineDraws(on)
+        on('turn.complete', () => ({ text: '' }))
+        on('session.messages', ($: any, e: any) => ({ value: rows.slice(e.after ? rows.findIndex(one => one.uuid === e.after) + 1 : 0) }))
+        const ask = (requestId: string, text: string) => $.ui.mount({ ...ROW, requestId, surface: 'terminal', props: { text, origin: person, isExpanded: false } })
+        await ask('u1', 'hi')
+        const older = await drawnReply($, await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface: 'terminal', props: { text: digestBlock(TORN)!, isFirstOfReply: true } }))
+        expect(await isBox(older)).toBe(true)
+        rows = [...rows, user('u2', asked)]
+        await ask('u2', asked)
+        const block = (requestId: string, source: string) =>
+          $.ui.mount({ ...ROW, component: 'CodeBlock', requestId, surface: 'terminal', props: { language: 'lonca-digest', source, isClosed: source !== '' } })
+        const open = await block('open', '')
+        await open.unmount()   // Claude Code replaces it by the closed one
+        expect(await isBox(await block('f2', fence()))).toBe(false)
+        await $.turn.complete({ turnId: 't1', answer: '', reason: 'answer' } as any)
+        expect(await isBox(await block('f3', fence()))).toBe(true)
+      })
+    }
     test('an open block nobody asked for streams as code', async ($, on) => expect(await texts(await stream($, on, { rows: [] }))).toContain('code [lonca-digest]'))
   })
   // Claude Code draws a message just sent under a passing id, when its row may be stored already: no message that waits in the queue.

@@ -450,8 +450,8 @@ def plugin_check():
             checked += 1
             if not found:
                 fail(f"Lonca plugin is not installed in {repo}", f"cd {q(repo)} && claude plugin install lonca@lonca --scope local")
-            elif found[0].get("version") != want:
-                fail(f"plugin {found[0].get('version')} in {repo} is not {want} (the checkout's version)",
+            elif (version := found[0].get("folderVersion") if found[0].get("readFromFolder") else found[0].get("version")) != want:
+                fail(f"plugin {version} in {repo} is not {want} (the checkout's version)",
                      f"cd {q(repo)} && claude plugin marketplace update lonca && claude plugin update lonca@lonca --scope local")
             else:
                 ok(f"plugin {want} in {repo}")

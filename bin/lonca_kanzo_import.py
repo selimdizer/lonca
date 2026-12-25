@@ -26,7 +26,7 @@ def exported(board):
 
 def flag(card, key):
     """A yes/no field; an export may write it as text."""
-    return str(card.get(key) or 0).lower() not in ("0", "false")
+    return str(card.get(key) or 0).strip().lower() not in ("0", "false", "no", "off")
 
 
 def issue_of(card):

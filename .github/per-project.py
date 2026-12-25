@@ -488,7 +488,8 @@ assert args.pop(0) == "plugin"
 p = Path(".claude/settings.local.json")
 installed = Path.home() / ("plugin-test-" + hashlib.sha256(bytes(Path.cwd())).hexdigest())
 if args == ["list", "--json"]:
-    print(json.dumps([{"id": "lonca@lonca", "scope": "local", "projectPath": str(Path.cwd())}] if installed.exists() else []))
+    print(json.dumps([{"id": "lonca@lonca", "scope": "local", "projectPath": str(Path.cwd()), "version": installed.read_text() or "0.0.1",
+                       **({"readFromFolder": str(Path.home() / "lonca")} if (Path.home() / "reads-folder").exists() else {})}] if installed.exists() else []))
     sys.exit(0)
 assert args[-2:] == ["--scope", "local"] or args[-3:] == ["--scope", "local", "--keep-data"]
 if Path(f"{args[0]}-fails").exists():
@@ -500,7 +501,10 @@ elif args[:2] == ["install", "lonca@lonca"]:
     data.setdefault("enabledPlugins", {})["lonca@lonca"] = True
     installed.touch()
 elif args[:2] == ["update", "lonca@lonca"]:
-    installed.write_text("updated")
+    installed.write_text(json.loads((Path.home() / "lonca/.claude-plugin/plugin.json").read_bytes())["version"])
+    with (Path.home() / "plugin-updates").open("a") as log:
+        log.write(f"{Path.cwd()}\\n")
+    print("Checking for updates\\nPlugin updated\\nRestart to apply changes.")
     sys.exit(0)   # leaves the settings alone
 elif args[:2] == ["uninstall", "lonca@lonca"]:
     data["enabledPlugins"].pop("lonca@lonca")
@@ -574,7 +578,7 @@ p.write_text(json.dumps(data))
     record = home / ("plugin-test-" + hashlib.sha256(bytes(a)).hexdigest())
     assert record.read_text() == ""   # installed, nothing to update
     lonca("init", root)
-    assert record.read_text() == "updated"   # an installed plugin follows ~/lonca's version
+    assert record.read_text() == json.loads((SRC / ".claude-plugin/plugin.json").read_bytes())["version"]   # an installed plugin follows ~/lonca's version
     assert (home / ".cache/lonca/tmp/.lonca-tmpdir").is_file()   # init adopts Lonca's temp folder for ai-cleanup
     # no folder given: inside a registered project the project is used, in any other git repo its top level
     assert f"no folder given, using {root}" in lonca("init", cwd=a)
@@ -1971,6 +1975,31 @@ def failed_plugin_update(base):
     run(script, "init", fresh, env=env, ok=False)
 
 
+def quiet_plugin_update(base):
+    """A second init updates only the folders whose plugin is older than ~/lonca, none when Claude Code reads it from there, and says so in one line."""
+    home = base / "quiet-home"
+    root = home / "Work/shop"
+    env = dict(os.environ, **fixture_home(home))
+    for name in ("api", "web"):
+        (root / name).mkdir(parents=True)
+        git(root / name, "init", "-q")
+    (home / "lonca").symlink_to(SRC, target_is_directory=True)
+    script, log = SRC / "bin/lonca", home / "plugin-updates"
+    run(script, "init", root, env=env)
+    assert not log.exists()   # a fresh install is current
+
+    def again():
+        log.unlink(missing_ok=True)
+        said = [line for line in run(script, "init", root, env=env).splitlines() if "lugin" in line or "pdate" in line or "Restart" in line]
+        return said, sorted(log.read_text().split()) if log.exists() else []
+    (home / "reads-folder").touch()
+    assert again() == (["plugin: read from ~/lonca, nothing to update"], [])
+    (home / "reads-folder").unlink()
+    said, updated = again()
+    assert updated == [str(root), str(root / "api"), str(root / "web")] and len(said) == 1 and "updated in 3 folder(s)" in said[0], (said, updated)
+    assert again() == (["plugin: up to date"], [])
+
+
 def overlapping_hooks(base):
     home = base / "hook-home"
     home.mkdir()
@@ -2026,6 +2055,7 @@ if __name__ == "__main__":
         off_switch(base)
         test(base)
         failed_plugin_update(base)
+        quiet_plugin_update(base)
         codex_lead(base)
         other_clis(base)
         migration(base)
