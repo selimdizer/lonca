@@ -31,7 +31,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         (d / "bin").mkdir()
-        for n in ("leads", "tell", "lonca_closing.py", "lonca_inbox.py", "lonca_secrets.py", "lonca_stuck.py", "lonca_registry.py", "lonca_notices.py", "lonca-project", "lonca_test_resource.py"):
+        for n in ("leads", "tell", "lonca_closing.py", "lonca_inbox.py", "lonca_secrets.py", "lonca_stuck.py", "lonca_registry.py", "lonca_notices.py", "lonca-project", "lonca_test_resource.py",
+                  "lonca_task_status.py", "lonca_tasks.py", "lonca_ledger.py", "lonca_done.py"):
             shutil.copy(BIN / n, d / "bin" / n)
         (d / "hc").write_text(HC)
         for f in (d / "bin" / "lonca-project", d / "hc"):
