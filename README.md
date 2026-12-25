@@ -378,6 +378,24 @@ Another session outside the lanes can still name another project's folder: sessi
 Text from others goes in through `--text-file -` with a quoted heredoc (`lonca questions add` has `--context-file`); inside double
 quotes the shell would run the backticks and `$(…)` in it.
 
+### Tasks as Markdown files
+
+`lonca tasks` keeps a project's work list in `<project root>/.lonca/tasks/`, one Markdown file per task; closed ones are in `done/`.
+Nothing uses it in place of the project's board yet.
+
+```sh
+lonca tasks                               # open tasks, waiting ones first; --all: closed ones too
+lonca tasks --all coupon mobile           # search: every word, in ids, titles and texts
+lonca tasks add "Coupon field loses focus" --priority P3 --body-file -    # text from stdin; prints its id, e.g. shop#45
+lonca tasks show shop#45
+lonca tasks set shop#45 done --note "dropped: the field is gone"    # todo, doing, waiting, review or done
+lonca tasks --projects                    # every registered project; --json: for other programs
+```
+
+You can edit the files by hand: `status` in the header decides, and the next write moves the file to the right folder. Unknown header
+keys and the text stay as they are; a file that cannot be read is listed as `broken` with the reason. Writes are refused while Git would
+show the folder. Lanes can read the list, not change it, and a lane's worktree reaches the main checkout's files.
+
 ### Questions for the owner
 
 Every decision a lead asks the owner stays in `<project root>/.lonca/questions.md` until it is answered, so
@@ -421,6 +439,7 @@ can set its merge policy. For a marker inside a repository, merge checks use the
 name = "shop"              # memory group ~/ai-memory/shop/ and Kanzo project slug; default: the folder's name
 auto_merge = "low"         # optional: merge PRs up to this tier without asking: off | low | medium | all
 board = "none"             # optional: no board; agents keep the work list in the project's files (a rule agents read, no command reads it). Default: Kanzo
+task_prefix = "shop"       # optional: the first part of `lonca tasks` ids like shop#44; default: name
 allow_force_with_lease = true # optional: a lane may replace its own pushed commits (off by default, see below)
 close_done_lanes = false   # optional: a lane's terminal stays open after its DONE (it closes by default)
 lane_approve = false       # optional: the lead may not answer this project's lane prompts (`lane --approve`, on by default)
