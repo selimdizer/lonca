@@ -281,4 +281,13 @@ with tempfile.TemporaryDirectory() as tmp:
     (h / "gh.down").unlink()
     lanes("--restore", "last")   # its folder is gone with the report: the record comes back without it
     assert records["last"].is_file() and "last" in {rec["name"] for _, rec in registry.records(registry.registered())}
+
+    # Thousands of closed lanes take seconds: a loop that reads every record once for each of them needs over an hour.
+    big = project("big")
+    for n in range(3000):
+        lane(f"old-{n}", big, watch=closed, report=False)
+    started = time.monotonic()
+    p = subprocess.run([sys.executable, BIN / "ai-cleanup", "--dry-run"], env=env, capture_output=True, text=True, cwd=h, timeout=180)
+    assert p.returncode == 0 and p.stdout.count("would remove lane record") >= 3000, p.stdout[-2000:]
+    print(f"3000 records: {time.monotonic() - started:.1f} s")
 print("lane records: ok")

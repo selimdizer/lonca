@@ -491,8 +491,12 @@ for msg in [] if MERGED_ONLY else stale_networks({i for _, rec in lanes if rec["
     say(msg)
 # Checker receipts still refer to their parent by project and name. Keep them if that name has a current worktree.
 live = {(rec["name"], rec["project"]) for _, rec in lanes if rec["temp"] not in ended and Path(rec["worktree"]).exists()}
+copies = {}
+for _, rec in lanes:
+    if rec.get("check_of"):
+        copies.setdefault((rec["check_of"], rec["project"]), []).append(rec)
 for lane, project in sorted({(rec["name"], rec["project"]) for rec in closed} - live):
-    for msg in remove_check_copies(lane, project, DRY):
+    for msg in remove_check_copies(lane, project, DRY, copies.get((lane, project), [])):
         say(msg)
 
 if MERGED_ONLY:

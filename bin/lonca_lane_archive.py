@@ -56,13 +56,14 @@ def archive(root, file, rec):
                 _known[str(root)] = {same(e) for e in read_months(root, folder)}
             if same(entry) in _known[str(root)]:
                 return
-            old = read_at(folder, path)
-            with os.fdopen(open_at(folder, path.name, os.O_WRONLY | os.O_APPEND | os.O_CREAT, path), "ab") as out:
+            with os.fdopen(open_at(folder, path.name, os.O_RDWR | os.O_APPEND | os.O_CREAT, path), "ab") as out:
+                size = os.fstat(out.fileno()).st_size
                 # A write that broke off earlier left half a line: it must not swallow this one.
-                out.write((b"\n" if old and not old.endswith(b"\n") else b"") + json.dumps(entry).encode() + b"\n")
+                cut = size and os.pread(out.fileno(), 1, size - 1) != b"\n"
+                out.write((b"\n" if cut else b"") + json.dumps(entry).encode() + b"\n")
                 out.flush()
                 os.fsync(out.fileno())
-            if old is None:
+            if not size:
                 os.fsync(folder)
                 os.fsync(top)
         finally:
