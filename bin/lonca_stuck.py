@@ -186,22 +186,35 @@ def pr_issue(prs):
     return None
 
 
-def needs_work_heads(run_dir, lane):
-    """Every head with a NEEDS_WORK verdict in the lane's verify and review files. merge-evidence appends a block per check, so the
-    file holds the whole history: each VERDICT line pairs with the first HEAD line after it."""
-    out = []
-    for kind in ("verify", "review"):
-        try:
-            with open(f"{run_dir}/{lane}.{kind}.md", errors="replace") as f:
-                lines = [l.strip().strip("*").strip() for l in f]
-        except OSError:   # unreadable or missing: no verdicts
-            continue
-        verdict = None
-        for l in lines:
-            if l.startswith("VERDICT:"):
-                verdict = l[8:].strip()
-            elif l.startswith("HEAD:") and verdict:
-                if verdict == "NEEDS_WORK" and l[5:].strip():
-                    out.append(l[5:].strip())
-                verdict = None
+def verdicts(run_dir, lane, kind):
+    """(verdict, head) of every check in the lane's verify or review file, oldest first. merge-evidence appends a block per check, so
+    the file holds the whole history: each VERDICT line pairs with the first HEAD line after it."""
+    out, verdict = [], None
+    try:
+        with open(f"{run_dir}/{lane}.{kind}.md", errors="replace") as f:
+            lines = [l.strip().strip("*").strip() for l in f]
+    except OSError:   # unreadable or missing: no verdicts
+        return out
+    for l in lines:
+        if l.startswith("VERDICT:"):
+            verdict = l[8:].strip()
+        elif l.startswith("HEAD:") and verdict:
+            if l[5:].strip():
+                out.append((verdict, l[5:].strip()))
+            verdict = None
     return out
+
+
+def needs_work_heads(run_dir, lane):
+    """Every head with a NEEDS_WORK verdict in the lane's verify and review files."""
+    return [head for kind in ("verify", "review") for verdict, head in verdicts(run_dir, lane, kind) if verdict == "NEEDS_WORK"]
+
+
+def ci_state(pr):
+    """"failed", "running" or "passed" for a PR's checks (gh's statusCheckRollup: check runs and commit statuses); None without checks."""
+    said = [str(c.get("state") or (c.get("conclusion") if c.get("status") == "COMPLETED" else "PENDING")).upper() for c in pr.get("statusCheckRollup") or []]
+    if not said:
+        return None
+    if set(said) - {"SUCCESS", "NEUTRAL", "SKIPPED", "STALE", "PENDING", "EXPECTED"}:
+        return "failed"
+    return "running" if {"PENDING", "EXPECTED"} & set(said) else "passed"

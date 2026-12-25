@@ -76,6 +76,8 @@ jobs:
         run: python3 .github/tasks-import.py
       - name: Lonca's commands move a lane's tasks (board = "files"; real lane, merge-pr and lane-watch, stub hc and gh)
         run: python3 .github/task-status.py
+      - name: lonca status --json (every source, a failing one named, nothing written; fake hc and kanzo)
+        run: python3 .github/status-json.py
       - name: leads --ask (fake hc)
         run: python3 .github/leads-ask.py
       - name: leads --notice (only affected leads, FYI file, --act typed, --done folds)
@@ -232,6 +234,12 @@ jobs:
           PY
       - name: Lonca themes (contrast on Herdr's backgrounds)
         run: python3 .github/themes.py
+      - name: Herdr app panel (what it shows for a given status, main.js parses)
+        run: |
+          node .github/herdr-panel.mjs
+          node --input-type=module --check < herdr/app/mods/lonca/main.js
+      - name: Herdr app panel install, update and remove (throwaway HOME, fake app)
+        run: python3 .github/herdr-install.py
       - name: Folded lane messages (Claude Code's own plugin test, no login)
         run: |
           export HOME="$(mktemp -d)"

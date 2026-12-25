@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""lanes [--all] [--mine]: the lanes `lane` started, newest first: name, agent, state, card, report. Open ones only
-unless --all; --mine: only the lanes this terminal (the lead calling it) started, hiding gone lanes.
+"""lanes [--all] [--mine] [--json]: the lanes `lane` started, newest first: name, agent, state, card, report. Open ones only
+unless --all; --mine: only the lanes this terminal (the lead calling it) started, hiding gone lanes. --json: every lane as a JSON
+list with the record's fields, `open` for the ones shown here, what holds it up (`stuck`, `stuck_since`), its PR's CI (`pr_ci`) and the PR head
+that passed all checks (`ready_head`).
 
 Reads ~/.cache/ai-runs/**/*.lane.json (written by `lane`) and one `hc ls` for the terminals' state.
 """
@@ -8,15 +10,21 @@ import glob, json, os, subprocess, sys, time
 from pathlib import Path
 from lonca_registry import RUN_ROOT, lane_watch_path, read_lane_record, read_state
 
-ALL = "--all" in sys.argv
+JSON = "--json" in sys.argv
+ALL = "--all" in sys.argv or JSON
 MINE = os.environ.get("HC_TERMINAL_ID", "") if "--mine" in sys.argv else None
 env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE" and not k.startswith(("CLAUDE_", "CODEX_COMPANION_"))}
 ls = subprocess.run(["hc", "ls", "--all", "--json"], capture_output=True, text=True, env=env)
+if JSON and ls.returncode:   # without the terminals every lane would look gone
+    sys.exit(f"lanes: hc did not answer: {ls.stderr.strip()}")
 terms = {t["name"]: t for t in (json.loads(ls.stdout).get("terminals", []) if ls.returncode == 0 and ls.stdout.strip() else []) if t.get("name")}
 rows = []
 for f in glob.glob(str(RUN_ROOT / "**/*.lane.json"), recursive=True):
     r = read_lane_record(Path(f))
-    if r is None or "name" not in r:
+    if r is None:
+        continue
+    if "name" not in r:
+        print(f"skipped lane record {f}: missing name", file=sys.stderr)
         continue
     if MINE is not None and r.get("lead") != MINE:
         continue
@@ -30,13 +38,26 @@ for f in glob.glob(str(RUN_ROOT / "**/*.lane.json"), recursive=True):
         state = "working"   # on a fix round: the report is the old one until a newer one lands (never for a closed, gone or finished lane)
     if watch.get("paused") and not watch.get("closed"):
         state, term = "paused", {"state": "paused"}   # its terminal is gone on purpose; `lane --resume <name>` continues it
-    if not ALL and (not term or term.get("state") == "finished") and done:
+    ended = (not term or term.get("state") == "finished") and done
+    if not ALL and ended:
+        continue
+    if JSON:
+        told, since = (v if isinstance(v, dict) else {} for v in (watch.get("screen_told"), watch.get("stuck_since")))
+        held = [] if state == "working" else [k for k in ("limit", "pr", "nw") if k in told]
+        times = [since[k] for k in (*held, *(["blocked"] * (state == "blocked"))) if k in told and isinstance(since.get(k), (int, float))]
+        plan = r.get("plan")
+        rows.append((r.get("started", 0), {**{k: r.get(k) or None for k in ("name", "agent", "project", "repo", "worktree", "branch", "card", "part_of", "lead", "started", "result")},
+                                           "effort": plan.get("effort") if isinstance(plan, dict) else None, "address": term.get("address"), "state": state, "open": not ended,
+                                           "stuck": held, "stuck_since": min(times, default=None), "pr_ci": watch.get("pr_ci"), "ready_head": watch.get("ready_head")}))
         continue
     if not ALL and MINE is not None and state == "gone":
         continue
     age = int((time.time() - r.get("started", time.time())) / 60)
     rows.append((r.get("started", 0), r["name"], r.get("agent", ""), state, " ".join(filter(None, (r.get("card"), r.get("part_of")))) or "-",
                  f"{age // 60}h{age % 60:02d}m", os.path.basename(r.get("result", ""))))
+if JSON:
+    print(json.dumps([row for _, row in sorted(rows, key=lambda r: r[0], reverse=True)]))
+    sys.exit(0)
 rows.sort(reverse=True)
 if not rows:
     print("No open lanes." + ("" if ALL else "  (lanes --all: finished ones too)"))
