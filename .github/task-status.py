@@ -173,6 +173,9 @@ class Lane:
         put([t for t in terms() if t["name"] != self.name])
         self.saves(paused=True)
 
+    def state(self):
+        return json.loads(self.state_file.read_text())
+
     def saves(self, **fields):
         old = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -486,6 +489,19 @@ lane.stop()
 lane.saves(closed=True)
 watch()
 assert status(both) == "todo", logged(both)
+
+# a later PR on the branch of a lane that is over is not that lane's work; its own PR, reopened, still is
+for tag, later, then in (("deps", 41, "todo"), ("deps-again", 40, "done")):
+    old = add()
+    lane = Lane(tag, f"Task: {old}")
+    lane.pr(40, "CLOSED")
+    lane.stop()
+    lane.saves(closed=True)
+    watch()
+    assert status(old) == "todo" and lane.state()["task_settled"] is True, logged(old)
+    lane.pr(later)
+    lane.merge(later)
+    assert status(old) == then, (later, logged(old))
 
 # only the lead or the owner answers: not a lane that lost LONCA_LANE, not another project
 who = add()

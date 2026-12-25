@@ -421,6 +421,7 @@ the task. Lonca's commands then keep the status, and `kanzo-sync` skips the proj
 
 - Only a new lane or `lonca tasks set` reopens a `done` task.
 - A task keeps the PRs whose end it has seen (`closed_by`, `unmerged` in its header), so one you reopen stays open.
+- Once a lane is closed and none of its PRs is open, a later PR on a branch of the same name moves none of its tasks when `merge-pr` merges it.
 - An answer with `tell` counts from the lead's terminal or from inside the lane's project, never from another lane.
 - A status set after a PR was closed without a merge is newer and stays.
 - Lanes that only read (`--read`, `--review`) move no task.

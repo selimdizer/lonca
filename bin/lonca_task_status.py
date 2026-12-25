@@ -138,14 +138,15 @@ def pull(url):
     return f"PR {url.rsplit('/', 1)[-1]}"
 
 
-def pr_ended(rec, url, closed_at=None):
-    """The lane's PR merged, or was closed without a merge at `closed_at`."""
+def pr_ended(rec, url, closed_at=None, reopened_only=False):
+    """The lane's PR merged, or was closed without a merge at `closed_at`. reopened_only: it counts only for a task that saw this PR
+    closed without a merge before."""
     if state_of(rec).get("task_pr") == url:
         update_state(rec, task_pr="")
 
     def decide(task, part):
         key = "unmerged" if closed_at else "closed_by"
-        if url in task[key]:
+        if url in task[key] or reopened_only and url not in task["unmerged"]:
             return None, "", {}
         fields = {key: " ".join([*task[key], url])}
         since = re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d", task["last"] or "")
@@ -213,10 +214,12 @@ def follow(rec, prs):
 
 
 def merged(repo, branch, url):
+    """merge-pr merged this PR. A lane whose tasks are settled (closed, and none of its PRs open) is over: another PR on a branch of
+    that name is not its work."""
     common = subprocess.run(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
     for _, rec in records(registered()):
         if rec["repo"] == str(Path(common).parent) and rec["branch"] == branch:
-            pr_ended(rec, url)
+            pr_ended(rec, url, reopened_only=state_of(rec).get("task_settled") is True)
 
 
 def main(action, *args):
