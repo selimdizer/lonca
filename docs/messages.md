@@ -16,7 +16,7 @@ lonca inbox t7 [--follow]      # another lead's inbox, unread marks untouched (`
 lonca stats leads [--since 2026-12-10]    # per day: lead turns, how many an automatic message started, model replies, list-price cost
 ```
 
-Inside a project `lonca inbox` opens only the inboxes of that project's leads; a shell outside every project sees all. Only a process that runs in the lead's terminal marks its notes read, whatever `HC_TERMINAL_ID` says. This stops mistakes: sessions of one user can still read each other's files. An inbox is `~/.local/state/lonca/inbox/<address>-<created_ms>.jsonl`, one JSON object per message (`at`, `to`, `from`, `kind`, `text`), removed 30 days after its last message.
+Inside a project `lonca inbox` opens only the inboxes of that project's leads; a shell outside every project sees all. Only a process that runs in the lead's terminal marks its notes read, whatever `HC_TERMINAL_ID` says. This stops mistakes: sessions of one user can still read each other's files. Claude Code's sandbox hides the terminal's processes, so in there `lonca inbox` shows the notes but leaves them unread and says so; run it outside the sandbox. An inbox is `~/.local/state/lonca/inbox/<address>-<created_ms>.jsonl`, one JSON object per message (`at`, `to`, `from`, `kind`, `text`), removed 30 days after its last message.
 
 Messages sent with a plain `hc send`, and the notifications an agent CLI gives its own session, do not pass `tell` and always wake.
 

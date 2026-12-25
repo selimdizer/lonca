@@ -38,17 +38,19 @@ GENERATED_CONFIG = {".claude/settings.local.json", "CLAUDE.local.md", ".codex/co
                     ".pi/APPEND_SYSTEM.md", ".grok/config.toml", ".grok/rules/lonca.md",
                     ".agents/mcp_config.json", ".agents/rules/lonca.md"}
 HARNESS_CACHE = {(".codex", "cache"), (".omp", "cache"), (".omp", "agent", "cache")}
+AGENT_MARKS = ("LONCA_LANE", "CLAUDECODE", "CODEX_THREAD_ID")   # a lane; Claude Code and Codex set theirs for every command they run
+AGENT_NAMES = ("claude", "codex", "codex-exec-serv", "codex-code-mode")   # process names; the kernel keeps 15 characters
 LOCAL_DATA = re.compile(r"^\.env|\.db$|\.sqlite|\.pem$|\.key$", re.IGNORECASE)
 
 
-def lane_above(proc=Path("/proc"), pid=None, marked=lambda name: name == "LONCA_LANE"):
+def lane_above(proc=Path("/proc"), pid=None, marked=lambda name: name == "LONCA_LANE", agents=()):
     """LONCA_LANE (or another name `marked` accepts) of the nearest process above `pid` (default: our parent) that has it, None without one:
     a lane that unset it (`env -i`) is still inside one. `proc` is the /proc to read (tests pass a fake tree).
-    An ancestor of ours whose environment we may not read cannot be ruled out, so it counts as a lane without a name (""); the one exception is
-    the top of the chain, a process whose parent is pid 1 (`systemd --user`: not dumpable, so never readable). Entries of
-    other users are not ours and are skipped. None where there is no /proc (macOS).
+    A process called one of `agents` counts by itself, as "".
+    An ancestor whose environment we may not read is passed over: the owner's own `sshd-session` and `systemd --user` are such
+    (not dumpable), and an agent still shows by its name or by its tool shell. None where there is no /proc (macOS).
     This stops mistakes, not a determined agent: a process that left its parents (setsid, nohup &, a double fork, systemd-run) and no
-    longer carries the name itself is not recognised. The README says so ("lonca status --json"); keep the two in line.
+    longer carries the name itself is not recognised. docs/configuration.md says so ("lonca status --json"); keep the two in line.
     shortcut: a Mac lane that unsets LONCA_LANE is not recognised, until the walk is done there with ps."""
     pid = os.getppid() if pid is None else pid
     for _ in range(256):   # deeper than any real tree; also ends a cyclic fake one
@@ -56,17 +58,19 @@ def lane_above(proc=Path("/proc"), pid=None, marked=lambda name: name == "LONCA_
             return None
         entry = proc / str(pid)
         try:
-            parent = int((entry / "stat").read_text().rpartition(")")[2].split()[1])
+            called, _, rest = (entry / "stat").read_text(errors="replace").rpartition(")")
+            parent = int(rest.split()[1])
         except (OSError, IndexError, ValueError):
             return None   # gone meanwhile
+        if called.partition("(")[2] in agents:
+            return ""
         try:
             for variable in (entry / "environ").read_bytes().split(b"\0"):
                 name, is_set, value = variable.partition(b"=")
                 if is_set and marked(os.fsdecode(name)):
                     return os.fsdecode(value)
         except PermissionError:
-            if parent > 1 and entry.stat().st_uid == os.getuid():
-                return ""   # ours and unreadable, below the top: cannot tell
+            pass
         except OSError:
             return None
         pid = parent
@@ -81,6 +85,16 @@ def in_lane():
     return bool(os.environ.get("LONCA_LANE")) or lane_ancestor()
 
 
+def agent_session(proc=Path("/proc"), pid=None, leader=None):
+    """What shows that a lane, a Claude Code or a Codex session runs this process, "" when nothing does.
+    The session leader is walked too: `nohup … &` leaves the parents but not the session."""
+    if proc == Path("/proc") and (mark := next((m for m in AGENT_MARKS if m in os.environ), None)):
+        return f"{mark} is set"
+    starts = (os.getppid() if pid is None else pid, os.getsid(0) if leader is None else leader)
+    above = any(lane_ancestor(proc, p, marked=AGENT_MARKS.__contains__, agents=AGENT_NAMES) for p in starts)
+    return "a process above this one is an agent's" if above else ""
+
+
 def agent_mark(name):
     """A variable an agent's session gives its commands. CODEX_HOME is a person's own setting, so it says nothing."""
     return name in ("LONCA_LANE", "CLAUDECODE") or name.startswith("CODEX_") and name != "CODEX_HOME"
@@ -89,7 +103,7 @@ def agent_mark(name):
 def in_agent():
     """True inside an agent's session or a lead's terminal; also when hc cannot tell what the terminal is. For what only the owner may ask.
     A guard against mistakes, with the limits of lane_ancestor."""
-    if any(agent_mark(name) and value for name, value in os.environ.items()) or lane_ancestor(marked=agent_mark):
+    if any(agent_mark(name) and value for name, value in os.environ.items()) or lane_ancestor(marked=agent_mark, agents=AGENT_NAMES):
         return True
     me = os.environ.get("HC_TERMINAL_ID")
     term, known = hc_term(me) if me else ({}, True)

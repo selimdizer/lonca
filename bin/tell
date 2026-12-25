@@ -287,7 +287,7 @@ def main():
     if inbox := lonca_inbox.inbox_file(term):
         if lonca_inbox.keep(inbox, term["address"], sender, plain):
             return print(f"tell: needs nothing from {to}: kept in its inbox (lonca inbox {term['address']}), not typed")
-        text += lonca_inbox.unread_line(inbox)
+        text = ("[repeat?] " if lonca_inbox.maybe_typed(inbox, plain) else "") + text + lonca_inbox.unread_line(inbox)
     try:
         rec = rec or lane_of(to, term, known)
     except ValueError as e:
@@ -323,6 +323,8 @@ def main():
     if r == FAIL:
         sys.exit(f"tell: not delivered to {to}: {why}")
     if r != OK and os.environ.get("LONCA_TELL_QUEUE") == "0":
+        if inbox and r == UNSURE:   # no queue keeps the mark: the caller's next try of the same text gets it from here
+            lonca_inbox.unsure(inbox, plain)
         sys.exit(f"tell: not delivered to {to}: {why or 'it is blocked'}; not queued")
     if r != OK:
         with asking():

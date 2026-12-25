@@ -66,10 +66,22 @@ def keep(path, to, sender, text):
 
 
 def typed(path, text):
-    """Remember a delivered message whose repeat would be a duplicate."""
+    """Remember a delivered message whose repeat would be a duplicate, and that nothing is unsure about it any more."""
+    if maybe_typed(path, text):
+        change(path, lambda s: {**s, "unsure": {k: at for k, at in s.get("unsure", {}).items() if k != key(text)}})
     if REPEATABLE.fullmatch(text):
         change(path, lambda s: {**s, "typed": {**{k: at for k, at in s.get("typed", {}).items() if time.time() - at < REPEAT},
                                                key(text): time.time()}})
+
+
+def unsure(path, text):
+    """Remember a message that hc may have typed before it stopped answering, for a sender that tries again itself."""
+    change(path, lambda s: {**s, "unsure": {**{k: at for k, at in s.get("unsure", {}).items() if time.time() - at < KEEP},
+                                            key(text): time.time()}})
+
+
+def maybe_typed(path, text):
+    return time.time() - read_state(path.with_suffix(".json")).get("unsure", {}).get(key(text), 0) < KEEP
 
 
 def change(path, update):
@@ -155,7 +167,7 @@ def main(argv):
         if here != theirs:
             p.error(f"{args.terminal or me} is no lead of this project ({here})")
         if term["address"] == me:
-            print(f"not marked read: this does not run in terminal {me}", file=sys.stderr)
+            print(f"not marked read: this does not run in terminal {me}, or a sandbox hides that terminal's processes (run it outside the sandbox)", file=sys.stderr)
     seen = read_state(path.with_suffix(".json")).get("read", 0) if mine and not args.all else 0
     end = time.monotonic() + FOLLOW
     try:

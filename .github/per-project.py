@@ -14,6 +14,7 @@ import socket
 import subprocess
 import tempfile
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -588,6 +589,12 @@ p.write_text(json.dumps(data))
     assert run(SRC / "bin/lonca-project", "--claude-agent", "lead", root) == "lonca:lead"
     root_settings = json.loads((root / AGENTS[1]).read_bytes())
     assert set(json.loads((SRC / "config/claude-permissions.json").read_bytes())["deny"]) <= set(root_settings["permissions"]["deny"])
+    # no rule matches a command that only names an owner-only one: the programs themselves refuse to run for an agent
+    bash = [rule[5:-1] for rule in root_settings["permissions"]["deny"] if rule.startswith("Bash(")]
+    for text in ("grep -n state ~/lonca/bin/lonca-uninstall", "~/lonca/bin/tell t7 'QUESTION: may I change lonca-uninstall?'",
+                 "git commit -m 'install.sh: document --uninstall'", "~/lonca/bin/tell t7 'QUESTION: does ~/lonca/bin/lonca remove keep it?'",
+                 "grep -rn '/lonca migrate' README.md"):
+        assert not [rule for rule in bash if fnmatchcase(text, rule)], text
     # rules an earlier release shipped (they denied any command whose text said "gh pr merge") are dropped by init
     stale = base / "stale-rules"
     (stale / ".claude").mkdir(parents=True)
@@ -597,7 +604,9 @@ p.write_text(json.dumps(data))
     (stale / AGENTS[1]).write_text(json.dumps({"permissions": {"deny": [
         "Bash(gh api *merge*)", "Bash(*gh pr merge*)", "Bash(*pulls/*/merge*)", "Bash(*mergePullRequest*)",
         "Bash(git push --force*)", "Bash(git push * main)", "Bash(git reset --hard*)", "Bash(*GIT_CONFIG_*)",
-        "Bash(git config *hooksPath *)", "Bash(pkill *)", "Edit(~/.cache/ai-runs/night/**)", "Read(mine)"]},
+        "Bash(git config *hooksPath *)", "Bash(*lonca-uninstall*)", "Bash(*install.sh*--uninstall*)", "Bash(pkill *)",
+        "Bash(lonca migrate*)", "Bash(*/lonca migrate*)", "Bash(lonca remove*)", "Bash(*/lonca remove*)",
+        "Edit(~/.cache/ai-runs/night/**)", "Read(mine)"]},
         "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [old_hook]}],
                   "Stop": [{"hooks": [{"type": "command", "command": "echo mine"}]}]}}))
     # the Codex rules older releases shipped, plus the owner's own git and gh rules, in the project's rules file
@@ -617,7 +626,7 @@ p.write_text(json.dumps(data))
     settings = json.loads((stale / AGENTS[1]).read_bytes())
     kept = settings["permissions"]["deny"]
     assert "Read(mine)" in kept and "Bash(pkill *)" in kept
-    assert not [r for r in kept if "merge" in r.lower() or "night" in r or "git" in r.lower()], kept
+    assert not [r for r in kept if "merge" in r.lower() or "night" in r or "git" in r.lower() or "uninstall" in r or "Bash(" in r and "lonca" in r], kept
     # the old blocks are gone, the owner's rules stay, the current block is there once
     rules = rules_file.read_bytes()
     default = (SRC / "config/codex-rules/default.rules").read_bytes()
@@ -629,6 +638,13 @@ p.write_text(json.dumps(data))
     lonca("init", stale)
     assert (rules_file.read_bytes(), (stale / AGENTS[1]).read_bytes()) == before
     assert "PreToolUse" not in settings.get("hooks", {}) and settings["hooks"]["Stop"][0]["hooks"][0]["command"] == "echo mine"
+    # removal and migration are the owner's: refused for an agent, also with its marks cleared
+    for mark in ("LONCA_LANE", "CLAUDECODE", "CODEX_THREAD_ID"):
+        for command in (("remove", stale), ("migrate", stale), ("migrate", "--dry-run", stale)):
+            for how in (None, CLEARED):
+                full = (SRC / "bin/lonca", *command)
+                r = subprocess.run(["sh", "-c", how, "sh", home, *full] if how else full, env={**os.environ, mark: "1"}, capture_output=True, text=True)
+                assert r.returncode and "owner's shell" in r.stderr and (stale / ".lonca.toml").exists(), (mark, command, how, r)
     lonca("remove", stale)
     assert "@~/lonca/AGENTS.md" in (root / AGENTS[0]).read_text().splitlines()
     assert Path(root_settings["env"]["DEJA_POLICY_FILE"]).is_file()
@@ -986,6 +1002,33 @@ def legacy_defaults(home):
             "env": {"TMPDIR": str(home / ".cache/lonca/tmp")}}
 
 
+PTY = "import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))"
+
+
+def owner_uninstall(env):
+    """Uninstall as the owner does: in a terminal, with the word typed there. Everything else stops before a change."""
+    command = ("sh", SRC / "install.sh", "--uninstall")
+    r = subprocess.run(command, env=env, capture_output=True, text=True, start_new_session=True)
+    assert r.returncode and "from the owner's shell" in r.stderr, r   # no terminal: may be detached from an agent
+    piped = ("sh", "-c", 'echo uninstall | "$1" uninstall', "sh", SRC / "bin/lonca-uninstall")   # neither stdin nor an argument answers
+    for asked in (command, (SRC / "bin/lonca-uninstall", "--prune-backups"), piped):
+        r = subprocess.run([sys.executable, "-c", PTY, *asked], env=env, input="yes\n", capture_output=True, text=True, timeout=60)
+        assert r.returncode and "nothing was removed" in r.stdout, (asked, r)
+    # a terminal nobody sits at, as a detached `script` gives: end of file is no answer
+    r = subprocess.run(["script", "-qec", shlex.join(map(str, command)), "/dev/null"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       start_new_session=True, timeout=60)
+    assert r.returncode and "nothing was removed" in r.stdout, r
+    out = run(sys.executable, "-c", PTY, *command, env=env, input="uninstall\n")
+    assert out.count("Type uninstall") == 1 and "Uninstalled Lonca and pruned migration backups." in out, out
+
+
+# $1: the throwaway home, then the command. The outer shell is the agent: it lives until the command has ended.
+CLEARED = 'env -i HOME="$1" PATH="$PATH" sh -c \'shift; "$@"\' sh "$@"; exit $?'
+DETACHED = """sh -c '(env -i HOME="$1" PATH="$PATH" HOW sh -c "sleep 1; shift; \\"\\$@\\"; echo \\$? > \\"\\$HOME/ended\\"" sh "$@" > "$1/said" 2>&1 < /dev/null &)' sh "$@"
+n=0; while [ ! -s "$1/ended" ] && [ $n -lt 100 ]; do sleep 0.2; n=$((n + 1)); done
+cat "$1/said" >&2; code=$(cat "$1/ended"); rm "$1/ended" "$1/said"; exit "$code" """
+
+
 def direct_uninstall(base):
     # A direct uninstall must clean the original polluted installation without a preceding migration.
     shipped = json.loads((SRC / "config/claude-permissions.json").read_bytes())["deny"]
@@ -1006,7 +1049,15 @@ def direct_uninstall(base):
         before = {**personal, **custom} if case == "personal-backup" else old
         settings.write_text(json.dumps(current))
         settings.with_suffix(".json.lonca-bak").write_text(json.dumps(before))
-        run("sh", SRC / "install.sh", "--uninstall", env=dict(os.environ, **fixture_home(home)))
+        env = dict(os.environ, **fixture_home(home))
+        for mark in ("LONCA_LANE", "CLAUDECODE", "CODEX_THREAD_ID"):   # a lane, a Claude session, a Codex session: refused, nothing changed
+            for command in (("sh", SRC / "install.sh", "--uninstall"), (SRC / "bin/lonca-uninstall",), (SRC / "bin/lonca-uninstall", "--prune-backups")):
+                # as it is, with the marks cleared, and detached from the agent's process tree
+                for how in (None, CLEARED, *([DETACHED.replace("HOW", "nohup"), DETACHED.replace("HOW", "setsid")] if case == "polluted" else [])):
+                    r = subprocess.run(["sh", "-c", how, "sh", home, *command] if how else command, env={**env, mark: "1"}, capture_output=True, text=True)
+                    assert r.returncode and "from the owner's shell" in r.stderr, (mark, command, how, r)
+                    assert json.loads(settings.read_bytes()) == current and (home / "lonca").is_symlink(), (mark, command, how)
+        owner_uninstall(env)
         assert json.loads(settings.read_bytes()) == (personal if case == "polluted" else {**personal, **custom}), case
 
 
@@ -1869,7 +1920,8 @@ user.write_text(re.sub(rf"(?m)^\\[mcp_servers\\.{name}(\\.env)?\\]\\n(?:(?!\\[).
     assert all("global-only-fixture" not in json.dumps(r) for r in records)
     run(script, "migrate")
     assert backups == list((home / ".local/state/lonca/migration-backups").iterdir())
-    run("sh", SRC / "install.sh", "--uninstall")
+    owner_uninstall(dict(os.environ))
+    assert not list((home / ".local/state/lonca/migration-backups").iterdir())
     assert not (explicit / ".lonca.toml").exists() and (repo / ".lonca.toml").exists()
     assert not guards.exists()
     assert all(not link.is_symlink() and target.exists() for link, target in private_links)

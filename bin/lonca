@@ -1557,9 +1557,12 @@ def main():
             print(f"lonca: cannot resolve the project of {here}: {p.stderr.strip() or p.returncode}", file=sys.stderr)
         return
     if args.command in ("init", "remove", "migrate"):
-        from lonca_registry import in_lane
-        if in_lane():
-            parser.error("ask your lead to set up the project; removal is owner-only")
+        from lonca_registry import agent_session, in_lane
+        if args.command == "init":
+            if in_lane():
+                parser.error("ask your lead to set up the project")
+        elif why := agent_session():   # judged here, not by a deny rule on the command's text: that also stops naming the command
+            parser.error(f"{args.command} is run from the owner's shell, not from an agent's session ({why})")
     if args.command == "migrate" and args.dry_run:
         migrate(args)
         return

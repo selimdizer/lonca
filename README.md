@@ -357,7 +357,7 @@ own branch. **What this guards:** mistakes and ordinary agent errors, not a lane
 ## Guards, not boundaries
 
 Lanes run as your user without a sandbox, so every guard stops a mistake or an ordinary agent error, not a lane that sets out to get
-around it. Few things are enforced: no `pkill`/`killall`, no `lonca init/remove/migrate` inside a lane, lane labels on containers.
+around it. Few things are enforced: no `pkill`/`killall`, no `lonca init` inside a lane, no `lonca remove/migrate` or uninstall in any agent's session, lane labels on containers.
 The rest are written rules. Each guard and how it is bypassed: [Guards](docs/guards.md). What counts as a security issue: [SECURITY.md](SECURITY.md).
 
 ## Lane environment
@@ -422,6 +422,14 @@ Run `lonca doctor` first, also after an upgrade: it changes nothing and prints o
 
 ```sh
 ~/lonca/install.sh --uninstall
+```
+
+Run it in your own terminal (over ssh with `ssh -t`), not in an agent's session, and type `uninstall` when it asks.
+For a script of your own that removes Lonca, give it a terminal and the word (Linux; from another machine `ssh -tt` in place of `script`):
+
+```sh
+printf 'uninstall\n' | script -qec '~/lonca/install.sh --uninstall' /dev/null
+printf 'uninstall\n' | ssh -tt myserver '~/lonca/install.sh --uninstall'
 ```
 
 Uninstall restores the registered projects, removes installed tool links and timers, and cleans up

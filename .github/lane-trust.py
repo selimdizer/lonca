@@ -74,11 +74,11 @@ def main(home):
     target.rename(file)
 
     # a killed Lonca write leaves its temporary file: the next start removes that one, never Claude's, a fresh one or a look-alike
-    mine, keep = ".claude.json.lonca-ab_12xyz", [".claude.json.tmp.97672.26078fb105d9", ".claude.json.lonca-freshone", ".claude.json.lonca-20261225.bak",
-                                               ".claude.json.lonca.bak", "x.claude.json.lonca-ab_12xyz"]
+    mine, keep = ".claude.json.lonca-tmp-ab_12xyz", [".claude.json.tmp.97672.26078fb105d9", ".claude.json.lonca-tmp-freshone", ".claude.json.lonca-20261225",
+                                               ".claude.json.lonca-tmp-20261225.bak", ".claude.json.lonca.bak", "x.claude.json.lonca-tmp-ab_12xyz"]
     for name in (mine, *keep):
         (home / name).write_text("{}")
-        if name != ".claude.json.lonca-freshone":
+        if name != ".claude.json.lonca-tmp-freshone":
             os.utime(home / name, (0, 0))
     assert trust("/repo").returncode == 0
     assert names() == sorted([".claude.json", *keep]), names()

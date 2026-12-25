@@ -14,7 +14,7 @@ BIN = Path(__file__).resolve().parents[1] / "bin"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lead_shell import lead_shell  # noqa: E402
 
-lead_shell(agents=True)   # the owner's process tree, also when a lead or a lane runs this
+lead_shell()   # the owner's process tree, also when a lead or a lane runs this
 
 HC = """#!/usr/bin/env python3
 import json, os, sys
@@ -242,6 +242,9 @@ with tempfile.TemporaryDirectory() as tmp:
     if sys.platform == "linux":
         parent = subprocess.run(["sh", "-c", 'env -u CLAUDECODE "$0" status --json --all; echo "exit $?"', BIN / "lonca"], cwd=h,
                                 env=dict(env, CLAUDECODE="1"), capture_output=True, text=True)
+        assert parent.stdout == "exit 2\n" and "owner" in parent.stderr, parent
+        shutil.copy("/bin/sh", h / "codex")   # an agent's process counts by its name, no mark needed
+        parent = subprocess.run([h / "codex", "-c", '"$0" status --json --all; echo "exit $?"', BIN / "lonca"], cwd=h, env=env, capture_output=True, text=True)
         assert parent.stdout == "exit 2\n" and "owner" in parent.stderr, parent
     json.loads(run("lonca", "status", "--json", "--all", HC_TERMINAL_ID="t2"))     # an unlabelled terminal: the owner's shell
     json.loads(run("lonca", "status", "--json", "--all", CODEX_HOME="/x"))         # a person's own setting, not a session's mark

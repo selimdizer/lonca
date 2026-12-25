@@ -46,8 +46,15 @@ def lonca_mcp_command(entry, server):
 # `gh api *merge*` denied any gh api call whose text said "merge" (a reply "merge rows by id"); the narrow
 # endpoint and mutation rules replaced it. Those, the other merge denials, the night-folder rule and the git denials
 # (push to main, force-push, branch deletion, reset --hard, git clean, hook skips) went too: they are written rules
-# now (AGENTS.md), not enforced. `lonca init` drops all of them.
+# now (AGENTS.md), not enforced. The uninstall, remove and migrate rules also denied reading or naming those commands; they refuse
+# agents themselves. `lonca init` drops all of them.
 RETIRED_DENY = {
+    "Bash(lonca migrate*)",
+    "Bash(*/lonca migrate*)",
+    "Bash(lonca remove*)",
+    "Bash(*/lonca remove*)",
+    "Bash(*lonca-uninstall*)",
+    "Bash(*install.sh*--uninstall*)",
     "Bash(*/gh pr merge*)",
     "Bash(*/merges*)",
     "Bash(*ALLOW_MAIN_PUSH*)",

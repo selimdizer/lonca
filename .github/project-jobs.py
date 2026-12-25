@@ -1980,14 +1980,28 @@ tree([(60, 61, b"A=1\\0"), (61, 60, b"A=1\\0")])
 tree([(70, 71, b"A=1\\0")])   # 71 has no entry: unreadable
 tree([(80, 81, b"A=1\\0"), (81, 1, b"XLONCA_LANE=nope\\0")])   # a name that only ends in the variable name
 tree([(90, 91, b"A=1\\0"), (91, 92, b"x"), (92, 1, b"x")])
-(fake / "91" / "environ").chmod(0)   # unreadable and ours, below the top: cannot tell, so a lane
+(fake / "91" / "environ").chmod(0)   # unreadable and ours, below the top: the owner's sshd-session, passed over
+tree([(97, 98, b"A=1\\0"), (98, 99, b"x"), (99, 1, b"LONCA_LANE=lane-x\\0CLAUDECODE=1\\0")])
+(fake / "98" / "environ").chmod(0)   # what is above it still counts
+tree([(85, 86, b"A=1\\0"), (86, 1, b"x")])
+(fake / "86" / "environ").chmod(0)
+(fake / "86" / "stat").write_text("86 (codex-exec-serv) S 1 0 0")   # an unreadable agent is known by its name (15 characters)
 tree([(95, 96, b"A=1\\0"), (96, 1, b"x")])
 (fake / "96" / "environ").chmod(0)   # unreadable and ours, the top of the chain (parent 1): not a lane
-print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95)] + [lane_ancestor(Path(sys.argv[2]) / "no-proc", 5)]))
+print(json.dumps([lane_ancestor(fake, p) for p in (50, 30, 60, 70, 80, 90, 95, 97)] + [lane_ancestor(Path(sys.argv[2]) / "no-proc", 5)]))
+from lonca_registry import agent_session
+tree([(20, 21, b"A=1\\0"), (21, 22, b"CLAUDECODE=1\\0"), (22, 1, b"A=1\\0")])   # a tool shell of an agent
+tree([(25, 26, b"A=1\\0"), (26, 27, b"A=1\\0"), (27, 1, b"A=1\\0")])
+(fake / "26" / "stat").write_text("26 (codex) S 27 0 0")   # the agent itself, no mark anywhere
+tree([(35, 1, b"A=1\\0")])   # detached: only its session leader still leads to the agent
+tree([(45, 46, b"MY_CLAUDECODE=1\\0"), (46, 1, b"A=1\\0")])   # the owner's shell
+print(json.dumps([bool(agent_session(fake, *p)) for p in ((20, 20), (25, 25), (35, 20), (45, 45), (50, 45), (90, 90), (97, 97), (85, 85))] + [lane_ancestor(fake, 20)]))
 """
     fake = home / "fakeproc"
     fake.mkdir()
-    assert json.loads(run("python3", "-c", walk, str(BIN), str(fake))) == [True, False, False, False, False, True, False, False]
+    lanes, agents = map(json.loads, run("python3", "-c", walk, str(BIN), str(fake)).splitlines())
+    assert lanes == [True, False, False, False, False, False, False, True, False], lanes
+    assert agents == [True, True, True, False, True, False, True, True, False], agents
     # an hc that does not answer is unknown, never "the terminal is gone"
     cwt, ctemp = new_lane("hung")
     hres = Path(str(home / ".cache/ai-runs/test/close-hung/result"))
