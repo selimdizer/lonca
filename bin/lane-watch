@@ -31,13 +31,14 @@ verdict ("repeated finding: change approach"). No screen text is classified. Eac
 ~/.local/state/lonca/provider-limits.json (`lonca doctor` shows it).
 A session (outside the lanes) whose agent has background shells older than STALE_HOURS gets one `STALE: …` line
 (program names and pids, never command lines) per set of root shells, in its own input (label `lonca.keep-shells` silences it).
+With `board = "files"` a lane's tasks follow its PR on GitHub: merged by hand -> done, closed without a merge -> todo (lonca_task_status).
 It also delivers the messages `tell` queued for a blocked terminal, and refreshes every project's deja scope (deja-scope --refresh).
 """
 import copy, json, os, shlex, shutil, subprocess, sys, time
 from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
-import lonca_done, lonca_inbox, lonca_stuck, lonca_secrets
+import lonca_done, lonca_inbox, lonca_stuck, lonca_secrets, lonca_task_status
 from lonca_closing import RESUMING_S, finished
 from lonca_plugins import forget as forget_plugins
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
@@ -210,7 +211,7 @@ def lane_prs(repo, branch, base):
         return []
     target = ["--base", base] if base else []
     prs = gh_pr(repo, "list", "--head", branch, *target, "--state", "all",
-                "--json", "number,headRefOid,isCrossRepository,state,mergeable,statusCheckRollup")
+                "--json", "number,headRefOid,isCrossRepository,state,mergeable,statusCheckRollup,url,closedAt")
     if not isinstance(prs, list) or any(not isinstance(p, dict) for p in prs):
         return None
     return [p for p in prs if not p.get("isCrossRepository")]
@@ -516,6 +517,16 @@ def stuck(rec):
                     save(seen, {**read_state(seen), lonca_stuck.harness_of(rec.get("agent")): {"at": time.time(), "message": sig, "lane": rec["name"]}})
 
 
+def follow_tasks(rec):
+    """Also for a lane that is closed or lost its worktree, until no PR of it is open: a PR can end long after its lane."""
+    if DRY or rec.get("task_settled") or not lonca_task_status.tasks_of(rec):
+        return
+    prs = lane_prs(rec["repo"], rec["branch"], "")   # any base: a stacked PR moves to another one when the first merges
+    over = rec.get("closed") or not os.path.isdir(rec["worktree"])
+    if prs is not None and lonca_task_status.follow(rec, prs) and over and not open_prs(prs):
+        lonca_done.update_state(rec, task_settled=True)
+
+
 def log(lines):
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     with open(LOG, "a") as f:
@@ -637,6 +648,10 @@ for _, rec in lanes:
             previous.pop("unwatched_pending", None)
             save(state_path, previous)
     rec.update(copy.deepcopy(previous))   # nested values (screen_told, nw_seen) must not be shared with `previous`, or a change never compares as one
+    try:
+        follow_tasks(rec)
+    except Exception as e:   # as with stuck(): one lane's trouble stays its own
+        log([f"tasks of {rec['name']} not followed: {type(e).__name__}: {e}"])
     if rec.get("closed"):
         continue
     cause = why = None

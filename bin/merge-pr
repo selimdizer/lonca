@@ -127,7 +127,7 @@ case $host in github.com|ssh.github.com) unset GH_HOST ;; '') ;; *) export GH_HO
 
 # GitHub answers mergeable UNKNOWN for a while after a push: read again (6 x 5 s) before judging it
 i=0; while :; do
-  info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,headRefOid,baseRefName,headRefName,isCrossRepository 2>/dev/null) || no "cannot read the PR"
+  info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,headRefOid,baseRefName,headRefName,isCrossRepository,url 2>/dev/null) || no "cannot read the PR"
   i=$((i + 1)); [ $i -lt 6 ] && printf '%s' "$info" | python3 -I -c 'import json,sys; sys.exit(json.load(sys.stdin)["mergeable"] != "UNKNOWN")' || break
   sleep 5
 done
@@ -156,7 +156,7 @@ if [ "$wait" -gt 0 ] && { [ "$required" != "[]" ] || [ "$wait_ci" != false ]; };
   rc=0; ci=$(ci_check "$wait" 2>&1) || rc=$?
   [ "$rc" != 75 ] || { echo "$me: still waiting, nothing merged (#$pr: $what not finished after ${wait}s)"; exit 75; }
   [ "$rc" = 0 ] || no "$ci"
-  info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,headRefOid,baseRefName,headRefName,isCrossRepository 2>/dev/null) || no "cannot read the PR"
+  info=$(cd "$repo" && "$GH" pr view "$pr" --json state,isDraft,mergeable,headRefOid,baseRefName,headRefName,isCrossRepository,url 2>/dev/null) || no "cannot read the PR"
   now=$(printf '%s' "$info" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["headRefOid"])')
   [ "$now" = "$head" ] || no "the PR head moved during the wait ($short -> ${now%"${now#???????}"}): check the new head and run again"
 fi
@@ -218,6 +218,8 @@ exec 8>&- 9>&-   # release both locks
 "$L/kanzo-sync" >/dev/null 2>&1 || true   # its card -> done now, not at the next timer run
 # Compare the remote branch with the merged head before cleaning up. GitHub may have already deleted it.
 branch=$(printf '%s' "$info" | python3 -I -c 'import json,sys; p=json.load(sys.stdin); print("" if p.get("isCrossRepository") else p["headRefName"])')
+url=$(printf '%s' "$info" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("url") or "")')
+[ -z "$branch" ] || [ -z "$url" ] || python3 "$L/lonca_task_status.py" merged "$repo" "$branch" "$url" || true   # with `board = "files"`: the lane's tasks -> done
 removal_safe() {
   [ "$(git -C "$1" rev-parse HEAD 2>/dev/null)" = "$local_head" ] &&
     git -C "$repo" merge-base --is-ancestor "$local_head" "$head" || {

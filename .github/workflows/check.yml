@@ -72,6 +72,8 @@ jobs:
         run: python3 .github/tasks.py
       - name: Import from Kanzo (stub export) and the nightly .lonca backup
         run: python3 .github/tasks-import.py
+      - name: Lonca's commands move a lane's tasks (board = "files"; real lane, merge-pr and lane-watch, stub hc and gh)
+        run: python3 .github/task-status.py
       - name: leads --ask (fake hc)
         run: python3 .github/leads-ask.py
       - name: leads --notice (only affected leads, FYI file, --act typed, --done folds)
@@ -293,6 +295,7 @@ jobs:
           python3 .github/lead-start.py
           python3 .github/tasks.py
           python3 .github/tasks-import.py
+          python3 .github/task-status.py
           python3 .github/gh-wait.py
           python3 .github/excalidraw.py
       - name: lonca doctor (launchd timers stubbed)

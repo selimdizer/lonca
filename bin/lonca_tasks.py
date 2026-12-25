@@ -8,7 +8,7 @@
 """
 import argparse
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -22,7 +22,7 @@ TASKS = ".lonca/tasks"
 STATUSES = ("waiting", "doing", "review", "todo", "done")   # in the order they are listed
 NUMBERED = re.compile(r"([0-9]+)(?:-.*)?\.md")
 FIELD = re.compile(r"([A-Za-z_][\w-]*):(?:\s+(.*))?")
-KNOWN = ("id", "title", "status", "priority", "tags", "url", "created")
+KNOWN = ("id", "title", "status", "priority", "tags", "url", "created", "closed_by", "unmerged")
 
 
 def title_of(value):
@@ -64,7 +64,8 @@ def parse(name, data):
     entries = [flat(line[2:]) for line in lines[log[0]:log[1]] if line.startswith("- ")] if log else []
     return {"id": value["id"], "title": title, "status": value["status"], "priority": value.get("priority") or None,
             "tags": value.get("tags", "").replace(",", " ").split(), "url": value.get("url") or None, "created": value.get("created") or None,
-            "last": entries[-1] if entries else None, "number": int(number[1]), "lines": lines, "header_end": end, "status_line": found["status"][0]}
+            "last": entries[-1] if entries else None, "number": int(number[1]), "lines": lines, "header_end": end,
+            "closed_by": value.get("closed_by", "").split(), "unmerged": value.get("unmerged", "").split(), "at": {key: i for key, (i, _) in found.items()}}
 
 
 def log_lines(lines, header_end):
@@ -91,19 +92,37 @@ def add_log(task, text):
     lines += [eol, "## Log" + eol, *entry, ""]
 
 
+def set_field(task, key, value):
+    lines, eol = task["lines"], "\r" if task["lines"][0].endswith("\r") else ""
+    if key in task["at"]:
+        lines[task["at"][key]] = f"{key}: {value}{eol}"
+    else:
+        lines.insert(task["header_end"], f"{key}: {value}{eol}")
+        task["header_end"] += 1
+
+
+def local(stamp):
+    """GitHub's and Kanzo's UTC time as the log writes it."""
+    return f"{datetime.strptime(stamp, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc).astimezone():%Y-%m-%d %H:%M}"
+
+
 @contextmanager
-def shelves(root):
-    """The task folders under the lock of `.lonca`: [(open descriptor, path)] for the open and the closed tasks."""
+def shelves(root, create=True):
+    """The task folders under the lock of `.lonca`: [(open descriptor, path)] for the open and the closed tasks. A reader passes
+    create=False and gets no `done` when nothing was closed yet."""
     with ledger_folder(root) as lonca:
-        tasks = subfolder(lonca, root / TASKS)
+        folders = []
         try:
-            done = subfolder(tasks, root / TASKS / "done")
+            folders.append((subfolder(lonca, root / TASKS, create), root / TASKS))
             try:
-                yield [(tasks, root / TASKS), (done, root / TASKS / "done")]
-            finally:
-                os.close(done)
+                folders.append((subfolder(folders[0][0], root / TASKS / "done", create), root / TASKS / "done"))
+            except FileNotFoundError:
+                if create:
+                    raise
+            yield folders
         finally:
-            os.close(tasks)
+            for fd, _ in folders:
+                os.close(fd)
 
 
 def names_in(fd):
@@ -156,14 +175,19 @@ def find(folders, ref):
     return hits[0]
 
 
-def change(root, ref, status, by, note=""):
-    """The one place that changes a task's status. The same status without a note changes nothing."""
+def update(root, ref, by, decide):
+    """The one place that changes a task's status. decide(task), under the lock, gives (status, note, {header key: value}).
+    The same status without a note, or None, changes no status."""
     with shelves(root) as folders:
         task = find(folders, ref)
-        if status != task["status"] or note.strip():
-            old = task["lines"][task["status_line"]]
-            task["lines"][task["status_line"]] = f"status: {status}" + "\r" * old.endswith("\r")
+        before = list(task["lines"])
+        status, note, fields = decide(task)
+        if status and (status != task["status"] or note.strip()):
             add_log(task, f"{by}: {status}" + (f", {note.strip()}" if note.strip() else ""))
+            fields = {**fields, "status": status}
+        for key, value in fields.items():
+            set_field(task, key, value)
+        if task["lines"] != before:
             atomic_at(task["fd"], task["path"], "\n".join(task["lines"]).encode())
         shelve(folders)
     return task["id"]
@@ -216,7 +240,7 @@ def listing(root, words, closed):
     """(tasks, broken) of a project to show; reading creates no folder."""
     if not (root / TASKS).is_dir():
         return [], []
-    with shelves(root) as folders:
+    with shelves(root, create=False) as folders:
         tasks, broken = load(folders)
     words = [word.casefold() for word in words]
     shown = [t for t in tasks if (closed or t["status"] != "done")
@@ -289,7 +313,7 @@ def main(argv):
     if action == "show":
         if not (root / TASKS).is_dir():
             parser.error(f"no tasks in {root}")
-        with shelves(root) as folders:
+        with shelves(root, create=False) as folders:
             task = find(folders, args.id)
         print(clean("\n".join(task["lines"]).replace("\r\n", "\n")).strip())
         return
@@ -298,7 +322,7 @@ def main(argv):
         from lonca_kanzo_import import import_kanzo
         return import_kanzo(root, args.board, args.dry_run)
     if action == "set":
-        print(change(root, args.id, args.status, "lonca tasks set", args.note))
+        print(update(root, args.id, "lonca tasks set", lambda task: (args.status, args.note, {})))
         return
     title = flat(args.title)
     if not title:

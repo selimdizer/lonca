@@ -8,12 +8,12 @@
   kanzo-sync set-all <status> <repo-dir> <id>...
                                    cards of a lane start (doing): one board read; a card whose board does not list the lane's repo is left alone
   kanzo-sync cards <brief-file>    the cards a brief names directly after `Card:` / `Cards:` anywhere in it, space-separated
-Human cards are left alone. Writes go through `kanzo mcp`; reads use `kanzo export`. Log: ~/.cache/ai-runs/setup/kanzo-sync.log
+Human cards are left alone, and so are projects with `board = "files"`. Writes go through `kanzo mcp`; reads use `kanzo export`. Log: ~/.cache/ai-runs/setup/kanzo-sync.log
 """
 from pathlib import Path
 from urllib.parse import urlsplit
 from kanzo_mcp import Kanzo
-from lonca_registry import names, registered, records, identity, timeout_from_env, STATE, save, state_lock
+from lonca_registry import files_board, names, registered, records, identity, timeout_from_env, STATE, save, state_lock
 import datetime, json, os, re, subprocess, sys, time
 
 DRY = "--dry-run" in sys.argv
@@ -190,7 +190,7 @@ if sys.argv[1:2] in (["set"], ["set-all"]):
             code = 1
     sys.exit(code)
 
-projects = registered()
+projects = {root: project for root, project in registered().items() if not files_board(root)}
 slugs = names(projects)
 if not slugs:
     sys.exit(0)

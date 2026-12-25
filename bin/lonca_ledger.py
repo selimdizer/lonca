@@ -38,10 +38,14 @@ def owner_project(parser, folder):
     return name, Path(root)
 
 
-def hidden_from_git(parser, root, name):
+def shown_in_git(root, name):
     ignored = subprocess.run(["git", "-C", root, "check-ignore", "-q", "--", name],
                              capture_output=True, text=True, env=dict(os.environ, LC_ALL="C"))
-    if ignored.returncode and "not a git repository" not in ignored.stderr:
+    return bool(ignored.returncode) and "not a git repository" not in ignored.stderr
+
+
+def hidden_from_git(parser, root, name):
+    if shown_in_git(root, name):
         parser.error(f"{root / name} would show in git; ask the owner or lead to run lonca init {shlex.quote(str(root))}")
 
 
@@ -78,12 +82,13 @@ def ledger_folder(root):
         os.close(fd)
 
 
-def subfolder(parent, path):
+def subfolder(parent, path, create=True):
     """The folder `path` names in the opened `parent`, as an open descriptor; made when missing, refused when it is a link."""
-    try:
-        os.mkdir(path.name, 0o700, dir_fd=parent)
-    except FileExistsError:
-        pass
+    if create:
+        try:
+            os.mkdir(path.name, 0o700, dir_fd=parent)
+        except FileExistsError:
+            pass
     return open_at(parent, path.name, os.O_RDONLY | os.O_DIRECTORY, path)
 
 

@@ -1,11 +1,10 @@
 """lonca tasks import-kanzo --board SLUG [--dry-run]: a Kanzo board's cards as task files, with their numbers. Kanzo is only read."""
-from datetime import datetime, timezone
 import json
 import re
 import subprocess
 
 from lonca_ledger import atomic_at, clean, flat
-from lonca_tasks import TASKS, add_log, file_name, load, new_text, own_prefix, parse, shelves
+from lonca_tasks import TASKS, add_log, file_name, load, local, new_text, own_prefix, parse, shelves
 
 EXPORT = "kanzo-export.json"
 ISSUE = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/issues/[0-9]+\b")
@@ -23,10 +22,6 @@ def exported(board):
     if p.returncode or len(found) != 1:
         raise ValueError(f"kanzo export gave no board {board!r}: {p.stderr.strip()[-300:] or 'not in its output'}")
     return p.stdout, found[0]
-
-
-def local(stamp):
-    return f"{datetime.strptime(stamp, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc).astimezone():%Y-%m-%d %H:%M}"
 
 
 def issue_of(card):
@@ -122,7 +117,7 @@ def import_kanzo(root, board, dry):
     if dry:
         new = cards
         if (root / TASKS).is_dir():
-            with shelves(root) as folders:
+            with shelves(root, create=False) as folders:
                 new = missing(folders)
         print(f"would write {len(new)}, already there {len(cards) - len(new)}")
         return
