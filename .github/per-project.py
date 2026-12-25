@@ -993,6 +993,33 @@ def legacy_defaults(home):
             "env": {"TMPDIR": str(home / ".cache/lonca/tmp")}}
 
 
+PTY = "import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))"
+
+
+def owner_uninstall(base, env):
+    """Uninstall as the owner does, in a terminal. An agent that runs this suite is refused by the real check of the processes above, so
+    there it is replaced in the child; CI, which no agent runs, takes the real one."""
+    sys.path.insert(0, str(SRC / "bin"))
+    from lonca_registry import agent_session
+    command = ("sh", SRC / "install.sh", "--uninstall")
+    r = subprocess.run(command, env=env, capture_output=True, text=True, start_new_session=True)
+    assert r.returncode and "from the owner's shell" in r.stderr, r   # no terminal: may be detached from an agent
+    if agent_session():
+        folder = base / "as-owner"
+        folder.mkdir(exist_ok=True)
+        (folder / "sitecustomize.py").write_text(f"import sys\nsys.path.insert(0, {str(SRC / 'bin')!r})\n"
+                                                 "import lonca_registry\nlonca_registry.agent_session = lambda: ''\n")
+        env = {**env, "PYTHONPATH": str(folder)}
+    run(sys.executable, "-c", PTY, *command, env=env)
+
+
+# $1: the throwaway home, then the command. The outer shell is the agent: it lives until the command has ended.
+CLEARED = 'env -i HOME="$1" PATH="$PATH" sh -c \'shift; "$@"\' sh "$@"; exit $?'
+DETACHED = """sh -c '(env -i HOME="$1" PATH="$PATH" HOW sh -c "sleep 1; shift; \\"\\$@\\"; echo \\$? > \\"\\$HOME/ended\\"" sh "$@" > "$1/said" 2>&1 < /dev/null &)' sh "$@"
+n=0; while [ ! -s "$1/ended" ] && [ $n -lt 100 ]; do sleep 0.2; n=$((n + 1)); done
+cat "$1/said" >&2; code=$(cat "$1/ended"); rm "$1/ended" "$1/said"; exit "$code" """
+
+
 def direct_uninstall(base):
     # A direct uninstall must clean the original polluted installation without a preceding migration.
     shipped = json.loads((SRC / "config/claude-permissions.json").read_bytes())["deny"]
@@ -1016,10 +1043,12 @@ def direct_uninstall(base):
         env = dict(os.environ, **fixture_home(home))
         for mark in ("LONCA_LANE", "CLAUDECODE", "CODEX_THREAD_ID"):   # a lane, a Claude session, a Codex session: refused, nothing changed
             for command in (("sh", SRC / "install.sh", "--uninstall"), (SRC / "bin/lonca-uninstall",), (SRC / "bin/lonca-uninstall", "--prune-backups")):
-                r = subprocess.run(command, env={**env, mark: "1"}, capture_output=True, text=True)
-                assert r.returncode and "from the owner's shell" in r.stderr, (mark, command, r)
-                assert json.loads(settings.read_bytes()) == current and (home / "lonca").is_symlink(), (mark, command)
-        run("sh", SRC / "install.sh", "--uninstall", env=env)
+                # as it is, with the marks cleared, and detached from the agent's process tree
+                for how in (None, CLEARED, *([DETACHED.replace("HOW", "nohup"), DETACHED.replace("HOW", "setsid")] if case == "polluted" else [])):
+                    r = subprocess.run(["sh", "-c", how, "sh", home, *command] if how else command, env={**env, mark: "1"}, capture_output=True, text=True)
+                    assert r.returncode and "from the owner's shell" in r.stderr, (mark, command, how, r)
+                    assert json.loads(settings.read_bytes()) == current and (home / "lonca").is_symlink(), (mark, command, how)
+        owner_uninstall(base, env)
         assert json.loads(settings.read_bytes()) == (personal if case == "polluted" else {**personal, **custom}), case
 
 
@@ -1882,7 +1911,7 @@ user.write_text(re.sub(rf"(?m)^\\[mcp_servers\\.{name}(\\.env)?\\]\\n(?:(?!\\[).
     assert all("global-only-fixture" not in json.dumps(r) for r in records)
     run(script, "migrate")
     assert backups == list((home / ".local/state/lonca/migration-backups").iterdir())
-    run("sh", SRC / "install.sh", "--uninstall")
+    owner_uninstall(base, dict(os.environ))
     assert not (explicit / ".lonca.toml").exists() and (repo / ".lonca.toml").exists()
     assert not guards.exists()
     assert all(not link.is_symlink() and target.exists() for link, target in private_links)

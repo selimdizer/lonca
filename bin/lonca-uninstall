@@ -4,14 +4,23 @@ import json
 import os
 import subprocess
 import sys
-from lonca_registry import BIN, REGISTRY, in_lane
+from lonca_registry import BIN, REGISTRY, agent_session
 from lonca_legacy import Legacy
 
+
+def no_terminal():
+    """A process that left its agent's session (setsid, or its shell has ended) has no terminal; the owner's shell has one."""
+    try:
+        os.close(os.open("/dev/tty", os.O_RDWR))
+        return ""
+    except OSError:
+        return "no terminal: a detached run can be an agent's; over ssh use `ssh -t`"
+
+
 # Judged here, where it runs, and not by a deny rule on the command's text: that also stops reading or naming this file.
-# Claude Code and Codex set these for every command they run. install.sh --uninstall stops with this script.
-agent = next((name for name in ("CLAUDECODE", "CODEX_THREAD_ID") if os.environ.get(name)), None)
-if in_lane() or agent:
-    raise SystemExit("uninstall from the owner's shell, not from an agent's session" + (f" ({agent} is set)" if agent else ""))
+# install.sh --uninstall stops with this script.
+if why := agent_session() or no_terminal():
+    raise SystemExit(f"uninstall from the owner's shell, in a terminal, not from an agent's session ({why})")
 if sys.argv[1:] == ["--prune-backups"]:
     Legacy().prune(uninstall=True)
     sys.exit(0)

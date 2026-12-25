@@ -40,25 +40,30 @@ HARNESS_CACHE = {(".codex", "cache"), (".omp", "cache"), (".omp", "agent", "cach
 LOCAL_DATA = re.compile(r"^\.env|\.db$|\.sqlite|\.pem$|\.key$", re.IGNORECASE)
 
 
-def lane_ancestor(proc=Path("/proc"), pid=None):
+def lane_ancestor(proc=Path("/proc"), pid=None, marks=("LONCA_LANE",), agents=()):
     """True when a process above `pid` (default: our parent) has LONCA_LANE in its environment: a lane that unset it
     (`env -i`) is still inside one. `proc` is the /proc to read (tests pass a fake tree).
     An ancestor of ours whose environment we may not read cannot be ruled out, so it counts as a lane; the one exception is
     the top of the chain, a process whose parent is pid 1 (`systemd --user`: not dumpable, so never readable). Entries of
     other users are not ours and are skipped. False where there is no /proc (macOS).
     This stops mistakes, not a determined agent: reparenting (setsid, nohup &, a double fork) escapes it.
-    shortcut: a Mac lane that unsets LONCA_LANE is not recognised, until the walk is done there with ps."""
+    shortcut: a Mac lane that unsets LONCA_LANE is not recognised, until the walk is done there with ps.
+    `marks`: the variables that count; `agents`: process names that count by themselves."""
     pid = os.getppid() if pid is None else pid
     for _ in range(256):   # deeper than any real tree; also ends a cyclic fake one
         if pid <= 1:
             return False
         entry = proc / str(pid)
         try:
-            parent = int((entry / "stat").read_text().rpartition(")")[2].split()[1])
+            name, _, rest = (entry / "stat").read_text(errors="replace").rpartition(")")
+            parent = int(rest.split()[1])
         except (OSError, IndexError, ValueError):
             return False   # gone meanwhile
+        if name.partition("(")[2] in agents:
+            return True
         try:
-            if b"\0LONCA_LANE=" in b"\0" + (entry / "environ").read_bytes():
+            environ = b"\0" + (entry / "environ").read_bytes()
+            if any(b"\0" + mark.encode() + b"=" in environ for mark in marks):
                 return True
         except PermissionError:
             if parent > 1 and entry.stat().st_uid == os.getuid():
@@ -71,6 +76,16 @@ def lane_ancestor(proc=Path("/proc"), pid=None):
 
 def in_lane():
     return bool(os.environ.get("LONCA_LANE")) or lane_ancestor()
+
+
+def agent_session(proc=Path("/proc"), pid=None, leader=None):
+    """What shows that a lane, a Claude Code or a Codex session runs this process, "" when nothing does. Claude Code and Codex set their
+    mark for every command they run. The session leader is walked too: `nohup … &` leaves the parents but not the session."""
+    marks, agents = ("LONCA_LANE", "CLAUDECODE", "CODEX_THREAD_ID"), ("claude", "codex")
+    if proc == Path("/proc") and (mark := next((m for m in marks if m in os.environ), None)):
+        return f"{mark} is set"
+    starts = (os.getppid() if pid is None else pid, os.getsid(0) if leader is None else leader)
+    return "a process above this one is an agent's" if any(lane_ancestor(proc, p, marks, agents) for p in starts) else ""
 
 
 def printable(text):
