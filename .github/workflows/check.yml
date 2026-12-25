@@ -48,6 +48,8 @@ jobs:
         run: python3 .github/doctor.py
       - name: lonca lead (which session it resumes, flags, permission setting, Codex, Herdr action)
         run: python3 .github/lead-start.py
+      - name: lonca excalidraw (pinned install, one canvas per project, refused origins, save, undo)
+        run: python3 .github/excalidraw.py
       - name: Survey fixes (card slug, memory group, rmtemp, lane memory cap)
         run: python3 .github/small-fixes.py
       - name: Project job boundaries
@@ -255,8 +257,13 @@ jobs:
             test -L "$H/.config/systemd/user/$job.timer"
             grep -Fx -- "--user enable --now $job.timer" "$H/systemctl.calls"
           done
+          # the canvas packages and pid files go, the neighbours stay
+          mkdir -p "$H/.local/share/lonca/excalidraw/aaaaaaaaaaaa" "$H/.local/share/lonca/excalidraw/bbbbbbbbbbbb" \
+            "$H/.local/state/excalidraw-canvas" "$H/.local/share/other" "$H/.local/state/other"
           install_fixture --uninstall
           test ! -e "$H/.local/bin/lane" && test ! -e "$H/.local/bin/lane-done"
+          test ! -e "$H/.local/share/lonca" && test ! -e "$H/.local/state/excalidraw-canvas"
+          test -d "$H/.local/share/other" && test -d "$H/.local/state/other"
   macos-smoke:
     # Off for pull requests and pushes: hosted macOS runners often take very long to start, which held up every merge.
     # A weekly run and a manual run (Actions > check > Run workflow) still catch macOS breakage.
@@ -284,6 +291,7 @@ jobs:
           python3 .github/lead-start.py
           python3 .github/tasks.py
           python3 .github/gh-wait.py
+          python3 .github/excalidraw.py
       - name: lonca doctor (launchd timers stubbed)
         run: python3 .github/doctor.py
       - name: Shims, merge gate and terminal messaging
