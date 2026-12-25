@@ -113,6 +113,10 @@ def main():
         state("blocked")                      # a caller that asks again itself (lane-watch) is told it was not delivered
         kept = subprocess.run([BIN / "tell", "t1", "READY: x"], env=dict(env, LONCA_TELL_QUEUE="0"), text=True, capture_output=True)
         assert kept.returncode != 0 and "not queued" in kept.stderr and not queued() and typed()[-1] == "DONE: b", kept
+        for answer, marked in (("hang", "READY: x"), ("ok", "[repeat?] READY: x"), ("ok", "READY: x")):   # typed but not answered: its next try says so, once
+            state(answer)
+            again = subprocess.run([BIN / "tell", "t1", "READY: x"], env=dict(env, LONCA_TELL_QUEUE="0", LONCA_HC_TIMEOUT="1.5"), text=True, capture_output=True)
+            assert (again.returncode == 0) == (answer == "ok") and typed()[-1] == marked and not queued(), (answer, again, typed())
         state("needs_target")                 # any other hc error is reported, not retried, not queued
         bad = tell("t1", "x")
         assert bad.returncode != 0 and "needs_target" in bad.stderr and not queued(), bad

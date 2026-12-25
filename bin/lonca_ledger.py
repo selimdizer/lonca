@@ -97,7 +97,9 @@ def open_at(folder, name, flags, shown):
         return os.open(name, flags | os.O_NOFOLLOW, 0o600, dir_fd=folder)
     except OSError as error:
         if error.errno in (errno.ELOOP, errno.ENOTDIR):
-            raise ValueError(f"refusing symlink: {shown}") from None
+            # O_DIRECTORY fails the same way on a link and on a file
+            is_file = error.errno == errno.ENOTDIR and not stat.S_ISLNK(os.lstat(name, dir_fd=folder).st_mode)
+            raise ValueError(f"{'expected a folder' if is_file else 'refusing symlink'}: {shown}") from None
         raise
 
 

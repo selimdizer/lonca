@@ -32,7 +32,9 @@ def words(content):
 def automatic(text, origin, meta):
     """True or False for what started the turn, None when the entry starts none. A prompt that a cron or /loop fired has no text of
     its own to know it by: Claude Code marks it isMeta with `turnOrigin: scheduled`."""
-    text = (text or "").lstrip()
+    if text is None:   # a tool result, whatever started the turn it is in
+        return None
+    text = text.lstrip()
     if text.startswith(AUTO) or origin in ("task-notification", "peer", "scheduled"):
         return True
     if not text or meta or text.startswith(("<command-", "<local-command", "[Request interrupted", "Caveat:")):

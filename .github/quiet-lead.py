@@ -127,6 +127,8 @@ def triage(home, env):
     tell("t5", PAUSED)
     for _ in range(2):
         assert PAUSED in inbox(HC_TERMINAL_ID="t5")
+    said = subprocess.run([BIN / "lonca", "inbox"], env={**env, "HC_TERMINAL_ID": "t5"}, cwd=home, text=True, capture_output=True).stderr
+    assert "not marked read" in said and "outside the sandbox" in said, said   # a lead in a sandbox cannot see its own terminal's process
     inbox(cwd=home / "other", ok=False, HC_TERMINAL_ID="t5")
     assert PAUSED in inbox(HC_TERMINAL_ID="t1") and PAUSED not in inbox(HC_TERMINAL_ID="t1")
     assert PAUSED in inbox("--all", HC_TERMINAL_ID="t1") and PAUSED in inbox("--all", HC_TERMINAL_ID="t1", cwd=home / "other")   # its own, wherever its shell is
@@ -200,7 +202,7 @@ def triage(home, env):
 def ready_rounds(home):
     """lane-watch's ready(): held once while a fix round runs, a wake when the round ended on the same head."""
     src = (BIN / "lane-watch").read_text()
-    sent, delivers = [], [0]
+    sent, delivers, lead_is = [], [0], ["blocked"]
     pr = {"number": 5, "headRefOid": "abcdef1234", "state": "OPEN"}
 
     def run(cmd, **kw):
@@ -209,7 +211,8 @@ def ready_rounds(home):
             return types.SimpleNamespace(returncode=delivers[0])
         return types.SimpleNamespace(returncode=0)   # merge-pr --dry-run passes
     scope = {"__file__": str(BIN / "lane-watch"), "os": os, "subprocess": types.SimpleNamespace(run=run), "shlex": shlex, "DRY": False, "HERE": str(BIN), "print": lambda *a: None,
-             "log": lambda lines: None, "lead_of": lambda rec: "t1", "time": time, "lane_prs": lambda *a: [pr], "open_prs": lambda prs: prs, "gh_pr": lambda *a: pr}
+             "log": lambda lines: None, "lead_of": lambda rec: "t1", "time": time, "lane_prs": lambda *a: [pr], "open_prs": lambda prs: prs, "gh_pr": lambda *a: pr,
+             "hc_term": lambda n: ({"state": "live", "status": lead_is[0]}, True)}
     exec(src[src.index("ROUND_HOLD ="):src.index("\ndef check_unrun(")], scope)
     import lonca_inbox
     from lonca_inbox import informational
@@ -219,7 +222,8 @@ def ready_rounds(home):
     (home / "a.verify.md").write_text("VERDICT: PASS\nHEAD: abcdef1234\n")
     rec = {"repo": str(home), "branch": "b", "name": "lane-a", "result": str(result), "round_at": result.stat().st_mtime + 5}
     scope["ready"](rec); scope["ready"](rec)
-    assert len(sent) == 1 and sent[0].startswith("READY (fix round running): ") and informational(sent[0]) == "ready-in-fix-round", sent
+    assert len(sent) == 1 and sent[0].startswith("READY (fix round running): ") and informational(sent[0]) == "ready-in-fix-round", sent   # its inbox takes it, a dialog or not
+    lead_is[0] = "idle"
     # the round ends without a report: the lane was paused, or the hold ran out. The lead is told then, once
     for ended in ({"paused": True}, {"round_at": time.time() - scope["ROUND_HOLD"] - 5}):
         told, r = len(sent), {**rec, **ended}
@@ -250,22 +254,24 @@ def ready_rounds(home):
 
 def blocked_lead(home, env):
     """What lane-watch tells a blocked lead is told to the lead that replaces it: READY, STUCK, CHECK and UNWATCHED are marked only
-    once typed, and wait in no queue that is bound to the old terminal."""
+    once typed, and wait in no queue that is bound to the old terminal. The costly checks behind READY and CHECK wait with them."""
     src = (BIN / "lane-watch").read_text()
     lead = {"address": "t1", "created_ms": 11, "status": "blocked", "foreground": {"pid": 5}, "labels": {}}
-    (home / "terms.json").write_text(json.dumps({"t1": lead, "t2": {**lead, "address": "t2", "created_ms": 12, "status": "idle"}}))
+    leads = {"t1": lead, "t2": {**lead, "address": "t2", "created_ms": 12, "status": "idle"}}
+    (home / "terms.json").write_text(json.dumps(leads))
     pr = {"number": 7, "headRefOid": "fedcba4321", "state": "OPEN"}
-    lead_now = ["t1"]
+    lead_now, lane_status, costly = ["t1"], ["blocked"], []
 
     def run(cmd, **kw):
         if str(cmd[0]).endswith("tell"):
             return subprocess.run(cmd, capture_output=True, env={**env, **{k: v for k, v in kw["env"].items() if k.startswith("LONCA_TELL")}})
+        costly.append("merge-pr --dry-run")
         return types.SimpleNamespace(returncode=0)
     state = home / "watch.json"
     scope = {"__file__": str(BIN / "lane-watch"), "os": os, "subprocess": types.SimpleNamespace(run=run), "shlex": shlex, "DRY": False, "HERE": str(BIN), "print": lambda *a: None,
              "log": lambda lines: None, "lead_of": lambda rec, project_root=None: lead_now[0], "time": time, "lane_prs": lambda *a: [pr], "open_prs": lambda prs: [], "gh_pr": lambda *a: pr,
-             "lru_cache": lambda **k: lambda f: f, "hc_term": lambda n: ({"state": "live", "status": "blocked", "labels": {"lonca.run": "/t"}}, True), "hc_call": lambda *a: (1, "", ""),
-             "watch_literals": lambda p: [], "lonca_done": types.SimpleNamespace(line=lambda rec: "OK"), "lane_watch_path": lambda rec: state}
+             "lru_cache": lambda **k: lambda f: f, "hc_term": lambda n: (leads.get(n) or {"state": "live", "status": lane_status[0], "labels": {"lonca.run": "/t"}}, True), "hc_call": lambda *a: (1, "", ""),
+             "watch_literals": lambda p: [], "lonca_done": types.SimpleNamespace(line=lambda rec: costly.append("lane-done check") or "OK"), "lane_watch_path": lambda rec: state}
     import lonca_registry
     import lonca_stuck
     scope.update(lonca_stuck=lonca_stuck, **{k: getattr(lonca_registry, k) for k in ("save", "read_state", "state_lock", "STATE")})
@@ -280,15 +286,18 @@ def blocked_lead(home, env):
     rec = {"repo": str(home), "branch": "b", "name": "lane-b", "result": str(result), "worktree": str(home), "temp": "/t", "agent": "x", "start_head": "a",
            "project": str(home), "owner_marker_unresolved": False}
     kinds = {"READY": lambda: (scope.update(open_prs=lambda prs: prs), scope["ready"](rec)), "STUCK": lambda: scope["stuck"](rec),
-             "CHECK": lambda: (scope.update(hc_term=lambda n: ({"state": "live", "status": "idle"}, True)), scope["check_unrun"](rec)),
+             "CHECK": lambda: (lane_status.__setitem__(0, "idle"), scope["check_unrun"](rec)),
              "UNWATCHED": lambda: scope["report_unwatched"](rec)}
     typed = lambda: [json.loads(l) for l in (home / "typed").read_text().splitlines()]
     for kind, watch in kinds.items():
         lead_now[0], before = "t1", len(typed())
         watch()
         assert len(typed()) == before and not list((home / ".cache/ai-runs/setup/tell-queue").glob("*")), kind
+        assert not costly, (kind, costly)
         lead_now[0] = "t2"   # the terminal was replaced
         watch(); watch()
+        assert len(costly) == (kind in ("READY", "CHECK")), (kind, costly)
+        costly.clear()
         new = typed()[before:]
         assert len(new) == 1 and new[0][0] == "t2" and new[0][1].split("] ", 1)[1].startswith(f"{kind}: "), (kind, new)
 
@@ -456,6 +465,7 @@ def stats(home, env):
     # a prompt that a cron or /loop fired reads like typed text; the fields are those of a real one (Claude Code 2.1.355)
     fired = {**owner, "isMeta": True, "promptSource": "system", "wakeupSource": "schedule_wakeup", "scheduledTaskId": "51dc58dc", "turnOrigin": "scheduled"}
     write("c.jsonl", lead, {**owner, "turnOrigin": "human"}, reply("m10", "2026-12-23", 0), fired, reply("m11", "2026-12-23", 0),
+          {**result, "turnOrigin": "scheduled"}, reply("m13", "2026-12-23", 0),   # a tool result opens no turn, whatever started the one it is in
           {**owner, "isMeta": True, "turnOrigin": "human"}, reply("m12", "2026-12-23", 0))
     write("b.jsonl", {"type": "agent-setting", "agentSetting": "lonca:implementer"}, reply("m9", "2026-12-20", 9_000_000))   # a lane
 
@@ -466,8 +476,8 @@ def stats(home, env):
     rows = {l.split()[0]: l.split()[1:] for l in run("leads", "--since", "2026-12-01").splitlines()}
     # $/MTok of opus-5-6: write 5m 5, write 1h 8, read 0.2, output 20
     assert rows["2026-12-20"] == ["1", "0", "1", "20.20"] and rows["2026-12-21"] == ["1", "1", "3", "15.00"] and rows["2026-12-22"] == ["2", "1", "3", "0.00"], rows
-    assert rows["2026-12-23"] == ["2", "1", "3", "0.00"], rows   # a skill's own text opens no turn
-    assert rows["total"] == ["6", "3", "10", "35.20"] and "\x1b" not in run("leads", "--since", "2026-12-01")
+    assert rows["2026-12-23"] == ["2", "1", "4", "0.00"], rows   # a skill's own text opens no turn
+    assert rows["total"] == ["6", "3", "11", "35.20"] and "\x1b" not in run("leads", "--since", "2026-12-01")
     assert "2026-12-20" not in run("leads", "--since", "2026-12-21")
     run("leads", "--since", "yesterday", ok=False)
 

@@ -230,6 +230,12 @@ def unreported(rec):
     return os.stat(rec["result"]).st_mtime <= rec.get("round_at", 0)
 
 
+def dialog_open(lead):
+    """`tell` types nothing into this lead now, so a costly check for it would only run again next time."""
+    status = hc_term(lead)[0].get("status")
+    return (status.get("state") if isinstance(status, dict) else status) == "blocked"
+
+
 def ready(rec):
     """Tell the lead once per head when the lane's PR passes merge-pr --dry-run (checkers write files, nobody else looks)."""
     repo, branch, lead = rec.get("repo"), rec.get("branch"), lead_of(rec)
@@ -252,6 +258,8 @@ def ready(rec):
     except OSError:
         return
     if not any(len(j) >= 7 and head.startswith(j) for j in judged):
+        return
+    if not fixing and dialog_open(lead):   # a held one is not typed: the inbox takes it
         return
     here = os.path.dirname(os.path.realpath(__file__))
     if subprocess.run([os.path.join(here, "merge-pr"), "--dry-run", repo, str(pr["number"]), run_dir, lane],
@@ -297,7 +305,7 @@ def check_unrun(rec):
         if head and any(lonca_done._git(wt, "merge-base", "--is-ancestor", head, tip) is not None for tip in merged):
             return   # merged but the worktree is still kept; a new commit or PR can reopen the lane
     lead = lead_of(rec)
-    if not lead or any(c < " " for c in rec["name"] + rec["result"]):
+    if not lead or any(c < " " for c in rec["name"] + rec["result"]) or dialog_open(lead):
         return
     msg = f"CHECK: {rec['name']} — {lonca_done.line(rec)} (backstop: the lane did not run lane-done). Report: {rec['result']}"
     current = read_state(lane_watch_path(rec))
