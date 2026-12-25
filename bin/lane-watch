@@ -205,14 +205,19 @@ def gh_pr(repo, *args):
         return None
 
 
-@lru_cache(maxsize=None)
 def lane_prs(repo, branch, base):
-    """One snapshot per tick, shared by READY, STUCK and the CHECK backstop. None means the lookup failed."""
+    """The branch's PRs into `base`, or into any with "". None means the lookup failed."""
     if not branch or base == "-" or not os.path.isdir(repo or ""):
         return []
-    target = ["--base", base] if base else []
-    prs = gh_pr(repo, "list", "--head", branch, *target, "--state", "all",
-                "--json", "number,headRefOid,isCrossRepository,state,mergeable,statusCheckRollup,url,createdAt,closedAt")
+    prs = branch_prs(repo, branch)
+    return [p for p in prs if p.get("baseRefName") == base] if prs and base else prs
+
+
+@lru_cache(maxsize=None)
+def branch_prs(repo, branch):
+    """One snapshot per tick, shared by READY, STUCK, the CHECK backstop and the tasks."""
+    prs = gh_pr(repo, "list", "--head", branch, "--state", "all",
+                "--json", "number,headRefOid,baseRefName,isCrossRepository,state,mergeable,statusCheckRollup,url,createdAt,closedAt")
     if not isinstance(prs, list) or any(not isinstance(p, dict) for p in prs):
         return None
     return [p for p in prs if not p.get("isCrossRepository")]
@@ -537,7 +542,11 @@ def follow_tasks(rec):
             settled = "stopped"
         elif not lonca_task_status.closed_without_pr(rec):
             return
-    lonca_done.update_state(rec, task_settled=settled)
+    path = lane_watch_path(rec)
+    with state_lock(path):
+        state = read_state(path)
+        if all(state.get(k) == rec.get(k) for k in ("closed", "task_settled", "resuming_at", "resumed_at")):   # not resumed while GitHub answered
+            save(path, {**state, "task_settled": settled})
 
 
 def log(lines):

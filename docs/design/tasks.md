@@ -102,7 +102,7 @@ One function in `lonca_tasks.py` makes every change. The commands below call it 
 | Event | Written by | New status |
 |---|---|---|
 | Lane started | `lane`, once its terminal runs | `doing` |
-| Lane asks or is blocked | `tell`, for a lane's message that starts with `QUESTION:` or `BLOCKED:`; `lane-done`, for an outcome that starts with "blocked" | `waiting`, with the message in the log |
+| Lane asks or is blocked | `tell`, for a lane's message to its lead that starts with `QUESTION:` or `BLOCKED:`, once delivered or queued; `lane-done`, for an outcome that starts with "blocked" | `waiting`, with the message in the log |
 | Lead answers | `tell` to that lane, or `lane --resume` | `review` when it has an open PR, else `doing` |
 | PR opened | `lane-done`, at DONE; `lane-watch` within 10 minutes if the lane is still running | `review`, with the PR in `url` |
 | PR merged | `merge-pr`, right after the merge | `done` |

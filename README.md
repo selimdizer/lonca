@@ -411,7 +411,7 @@ the task. Lonca's commands then keep the status, and `kanzo-sync` skips the proj
 | Event | New status |
 |---|---|
 | `lane` started the lane's terminal | `doing` |
-| The lane sent `QUESTION:` or `BLOCKED:` with `tell`, or a DONE that starts with "blocked" | `waiting`, with the message in the log |
+| The lane sent `QUESTION:` or `BLOCKED:` to its lead with `tell` (once it is delivered or queued), or a DONE that starts with "blocked" | `waiting`, with the message in the log |
 | You or the lead answered with `tell`, or resumed the lane | `review` when its PR is open, else `doing` |
 | Someone answered in the lane's own terminal, and it has worked for 10 minutes since | the same, from `lane-watch` |
 | The lane's PR is open: at its DONE, or when `lane-watch` sees a new one | `review`, with the PR in `url` (another link there stays) |
