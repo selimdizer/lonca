@@ -17,7 +17,7 @@ lead_shell()
 BIN = Path(__file__).resolve().parents[1] / "bin"
 STUBS = {
     "hc": '#!/bin/sh\n[ ! -e "$HOME/hc.down" ] || exit 1\ncase "$1" in ls) cat "$HOME/hc.json" ;; *) exit 3 ;; esac\n',
-    "gh": '#!/bin/sh\n[ ! -e "$HOME/gh.down" ] || exit 1\ncase "$1 $2" in "pr list") cat "$HOME/prs.json" ;; *) exit 1 ;; esac\n',
+    "gh": '#!/bin/sh\n[ ! -e "$HOME/gh.down" ] || exit 1\ncase "$*" in "pr list --state open --limit 1000 "*) [ ! -e "$HOME/open.down" ] || exit 1; cat "$HOME/open.json" ;; "pr list "*) cat "$HOME/prs.json" ;; *) exit 1 ;; esac\n',
     "docker": '#!/bin/sh\n[ ! -e "$HOME/docker.down" ] || exit 1\nexit 0\n',
 }
 
@@ -122,6 +122,16 @@ with tempfile.TemporaryDirectory() as tmp:
                                 ("has-worktree", "MERGED", 2), ("being-checked", "MERGED", 2)):
         prs.append(pr(branch, state, days))
     (h / "prs.json").write_text(json.dumps(prs))
+    lane("open-old", watch=closed)          # its open PR is older than the newest ones `gh pr list` gives
+    lane("forged-copy", watch=closed, check_of="nobody")   # a lane that writes code is no checker's copy, whatever its record says
+    (h / "open.json").write_text(json.dumps([p for p in prs if p["state"] == "OPEN"] + [pr("open-old", "OPEN", 0), pr("forged-copy", "OPEN", 0)]))
+    lane("reporter", watch=closed)          # the owner has not seen what it wrote: its name is shown as a lane's only while it has a record
+    gone.add("told")
+    lane("told", watch=closed)
+    (shop / ".lonca").mkdir()
+    digest = shop / ".lonca/digest.jsonl"
+    digest.write_text("".join(json.dumps({"id": f"D-{n}", "at": "2026-12-24 10:00", "kind": "result", "by": by, "text": "42 passed", **more}) + "\n"
+                              for n, (by, more) in enumerate([("reporter", {}), ("told", {"shown": "2026-12-24 11:00"})], 1)))
     (h / "hc.json").write_text(json.dumps({"terminals": [{"name": "running", "address": "t5", "state": "live", "cwd": str(h), "labels": {}}]}))
 
     # A lane whose task is not settled keeps its record: lane-watch moves the task from it.
@@ -131,6 +141,11 @@ with tempfile.TemporaryDirectory() as tmp:
     gone.add("task-settled")
     kept = set(records) - gone
 
+    for folder in (shop, tasks):
+        (folder / ".git/info/exclude").write_text(".lonca\n")
+    texts = {name: file.read_text() for name, file in records.items()}
+    watches = {name: registry.read_state(registry.lane_watch_path(json.loads(text))) for name, text in texts.items()}
+
     # A source that does not answer proves nothing.
     for source in ("hc", "gh", "docker"):
         (h / f"{source}.down").touch()
@@ -139,10 +154,10 @@ with tempfile.TemporaryDirectory() as tmp:
         if source == "hc":
             assert left() == set(records)
         (h / f"{source}.down").unlink()
-        for name in set(records) - left():   # what needs no answer of this source may go; put it back for the next one
-            file = records[name]
-            assert source != "gh" or name in ("read-done", "orphan-check-verifier-2b"), (source, name)
-            assert source != "docker" or name in ("read-done", "orphan-check-verifier-2b"), (source, name)
+        if source == "gh":   # only what needs no answer of it went; Docker's turn finds nothing more
+            assert set(records) - left() == {"read-done", "orphan-check-verifier-2b"}, set(records) - left()
+        if source == "docker":
+            assert "merged" in left()
     before = files()
     said = cleanup("--dry-run")
     assert files() == before and all(f"would remove lane record {records[name]}" in said for name in left() - kept), said
@@ -157,25 +172,29 @@ with tempfile.TemporaryDirectory() as tmp:
         assert p.returncode == code and "Traceback" not in p.stderr, p
         return p.stdout + p.stderr
 
-    waiting = left()
-    said = cleanup()
-    assert left() == waiting and f"lane record {records['merged']} kept" in said and "would show in git" in said, said
-    for folder in (shop, tasks):
-        (folder / ".git/info/exclude").write_text(".lonca\n")
-        assert not (folder / ".lonca").exists()
-    (shop / ".lonca").mkdir()
-    (shop / ".lonca/lanes-archive").write_text("in the way")
+    (h / "open.down").touch()
     cleanup()
-    assert left() & waiting == waiting - {"task-settled"} and records["merged"].exists(), "another project's archive works on"
-    (shop / ".lonca/lanes-archive").unlink()
-    texts = {name: records[name].read_text() for name in waiting if records[name].exists()}
-    watches = {name: registry.read_state(registry.lane_watch_path(json.loads(text))) for name, text in texts.items()}
+    assert records["merged"].exists(), "the open PRs could not be read"
+    (h / "open.down").unlink()
+    waiting, folder = left(), shop / ".lonca/lanes-archive"
+    (shop / ".git/info/exclude").write_text("")
+    said = cleanup()
+    assert left() == waiting - {"task-settled"}, "another project's archive works on"
+    assert f"lane record {records['merged']} kept" in said and "would show in git" in said, said
+    (shop / ".git/info/exclude").write_text(".lonca\n")
+    waiting = left()
+    folder.rename(h / "aside")
+    folder.write_text("in the way")
+    said = cleanup()
+    assert left() == waiting and f"lane record {records['merged']} kept" in said, said
+    folder.unlink()
+    (h / "aside").rename(folder)
 
     said = cleanup()
     assert left() == kept, (left() - kept, kept - left())
     assert f"removed lane record {records['merged']}" in said, said
     entries = {e["name"]: e for e in lines()}
-    assert len(entries) == len(lines()) and set(entries) == set(texts) - kept, entries.keys()
+    assert len(entries) == len(lines()) and set(entries) == set(texts) - kept - {"task-settled"}, entries.keys()
     assert all(e["record"] == texts[name] and e["watch"] == watches[name] and e["removed"] for name, e in entries.items())
     assert (entries["merged"]["branch"], entries["merged"]["result"]) == ("merged", str(records["merged"])[:-len(".lane.json")])
     assert [e["name"] for e in lines(tasks)] == ["task-settled"]
@@ -225,11 +244,23 @@ with tempfile.TemporaryDirectory() as tmp:
     before = files()
     assert "lane record" not in cleanup() and files() - before == set() and before - files() == set(), "a second run does nothing"
 
-    # A run folder whose records are all gone still ends after 30 unused days.
+    # Once its item was shown, or when the digest cannot be read.
+    text = digest.read_text()
+    digest.unlink()
+    digest.symlink_to(h / "elsewhere")
+    cleanup()
+    assert records["reporter"].exists()
+    digest.unlink()
+    digest.write_text(text.replace('"text"', '"shown": "2026-12-24 11:00", "text"', 1))
+    cleanup()
+    assert not records["reporter"].exists()
+
+    # A run folder whose records are all gone still ends after 30 unused days; not one that was made again after its lane began.
     lane("last", run="day0", watch=closed)
+    lane("remade", run="day9", watch=closed, run_id=[1, 1])
     folder = records["last"].parent
     cleanup()
-    assert "last" not in left() and folder.is_dir()
+    assert not {"last", "remade"} & left() and folder.is_dir()
     ages = "import os, sys; sys.path.insert(0, sys.argv.pop(1)); import runpy, time; now = time.time; time.time = lambda: now() + 40 * 86400; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
 
     def later():
@@ -238,7 +269,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return p.stdout
 
     later()
-    assert not folder.exists() and reports.is_dir()
+    assert not folder.exists() and reports.is_dir() and records["remade"].parent.is_dir()
     # That sweep also takes records that were kept until then: archived first, or the folder stays.
     lane("swept", run="day2", watch=closed)
     (h / "gh.down").touch()

@@ -7,7 +7,7 @@ to change the default 48-hour temp age.
 wait), with every other check. Of the lanes it removes it also clears containers, lane branch, temp folder and check copies;
 nothing of lanes it keeps, and no network, temp, run or Go cache sweep.
 """
-import fcntl, json, os, re, shutil, stat, subprocess, sys, time
+import fcntl, functools, json, os, re, shutil, stat, subprocess, sys, time
 from collections import deque
 from contextlib import closing
 from pathlib import Path
@@ -19,6 +19,7 @@ from lonca_legacy import Legacy
 from lonca_plugins import forget as forget_plugins
 from lonca_task_status import began, tasks_of
 from lonca_lane_archive import archive
+from lonca_ledger import DIGEST, digest_rows, read
 from lonca_registry import DEFAULT_TMPDIR, RUN_ROOT, STATE, registered, records, resources, identity, names, forget_resource, remember
 from lonca_registry import read_state, save, state_lock, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
@@ -245,15 +246,36 @@ def remote_branches(repo):
 
 
 def prs_for_repo(repo):
-    """The repo's own PRs; None when gh cannot say."""
+    """The repo's own PRs: the newest 3000 and every open one; None when gh cannot say."""
     if not shutil.which("gh"):
         return None
-    result = run("gh", "pr", "list", "--state", "all", "--limit", "3000",
-                 "--json", "headRefName,headRefOid,baseRefName,number,state,isCrossRepository,url,closedAt", cwd=repo)
+    found = []
+    for state, limit in (("all", 3000), ("open", 1000)):
+        result = run("gh", "pr", "list", "--state", state, "--limit", str(limit),
+                     "--json", "headRefName,headRefOid,baseRefName,number,state,isCrossRepository,url,closedAt", cwd=repo)
+        try:
+            listed = json.loads(result.stdout) if result.returncode == 0 else None
+            if listed is None or state == "open" and len(listed) >= limit:   # at the limit an open one may be missing
+                return None
+            found += [p for p in listed if p.get("isCrossRepository") is False and p not in found]
+        except (ValueError, TypeError, AttributeError):
+            return None
+    return found
+
+
+@functools.lru_cache(maxsize=None)
+def unshown_authors(root):
+    """Who wrote the digest items the owner has not seen; None when the digest cannot be read. An author is shown as a lane only while
+    the lane has a record."""
     try:
-        return [p for p in json.loads(result.stdout) if p.get("isCrossRepository") is False] if result.returncode == 0 else None
-    except (ValueError, TypeError, AttributeError):
+        return {item["by"] for _, item in digest_rows(read(Path(root) / DIGEST)) if item and not item.get("shown")}
+    except (OSError, ValueError):
         return None
+
+
+def author_unshown(rec):
+    authors = unshown_authors(rec["project"])
+    return authors is None or rec["name"] in authors
 
 
 def ancestor(repo, head, tip):
@@ -547,9 +569,9 @@ RECORD_REST = 86400   # seconds a lane must be over: lane-watch, merge-pr and ka
 def prune_records():
     """Remove the records of lanes that are over: nothing of the lane is left on this machine, its lead knows, and its PR merged or was
     closed, or it never had one. A lane that can still be resumed stays (an open PR; paused without a PR of its own that ended), and so
-    does one whose task or containers still need the record. A checker's copy goes with its lane. What cannot be answered keeps the
-    record. The record goes to the project's archive first (lonca_lane_archive.py). The report stays: its run folder ends in the sweep below.
-    shortcut: prs_for_repo reads the newest 3000 PRs, page through them when a lane's PR can stay open for longer than that."""
+    does one whose task, containers or unshown digest item still need the record. A checker's copy goes with its lane. What cannot be
+    answered keeps the record. The record goes to the project's archive first (lonca_lane_archive.py). The report stays: its run folder
+    ends in the sweep below."""
     terminals, known = hc_terminals()
     if not known:
         say("lane records kept: hc is missing or did not answer")
@@ -558,13 +580,16 @@ def prune_records():
     limit = now - RECORD_REST
     prs = {}
 
+    def is_copy(rec):   # `base` is pinned, `check_of` is only what the record says
+        return rec["base"] == "-" and bool(rec.get("check_of"))
+
     def over(rec, state):
         report = os.stat(rec["result"]) if os.path.exists(rec["result"]) else None
         times = [rec.get("started", 0), *(state.get(k) or 0 for k in ("closed_at", "resumed_at", "resuming_at", "round_at", "restored_at")), report.st_mtime if report else 0]
         if (rec["name"] in running or max(times) > limit or os.path.lexists(rec["temp"])
-                or rec["worktree"] != rec["repo"] and os.path.lexists(rec["worktree"])):
+                or rec["worktree"] != rec["repo"] and os.path.lexists(rec["worktree"]) or author_unshown(rec)):
             return False
-        if rec.get("check_of"):
+        if is_copy(rec):
             return True
         if not (state.get("closed") or report and report.st_size or state.get("notified_causes") or state.get("notified")):
             return False   # it stopped without a report and lane-watch has not told a lead yet
@@ -588,7 +613,7 @@ def prune_records():
     ended = {file for file, rec, state in rows if over(rec, state)}
     checked = {(rec["project"], rec["check_of"]) for file, rec, _ in rows if rec.get("check_of") and file not in ended}
     ended -= {file for file, rec, _ in rows if (rec["project"], rec["name"]) in checked}   # its checker's copy is removed through this record
-    stay = {(rec["project"], rec["name"]) for file, rec, _ in rows if not rec.get("check_of") and file not in ended}
+    stay = {(rec["project"], rec["name"]) for file, rec, _ in rows if not is_copy(rec) and file not in ended}
     ended -= {file for file, rec, _ in rows if (rec["project"], rec.get("check_of")) in stay}
     for file, rec, state in rows:
         if file not in ended:
@@ -602,7 +627,8 @@ def prune_records():
                 if read_state(watch) != state:
                     continue   # resumed or closed meanwhile: look again next run
                 archive(rec["project"], file, rec)
-                remember(rec["project"], "run", file.parent)
+                if rec.get("run_id") == identity(file.parent):   # not a folder made again at that path: the sweep leaves it alone
+                    remember(rec["project"], "run", file.parent)
                 file.unlink()
                 forget_resource(rec["project"], "lane", file)
                 forget_resource(rec["project"], "watch", rec["temp"])
@@ -625,7 +651,7 @@ for folder, members in runs.items():
             or any(rec.get("run_id") != identity(folder) or rec.get("base") != "-" and Path(rec["worktree"]).exists() for rec in members)
             or set(folder.glob("*.lane.json")) != {Path(rec["result"] + ".lane.json") for rec in members}):
         continue
-    if safe_to_sweep(folder, 30 * 24):
+    if safe_to_sweep(folder, 30 * 24) and not any(author_unshown(rec) for rec in members):
         if not DRY:
             try:
                 for rec in members:

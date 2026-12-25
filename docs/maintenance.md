@@ -67,7 +67,7 @@ Git removes each deleted worktree's metadata. Cleanup preserves the records of m
 
 A lane's record (`<report>.lane.json` in its run folder, with its registration and watch state) goes in the same `ai-cleanup` run, a day after the lane ended: its PR merged or was closed, or it never had one; its worktree, temp folder and terminal are gone; and it was closed, wrote its report, or its lead was told that it stopped. A checker's copy goes with its lane.
 
-A record stays while the lane has an open PR, is paused and can be resumed, or still has a task or containers to settle, and also when `gh`, `hc` or Docker does not answer. Reports stay until their run folder has been unused for 30 days. `lonca cleanup-merged` removes no records.
+A record stays while the lane has an open PR, is paused and can be resumed, still has a task or containers to settle, or wrote a digest item you have not seen, and also when `gh`, `hc`, Docker or the digest cannot be read. Reports stay until their run folder has been unused for 30 days. `lonca cleanup-merged` removes no records.
 
 Every record is archived before it is removed, also when its whole run folder goes: one line in `<project root>/.lonca/lanes-archive/<YYYY-MM>.jsonl` with the lane's name, branch, brief, report, removal time, the record exactly as it was and its watch state. `lonca-backup` copies it with the rest of `.lonca`. When the archive cannot be written, or Git would show it, the record stays and the cleanup log says why. Nothing removes old archive files.
 
