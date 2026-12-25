@@ -11,6 +11,7 @@ once and a task reopened by hand stays open: `closed_by` the merged ones, `unmer
 from datetime import datetime, timezone
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -19,7 +20,7 @@ import time
 
 from lonca_done import update_state
 from lonca_ledger import flat, shown_in_git
-from lonca_registry import files_board, lane_watch_path, read_lane_record, read_state, records, registered, timeout_from_env
+from lonca_registry import files_board, lane_key, lane_watch_path, read_lane_record, read_state, records, registered, timeout_from_env
 from lonca_tasks import TASKS, local, update
 
 TICK = 600   # seconds between two runs of lane-watch
@@ -65,8 +66,8 @@ def state_of(rec):
 
 
 def started(rec):
-    # the note makes a log line where the status stays: closed_without_pr() reads there which lane has the task
-    move(rec, lambda task, part: ("doing", "another lane started" if task["status"] == "doing" else "", {}))
+    # the note makes a log line where the status stays: closed_without_pr() reads there that a lane has the task, not the owner
+    move(rec, lambda task, part: ("doing", "lane started" if task["status"] == "doing" else "", {}))
 
 
 def resumed(rec):
@@ -168,13 +169,27 @@ def had_pr(rec, prs):
     return any(pr["state"] == "OPEN" or pr["closedAt"] >= began(rec) for pr in prs)
 
 
-def closed_without_pr(rec):
-    """The lane was closed and never had a PR. A task whose last log line is not the lane's was moved by someone else since."""
-    def decide(task, part):
-        ours = re.match(rf"[\d-]+ [\d:]+ lane {re.escape(rec['name'])}: ", task["last"] or "")
-        return ("todo" if ours and task["status"] in ("doing", "waiting") else None), "lane closed without a PR", {}
+def number_of(ref):
+    """An id as the task list compares it: SHOP#044 is shop#44."""
+    prefix, _, number = ref.rpartition("#")
+    return prefix.casefold(), number.lstrip("0")
 
-    return move(rec, decide)
+
+def closed_without_pr(rec):
+    """The lane was closed and never had a PR. False also while another open lane has one of its tasks: look again when that one is
+    over, or the task stays `doing` with nobody on it. A task whose last log line is not a lane's was moved by the owner since."""
+    busy = {number_of(ref) for _, other in records(registered())
+            if other["project"] == rec["project"] and lane_key(other) != lane_key(rec)
+            and os.path.isdir(other["worktree"]) and not state_of(other).get("closed")
+            for ref, _ in tasks_of(other)}
+    free = not any(number_of(ref) in busy for ref, _ in tasks_of(rec))
+
+    def decide(task, part):
+        by_lane = re.match(r"[\d-]+ [\d:]+ lane \S+: ", task["last"] or "")
+        over = by_lane and task["status"] in ("doing", "waiting") and number_of(task["id"]) not in busy
+        return ("todo" if over else None), "lane closed without a PR", {}
+
+    return move(rec, decide) and free
 
 
 def follow(rec, prs):

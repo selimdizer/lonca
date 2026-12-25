@@ -520,7 +520,8 @@ def stuck(rec):
 
 def follow_tasks(rec):
     """Also for a lane that is closed or lost its worktree, until no PR of it is open: a PR can end long after its lane."""
-    if DRY or rec.get("task_settled") or not lonca_task_status.tasks_of(rec):
+    settled = rec.get("task_settled")   # "stopped": until the lane is closed, or resumed
+    if DRY or settled and not (settled == "stopped" and rec.get("closed")) or not lonca_task_status.tasks_of(rec):
         return
     if rec.get("task_waiting") and not rec.get("closed"):
         lonca_task_status.answered_there(rec, hc_term(rec["name"])[0])
@@ -528,11 +529,15 @@ def follow_tasks(rec):
     over = rec.get("closed") or not os.path.isdir(rec["worktree"])
     if prs is None or not lonca_task_status.follow(rec, prs) or not over or open_prs(prs):
         return
+    settled = True
     if not lonca_task_status.had_pr(rec, prs):
-        # lane_prs also says [] for a missing repo; a stopped lane whose worktree is gone can still be resumed
-        if not rec.get("closed") or not os.path.isdir(rec["repo"]) or not lonca_task_status.closed_without_pr(rec):
+        if not os.path.isdir(rec["repo"]):   # lane_prs also says [] for a missing repo
             return
-    lonca_done.update_state(rec, task_settled=True)
+        if not rec.get("closed"):   # stopped, and its worktree is gone: a message can still resume it
+            settled = "stopped"
+        elif not lonca_task_status.closed_without_pr(rec):
+            return
+    lonca_done.update_state(rec, task_settled=settled)
 
 
 def log(lines):

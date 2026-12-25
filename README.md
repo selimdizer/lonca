@@ -416,7 +416,7 @@ the task. Lonca's commands then keep the status, and `kanzo-sync` skips the proj
 | The lane's PR is open: at its DONE, or when `lane-watch` sees a new one | `review`, with the PR in `url` (another link there stays) |
 | `merge-pr` merged the lane's PR, or `lane-watch` sees that you merged it on GitHub | `done`; after `Part of:` it is `todo`, with the PR in the log |
 | `lane-watch` sees the PR closed without a merge | `todo` |
-| `lane-watch` sees that the lane is closed and never had a PR (GitHub must answer), and nobody else moved the task since | `todo` |
+| `lane-watch` sees that the lane is closed and never had a PR (GitHub must answer), no other open lane has the task, and you did not move it since | `todo` |
 
 - Only a new lane or `lonca tasks set` reopens a `done` task.
 - A task keeps the PRs whose end it has seen (`closed_by`, `unmerged` in its header), so one you reopen stays open.

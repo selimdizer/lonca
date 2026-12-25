@@ -409,6 +409,9 @@ tree = Path(lane.rec["worktree"])
 tree.rename(tree.with_name("tree-away"))
 watch()
 assert status(left) == "doing", logged(left)   # stopped, not closed: a message resumes it
+asked = (home / "gh.lists").read_text().count("left\n")
+watch()
+assert (home / "gh.lists").read_text().count("left\n") == asked   # GitHub said that there is no PR, and a stopped lane opens none
 tree.with_name("tree-away").rename(tree)
 lane.saves(closed=True)
 (home / "gh.down").touch()
@@ -448,6 +451,41 @@ for lane in (Lane("left-third", f"Task: {left}"), Lane("left-fourth", f"Task: {l
     lane.saves(closed=True)
 watch()
 assert status(left) == "todo", logged(left)
+# two lanes on one task, closed one after the other in both orders: open again only when no lane works on it
+for order in (1, -1):
+    both = add()
+    tasks("set", both, "doing")   # by the owner, before the lanes
+    pair = [Lane(f"pair{order}a", f"Task: {both}"), Lane(f"pair{order}b", f"Task: SHOP#0{both.split('#')[1]}")][::order]
+    for lane, then in zip(pair, ("doing", "todo")):
+        lane.stop()
+        lane.saves(closed=True)
+        watch()
+        watch()
+        assert status(both) == then, (order, logged(both))
+    assert sum("closed without a PR" in line for line in logged(both)) == 1, logged(both)
+# the lane that wrote the last line lost its record, or stopped and lost its worktree
+for n, lost in enumerate((lambda: Path(f"{other.result}.lane.json").unlink(),
+                          lambda: Path(other.rec["worktree"]).rename(home / "gone-tree"))):
+    lane, other = Lane(f"kept{n}", f"Task: {both}"), Lane(f"gone{n}", f"Task: {both}")
+    other.stop()
+    lost()
+    lane.stop()
+    lane.saves(closed=True)
+    watch()
+    assert status(both) == "todo", (n, logged(both))
+# the other lane ends with a merged part: its end reopens nothing by itself
+lane = Lane("part-first", f"Part of: {both}")
+lane.pr(37, "MERGED")
+watch()
+other = Lane("part-second", f"Part of: {both}")
+other.stop()
+other.saves(closed=True)
+watch()
+assert status(both) == "doing", logged(both)
+lane.stop()
+lane.saves(closed=True)
+watch()
+assert status(both) == "todo", logged(both)
 
 # only the lead or the owner answers: not a lane that lost LONCA_LANE, not another project
 who = add()
