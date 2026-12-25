@@ -2,23 +2,22 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, TextView } from "gpui-base";
 import { agents, checking, closeOverlay, exec, machines, openOverlay, props, readTextFile, run, setBadge, terminals, theme, window } from "herdr";
-import { WORDS, age, day, overview } from "./model.js";
+import { MISSING, READ, WORDS, age, day, overview, readEach, stamp } from "./model.js";
 
 const EVERY = 60_000;   // one process per machine and refresh: Herdr starts one for each exec
+const LIMIT = 45_000;   // one machine's answer; the app itself ends the command then, also when the machine hangs
 const SHOWN = 4;        // items a list shows before "more"
-const MISSING = 44;     // our own exit code: this machine has no Lonca
-// Commands on another machine run with its core's PATH, which can lack the folder install.sh links into.
-const READ = `[ -x "$HOME/lonca/bin/lonca" ] || exit ${MISSING}; PATH="$PATH:$HOME/.local/bin" exec "$HOME/lonca/bin/lonca" status --json`;
+const PROBLEMS = 3;     // the same for what could not be read
 
 const tones = t => ({ blocked: t.blocked, working: t.working, done: t.done, warn: t.ansi3, quiet: t.muted });
 const reachable = known => known.filter(m => m.name === null || m.layout === "ready").map(m => m.name);
-const pad = n => String(n).padStart(2, "0");
-const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const today = () => stamp(Date.now() / 1000).slice(0, 10);
 
 export default class Lonca extends View {
   init(_props, cx) {
     const given = props();      // set when `go` opened this as a report's dialog
     this.sources = new Map();   // machine ("" for this computer) -> { machine, data, error, missing }
+    this.busy = new Set();      // machines being read
     this.open = new Set();      // what the person unfolded
     this.report = given?.report ? { text: null, ...given } : null;
     if (checking()) return;
@@ -41,36 +40,37 @@ export default class Lonca extends View {
     return WORDS[languages.find(l => WORDS[l])] ?? WORDS.en;
   }
 
-  /** Reads every machine once. A machine without Lonca is asked again only when the person clicks. */
+  /** Reads every machine that is not being read, each on its own. A machine without Lonca is asked again only when the person clicks. */
   refresh(cx, all = false) {
-    if (this.busy || (!all && window()?.visible === false)) return;
+    if (!all && window()?.visible === false) return;
     const known = machines(), here = reachable(known);
     const wanted = here.filter(name => all || !this.sources.get(name ?? "")?.missing);
     for (const [key, source] of this.sources) {
       if (!known.some(m => (m.name ?? "") === key)) this.sources.delete(key);
       else if (source.data && !here.includes(source.machine)) source.error = this.words().silent(source.machine);
     }
-    this.busy = true;
     this.at = Date.now();
-    cx.notify();
-    cx.spawn(async cx => {
-      await Promise.all(wanted.map(async machine => {
-        const before = this.sources.get(machine ?? "");
-        const where = machine ?? this.words().here;
-        try {
-          const r = await exec("sh", ["-c", READ], { on: machine, timeout: 90_000 });
-          if (r.code === MISSING) return this.sources.set(machine ?? "", { machine, missing: true });
-          if (r.code !== 0) throw new Error(`${where}: ${r.stderr.trim().split("\n").at(-1) || `exit ${r.code}`}`);
-          this.sources.set(machine ?? "", { machine, data: JSON.parse(r.stdout) });
-        } catch (error) {   // what was read before stays on screen, with its age and the reason
-          console.log(`lonca: ${where}: ${error?.message ?? error}`);
-          this.sources.set(machine ?? "", { machine, data: before?.data, error: error?.message?.startsWith(`${where}: `) ? error.message : this.words().silent(where) });
-        }
-        cx.notify();
-      }));
-      this.busy = false;
+    readEach(wanted, this.busy, machine => new Promise(over => cx.spawn(async cx => {
+      await this.read(machine);
+      this.busy.delete(machine);   // before the drawing, which says whether anything is still being read
+      over();
       cx.notify();
-    });
+    })));
+    cx.notify();
+  }
+
+  async read(machine) {
+    const where = machine ?? this.words().here;
+    let next;
+    try {
+      const r = await exec("sh", ["-c", READ], { on: machine, timeout: LIMIT });
+      if (r.code !== 0 && r.code !== MISSING) throw new Error(`${where}: ${r.stderr.trim().split("\n").at(-1) || `exit ${r.code}`}`);
+      next = r.code === MISSING ? { machine, missing: true } : { machine, data: JSON.parse(r.stdout) };
+    } catch (error) {   // what was read before stays on screen, with its age and the reason
+      console.log(`lonca: ${where}: ${error?.message ?? error}`);
+      next = { machine, data: this.sources.get(machine ?? "")?.data, error: error?.message?.startsWith(`${where}: `) ? error.message : this.words().silent(where) };
+    }
+    this.sources.set(machine ?? "", next);
   }
 
   toggle(key, cx) {
@@ -112,12 +112,12 @@ export default class Lonca extends View {
   }
 
   /** The first items of a list, and a line that shows the rest. */
-  list(t, w, key, items, draw) {
+  list(t, w, key, items, draw, shown = SHOWN) {
     const all = this.open.has(key);
-    const rows = (all ? items : items.slice(0, SHOWN)).map(draw);
-    if (items.length <= SHOWN) return rows;
+    const rows = (all ? items : items.slice(0, shown)).map(draw);
+    if (items.length <= shown) return rows;
     return [...rows, div().id(`more-${key}`).px(8).py(4).rounded(7).text_size(11.5).text_color(t.muted).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => this.toggle(key, cx)).child(all ? w.less : w.more(items.length - SHOWN))];
+      .on_click((_e, cx) => this.toggle(key, cx)).child(all ? w.less : w.more(items.length - shown))];
   }
 
   wait(t, item) {
@@ -180,25 +180,43 @@ export default class Lonca extends View {
         .when(open, el => el.child(div().text_color(t.foreground).child(item.text))));
   }
 
-  foot(t, w, machine, name) {
+  message(t, w, item) {
+    return this.link(h_flex().id(`mail-${item.key}`).h(26).px(8).gap(8).items_center().rounded(7).hover(s => s.bg(t.hover)), item.open)
+      .tooltip([item.from, item.full].filter(Boolean).join(": "))
+      .child(div().w(40).flex_none().text_size(11).text_color(t.muted).child(day(stamp(item.at), today(), w)))
+      .child(div().flex_none().text_color(t.foreground).child(item.project))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(item.text));
+  }
+
+  quota(t, w, q) {
+    return v_flex().px(8).pb(6).gap(3)
+      .child(h_flex().gap(8).items_center()
+        .child(div().w(64).flex_none().truncate().child(q.machine ? `${q.name} · ${q.machine}` : q.name))
+        .child(h_flex().flex_1().h(5).rounded_full().overflow_hidden().bg(t.surface).child(div().h_full().w(`${Math.min(100, q.pct)}%`).rounded_full().bg(q.low ? t.ansi3 : t.accent)))
+        .child(div().w(36).flex_none().text_right().text_size(11.5).text_color(t.muted).child(w.percent(q.pct))))
+      .child(div().text_size(11).text_color(t.muted).child(q.note));
+  }
+
+  foot(t, w, machine, cleanup, name) {
     const part = (label, value, low) => h_flex().gap(4).child(label).child(div().font_medium().text_color(low ? t.ansi3 : t.foreground).child(value));
     return h_flex().px(16).h(32).gap(12).items_center().text_size(11.5).text_color(t.muted)
       .when(Boolean(name), el => el.child(div().min_w(0).truncate().child(name)))
       .child(part(w.disk, `${machine.disk_free_gb} GB`, machine.disk_low)).child(part(w.load, String(machine.load), false))
-      .when(machine.memory_pct !== null, el => el.child(part(w.memory, `${machine.memory_pct}%`, machine.memory_low)));
+      .when(machine.memory_pct !== null, el => el.child(part(w.memory, w.percent(machine.memory_pct), machine.memory_low)))
+      .when(Boolean(cleanup), el => el.child(part(w.cleanup, stamp(cleanup).slice(11), false)));
   }
 
   render(cx) {
     const t = theme(), w = this.words();
     if (this.report) return this.document(t, w);
-    const known = machines(), waiting = this.busy || known.some(m => m.layout === "loading");
+    const known = machines(), waiting = this.busy.size > 0 || known.some(m => m.layout === "loading");
     // The window came back after a pause without reads, or a machine has just connected.
-    const due = Date.now() - this.at > EVERY + 5_000 || reachable(known).some(name => !this.sources.has(name ?? ""));
-    if (this.at && due && !this.busy && window()?.visible) cx.timer.after(0, cx => this.refresh(cx));
+    const due = Date.now() - this.at > EVERY + 5_000 || reachable(known).some(name => !this.sources.has(name ?? "") && !this.busy.has(name));
+    if (this.at && due && window()?.visible) cx.timer.after(0, cx => this.refresh(cx));
     const sources = [...this.sources.values()].filter(s => !s.missing);
     const read = sources.filter(s => s.data);
     this.language = read[0]?.data.language;
-    const { waits, groups, boards, digest, problems } = overview(sources, terminals(), w);
+    const { waits, groups, boards, digest, problems, inbox, unread, quotas } = overview(sources, terminals(), w);
     const badge = waits.length ? String(waits.length) : null;
     if (badge !== this.badge && !checking()) setBadge(this.badge = badge);
     const oldest = read.length ? Math.min(...read.map(s => s.data.at)) : null;
@@ -219,10 +237,13 @@ export default class Lonca extends View {
           .child(this.heading(t, w.lanes))
           .children(groups.length ? groups.map(g => this.lanes(t, w, g)) : [empty(w.noLanes)])
           .when(boards.length > 0, el => el.child(this.heading(t, w.tasks)).children(boards.map(b => this.board(t, w, b))).child(div().h(8)))
-          .when(digest.length > 0, el => el.child(this.heading(t, w.digest, w.fresh(digest.length))).children(this.list(t, w, "news", digest, d => this.news(t, w, d))))))
+          .when(digest.length > 0, el => el.child(this.heading(t, w.digest, w.fresh(digest.length))).children(this.list(t, w, "news", digest, d => this.news(t, w, d))).child(div().h(8)))
+          .when(quotas.length > 0, el => el.child(this.heading(t, w.quotas)).children(quotas.map(q => this.quota(t, w, q))).child(div().h(8)))
+          .when(inbox.length > 0, el => el.child(this.heading(t, w.inbox, unread ? w.fresh(unread) : null)).children(inbox.map(m => this.message(t, w, m))))))
       .child(v_flex().flex_none().border_t(1).border_color(t.border)
-        .children(problems.map((p, i) => div().id(`problem-${i}`).px(16).pt(7).text_size(11.5).text_color(t.ansi3).child(p)))
-        .children(read.filter(s => s.data.machine).map(s => this.foot(t, w, s.data.machine, read.length > 1 ? s.machine ?? w.here : null))));
+        .when(problems.length > 0, el => el.child(v_flex().id("problems").max_h(220).px(8).pt(4).overflow_y_scrollbar()
+          .children(this.list(t, w, "problems", problems.map((text, i) => ({ text, i })), p => div().id(`problem-${p.i}`).px(8).pt(3).text_size(11.5).text_color(t.ansi3).child(p.text), PROBLEMS))))
+        .children(read.filter(s => s.data.machine).map(s => this.foot(t, w, s.data.machine, s.data.cleanup, read.length > 1 ? s.machine ?? w.here : null))));
   }
 
   document(t, w) {

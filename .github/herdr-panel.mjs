@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("../herdr/app/mods/lonca/model.js", import.meta.url), "utf8");
-const { WORDS, age, day, chip, laneState, overview } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+const { READ, WORDS, age, day, chip, laneState, overview, readEach, stamp } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
 const en = WORDS.en;
 assert.deepEqual(Object.keys(WORDS.tr).sort(), Object.keys(en).sort());
 
-const lane = fields => ({ name: "cart", address: "t9", state: "working", stuck: [], started: 0, model: "opus high", title: null, report: null, ...fields });
+const lane = fields => ({ name: "cart", address: "t9", state: "working", stuck: [], stuck_since: null, ci: null, ship: false, started: 0, model: "opus high", title: null, report: null, ...fields });
 const live = (address, status, name = "cart") => ({ address, name, status, state: "live" });
-const project = fields => ({ name: "shop", root: "/w/shop", questions: [], ready: [], leads: [], lanes: [], digest: [], tasks: [], todo: 0, ...fields });
-const data = (projects, fields) => ({ version: "1.0.0", at: 1000, language: "en", machine: null, problems: [], projects, ...fields });
+const project = fields => ({ name: "shop", root: "/w/shop", questions: [], ready: [], leads: [], lanes: [], digest: [], tasks: [], todo: 0, inbox: { unread: 0, last: [] }, ...fields });
+const data = (projects, fields) => ({ version: "1.0.0", at: 1000, language: "en", machine: null, cleanup: null, quotas: [], problems: [], projects, ...fields });
 
 // Herdr pushes a lane's state at once; the read of a minute ago gives the rest.
 assert.equal(laneState(lane(), "box", [live("box/t9", "blocked")]), "blocked");
@@ -21,11 +21,37 @@ assert.equal(laneState(lane(), "box", [live("box/t9", "blocked", "stranger")]), 
 assert.equal(laneState(lane({ state: "paused", address: null }), "box", []), "paused");
 assert.equal(laneState(lane({ state: "report" }), "box", [live("box/t9", "idle")]), "report", "a report is in: idle says less");
 
-assert.deepEqual(chip(en, "blocked", [], false), { text: "needs you", tone: "blocked" });
-assert.deepEqual(chip(en, "idle", ["limit", "pr"], false), { text: "stuck", tone: "warn", why: "usage limit, its PR cannot go on" });
-assert.equal(chip(en, "working", ["pr"], false).text, "working", "it is working on it");
-assert.deepEqual(chip(en, "report", [], true), { text: "ready", tone: "done" });
-assert.equal(chip(en, "something-new", [], false).text, "something-new", "a state this version does not know is shown as it is");
+const NOW = 100_000;
+const say = (state, fields, ready = false, w = en) => { const c = chip(w, state, lane({ state, ...fields }), ready, NOW); return [c.text, c.tone]; };
+assert.deepEqual(say("blocked"), ["needs you", "blocked"]);
+assert.deepEqual(say("blocked", { stuck_since: NOW - 130 }), ["needs you 2m", "blocked"]);
+assert.deepEqual(say("working", { stuck: ["pr"], stuck_since: 1, ci: "failed" }), ["working", "working"], "it is working on it");
+assert.deepEqual(say("report", { ship: true }, true), ["ready", "done"]);
+assert.deepEqual(say("idle", { stuck: ["limit", "pr"], stuck_since: NOW - 720 }, false, WORDS.tr), ["takıldı 12 dk", "warn"]);
+assert.deepEqual(say("idle", { stuck: ["nw"] }), ["stuck", "warn"], "an older lane-watch kept no time");
+assert.equal(chip(en, "idle", lane({ stuck: ["limit", "pr"] }), false, NOW).why, "usage limit, its PR cannot go on");
+assert.deepEqual(say("report", { ci: "running" }), ["CI", "working"]);
+assert.deepEqual(say("report", { ci: "failed", ship: true }), ["CI failed", "blocked"], "a review does not hide a red CI");
+assert.deepEqual(say("report", { ci: "passed", ship: true }), ["SHIP", "done"]);
+assert.deepEqual(say("report", { ci: "passed" }), ["CI passed", "done"]);
+assert.deepEqual(say("paused", { stuck: ["pr"], ci: "failed" }), ["paused", "quiet"]);
+assert.equal(say("something-new")[0], "something-new", "a state this version does not know is shown as it is");
+
+// The panel is the owner's own view, so it asks for every project.
+assert.match(READ, / status --json --all$/);
+
+// One machine that hangs holds up only itself, and is not asked twice at once.
+{
+  const asked = [], busy = new Set();
+  const read = name => { asked.push(name); return name === "hung" ? new Promise(() => {}) : name === "down" ? Promise.reject(new Error("down")) : Promise.resolve(); };
+  const settle = () => new Promise(done => setTimeout(done));
+  readEach([null, "hung", "down"], busy, read);
+  await settle();
+  assert.deepEqual([asked, [...busy]], [[null, "hung", "down"], ["hung"]]);
+  readEach([null, "hung", "down"], busy, read);
+  await settle();
+  assert.deepEqual([asked.slice(3), [...busy]], [[null, "down"], ["hung"]]);
+}
 
 const shop = project({
   questions: [{ id: "Q-1", title: "Which currency first?", asked: "2026-12-25 09:00", by: "cart" }],
@@ -61,6 +87,23 @@ const two = overview([{ machine: null, data: data([shop], { problems: ["kanzo: n
 assert.deepEqual(two.groups.map(g => g.machine), [en.here, "box"]);
 assert.deepEqual(two.problems, ["kanzo: no answer in 30 s", "box did not answer"]);
 assert.equal(overview([{ machine: "box", data: data([project({ name: null, leads: shop.leads })]) }], [], en).groups[0].name, en.outside);
+
+// The leads' inboxes as one list, the newest first; Lonca's own notes in the owner's words, any other text as it is.
+const note = (at, from, kind, text) => ({ at, from, kind, text });
+const mail = overview([{ machine: null, data: data([
+  project({ leads: shop.leads, inbox: { unread: 4, last: [note(50, "lane-watch", "ready-in-fix-round", "READY (fix round running): shop#108 head abcdef1 — checks complete for this head (lane x). Run: merge-pr"), note(20, "x", "other", "said")] } }),
+  project({ name: "garden", root: "/w/g", inbox: { unread: 1, last: [note(60, "lane-watch", "paused", "paused beds: lane --resume beds <fix-file>"), note(40, "lane-watch", "duplicate", "READY: garden#7 head abcdef1 — checks")] } })],
+  { quotas: [{ name: "Codex", used_pct: 87, resets: NOW + 500, at: NOW - 7300 }, { name: "Later", used_pct: 5, resets: NOW + 3 * 86400, at: NOW - 60 }], cleanup: NOW + 60 }) }], [], en, NOW);
+assert.equal(mail.unread, 5);
+assert.deepEqual(mail.inbox.map(m => [m.project, m.text]), [["garden", "beds is paused"], ["shop", "PR #108 is ready (fix round running)"], ["garden", "PR #7 is ready"]], "three rows");
+assert.deepEqual(mail.inbox.map(m => m.open), [null, { terminal: "t1" }, null]);
+assert.deepEqual(mail.quotas.map(q => [q.name, q.pct, q.note, q.low]), [
+  ["Codex", 87, `resets ${stamp(NOW + 500).slice(11)} · read 2h ago`, true], ["Later", 5, `resets Jan 5 ${stamp(NOW).slice(11)}`, false]]);
+
+// An older Lonca on another machine sends none of the new fields.
+const old = data([{ ...shop, inbox: undefined }]);
+delete old.quotas; delete old.cleanup;
+assert.deepEqual((({ inbox, quotas, unread }) => [inbox, quotas, unread])(overview([{ machine: "box", data: old }], [], en, NOW)), [[], [], 0]);
 
 assert.deepEqual([age(20, en), age(150, en), age(7300, en), age(200000, en)], ["now", "2m ago", "2h ago", "2d ago"]);
 assert.equal(age(150, WORDS.tr), "2 dk önce");

@@ -795,26 +795,38 @@ In a Claude Code session with the Lonca plugin, the messages that Lonca's tools 
 The Herdr desktop app (0.1.21 or later) can keep a Lonca panel on its right side. From top to bottom it shows:
 
 - **Waits for you**: open questions, PRs whose checks passed, and tasks or cards that wait for you. The app's icon carries their number.
-- **Lanes** per project: the lead, and each lane with its task, model and state. Herdr reports working and "needs you" at once; the rest is read every minute.
+- **Lanes** per project: the lead, and each lane with its task, model and state: working, needs you, stuck and for how long, CI, SHIP, ready.
+  Herdr reports working and "needs you" at once; the rest is read every minute.
 - **Tasks** per project, from its Markdown tasks or its Kanzo board. Click a project to open its list.
 - **New for you**: the digest items the lead has not told you yet. The panel does not mark them as told.
-- The machine's disk, load and memory, and above them any source that could not be read.
+- **Quotas**: how full the Codex plan is and when it resets, as of Codex's last turn on that machine. Claude keeps no such number on disk, so it is not shown.
+- **Inbox of the leads**: the last messages that needed nothing from a lead and were not typed to it, and how many are unread.
+- The machine's disk, load, memory and next cleanup, and above them any source that could not be read.
 
+The panel shows the names, questions and tasks of **every** project on your machines. Think of that before you share your screen.
 It only shows and opens: a click goes to a lead's or a lane's terminal, or opens a report. It cannot answer a question, merge or start anything.
-It follows `language` in `~/.config/lonca/config.toml` (English and Turkish). While the window is hidden it reads nothing.
+It follows `language` in `~/.config/lonca/config.toml` (English and Turkish). While the window is hidden it reads nothing. Each machine is read on
+its own, so one that hangs is named and holds up only itself.
 
-It is a Herdr mod, so install it on the computer where the app runs; Lonca may run there or on any machine you added to Herdr, in `~/lonca`:
+It is a Herdr mod, so install it on the computer where the app runs, with the app open. Lonca may run there or on any machine you added to Herdr,
+in `~/lonca`:
 
 ```sh
-cp -R ~/lonca/herdr/app/. ~/.config/herdr-app/                  # Lonca on this computer
-scp -r 'server:lonca/herdr/app/*' ~/.config/herdr-app/          # or Lonca on a server
-herdr-app do layout.clone '{"name":"main","as":"lonca"}'        # Herdr adds panels to your own layouts only, not to the ones it ships
-herdr-app do app.theme '{"name":"lonca-dark"}'                  # optional; lonca-light for the light appearance
+sh ~/lonca/herdr/panel.sh install                                                                      # Lonca on this computer
+ssh server 'cd lonca && git fetch -q && git show origin/main:herdr/panel.sh' | sh -s -- install server     # or Lonca on a server
+herdr-app do app.theme '{"name":"lonca-dark"}'                                                           # optional; lonca-light for the light appearance
 ```
 
-Run the first line again after an update of Lonca; the app picks the change up by itself. To remove the panel, delete `mods/lonca` and
-`themes/lonca-*.json` there and choose another layout. The app has no web view, so the panel is drawn with the app's own elements. The Herdr TUI
-does not show it.
+A mod runs with your full rights, so the files come from a clean `git archive` of `origin/main`, which holds only merged work, never from the
+working tree of `~/lonca`. The install copies the layout you see to a new one named `lonca` and switches to it: Herdr adds panels to your own
+layouts only, not to the ones it ships.
+
+- **Update**: run the same install line again. It replaces the panel's folder, so files that are gone upstream go here too. The app picks the change up by itself.
+- **Remove**: `sh ~/lonca/herdr/panel.sh remove` (with a server: the second line with `remove` in place of `install server`). It first goes back to the
+  layout from before the install and stops if the app does not; only then it deletes the layout `lonca`, the panel and its themes. A theme that another
+  layout still uses stays, and it says so.
+
+The app has no web view, so the panel is drawn with the app's own elements. The Herdr TUI does not show it.
 
 ## Uninstall
 

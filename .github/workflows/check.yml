@@ -236,6 +236,8 @@ jobs:
         run: |
           node .github/herdr-panel.mjs
           node --input-type=module --check < herdr/app/mods/lonca/main.js
+      - name: Herdr app panel install, update and remove (throwaway HOME, fake app)
+        run: python3 .github/herdr-install.py
       - name: Folded lane messages (Claude Code's own plugin test, no login)
         run: |
           export HOME="$(mktemp -d)"
