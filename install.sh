@@ -71,6 +71,11 @@ if [ "$uninstall" = 1 ]; then
   if [ "$(uname)" = Darwin ]; then python3 "$src/bin/launchd-units" uninstall; fi
   links
   sui_links
+  # the canvas of `lonca excalidraw` (each project's own is stopped above) and the pid files its package writes
+  if [ "$(uname)" = Darwin ]; then canvas_state="$HOME/Library/Application Support/excalidraw-canvas"
+  else canvas_state=${XDG_STATE_HOME:-$HOME/.local/state}/excalidraw-canvas; fi
+  rm -rf "$HOME/.local/share/lonca/excalidraw" "$canvas_state"
+  rmdir "$HOME/.local/share/lonca" 2>/dev/null || true
   if [ -L "$L" ] && [ "$(cd "$L" && pwd -P)" = "$src" ]; then rm "$L"; fi
   python3 "$src/bin/lonca-uninstall" --prune-backups
   echo "Uninstalled Lonca and pruned migration backups."

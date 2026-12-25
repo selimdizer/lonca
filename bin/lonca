@@ -532,6 +532,44 @@ class Project:
         rec["ready"] = True
         self.save()
 
+    def excalidraw(self, on):
+        """The project's canvas (bin/lonca_excalidraw.py): its port and one skill file per agent, undone by `remove` like the rest."""
+        import lonca_excalidraw as canvas
+        if not self.file.exists():
+            raise ValueError(f"{self.root} is not a registered Lonca project; run lonca init there first")
+        if not on:
+            for name in canvas.SKILLS.values():
+                path = self.root / name
+                if str(path) in self.data["files"]:
+                    before = self.restored(path, self.data["files"][str(path)], read(path))
+                    if before is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        atomic(path, before)
+                    del self.data["files"][str(path)]
+            self.save()
+            canvas.forget(self.root)
+            return
+        folder = canvas.state_folder(self.root)
+        names = [name for agent, name in canvas.SKILLS.items() if agent in self.data["agents"]]
+        common = dict(repos(self.root)).get(self.root)
+        if common:
+            for name in names:
+                personal(self.root, name)
+            self.exclude(self.root, common, names + [".lonca"])
+        canvas.install()
+        for name in names:
+            self.write(self.root / name, (canvas.CONFIG / "SKILL.md").read_bytes())
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not (folder / "key").exists():
+            atomic(folder / "key", os.urandom(32).hex().encode())
+        from lonca_registry import registered
+        taken = canvas.stored_ports(root for root in registered() if root != self.root)
+        port = canvas.choose_port(self.root, taken)
+        if port != canvas.stored_port(self.root):
+            canvas.stop(self.root)   # nothing would find it on its old port, and two canvases cannot share the drawings
+        atomic(folder / "port", f"{port}\n".encode())
+
     def policy(self):
         spec = json.loads(subprocess.check_output([SRC / "bin/deja-scope", "--policy", self.root]))
         path = Path(spec["file"])
@@ -589,6 +627,10 @@ class Project:
             raise ValueError(f"not registered: {self.root}")
         if marked(self.root) and self.data.get("policy"):
             self.policy()
+        import lonca_excalidraw as canvas
+        if problem := canvas.stop(self.root):
+            print(f"warning: {problem}")
+        canvas.forget(self.root)
         files = self.data["files"]
         skipped = []
         present = []
@@ -615,7 +657,7 @@ class Project:
             if not any(path.is_relative_to(folder) for folder in skipped):
                 restore[path] = self.restored(path, entry, read(path))
         exclude = next((common / "info/exclude" for repo, common, _ in present if repo == self.root), None)
-        if exclude in restore and any((self.root / kept).exists() for kept in (LEDGER, DIGEST)):
+        if exclude in restore and any((self.root / kept).exists() for kept in (LEDGER, DIGEST, canvas.STATE)):
             # The owner's files stay, so their exclusion stays: git add -A must not pick it up.
             kept = restore[exclude] or b""
             if b"/.lonca" not in kept.splitlines():
@@ -1572,7 +1614,30 @@ def prune_plugins(dry):
           + ("" if dry else f"; the file as it was: {backup}"))
 
 
+def excalidraw(argv):
+    import lonca_excalidraw as canvas
+    if argv not in (["enable"], ["disable"]):
+        return canvas.main(argv)
+    from lonca_registry import in_lane
+    if in_lane():
+        sys.exit(f"lonca excalidraw {argv[0]}: ask your lead: it changes the project's setup")
+    root = canvas.project_root()
+    if argv == ["disable"] and (problem := canvas.stop(root)):
+        print(f"warning: {problem}")
+    REGISTRY.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(REGISTRY, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)   # as init and remove
+        Project(root).excalidraw(argv == ["enable"])
+    finally:
+        os.close(fd)
+    print(f"canvas on for {root}; new sessions see the excalidraw skill. Next: lonca excalidraw open" if argv == ["enable"]
+          else f"canvas off for {root}; its drawings stay in {root / canvas.STATE}")
+
+
 def main():
+    if sys.argv[1:2] == ["excalidraw"]:
+        return excalidraw(sys.argv[2:])
     if sys.argv[1:2] == ["redact"]:
         return redact_cmd(sys.argv[2:])
     if sys.argv[1:2] == ["questions"]:
@@ -1586,7 +1651,7 @@ def main():
         from lonca_stats import main as stats
         return stats(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__, epilog="more, each with --help: lonca questions (the owner's ledger), digest (what the owner has not heard), "
-                                                                 "inbox (messages that did not wake a lead), stats leads (turns and cost per day)")
+                                                                 "inbox (messages that did not wake a lead), stats leads (turns and cost per day), excalidraw (a drawing canvas for the project)")
     commands = parser.add_subparsers(dest="command", required=True)
     migration = commands.add_parser("migrate")
     migration.add_argument("--dry-run", action="store_true")
@@ -1708,3 +1773,5 @@ if __name__ == "__main__":
         main()
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"lonca: {error}")
+    except KeyboardInterrupt:
+        sys.exit(130)
