@@ -65,7 +65,8 @@ def state_of(rec):
 
 
 def started(rec):
-    move(rec, lambda task, part: ("doing", "", {}))
+    # the note makes a log line where the status stays: closed_without_pr() reads there which lane has the task
+    move(rec, lambda task, part: ("doing", "another lane started" if task["status"] == "doing" else "", {}))
 
 
 def resumed(rec):
@@ -111,8 +112,8 @@ def pr_opened(rec, url, asks=False):
             return None, "", fields
         return "review", pull(url), fields
 
-    if move(rec, decide):
-        update_state(rec, task_pr=url)
+    move(rec, decide)
+    update_state(rec, task_pr=url)   # also when one task could not be written: lane-watch would log the PR in the others at every run
 
 
 def reported(rec):
@@ -158,19 +159,36 @@ def pr_ended(rec, url, closed_at=None):
     return move(rec, decide)
 
 
+def began(rec):
+    """When the lane started, as GitHub writes a time. A PR that ended before it belongs to earlier work on the branch."""
+    return f"{datetime.fromtimestamp(rec.get('started', 0), timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
+
+
+def had_pr(rec, prs):
+    return any(pr["state"] == "OPEN" or pr["closedAt"] >= began(rec) for pr in prs)
+
+
+def closed_without_pr(rec):
+    """The lane was closed and never had a PR. A task whose last log line is not the lane's was moved by someone else since."""
+    def decide(task, part):
+        ours = re.match(rf"[\d-]+ [\d:]+ lane {re.escape(rec['name'])}: ", task["last"] or "")
+        return ("todo" if ours and task["status"] in ("doing", "waiting") else None), "lane closed without a PR", {}
+
+    return move(rec, decide)
+
+
 def follow(rec, prs):
     """What GitHub says about the lane's PRs; False when a task could not be written. One that ended before the lane started
     belongs to earlier work on the branch, one that was open by then is what the lane works on until its DONE, and a closed
     one next to an open one was replaced."""
     still_open = any(pr["state"] == "OPEN" for pr in prs)
-    began = f"{datetime.fromtimestamp(rec.get('started', 0), timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
     ok = True
     for pr in sorted(prs, key=lambda pr: pr["number"]):
         if pr["state"] == "OPEN":
-            if pr["createdAt"] >= began and state_of(rec).get("task_pr") != pr["url"]:
+            if pr["createdAt"] >= began(rec) and state_of(rec).get("task_pr") != pr["url"]:
                 pr_opened(rec, pr["url"], asks=True)
             continue
-        if pr["closedAt"] < began:
+        if pr["closedAt"] < began(rec):
             continue
         if pr["state"] == "MERGED":
             ok = pr_ended(rec, pr["url"]) and ok

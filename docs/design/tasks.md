@@ -108,6 +108,7 @@ One function in `lonca_tasks.py` makes every change. The commands below call it 
 | PR merged | `merge-pr`, right after the merge | `done` |
 | PR merged on GitHub by hand | `lane-watch` | `done` |
 | PR closed without a merge | `lane-watch` | `todo`, with the reason in the log |
+| Lane closed without ever having a PR | `lane-watch`, once GitHub confirms there is none; not when another lane or the owner moved the task since | `todo`, with the reason in the log |
 
 - **No new timer.** `lane-watch` already reads each lane's PRs every 10 minutes.
 - **`BLOCKED:` is new.** Today a lane has only `QUESTION:` and the DONE line. The lane prompt gets one sentence about it.

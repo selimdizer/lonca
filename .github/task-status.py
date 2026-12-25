@@ -24,7 +24,9 @@ def find(who):
     return next((t for t in terms if who in (t["name"], t["address"])), None) or fail("not_found", 3)
 if a[0] == "ls": print(json.dumps({"terminals": terms}))
 elif a[0] == "get": print(json.dumps(find(a[1])))
-elif a[0] == "send" and find(a[1])["status"] == "blocked": fail("blocked", 9)
+elif a[0] == "send":
+    if find(a[1])["status"] == "blocked": fail("blocked", 9)
+    with open(home / "sent", "a") as f: f.write(a[-1] + "\n")
 elif a[0] in ("kill", "rm"):
     terms.remove(find(a[1])); file.write_text(json.dumps(terms))
 elif a[0] == "run":
@@ -40,7 +42,9 @@ from pathlib import Path
 file, a = Path(os.environ["HOME"]) / "prs.json", sys.argv[1:]
 prs = json.loads(file.read_text())
 opt = lambda k: a[a.index(k) + 1] if k in a else None
-if a[:2] == ["repo", "view"]: print("own/shop" if "nameWithOwner" in a else "merge")
+if (file.parent / "gh.down").exists(): sys.exit(1)
+if (file.parent / "gh.odd").exists(): print("[1]")
+elif a[:2] == ["repo", "view"]: print("own/shop" if "nameWithOwner" in a else "merge")
 elif a[:2] == ["pr", "list"]:
     with open(os.environ["HOME"] + "/gh.lists", "a") as f: f.write(opt("--head") + "\n")
     print(json.dumps([p for p in prs if p["headRefName"] == opt("--head") and opt("--base") in (None, p["baseRefName"])
@@ -384,6 +388,99 @@ watch()
 assert status(linked) == "doing", logged(linked)
 lane.done("PR 32 fixed")
 assert status(linked) == "review"
+
+# one of the lane's tasks cannot be written: the PR is still logged once in the other
+fine = add()
+lane = Lane("fine", f"Task: {fine} shop#99")
+lane.pr(34)
+for _ in range(3):
+    watch()
+assert logged(fine)[1:] == [f"lane {lane.name}: review, PR 34"], logged(fine)
+
+# closed without a PR: open again, once; not while GitHub does not answer or the repo is missing
+left = add()
+lane = Lane("left", f"Task: {left}")
+lane.older()
+lane.pr(35, "CLOSED", ago=180)   # earlier work on the branch, not this lane's
+watch()
+assert status(left) == "doing"   # it still runs
+lane.stop()
+tree = Path(lane.rec["worktree"])
+tree.rename(tree.with_name("tree-away"))
+watch()
+assert status(left) == "doing", logged(left)   # stopped, not closed: a message resumes it
+tree.with_name("tree-away").rename(tree)
+lane.saves(closed=True)
+(home / "gh.down").touch()
+watch()
+assert status(left) == "doing", logged(left)
+(home / "gh.down").unlink()
+(root / ".git").rename(root / "git-away")
+watch()
+assert status(left) == "doing", logged(left)
+(root / "git-away").rename(root / ".git")
+watch()
+assert status(left) == "todo" and logged(left)[1:] == [f"lane {lane.name}: todo, lane closed without a PR"], logged(left)
+tasks("set", left, "doing")
+watch()
+assert status(left) == "doing"
+# its question goes with it
+lane = Lane("left-asking", f"Part of: {left}")
+lane.says("QUESTION: which one?")
+lane.stop()
+lane.saves(closed=True)
+watch()
+assert status(left) == "todo", logged(left)
+# another lane or the owner moved the task since: theirs is newer; and a lane that only stopped is not closed
+lane = Lane("left-first", f"Task: {left}")
+other = Lane("left-second", f"Task: {left}")
+other.stop()
+lane.stop()
+lane.saves(closed=True)
+watch()
+assert status(left) == "doing", logged(left)
+tasks("set", left, "waiting", "--note", "the owner decides")
+other.saves(closed=True)
+watch()
+assert status(left) == "waiting", logged(left)
+for lane in (Lane("left-third", f"Task: {left}"), Lane("left-fourth", f"Task: {left}")):   # both are over: open again
+    lane.stop()
+    lane.saves(closed=True)
+watch()
+assert status(left) == "todo", logged(left)
+
+# only the lead or the owner answers: not a lane that lost LONCA_LANE, not another project
+who = add()
+lane = Lane("who", f"Task: {who}")
+lane.says("QUESTION: which colour?")
+unset = "import os, subprocess, sys; os.environ.pop('LONCA_LANE'); sys.exit(subprocess.run(sys.argv[1:]).returncode)"
+if Path("/proc").is_dir():
+    run(sys.executable, "-c", unset, L / "tell", lane.name, "note to self", LONCA_LANE=lane.name)
+run(L / "tell", lane.name, "hello from elsewhere", cwd=home, HC_TERMINAL_ID="t77")
+assert status(who) == "waiting", logged(who)
+run(L / "tell", lane.name, "blue", cwd=home)   # the lane's lead, from any folder
+assert status(who) == "doing", logged(who)
+
+# lane-done moves the tasks of the registered lane, whatever the lane wrote into its record; the DONE is sent all the same
+far = home / "work/far"
+far.mkdir()
+(far / ".lonca.toml").write_text('name = "far"\nboard = "files"\n')
+registry("root = Path(sys.argv[1]); r.save(r.REGISTRY / (r.key(root) + '.json'), {'root': str(root), 'repos': {}})", far)
+run(BIN / "lonca", "tasks", "add", "Theirs", cwd=far)
+theirs = next((far / ".lonca/tasks").glob("*.md"))
+before, record = theirs.read_text(), Path(f"{lane.result}.lane.json")
+for change in ({"project": str(far), "card": "far#1"}, {"card": 5}):
+    record.write_text(json.dumps({**lane.rec, **change}))
+    (home / "sent").unlink(missing_ok=True)
+    lane.done("blocked on the colour")
+    assert "DONE: blocked on the colour" in (home / "sent").read_text()
+    assert theirs.read_text() == before and status(who) == "doing"
+record.write_text(json.dumps(lane.rec))
+# GitHub answers something unexpected
+(home / "gh.odd").touch()
+(home / "sent").unlink()
+assert "not changed" in lane.done("finished").stderr and "DONE: finished" in (home / "sent").read_text()
+(home / "gh.odd").unlink()
 
 # nothing here stops a lane or a merge: an unknown task, another project's, a broken file; one line each
 five = add()

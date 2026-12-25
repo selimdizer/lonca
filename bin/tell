@@ -32,7 +32,7 @@ import json, os, re, subprocess, sys, time, uuid
 from pathlib import Path
 import lonca_inbox, lonca_task_status
 from lonca_closing import QUEUE, delivery_lock, done_delivered, lane_of, resume, resume_refused, resuming, sent_done, stopped, update
-from lonca_registry import find_lane, framed, live_address, hc_call, hc_term, lane_id, printable, records, registered
+from lonca_registry import caller_project, find_lane, framed, in_lane, live_address, hc_call, hc_term, lane_id, printable, records, registered
 
 WAIT, STEP = float(os.environ.get("LONCA_TELL_WAIT", 120)), float(os.environ.get("LONCA_TELL_STEP", 5))
 WORKING_WAIT = float(os.environ.get("LONCA_TELL_WORKING_WAIT", 60))
@@ -80,6 +80,17 @@ def deliver(to, text, rec=None, request=None, refused=None, answer=False):
         if r == OK and answer:
             lonca_task_status.answered(rec)
         return r, why
+
+
+def from_lead(rec, term_id):
+    """The sender is the lane's lead or the owner: from the lead's terminal or inside the lane's project, and neither lane-watch nor
+    a lane, also one that lost LONCA_LANE."""
+    if rec is None or os.environ.get("LONCA_TELL_AS") == "lane-watch" or in_lane():
+        return False
+    try:
+        return term_id == rec.get("lead") or caller_project() == rec["project"]
+    except (OSError, SystemExit):   # a working folder that is gone or has a broken marker does not hold the message back
+        return False
 
 
 def delivered(to, request):
@@ -276,7 +287,7 @@ def main():
             update(own, hold_at=time.time())
             lonca_task_status.waiting(own, plain)   # before it is delivered: the answer must come after it
         request =request or sent_done(own, to, plain)
-    answer = not lane and os.environ.get("LONCA_TELL_AS") != "lane-watch"
+    answer = from_lead(rec, term_id)
     who, end = identity(to), time.monotonic() + WAIT
     busy_end = time.monotonic() + min(WORKING_WAIT, WAIT)   # a caller that does not wait (WAIT 0, lane-watch) does not wait here either
     while True:
