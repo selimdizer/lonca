@@ -14,6 +14,7 @@ import socket
 import subprocess
 import tempfile
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -588,6 +589,11 @@ p.write_text(json.dumps(data))
     assert run(SRC / "bin/lonca-project", "--claude-agent", "lead", root) == "lonca:lead"
     root_settings = json.loads((root / AGENTS[1]).read_bytes())
     assert set(json.loads((SRC / "config/claude-permissions.json").read_bytes())["deny"]) <= set(root_settings["permissions"]["deny"])
+    # no rule matches a command that only names the uninstaller: the program itself refuses to run for an agent (direct_uninstall)
+    bash = [rule[5:-1] for rule in root_settings["permissions"]["deny"] if rule.startswith("Bash(")]
+    for text in ("grep -n state ~/lonca/bin/lonca-uninstall", "~/lonca/bin/tell t7 'QUESTION: may I change lonca-uninstall?'",
+                 "git commit -m 'install.sh: document --uninstall'"):
+        assert not [rule for rule in bash if fnmatchcase(text, rule)], text
     # rules an earlier release shipped (they denied any command whose text said "gh pr merge") are dropped by init
     stale = base / "stale-rules"
     (stale / ".claude").mkdir(parents=True)
@@ -597,7 +603,8 @@ p.write_text(json.dumps(data))
     (stale / AGENTS[1]).write_text(json.dumps({"permissions": {"deny": [
         "Bash(gh api *merge*)", "Bash(*gh pr merge*)", "Bash(*pulls/*/merge*)", "Bash(*mergePullRequest*)",
         "Bash(git push --force*)", "Bash(git push * main)", "Bash(git reset --hard*)", "Bash(*GIT_CONFIG_*)",
-        "Bash(git config *hooksPath *)", "Bash(pkill *)", "Edit(~/.cache/ai-runs/night/**)", "Read(mine)"]},
+        "Bash(git config *hooksPath *)", "Bash(*lonca-uninstall*)", "Bash(*install.sh*--uninstall*)", "Bash(pkill *)",
+        "Edit(~/.cache/ai-runs/night/**)", "Read(mine)"]},
         "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [old_hook]}],
                   "Stop": [{"hooks": [{"type": "command", "command": "echo mine"}]}]}}))
     # the Codex rules older releases shipped, plus the owner's own git and gh rules, in the project's rules file
@@ -617,7 +624,7 @@ p.write_text(json.dumps(data))
     settings = json.loads((stale / AGENTS[1]).read_bytes())
     kept = settings["permissions"]["deny"]
     assert "Read(mine)" in kept and "Bash(pkill *)" in kept
-    assert not [r for r in kept if "merge" in r.lower() or "night" in r or "git" in r.lower()], kept
+    assert not [r for r in kept if "merge" in r.lower() or "night" in r or "git" in r.lower() or "uninstall" in r], kept
     # the old blocks are gone, the owner's rules stay, the current block is there once
     rules = rules_file.read_bytes()
     default = (SRC / "config/codex-rules/default.rules").read_bytes()
@@ -1006,7 +1013,13 @@ def direct_uninstall(base):
         before = {**personal, **custom} if case == "personal-backup" else old
         settings.write_text(json.dumps(current))
         settings.with_suffix(".json.lonca-bak").write_text(json.dumps(before))
-        run("sh", SRC / "install.sh", "--uninstall", env=dict(os.environ, **fixture_home(home)))
+        env = dict(os.environ, **fixture_home(home))
+        for mark in ("LONCA_LANE", "CLAUDECODE", "CODEX_THREAD_ID"):   # a lane, a Claude session, a Codex session: refused, nothing changed
+            for command in (("sh", SRC / "install.sh", "--uninstall"), (SRC / "bin/lonca-uninstall",), (SRC / "bin/lonca-uninstall", "--prune-backups")):
+                r = subprocess.run(command, env={**env, mark: "1"}, capture_output=True, text=True)
+                assert r.returncode and "from the owner's shell" in r.stderr, (mark, command, r)
+                assert json.loads(settings.read_bytes()) == current and (home / "lonca").is_symlink(), (mark, command)
+        run("sh", SRC / "install.sh", "--uninstall", env=env)
         assert json.loads(settings.read_bytes()) == (personal if case == "polluted" else {**personal, **custom}), case
 
 
@@ -1953,6 +1966,8 @@ def off_switch(base):
 
 if __name__ == "__main__":
     lead_shell()
+    for mark in ("CLAUDECODE", "CODEX_THREAD_ID"):   # the uninstaller under test refuses an agent's session, and one may run this suite
+        os.environ.pop(mark, None)
     with tempfile.TemporaryDirectory() as dirname:
         base = Path(dirname).resolve()
         if sys.argv[1:] == ["--smoke"]:

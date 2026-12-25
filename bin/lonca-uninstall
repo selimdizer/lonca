@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Uninstall registered projects first so their restoration data stays usable."""
 import json
+import os
 import subprocess
 import sys
 from lonca_registry import BIN, REGISTRY, in_lane
 from lonca_legacy import Legacy
 
-if in_lane():
-    raise SystemExit("uninstall from the owner's shell")
+# Judged here, where it runs, and not by a deny rule on the command's text: that also stops reading or naming this file.
+# Claude Code and Codex set these for every command they run. install.sh --uninstall stops with this script.
+agent = next((name for name in ("CLAUDECODE", "CODEX_THREAD_ID") if os.environ.get(name)), None)
+if in_lane() or agent:
+    raise SystemExit("uninstall from the owner's shell, not from an agent's session" + (f" ({agent} is set)" if agent else ""))
 if sys.argv[1:] == ["--prune-backups"]:
     Legacy().prune(uninstall=True)
     sys.exit(0)

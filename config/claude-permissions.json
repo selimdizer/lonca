@@ -2,8 +2,6 @@
   "deny": [
     "Bash(pkill *)",
     "Bash(killall *)",
-    "Bash(*lonca-uninstall*)",
-    "Bash(*install.sh*--uninstall*)",
     "Bash(lonca migrate*)",
     "Bash(*/lonca migrate*)",
     "Bash(lonca remove*)",

@@ -724,6 +724,7 @@ Lanes run as your user without a sandbox (owner decision, lonca#1736), so every 
 - **`lane --approve`**: stops the lead from approving a command outside its list. Bypassed by a lane that forges its own launch note, run record or logs, or answers its own dialog (`env -u LONCA_LANE`, the real `hc` by its full path).
 - **`kanzo-sync-closed.json`** (`~/.local/state/lonca/`): stops `kanzo-sync` from closing a card again after you reopened it. A lane can edit or delete it (same user); the next run then rebuilds it from the card comments, which a lane can erase too, and the card is closed again.
 - **Lane registry** (`~/.local/state/lonca/activity/`): stops an edit of a lane's record (`<result>.lane.json` in the run folder, where the lane writes its report) from pointing the removal of containers and volumes at another lane's, or from getting a branch deleted that the lane did not create. The registration keeps the lane's run ids, name, repo, branch (and whether the lane created it), base and folders, and those values win; with a damaged registration no container, volume or branch of the lane is removed. Bypassed by a lane that edits the registration itself (same user). The record's other fields (agent, session, card, ...) are taken as written, and so is the whole record of a lane that an older Lonca started.
+- **Uninstall**: `install.sh --uninstall` refuses to run in a lane and in a Claude Code or Codex session. Bypassed by a session that clears `CLAUDECODE` or `CODEX_THREAD_ID` (`env -i`).
 
 This is not the full list: the PATH shims (see "Lane environment") and the other guards named in their own sections are guards too.
 
@@ -789,7 +790,7 @@ In a Claude Code session with the Lonca plugin, the messages that Lonca's tools 
 ~/lonca/install.sh --uninstall
 ```
 
-Uninstall restores the registered projects, removes installed tool links and timers, and cleans up
+Run it in your own shell, not in an agent's session. Uninstall restores the registered projects, removes installed tool links and timers, and cleans up
 legacy harness settings, the drawing canvas's package and migration backups. Your checkout, memory and private extensions stay in place.
 
 ## FAQ
