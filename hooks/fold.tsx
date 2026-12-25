@@ -255,9 +255,10 @@ export const register: Register = on => {
     const line = message && layout(message, isOpen, e)
     if (!line?.isCalm && !userRows.has(e.requestId)) {
       await readRows($)
-      // Queued while a turn runs: drawn, but no row of the session. A message just sent is drawn under a passing id first, when its
-      // row may be there already: that row's turn stays.
-      if (!userRows.has(e.requestId) && turn.asked !== text) turn = { isAutomatic: message !== undefined && turn.isAutomatic }
+      // Queued while a turn runs: drawn, but no row of the session. What an automatic turn says from here on may answer it, so it is
+      // no longer faint; a person's turn stays theirs, with its digest. A message just sent is drawn under a passing id first, when
+      // its row may be there already: that row's turn stays.
+      if (!userRows.has(e.requestId) && turn.isAutomatic && turn.asked !== text) turn = { isAutomatic: message !== undefined }
     }
     if (!message || !line) return next(e)
 

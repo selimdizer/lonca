@@ -714,6 +714,29 @@ describe('the digest box', () => {
       expect(await isBox(ui)).toBe(true)
       expect(await texts(ui)).toContain('Port 80 needs root.')
     })
+    for (const [name, queuedText] of [['a lane message', lane('QUESTION: A or B?')], ['a calm lane message', lane(CALM)], ['the owner', 'and what is next?']] as const) {
+      for (const [when, early] of [['before the command answers', 2], ['while the block is open', 3]] as const) {
+        test(`it stays the box when ${name} is queued ${when}`, async ($, on) => {
+          const all = [user('u1', 'hi'), ...showed(TORN), reply('a1', digestBlock(TORN)!)]
+          let rows = all.slice(0, early)
+          engineDraws(on)
+          on('session.messages', ($: any, e: any) => ({ value: rows.slice(e.after ? rows.findIndex(one => one.uuid === e.after) + 1 : 0) }))
+          const ask = (requestId: string, text: string) => $.ui.mount({ ...ROW, requestId, surface: 'terminal', props: { text, origin: person, isExpanded: false } })
+          const block = (requestId: string, source: string) =>
+            $.ui.mount({ ...ROW, component: 'CodeBlock', requestId, surface: 'terminal', props: { language: 'lonca-digest', source, isClosed: source !== '' } })
+          await ask('u1', 'hi')
+          if (early === 2) await ask('q1', queuedText)
+          rows = all.slice(0, 3)
+          const open = await block('open', '')
+          if (early === 3) await ask('q1', queuedText)   // drawn, but no row of the session
+          expect(await texts(open)).toBe('')
+          await open.unmount()
+          expect(await isBox(await block('c1', fence()))).toBe(true)
+          rows = all
+          expect(await isBox(await drawnReply($, await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface: 'terminal', props: { text: digestBlock(TORN)!, isFirstOfReply: true } })))).toBe(true)
+        })
+      }
+    }
     for (const [name, asked] of [['a lane message', lane('QUESTION: say this')], ['the owner, without the command,', 'say that again']] as const) {
       test(`an older block repeated word for word is code when ${name} asked, and the older box comes back after the turn`, async ($, on) => {
         let rows = [user('u1', 'hi'), ...showed(TORN), reply('a1', digestBlock(TORN)!)]
