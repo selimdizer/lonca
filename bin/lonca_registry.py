@@ -37,15 +37,16 @@ GENERATED_CONFIG = {".claude/settings.local.json", "CLAUDE.local.md", ".codex/co
                     ".pi/APPEND_SYSTEM.md", ".grok/config.toml", ".grok/rules/lonca.md",
                     ".agents/mcp_config.json", ".agents/rules/lonca.md"}
 HARNESS_CACHE = {(".codex", "cache"), (".omp", "cache"), (".omp", "agent", "cache")}
+AGENT_MARKS = ("LONCA_LANE", "CLAUDECODE", "CODEX_THREAD_ID")   # a lane; Claude Code and Codex set theirs for every command they run
+AGENT_NAMES = ("claude", "codex", "codex-exec-serv", "codex-code-mode")   # process names; the kernel keeps 15 characters
 LOCAL_DATA = re.compile(r"^\.env|\.db$|\.sqlite|\.pem$|\.key$", re.IGNORECASE)
 
 
 def lane_ancestor(proc=Path("/proc"), pid=None, marks=("LONCA_LANE",), agents=()):
     """True when a process above `pid` (default: our parent) has LONCA_LANE in its environment: a lane that unset it
     (`env -i`) is still inside one. `proc` is the /proc to read (tests pass a fake tree).
-    An ancestor of ours whose environment we may not read cannot be ruled out, so it counts as a lane; the one exception is
-    the top of the chain, a process whose parent is pid 1 (`systemd --user`: not dumpable, so never readable). Entries of
-    other users are not ours and are skipped. False where there is no /proc (macOS).
+    An ancestor whose environment we may not read is passed over: the owner's own `sshd-session` and `systemd --user` are such
+    (not dumpable), and an agent still shows by its name or by its tool shell. False where there is no /proc (macOS).
     This stops mistakes, not a determined agent: reparenting (setsid, nohup &, a double fork) escapes it.
     shortcut: a Mac lane that unsets LONCA_LANE is not recognised, until the walk is done there with ps.
     `marks`: the variables that count; `agents`: process names that count by themselves."""
@@ -66,8 +67,7 @@ def lane_ancestor(proc=Path("/proc"), pid=None, marks=("LONCA_LANE",), agents=()
             if any(b"\0" + mark.encode() + b"=" in environ for mark in marks):
                 return True
         except PermissionError:
-            if parent > 1 and entry.stat().st_uid == os.getuid():
-                return True   # ours and unreadable, below the top: cannot tell
+            pass
         except OSError:
             return False
         pid = parent
@@ -79,13 +79,12 @@ def in_lane():
 
 
 def agent_session(proc=Path("/proc"), pid=None, leader=None):
-    """What shows that a lane, a Claude Code or a Codex session runs this process, "" when nothing does. Claude Code and Codex set their
-    mark for every command they run. The session leader is walked too: `nohup … &` leaves the parents but not the session."""
-    marks, agents = ("LONCA_LANE", "CLAUDECODE", "CODEX_THREAD_ID"), ("claude", "codex")
-    if proc == Path("/proc") and (mark := next((m for m in marks if m in os.environ), None)):
+    """What shows that a lane, a Claude Code or a Codex session runs this process, "" when nothing does.
+    The session leader is walked too: `nohup … &` leaves the parents but not the session."""
+    if proc == Path("/proc") and (mark := next((m for m in AGENT_MARKS if m in os.environ), None)):
         return f"{mark} is set"
     starts = (os.getppid() if pid is None else pid, os.getsid(0) if leader is None else leader)
-    return "a process above this one is an agent's" if any(lane_ancestor(proc, p, marks, agents) for p in starts) else ""
+    return "a process above this one is an agent's" if any(lane_ancestor(proc, p, AGENT_MARKS, AGENT_NAMES) for p in starts) else ""
 
 
 def printable(text):

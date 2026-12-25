@@ -377,7 +377,7 @@ def detached_status(home):
     fixture.write_text("""import os, signal, sys
 sys.path.insert(0, sys.argv[1])
 import lead_shell
-lead_shell.lane_ancestor = lambda: True
+lead_shell.agent_session = lambda: "a test"
 lead_shell.lead_shell()
 os.kill(os.getppid(), signal.SIGKILL)
 """)

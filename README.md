@@ -755,7 +755,7 @@ Lanes run as your user without a sandbox (owner decision, lonca#1736), so every 
 - **`lane --approve`**: stops the lead from approving a command outside its list. Bypassed by a lane that forges its own launch note, run record or logs, or answers its own dialog (`env -u LONCA_LANE`, the real `hc` by its full path).
 - **`kanzo-sync-closed.json`** (`~/.local/state/lonca/`): stops `kanzo-sync` from closing a card again after you reopened it. A lane can edit or delete it (same user); the next run then rebuilds it from the card comments, which a lane can erase too, and the card is closed again.
 - **Lane registry** (`~/.local/state/lonca/activity/`): stops an edit of a lane's record (`<result>.lane.json` in the run folder, where the lane writes its report) from pointing the removal of containers and volumes at another lane's, or from getting a branch deleted that the lane did not create. The registration keeps the lane's run ids, name, repo, branch (and whether the lane created it), base and folders, and those values win; with a damaged registration no container, volume or branch of the lane is removed. Bypassed by a lane that edits the registration itself (same user). The record's other fields (agent, session, card, ...) are taken as written, and so is the whole record of a lane that an older Lonca started.
-- **Uninstall**: `install.sh --uninstall` refuses to run in a lane and in a Claude Code or Codex session. It looks at the processes above it and at its session leader, so clearing the environment (`env -i`) or `nohup … &` does not hide the agent, and it refuses without a terminal, where a `setsid` run ends up. Bypassed by an agent that opens a new terminal for it (`hc open`, or a detached `script`): that looks exactly like yours. macOS has no `/proc`: there only its own environment and the missing terminal count.
+- **Uninstall, `lonca remove` and `lonca migrate`** refuse to run in a lane and in a Claude Code or Codex session. They look at the processes above them and at their session leader, so clearing the environment (`env -i`) or `nohup … &` does not hide the agent. `install.sh --uninstall` also refuses without a terminal, where a `setsid` run ends up, and goes on only after the word `uninstall` is typed in that terminal. Bypassed by an agent that opens a new terminal and types there (`hc open` and `hc send`, `tmux send-keys`, the recipe under Uninstall); `lonca remove` and `lonca migrate` ask nothing, so for them a detached run (`setsid -f`) is enough. macOS has no `/proc`: there only their own environment counts, so an agent that clears it runs `lonca remove` and `lonca migrate`, and one with a terminal (Codex) is asked for the word.
 
 This is not the full list: the PATH shims (see "Lane environment") and the other guards named in their own sections are guards too.
 
@@ -821,7 +821,15 @@ In a Claude Code session with the Lonca plugin, the messages that Lonca's tools 
 ~/lonca/install.sh --uninstall
 ```
 
-Run it in your own terminal (over ssh with `ssh -t`), not in an agent's session. Uninstall restores the registered projects, removes installed tool links and timers, and cleans up
+Run it in your own terminal (over ssh with `ssh -t`), not in an agent's session, and type `uninstall` when it asks.
+For a script of your own that removes Lonca, give it a terminal and the word (Linux; from another machine `ssh -tt` in place of `script`):
+
+```sh
+printf 'uninstall\n' | script -qec '~/lonca/install.sh --uninstall' /dev/null
+printf 'uninstall\n' | ssh -tt myserver '~/lonca/install.sh --uninstall'
+```
+
+Uninstall restores the registered projects, removes installed tool links and timers, and cleans up
 legacy harness settings, the drawing canvas's package and migration backups. Your checkout, memory and private extensions stay in place.
 
 ## FAQ

@@ -1,6 +1,6 @@
-"""Give a test the process tree of a lead's shell. Tests that run lead-only commands (`lane --close`, `leads`, `lonca init`)
-need no lane above them; when a lane runs the suite, lead_shell() re-runs the test detached (init adopts it), so nothing
-of the production lane check is bypassed and no flag exists for it."""
+"""Give a test the process tree of a lead's or the owner's shell. Tests that run lead-only commands (`lane --close`, `leads`,
+`lonca init`) need no lane above them, owner-only ones (`lonca remove`) no agent; when one runs the suite, lead_shell() re-runs the
+test detached (init adopts it), so nothing of the production checks is bypassed and no flag exists for it."""
 import os
 import subprocess
 import sys
@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
-from lonca_registry import lane_ancestor  # noqa: E402
+from lonca_registry import AGENT_MARKS, agent_session  # noqa: E402
 
 # Fork twice and exec sh. Only the detached shell holds the status pipe open.
 LAUNCH = """import os, sys
@@ -20,9 +20,9 @@ os.execvp("sh", ["sh", "-c", '"$@" >"$0" 2>&1; echo $?'] + sys.argv[1:])
 
 
 def lead_shell():
-    if not lane_ancestor() or os.environ.get("LONCA_LEAD_SHELL"):
+    if not agent_session() or os.environ.get("LONCA_LEAD_SHELL"):
         return
-    env = {k: v for k, v in os.environ.items() if k != "LONCA_LANE"}
+    env = {k: v for k, v in os.environ.items() if k not in AGENT_MARKS}
     env["LONCA_LEAD_SHELL"] = "1"   # the detached run is the one that runs the test
     with tempfile.TemporaryDirectory() as work:
         out = Path(work) / "out"

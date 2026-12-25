@@ -2,10 +2,6 @@
   "deny": [
     "Bash(pkill *)",
     "Bash(killall *)",
-    "Bash(lonca migrate*)",
-    "Bash(*/lonca migrate*)",
-    "Bash(lonca remove*)",
-    "Bash(*/lonca remove*)",
     "Edit(~/.local/state/lonca/**)"
   ]
 }
