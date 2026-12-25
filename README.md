@@ -146,7 +146,8 @@ lonca tasks set shop#45 done --note "dropped: the field is gone"
 ```
 
 Without that setting `lonca tasks add` is refused, and the board is [Kanzo](https://github.com/emanuele-em/kanzo), whose cards move to *doing*, *review* and *done* the same way.
-More, with the Kanzo import and backups: [Tasks and the board](docs/tasks.md).
+Kanzo support will be removed: Markdown tasks then become the default. To switch a project now, and back: [Switch a project](docs/tasks.md#switch-a-project-from-kanzo).
+More, with backups: [Tasks and the board](docs/tasks.md).
 
 ### Pages: reports you open in a browser
 

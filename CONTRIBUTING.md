@@ -4,7 +4,7 @@ Thanks for helping. Lonca is small on purpose: shell and Python scripts, Markdow
 
 - **Bugs and ideas:** open an issue (the template asks what you ran and what happened).
 - **PRs:** one change per PR, with what you tested. Keep scripts POSIX `sh` (or Python ≥ 3.9, standard library only).
-- **Changelog:** add `changelog.d/<card number>.<added|changed|fixed|removed|security>.md` with Keep a Changelog bullets only (a second fragment of the same type: `843-2.fixed.md`); never edit
+- **Changelog:** add `changelog.d/<task or card number>.<added|changed|fixed|removed|security>.md` with Keep a Changelog bullets only (a second fragment of the same type: `843-2.fixed.md`); never edit
   `CHANGELOG.md` (CI refuses that outside `release/*` branches).
 - **Before you push:** `sh -n` every shell script you touched, `python3 -m py_compile` every Python one, `sh shims/check.sh`,
   and, if you changed the installer, the install/uninstall round trip CI runs (`.github/workflows/check.yml`, last step:

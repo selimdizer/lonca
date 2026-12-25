@@ -215,14 +215,14 @@ The Lonca board at an earlier count on 25 December: 167 cards, 24 of them open (
 
 ## PR plan
 
-Each step works alone. Steps 1 and 2 are merged (#122, #123). Steps 1 to 4 change nothing for a project that has not switched, except the backup: step 2 adds a nightly one for every registered project (after `install.sh --timers`). #112, #114 and #116, which change the same files as step 3 (`lane`, `lane-done`, `lane-watch`, `tell`), are merged too.
+Each step works alone. Steps 1 to 3b are merged (#122 to #125). Steps 1 to 4 change nothing for a project that has not switched, except the backup: step 2 adds a nightly one for every registered project (after `install.sh --timers`). #112, #114 and #116, which change the same files as step 3 (`lane`, `lane-done`, `lane-watch`, `tell`), are merged too.
 
 | # | PR | Done when |
 |---|---|---|
 | 1 (merged, #122) | `lonca tasks`: list, search, `show`, `add`, `set`, `--json`; the file format and lock | tests cover parallel adds, hand edits, a broken file, a call from a worktree and a folder Git would show |
 | 2 (merged, #123) | `import-kanzo`, and the nightly `lonca-backup` | a stub export gives the same counts; a second run changes nothing; a backup can be copied back |
-| 3a | `board = "files"`: `lane` sets `doing`, `merge-pr` sets `done`, `kanzo-sync` skips the project, `Task:` and `Part of:` in briefs | a test lane goes from `todo` to `done` with no agent writing a status |
-| 3b | `waiting` and `review`: `tell`, `lane-done`, `lane-watch` | every row of the status table has a test, plus "reopened stays open" |
+| 3a (merged, #124) | `board = "files"`: `lane` sets `doing`, `merge-pr` sets `done`, `kanzo-sync` skips the project, `Task:` and `Part of:` in briefs | a test lane goes from `todo` to `done` with no agent writing a status |
+| 3b (merged, #125) | `waiting` and `review`: `tell`, `lane-done`, `lane-watch` | every row of the status table has a test, plus "reopened stays open" |
 | 4 | Rules, agents and skills describe both boards; `merge-evidence` checks that LOW tasks exist for `board = "files"` | a lead on a switched project never calls Kanzo |
 | — | **Switch the Lonca project, use it for a week, then switch the others** | the owner did not have to ask for a status update |
 | 5 | Files become the default. Remove `kanzo-sync`, `kanzo_mcp.py`, their timers, the MCP entries and the tests; `monthly-card` adds a task file | `git grep -i kanzo` finds only the changelog, the import and the clean-up of old installs |
@@ -239,7 +239,7 @@ Step 5 needs a clean-up on installed machines: `install.sh` must stop and remove
 
 ## Not verified
 
-- Steps 3 to 6 are not built. Steps 1 and 2 are merged (#122, #123).
+- Steps 5 and 6 are not built, and no project has switched.
 - Steps 1 and 2 were not run on macOS.
 - Backlog.md on macOS, and its terminal board. Its web board was tested through its local API only, not in a browser.
 - "No telemetry" comes from a search of the source and runs without network, not from a traffic capture.

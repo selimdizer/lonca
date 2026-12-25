@@ -475,6 +475,46 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
         (run / f"{lane}.review.md").write_text(f"VERDICT: SHIP\nHEAD: {h}\n")
         r = subprocess.run([SRC / "bin/merge-evidence", run, lane, h, tier], env=env, capture_output=True, text=True)
         assert (r.returncode == 0) == ok and why in r.stderr, (text, tier, r.stderr)
+    # board = "files": each LOW finding needs a task that is in the project's list, open or closed
+    tasked = home / "tasked"
+    git("init", "-q", "-b", "main", tasked)
+    (tasked / ".lonca.toml").write_text('name = "shop"\nboard = "files"\n')
+    (tasked / ".git/info/exclude").write_text(".lonca/\n")
+    git("add", ".lonca.toml", cwd=tasked)
+    git("commit", "-q", "-m", "base", cwd=tasked)
+    git("worktree", "add", "-q", "-b", "low", home / "tasked-low", cwd=tasked)
+
+    def low(note, repo=None):
+        (run / "low.security.md").write_text(f"{two} ({note})\nHEAD: {h}\n")
+        return subprocess.run([SRC / "bin/merge-evidence", run, "low", h, "high", *(("-R", repo) if repo else ())], env=env,
+                              capture_output=True, text=True)
+
+    (run / "low.verify.md").write_text(f"VERDICT: PASS\nHEAD: {h}\nPERF: OK\nHEAD: {h}\n")
+    (run / "low.review.md").write_text(f"VERDICT: SHIP\nHEAD: {h}\n")
+    r = low("shop#1, shop#2", tasked)
+    assert r.returncode == 1 and "0 distinct tasks" in r.stderr and not (tasked / ".lonca").exists(), r.stderr   # no list yet, and none is made
+    (tasked / ".lonca/tasks/done").mkdir(parents=True)
+    task = lambda n, status: f"---\nid: shop#{n}\ntitle: \"t\"\nstatus: {status}\n---\n"
+    (tasked / ".lonca/tasks/1-a.md").write_text(task(1, "todo"))
+    (tasked / ".lonca/tasks/done/2-b.md").write_text(task(2, "done"))
+    (tasked / ".lonca/tasks/3-c.md").write_text("no header\n")
+    for note, ok, why in (("shop#1, shop#2", True, ""), ("Shop#1, shop#002, shop#9", True, ""),
+                          ("shop#1, shop#9", False, "1 distinct tasks found; no task shop#9"),
+                          ("shop#1, other#2", False, "no task other#2"),
+                          ("shop#1, shop#01", False, "1 distinct tasks"),   # one task written in two ways
+                          ("shop#1, shop#3", False, "3-c.md is broken")):
+        for where in (tasked, home / "tasked-low"):   # the list is found from a lane's worktree too
+            r = low(note, where)
+            assert (r.returncode == 0) == ok and why in r.stderr and "Traceback" not in r.stderr, (note, where, r.stderr)
+    assert low("shop#1, shop#9").returncode == 0   # no -R and no lane record: the project is unknown
+    (run / "low.result.md.lane.json").write_text(json.dumps(dict(repo=str(tasked), branch="low")))
+    r = low("shop#1, shop#9")
+    assert r.returncode == 1 and "no task shop#9" in r.stderr, r.stderr
+    (tasked / ".lonca.toml").write_text('name = "shop"\nboard = "files\n')
+    r = low("shop#1, shop#2", tasked)
+    assert r.returncode == 1 and ".lonca.toml" in r.stderr, r.stderr   # a marker that cannot be read is no Kanzo project
+    (tasked / ".lonca.toml").write_text('name = "shop"\n')
+    assert low("shop#1, shop#9", tasked).returncode == 0   # Kanzo: syntax only
     # an indented SECURITY line at the end is markdown code, never a result
     r = ev("indent", "security", f"SECURITY: CLEAN\nHEAD: {h}\n\n    SECURITY: FINDINGS (1), highest: LOW\n    HEAD: {h}\n")
     assert r.returncode == 0 and "CLEAN" in r.stdout and "LOW" not in r.stdout, r

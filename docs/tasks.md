@@ -40,7 +40,19 @@ With `board = "files"`, a brief names its tasks as `Task: shop#45` (`Card:` work
 - Lanes that only read (`--read`, `--review`) move no task.
 - A task that cannot be written gets one line on stderr; the lane start or merge goes on.
 
-### Import from Kanzo
+### Switch a project from Kanzo
+
+Kanzo support will be removed in a later version (step 5 of [the plan](design/tasks.md#pr-plan)); Markdown tasks then become the default. Until then each project switches on its own:
+
+1. Look at what the import would write: `lonca tasks import-kanzo --board shop --dry-run`.
+2. Import: the same command without `--dry-run`.
+3. Right after it, with no lane start in between, set `board = "files"` in the project's `.lonca.toml`. A card made in Kanzo after the import is not in the files.
+
+From then on Lonca's commands and rules use only the files for this project; its lead and lanes are told not to use Kanzo.
+
+**Going back** works until Kanzo support is removed: delete the `board` line. The import and the switch change nothing in Kanzo, so its cards are as they were at the switch. Copy tasks added since, and status changes, to Kanzo by hand. The task files stay where they are.
+
+### What the import does
 
 `lonca tasks import-kanzo --board shop --dry-run` shows what a Kanzo board would become; without `--dry-run` it writes the tasks, closed cards included, with the same numbers. It only reads Kanzo, and a second run adds only cards that have no file yet; it names each broken file that has a card's number and leaves it as it is. An escalated card gets the tag `escalated`. The project's `task_prefix` must be the board's name. An open card that mirrors a GitHub issue goes to `done/` with the issue in its log. A board that several registered projects share is refused while it has open cards.
 

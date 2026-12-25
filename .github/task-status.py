@@ -232,7 +232,7 @@ one = add()
 lane = Lane("one", f"# Lane\nTask: {one}")
 assert status(one) == "doing" and logged(one) == [f"lane {lane.name}: doing"], logged(one)
 prompt = " ".join(lane.term["argv"])
-assert f"Your task(s): {one}" in prompt and "Kanzo card(s)" not in prompt, prompt
+assert f"Your task(s): {one}" in prompt and "Kanzo card" not in prompt and "do not use the Kanzo tools" in prompt, prompt
 lane.pr(1)
 lane.merge(1)
 assert status(one) == "done" and file_of(one).parent.name == "done" and logged(one)[1:] == [f"lane {lane.name}: done, PR 1 merged"], logged(one)
@@ -725,7 +725,7 @@ assert not (home / "kanzo.calls").exists(), (home / "kanzo.calls").read_text()
 for board in ("", 'board = "none"\n'):
     marker.write_text('name = "shop"\n' + board)
     lane = Lane(f"kanzo{len(board)}", f"Task: {six}\nPart of: {six}\nCard: {six}")
-    assert f"Your Kanzo card(s): {six} " in " ".join(lane.term["argv"]) and "part_of" not in lane.rec and lane.rec["card"] == six, lane.rec
+    assert f"Your Kanzo card(s): {six} " in " ".join(lane.term["argv"]) and "do not use the Kanzo tools" not in " ".join(lane.term["argv"]) and "part_of" not in lane.rec and lane.rec["card"] == six, lane.rec
     lane.pr(20 + len(board))
     lane.merge(20 + len(board))
     watch()
