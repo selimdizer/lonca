@@ -119,11 +119,18 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Refused as a whole: a number that another task has, a card that cannot be mapped, another prefix, a failed export.
     for bad, why in ((card(13, "todo"), "shop#13"), (card(21, "blocked"), "blocked"), (card(21, "todo", created_at="soon"), "soon"),
-                     ({**card(21, "todo"), "id": "21"}, "whole number"), ({**card(21, "todo"), "id": True}, "whole number"),
+                     (card(21, "todo\nurl: https://example.com"), "status"), ({**card(21, "todo"), "id": "21"}, "whole number"), ({**card(21, "todo"), "id": True}, "whole number"),
                      (card(21, "todo", board="other"), "other#21")):
         export(*cards, card(22, "todo"), bad)
         assert why in lonca("import-kanzo", "--board", "shop", ok=False)
         assert snapshot(root / ".lonca") == after, why
+    # An export may write its flags as text.
+    export(*cards, *(card(30 + n, "todo", human=no, escalated=no) for n, no in enumerate(("0", "false", 0, None, ""))), card(35, "todo", human="1", escalated="true"))
+    said = lonca("import-kanzo", "--board", "shop")
+    tags = {int(t["id"].split("#")[1]): t["tags"] for t in json.loads(lonca("--all", "--json"))["projects"][0]["tasks"]}
+    assert [tags[30 + n] for n in range(6)] == [[], [], [], [], [], ["owner", "escalated"]], tags
+    assert "shop#30" not in said and "shop#35" in said, said
+    after = snapshot(root / ".lonca")
     # A broken file keeps its number and is not overwritten; each run says that the card's text is not there.
     broken = next(tasks.glob("8-*.md"))
     whole = broken.read_bytes()

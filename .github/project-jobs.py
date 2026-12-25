@@ -723,6 +723,11 @@ assert os.path.exists(moved)
     out = run("python3", "-c", before_open, BIN, gocache, moved, other)
     assert "not an existing Go cache" in out and len(names()) == 6 and len(list(moved.rglob("*-d"))) == 6, (out, names())
 
+    # A path no system call takes is reported like any other bad one, and the run goes on.
+    cfg.write_text('gocache = "/a\\u0000b"\n')
+    out = run("python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import lonca_go_cache as c; print(c.go_cache_trim(print, False))", BIN)
+    assert "not trimmed" in out and out.splitlines()[-1] == "error" and "\0" not in out, out
+
     # An executable entry that another user owns (sudo go run), or that holds such a folder, cannot be emptied:
     # it is never tried, and reported once a day.
     fresh_cache()

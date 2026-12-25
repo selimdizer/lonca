@@ -4,7 +4,7 @@ import re
 import subprocess
 
 from lonca_ledger import atomic_at, clean, flat
-from lonca_tasks import TASKS, add_log, file_name, load, local, new_text, own_prefix, parse, shelves
+from lonca_tasks import STATUSES, TASKS, add_log, file_name, load, local, new_text, own_prefix, parse, shelves
 
 EXPORT = "kanzo-export.json"
 ISSUE = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/issues/[0-9]+\b")
@@ -24,6 +24,11 @@ def exported(board):
     return p.stdout, found[0]
 
 
+def flag(card, key):
+    """A yes/no field; an export may write it as text."""
+    return str(card.get(key) or 0).lower() not in ("0", "false")
+
+
 def issue_of(card):
     """The GitHub issue an open card only mirrors: GitHub holds that work (owner, 25 December 2026)."""
     return card["url"] if card["status"] != "done" and ISSUE.match(card.get("url") or "") else None
@@ -36,13 +41,15 @@ def task_file(card, prefix):
         raise ValueError("its number is not a whole number")
     if card["key"] != f"{prefix}#{number}":
         raise ValueError("its key is not the board's name and its number")
+    if card["status"] not in STATUSES:   # written as it is: a second line in it would be a header line
+        raise ValueError(f"the status {card['status']!r} is not one of {', '.join(STATUSES)}")
     notes = [f"Waits on: {', '.join(map(flat, card['waits_on']))}"] if card.get("waits_on") else []
     if card.get("images"):
         notes.append(f"Images left in Kanzo: {len(card['images'])}")
     title = flat(card["title"])
     text = new_text([("id", card["key"]), ("title", json.dumps(title, ensure_ascii=False)), ("status", "done" if issue else card["status"]),
-                     ("priority", flat(card.get("priority") or "")), ("tags", ", ".join([*map(flat, card.get("tags") or []), *(["owner"] if card.get("human") else []),
-                                         *(["escalated"] if card.get("escalated") else [])])),
+                     ("priority", flat(card.get("priority") or "")), ("tags", ", ".join([*map(flat, card.get("tags") or []), *(["owner"] if flag(card, "human") else []),
+                                         *(["escalated"] if flag(card, "escalated") else [])])),
                      ("url", flat(card.get("url") or "")), ("created", local(card["created_at"])), ("kanzo", card["created_at"])],
                     "\n\n".join(filter(None, [(card.get("description") or "").strip("\n"), *notes])))
     comments = card.get("comments") or []
@@ -122,7 +129,7 @@ def import_kanzo(root, board, dry):
 
     print(f"{board}: {len(cards)} cards: {len(still_open)} open, {len(cards) - len(still_open)} done")
     for title, rows in (("Open cards that mirror a GitHub issue, archived in done/:", [line(c, f"  {flat(c['url'])}") for c in cards if issue_of(c)]),
-                        ("Escalated cards, tagged `escalated`:", [line(c) for c in cards if c.get("escalated")]),
+                        ("Escalated cards, tagged `escalated`:", [line(c) for c in cards if flag(c, "escalated")]),
                         ("Images are not copied:", [line(c, f"  {len(c['images'])} image(s)") for c in cards if c.get("images")])):
         if rows:
             print("\n".join([title, *rows]))

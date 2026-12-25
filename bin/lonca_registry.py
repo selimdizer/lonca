@@ -48,7 +48,7 @@ def lane_above(proc=Path("/proc"), pid=None, marked=lambda name: name == "LONCA_
     the top of the chain, a process whose parent is pid 1 (`systemd --user`: not dumpable, so never readable). Entries of
     other users are not ours and are skipped. None where there is no /proc (macOS).
     This stops mistakes, not a determined agent: a process that left its parents (setsid, nohup &, a double fork, systemd-run) and no
-    longer carries the name itself is not recognised. The README says so ("lonca status --json"); keep the two in line.
+    longer carries the name itself is not recognised. docs/configuration.md says so (the owner's Herdr panel); keep the two in line.
     shortcut: a Mac lane that unsets LONCA_LANE is not recognised, until the walk is done there with ps."""
     pid = os.getppid() if pid is None else pid
     for _ in range(256):   # deeper than any real tree; also ends a cyclic fake one

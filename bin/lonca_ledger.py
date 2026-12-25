@@ -53,12 +53,17 @@ def hidden_from_git(parser, root, name):
         parser.error(f"{root / name} would show in git; ask the owner or lead to run lonca init {shlex.quote(str(root))}")
 
 
-def text_of(parser, name):
-    """What a --…-file option names; `-` is stdin, so text written by others needs no shell quoting."""
+def text_of(parser, name, most=None):
+    """What a --…-file option names; `-` is stdin, so text written by others needs no shell quoting. A text over `most` bytes is refused,
+    and no more than that is read."""
     try:
-        return (sys.stdin.buffer.read() if name == "-" else Path(name).read_bytes()).decode(errors="replace")
+        with open(0 if name == "-" else name, "rb", closefd=name != "-") as file:
+            data = file.read(-1 if most is None else most + 1)
     except OSError as e:
         parser.error(f"cannot read {name}: {e.strerror}")
+    if most is not None and len(data) > most:
+        parser.error(f"the text has over {most / 2**20:g} MB, the limit: keep long logs in a file and name its path")
+    return data.decode(errors="replace")
 
 
 @contextmanager
