@@ -32,6 +32,8 @@ t blocked lonca cleanup-merged fixture
 t blocked lonca prune-plugins
 t blocked lonca questions answer Q-1 fixture
 t blocked lonca questions drop Q-1 fixture
+t blocked lonca tasks add fixture
+t blocked lonca tasks set 1 done
 t blocked pkill -f nothing-xyz
 # hc send --force is refused in a lane only
 t blocked env LONCA_LANE=ml-x hc send t1 hi --force

@@ -68,6 +68,8 @@ jobs:
         run: python3 .github/lane-approve.py
       - name: Questions ledger (ids, answer, drop, concurrent adds)
         run: python3 .github/questions.py
+      - name: Markdown tasks (ids, parallel adds, hand edits, broken files, linked worktree, git refusal)
+        run: python3 .github/tasks.py
       - name: leads --ask (fake hc)
         run: python3 .github/leads-ask.py
       - name: leads --notice (only affected leads, FYI file, --act typed, --done folds)
@@ -287,6 +289,7 @@ jobs:
           python3 .github/plugin-records.py
           python3 .github/lane-trust.py
           python3 .github/lead-start.py
+          python3 .github/tasks.py
           python3 .github/gh-wait.py
           python3 .github/excalidraw.py
       - name: lonca doctor (launchd timers stubbed)
