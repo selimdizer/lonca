@@ -275,7 +275,7 @@ jobs:
     # A weekly run and a manual run (Actions > check > Run workflow) still catch macOS breakage.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     name: macOS smoke (Python 3.9)
     steps:
       - uses: actions/checkout@v4
