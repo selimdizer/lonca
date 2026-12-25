@@ -143,7 +143,7 @@ export default class Lonca extends View {
     const idle = closed && !group.leads.length && !group.lanes.length;   // nothing runs: the project is one line, and that line opens the list
     const unfold = el => el.id(key).rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => this.toggle(key, cx));
     const chevron = () => svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.muted);
-    return v_flex().mb(idle ? 0 : 8)
+    return v_flex().mb(8)
       .child(h_flex().h(26).px(8).gap(6).items_center().when(idle, unfold).child(this.name(t, group))
         .child(h_flex().flex_none().gap(4).items_center().text_size(11).text_color(t.muted)
           .children(group.leads.length ? group.leads.map(lead) : [w.noLead])
