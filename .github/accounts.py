@@ -95,6 +95,15 @@ class Home:
             if lock.is_dir():
                 os.utime(lock, (0, 0))
 
+    def renew(self):
+        """What a session that ran on after a crash does: the token that was in the seat is dead. Returns it."""
+        now = self.seated()
+        (self.seat / ".credentials.json").write_text(json.dumps(renewed(now)))
+        return now["claudeAiOauth"]["refreshToken"]
+
+    def state(self):
+        return json.loads((self.root / "state.json").read_text())["claude"]
+
     def sign_in(self, one):
         """What `/login` in ~/.claude writes."""
         old = json.loads(self.config.read_text()) if self.config.exists() else {"projects": {"/repo": {"hasTrustDialogAccepted": True}}, "note": "\ud83d"}
@@ -337,6 +346,135 @@ def together(base):
     h.agree(work, main=main)
 
 
+def settle(h, first, second):
+    """An unsure switch: either login can be the only living one, so both accounts sign in again, in any order, before one is replaced."""
+    needs = lambda: [line.split()[0] for line in h.run("list").stdout.splitlines() if "@example.test" in line and "sign in again" in line]
+    said = h.run("use", "claude", first, ok=False).stderr
+    assert "add claude main" in said and "add claude work" in said and sorted(needs()) == ["main", "work"], said
+    seat, fresh = h.seated(), {first: login(first), second: login(second)}
+    out = h.add(first, fresh[first]).stdout
+    assert h.seated() == seat and rt(fresh[first]) in h.parked() and len(h.parked()) == 2, "a login that may be the only living one is gone"
+    assert f"add claude {second}" in out and needs() == [second], out
+    assert f"add claude {second}" in h.run("use", "claude", first, ok=False).stderr
+    h.add(second, fresh[second])
+    h.agree(fresh["work"], main=fresh["main"])   # the switch the user asked for is done
+    assert needs() == []
+
+
+def repairing(base):
+    """`add` of an account that is there, killed before each change, with and without a renewal: no dead login is kept, none is asked for in vain."""
+    first, main, work, _ = two(base, "repairing")
+    # an unsure switch in which main has signed in again: the last sign-in replaces the seat's login
+    for step in range(1, 200):
+        unsure = first.twin(f"repairing-from-{step}")
+        assert unsure.run("use", "claude", "work", killed=step).returncode == 9
+        unsure.expire_locks()
+        if rt(work) == unsure.seated()["claudeAiOauth"]["refreshToken"] and unsure.state()["journal"]["step"] == 1:
+            break
+    unsure.renew()
+    unsure.run("use", "claude", "work", ok=False)
+    unsure.add("main", login("main"))
+    for start, name in ((first, "main"), (unsure, "work")):
+        for renews in (False, True):
+            for step in range(1, 200):
+                h, fresh = start.twin(f"repairing-{name}-{renews}-{step}"), login(name)
+                r = h.add(name, fresh, killed=step)
+                if r.returncode == 0:
+                    break
+                h.expire_locks()
+                dead = h.renew() if renews else None
+                r = h.run("use", "claude", "main", killed=0)
+                if name == "main":
+                    assert r.returncode == 0, (step, r.stderr)
+                    assert len(h.parked()) == 1 and h.state()["seated"] == "main", step
+                    if not renews and rt(fresh) not in h.seated()["claudeAiOauth"]["refreshToken"]:
+                        assert h.seated()["claudeAiOauth"] == main["credentials"]["claudeAiOauth"], step
+                elif r.returncode:
+                    assert "sign in" in r.stderr, r.stderr
+                    left = h.state()["journal"]["unsure"]
+                    assert renews or left == ["work"], (step, left)
+                    for one in left:
+                        h.add(one, login(one))
+                    h.run("use", "claude", "main")
+                assert dead not in [h.seated()["claudeAiOauth"]["refreshToken"], *h.parked()], f"step {step}: a dead login is kept as a good one"
+                assert len(h.parked()) == 1
+                h.private()
+            else:
+                raise AssertionError("add never ended")
+            assert step > 8, step
+
+
+def damaged(base):
+    """A state.json Lonca did not write like this: every command and lane-watch refuse it, and nothing outside its folders is deleted."""
+    h, main, work, _ = two(base, "damaged")
+    file, good = h.root / "state.json", None
+    good = file.read_text()
+    outside = h.home / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("x")
+    (h.root / "claude/linked00").symlink_to(outside)
+    watch = lambda: subprocess.run([sys.executable, "-c", "import lonca_accounts; print(lonca_accounts.finish_unfinished())"], cwd=h.home,
+                                   env={**h.env, "PYTHONPATH": str(SRC / "bin")}, capture_output=True, text=True)
+
+    def changed(change):
+        data = json.loads(good)
+        change(data["claude"])
+        return data
+
+    move = {"from": "main", "to": "work", "step": 0, "discard": None}
+    folder = lambda value: changed(lambda c: c["accounts"][1].update(folder=value))
+    for data in ([], {"claude": []}, {"claude": {"journal": move}}, changed(lambda c: c.update(journal={**move, "to": "gone"})),
+                 changed(lambda c: c.update(journal={**move, "from": "gone"})), changed(lambda c: c.update(journal={"to": "work"})),
+                 changed(lambda c: c.update(accounts=["main"])), changed(lambda c: c.pop("seated")), changed(lambda c: c["accounts"][1].pop("who")),
+                 folder(""), folder("."), folder(".."), folder("../claude"), folder(str(outside)), folder("linked00"), folder(None),
+                 folder(json.loads(good)["claude"]["accounts"][0]["folder"])):
+        file.write_text(json.dumps(data))
+        before = h.snapshot()
+        for command in (("remove", "claude", "work"), ("use", "claude", "work"), ("list",), ("add", "claude", "work")):
+            assert "state.json" in h.run(*command, ok=False).stderr, (command, data)
+        r = watch()
+        assert r.returncode == 0 and "Traceback" not in r.stderr and ("state.json" in r.stdout), (data, r.stdout, r.stderr)
+        assert h.snapshot() == before, data
+    file.write_text(good)
+    assert (outside / "keep").exists()
+    assert watch().stdout == "None\n"
+    (h.root / "claude/linked00").unlink()
+
+    # an account folder deleted by hand: that account signs in again, the others go on
+    gone = next((h.root / "claude").glob("*/.credentials.json")).parent
+    shutil.rmtree(gone)
+    assert "not signed in" in h.run("use", "claude", "work", ok=False).stderr
+    again = login("work")
+    h.add("work", again)
+    h.agree(main, work=again)
+
+    # an account that came by `/login` counts: the other one can go
+    h, only, byhand = Home(base, "counting"), login("only"), login("byhand")
+    h.sign_in(only)
+    h.add("only2", login("only"), login("only"), ok=False)   # takes "main" and adds nothing
+    h.sign_in(byhand)
+    h.run("remove", "claude", "main")
+    h.agree(byhand)
+
+
+def releasing(base):
+    """One lock that cannot be released does not keep the others."""
+    folder = Path(base) / "releasing"
+    folder.mkdir()
+    code = """import os, sys
+from lonca_plugins import claude_locks
+names = [os.path.join(sys.argv[1], n) for n in ("a.lock", "b.lock", "c.lock")]
+try:
+    with claude_locks([(n, 10) for n in names]):
+        open(os.path.join(names[1], "x"), "w").close()
+        raise ValueError("the real error")
+except ValueError as error:
+    print(error, [os.path.exists(n) for n in names])
+"""
+    r = subprocess.run([sys.executable, "-c", code, folder], env={**os.environ, "PYTHONPATH": str(SRC / "bin")}, capture_output=True, text=True)
+    assert r.stdout == "the real error [False, True, False]\n" and "b.lock" in r.stderr, (r.stdout, r.stderr)
+
+
 def killed(base):
     """Killed before each change to the disk, with and without a renewal by Claude before the next command."""
     first, *logins, _ = two(base, "killed")
@@ -363,16 +501,13 @@ def killed(base):
                 h.agree(work, main=main)
                 ends[how].add("recovered")
                 continue
-            # Claude renewed and nobody can tell whose login the seat holds: nothing is deleted, one more sign-in settles it
+            # Claude renewed and nobody can tell whose login the seat holds: nothing is deleted
             assert "sign in" in r.stderr and h.seated()["claudeAiOauth"]["refreshToken"] == now_token, r.stderr
             assert len(h.parked()) == 2 and "sign in" in h.run("list").stdout
             before = h.snapshot()
             h.run("remove", "claude", "work", ok=False)
             assert h.snapshot() == before
-            fresh = login("work")
-            h.add("work", fresh)
-            assert h.seated()["claudeAiOauth"]["refreshToken"] == rt(fresh) and h.person() == "person-work" and len(h.parked()) == 1
-            h.private()
+            settle(h, *(("work", "main") if step % 2 else ("main", "work")))
             ends[how].add("asked")
         else:
             raise AssertionError("the move never ended")
@@ -415,7 +550,7 @@ def omarchy(base):
     mine = lambda: (h.seat / ".credentials.json").read_bytes() + h.config.read_bytes() + registry.read_bytes()
     before = mine()
     out = h.add("work", work).stdout
-    assert "Omarchy" in out and "only for pinned projects" in out and "account use" not in out and mine() == before and h.parked() == [rt(work)], out
+    assert "Omarchy" in out and "only for pinned projects" in out and "account_auto_switch = false" in out and "account use" not in out and mine() == before and h.parked() == [rt(work)], out
     assert [a["name"] for a in json.loads((h.root / "state.json").read_text())["claude"]["accounts"]] == ["work"], "no main is taken"
     assert json.loads((h.seat / "settings.json").read_text())["env"][DIALOG] == "1"
     same = login("main")   # one more sign-in of an account Omarchy uses too
@@ -449,6 +584,7 @@ def omarchy(base):
 
 
 def main(base):
+    only = [globals()[name] for name in sys.argv[1:]]
     if sys.platform == "darwin":
         h = Home(base, "macos")
         h.sign_in(login("main"))
@@ -457,7 +593,7 @@ def main(base):
             assert "not supported yet" in h.run(*command, ok=False).stderr
         assert h.snapshot() == before
         return print("accounts: not supported yet on macOS, nothing changed")
-    for test in (switching, adding, removing, refusing, together, killed, omarchy):
+    for test in only or (switching, adding, removing, refusing, releasing, damaged, together, killed, repairing, omarchy):
         test(base)
         print(f"accounts: {test.__name__} ok", flush=True)
 

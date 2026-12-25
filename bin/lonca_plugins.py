@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -100,6 +101,8 @@ def claude_locks(wanted):
                     os.rmdir(lock)
             except FileNotFoundError:
                 pass
+            except OSError as error:   # not raised: the other locks have to go too, and the caller's own error stays the one that is seen
+                print(f"warning: Claude's lock {lock} could not be released ({error}); Claude takes it over later", file=sys.stderr)
             finally:
                 os.close(fd)
 

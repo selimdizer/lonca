@@ -8,6 +8,7 @@ far a move got.
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -128,9 +129,26 @@ def put_profile(folder, profile):
 # ---- state
 
 def load():
-    data = read(STATE).get("claude", {"accounts": [], "seated": None, "since": 0, "journal": None})
-    data["accounts"] = [Account(a) for a in data["accounts"]]
-    return data
+    """The state, checked: its folder names are deleted by name later, and its journal decides what happens to a login."""
+    data = read(STATE)
+    if not data and not STATE.exists():
+        return {"accounts": [], "seated": None, "since": 0, "journal": None}
+    try:
+        state = data["claude"]
+        state["accounts"] = [Account(a) for a in state["accounts"]]
+        names, folders = [a["name"] for a in state["accounts"]], [a["folder"] for a in state["accounts"]]
+        journal = state["journal"]
+        good = (all(isinstance(n, str) for n in names) and len({*names}) == len(names) and len({*folders}) == len(folders)
+                and all(re.fullmatch(r"[a-z0-9_]{8}", f) and not (FOLDERS / f).is_symlink() for f in folders)   # the names mkdtemp makes
+                and all(isinstance(a["who"], list) and len(a["who"]) == 2 for a in state["accounts"])
+                and state["seated"] in [None, *names]
+                and (journal is None or journal["to"] in names and journal["from"] in [None, *names] and journal["step"] in range(5)
+                     and {"discard", "unsure"} <= {*journal} and {*journal["unsure"]} <= {*names}))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        good = False
+    if not good:
+        raise ValueError(f"{STATE} has a layout this Lonca does not know; nothing was changed")
+    return state
 
 
 def save(state):
@@ -199,9 +217,12 @@ def locked(blocking=True):
 
 
 def clean_up(state):
-    """What a killed command left: folders of a sign-in nobody recorded, unfinished files."""
+    """What a killed command left: folders of a sign-in nobody recorded, unfinished files. A folder deleted by hand comes back empty:
+    its account is signed out."""
     known = {a["folder"] for a in state["accounts"]}
-    for folder in [f for f in FOLDERS.iterdir() if f.is_dir() and not f.name.endswith(".lock")]:
+    for account in state["accounts"]:
+        account.folder.mkdir(mode=0o700, exist_ok=True)
+    for folder in [f for f in FOLDERS.iterdir() if f.is_dir() and not f.is_symlink() and f.suffix != ".lock"]:
         if folder.name in known:
             sweep(folder)
         elif not users_of(folder):
@@ -213,6 +234,9 @@ def clean_up(state):
                 pass
             finally:
                 os.close(fd)
+    for lock in FOLDERS.glob("*.lock"):
+        if not lock.with_suffix("").exists():
+            lock.rmdir()
     sweep(ROOT)
     if state["journal"]:
         sweep((SEAT / ".credentials.json").resolve().parent)
@@ -303,16 +327,19 @@ def adopt(state):
 
 
 def move(state, target, fresh, discard=False):
-    """Put the target's login into the seat. discard: the login in the seat is replaced by a newer sign-in, not parked."""
+    """Put the target's login into the seat. discard: the login there is not parked, because every account it can belong to has signed in again."""
     if not (part := login_of(target.folder)) or not who(profile_of(target.folder))[0]:
         raise ValueError(f"{target['name']} is not signed in; {SIGN_IN} {target['name']}")
     not_in_use(target)
     read(CONFIG)   # an unreadable file stops the move here, before the first change
-    before = None if discard else find(state, state["seated"])
-    journal = state["journal"] = {"from": before and before["name"], "to": target["name"], "step": 0, "discard": discard}
+    before = find(state, state["seated"])
+    if before is target:   # signed in again
+        before = None
+    journal = state["journal"] = {"from": before and before["name"], "to": target["name"], "step": 0,
+                                  "discard": mark(login_of(SEAT)) if discard else None, "unsure": []}
     save(state)
     try:
-        if before:
+        if before and not discard:
             fresh()
             put_profile(before.folder, profile_of(SEAT))
             put_login(before.folder, login_of(SEAT))
@@ -327,6 +354,11 @@ def move(state, target, fresh, discard=False):
         with contextlib.suppress(OSError, ValueError):
             recover(state, fresh)
         raise
+
+
+def mark(login):
+    """Tells later whether a login is still the same one, without keeping it."""
+    return hashlib.sha256(json.dumps(login, sort_keys=True).encode()).hexdigest()
 
 
 def finish(state, target, fresh):
@@ -360,16 +392,15 @@ def recover(state, fresh):
     known = not here[0] or here in [a["who"] for a in (before, target) if a]
     if waiting and seat == waiting:
         return finish(state, target, fresh)
-    if journal["discard"] and journal["step"] == 0:   # the seat was not written yet, and its login is the one to replace
-        state["journal"] = None
+    if journal["discard"] and (journal["step"] == 0 or journal["discard"] == mark(seat)):   # the seat was not written yet
         return move(state, target, fresh, discard=True)
-    if not seat or (not known and not journal["discard"]):   # signed out, or `/login` with another account: nothing here is known to be dead
+    if not seat or not known:   # signed out, or `/login` with another account: nothing here is known to be dead
         state["seated"] = None
-    elif journal["step"] >= 2:
+    elif journal["step"] >= 2 or not before:   # without another account, a renewed login can only be the target's
         return finish(state, target, fresh)
-    elif journal["step"] == 1 and seat != parked:
-        # Renewed after the seat was, or was not, written: deleting either copy could lose the only living one.
-        journal["unsure"] = True
+    elif journal["discard"] or journal["step"] == 1 and seat != parked:
+        # Renewed after the seat was, or was not, written: it can be either account's only living login.
+        journal["unsure"] = [before["name"], target["name"]]
         save(state)
         unsure(state)
     elif parked:   # the seat still has it, possibly renewed: this copy is the dead one
@@ -378,11 +409,11 @@ def recover(state, fresh):
 
 
 def unsure(state):
-    journal = state["journal"]
-    if journal and journal.get("unsure"):
-        names = [n for n in (journal["from"], journal["to"]) if n]
+    """No move until every account the seat's login can belong to has signed in again."""
+    if names := state["journal"] and state["journal"]["unsure"]:
         raise ValueError("a switch was cut off and Claude renewed the login since, so Lonca cannot tell whose login ~/.claude holds. "
-                         f"Nothing was deleted. Please sign in to one of them once more: {' or '.join(f'lonca account add claude {n}' for n in names)}")
+                         f"Nothing was deleted. Please sign in again to {'each of these' if len(names) > 1 else 'this one'}: "
+                         + ", ".join(f"lonca account add claude {n}" for n in names))
 
 
 @contextlib.contextmanager
@@ -404,7 +435,7 @@ def ready_to_add(state, name):
         if cut_off:
             not_omarchy()
         yield None
-    elif cut_off and journal.get("unsure"):
+    elif cut_off and journal["unsure"]:
         with seat_locks(*(a.folder for a in state["accounts"])) as fresh:
             yield fresh
     else:
@@ -417,15 +448,15 @@ def finish_unfinished():
     if sys.platform != "linux" or not STATE.exists():
         return None
     try:
-        if not (journal := load()["journal"]) or journal.get("unsure") or omarchy_owns():
+        if not (journal := load()["journal"]) or journal["unsure"] or omarchy_owns():
             return None
         with locked(blocking=False) as state:
             if state is None:
                 return None
             with ready(state):
                 return "finished a cut-off switch of the Claude account"
-    except (OSError, ValueError) as error:
-        return f"a cut-off switch of the Claude account is unfinished: {error}"
+    except Exception as error:   # whatever it is, the rest of the lane-watch run goes on
+        return f"could not check for a cut-off switch of the Claude account: {error or type(error).__name__}"
 
 
 # ---- settings
@@ -521,9 +552,15 @@ def added(state, name, folder, fresh):
         account = Account(name=name, who=who(profile_of(folder)))
         state["accounts"].append(account)
     account["folder"] = folder.name
-    replace = bool(fresh) and bool(state["seated"] == name or state["journal"])   # a journal here is an unsure move
-    if fresh and (replace or not state["seated"]):
-        move(state, account, fresh, discard=replace)
+    journal = state["journal"]
+    unsettled = fresh and journal and [n for n in journal["unsure"] if n != name]
+    if unsettled:
+        journal["unsure"] = unsettled   # the seat's login may be that account's only living one: it stays
+        save(state)
+    elif fresh and journal:
+        move(state, find(state, journal["to"]), fresh, discard=True)
+    elif fresh and state["seated"] in (None, name):
+        move(state, account, fresh, discard=state["seated"] == name)
     else:
         save(state)
     if old:
@@ -531,11 +568,14 @@ def added(state, name, folder, fresh):
     print(f"\n{name} is signed in" + (" again." if old else "."))
     if not fresh:
         print(f"{OWNED}; {name} waits in its own folder. "
-              "The automatic switch at a usage limit works only for pinned projects then, which come with a later Lonca version.")
+              "The automatic switch at a usage limit works only for pinned projects then, which come with a later Lonca version. "
+              f"To turn it off: {SWITCH} = false in {config_path()}")
+    elif unsettled:
+        print(f"One more sign-in is needed before accounts can be switched: lonca account add claude {unsettled[0]}")
     elif state["seated"] == name:
         print(f"{name} is in use.")
     else:
-        print(f"{state['seated']} stays in use. Switch with: lonca account use claude {name}")
+        print(f"{state['seated']} is in use. Switch with: lonca account use claude {name}")
 
 
 def use(name):
@@ -560,8 +600,8 @@ def remove(name):
                 not_omarchy()
             forget(state, account)
         else:
-            others = [a for a in state["accounts"] if a is not account]
             with ready(state) as fresh:
+                others = [a for a in state["accounts"] if a is not account]
                 if not others:
                     raise ValueError(f"{name} is the only account; it stays")
                 if state["seated"] == name:
@@ -584,14 +624,16 @@ def show():
     """Reads only: a lane may ask too."""
     state, theirs = load(), omarchy_owns()
     seat = {} if theirs else profile_of(SEAT)
+    again = (state["journal"] or {}).get("unsure", [])
     known = [a["name"] for a in state["accounts"] if a["who"] == who(seat)]
     if not state["accounts"]:
         print("No Claude accounts in Lonca. Add one: lonca account add claude <name>")
     for account in state["accounts"]:
         name = account["name"]
-        seated = not theirs and account["who"] == who(seat) and bool(login_of(SEAT))
+        seated = not theirs and not again and account["who"] == who(seat) and bool(login_of(SEAT))
         profile = seat if seated else profile_of(account.folder)
-        about = "in use, ~/.claude" if seated else "waiting" if login_of(account.folder) else f"signed out; {SIGN_IN} {name}"
+        about = ("in use, ~/.claude" if seated else f"may not work any more; {SIGN_IN} {name}" if name in again
+                 else "waiting" if login_of(account.folder) else f"signed out; {SIGN_IN} {name}")
         print(printable(f"{'*' if seated else ' '} {name:<12} {profile.get('emailAddress') or '-'}  {profile.get('organizationName') or '-'}  ({about})").replace("\n", " "))
     if theirs:
         print(f"{OWNED}.")

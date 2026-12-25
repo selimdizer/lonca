@@ -495,7 +495,7 @@ lonca account remove claude <name>    forget the login on this machine, without 
   limit that it controls is not in this version yet; `false` keeps it off when it comes.
 - Waiting logins are in `~/.local/state/lonca/accounts/`, readable only by you. A login is moved, never copied, because Claude's refresh
   tokens work once. MCP and plugin sign-ins stay where they are. A switch that a crash cut off is finished by the next command or by
-  `lane-watch`; if it cannot tell whose login is left, it deletes nothing and asks you to sign in once more.
+  `lane-watch`; if it cannot tell whose login is left, it deletes nothing, switches nothing and asks you to sign in again to both accounts.
 - When Omarchy manages more than one Claude account, `~/.claude` is Omarchy's: `add` keeps the new login in a folder of its own, and `use` is refused.
 - Using several subscriptions of your own to get past a limit is a grey area in Anthropic's terms. That decision is yours.
 
