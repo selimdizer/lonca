@@ -56,13 +56,15 @@ lonca account unpin  claude|codex
 lonca account run    claude|codex [args...]         start the CLI by hand in the right seat for this folder
 ```
 
+**What an account is.** For Claude, an account is the pair (`accountUuid`, `organizationUuid`) from `oauthAccount`: one user in two organisations is two accounts. State, pin lists, the journal and every check use the pair. `add` refuses a sign-in whose pair is already signed in under another name, and `list` shows each account's organisation.
+
 `use` takes `--project` to switch a pinned project within its list. `remove` moves the seat to another account first, and never runs the CLI's logout, which would revoke the login (Omarchy does the same). The only account cannot be removed.
 
 `add` runs the CLI's own login in a new folder with a permanent, random name. The folder is **never renamed**: on macOS the Keychain item is named after the folder path. The command asks the user to open the sign-in page in a private window, because the normal browser would silently reuse the account it is signed in to (from Omarchy).
 
 The output of `add` says that the automatic switch is now on and how to turn it off (`account_auto_switch = false` in `~/.config/lonca/config.toml`). For Claude it also says that the account dialog is now off for the whole user (section 3).
 
-When Omarchy owns `~/.claude` (section 7), `add` only does the new sign-in, into a new Lonca seat. No "main" is taken, and no login moves into or out of `~/.claude`.
+When Omarchy owns `~/.claude` (section 7), `add` only does the new sign-in, into a new Lonca seat. No "main" is taken, and no login moves into or out of `~/.claude`. Its output then says that the automatic switch works only for pinned projects.
 
 ### Where things live
 
@@ -70,7 +72,7 @@ When Omarchy owns `~/.claude` (section 7), `add` only does the new sign-in, into
 |---|---|---|
 | Automatic switch on (default) or off | `~/.config/lonca/config.toml`: `account_auto_switch` | The user's settings file; read by `lonca-config` |
 | Pins, account order | `~/.config/lonca/accounts.json` | A user setting, written by the command. JSON, because the TOML reader on Python 3.9 (macOS) reads only simple keys |
-| Accounts, who is seated, limits, unfinished moves | `~/.local/state/lonca/accounts/state.json` | State. Holds names, account ids and times, never a token |
+| Accounts, who is seated, limits, unfinished moves | `~/.local/state/lonca/accounts/state.json` | State. Holds names, each account's two ids and times, never a token |
 | Parked logins, seats of pinned projects | `~/.local/state/lonca/accounts/claude/` | Folders 0700, files 0600 |
 | Codex account homes | `~/.local/state/lonca/accounts/codex/<id>/` | As above |
 
@@ -104,7 +106,7 @@ move(seat, target)
   finish or undo an unfinished move (section 6)
   take Claude's locks on the parked folder and the seat; touch them while held; give up after 15 s
   stop if a running process uses the target's parked folder
-  journal: from, to, step
+  journal: from, to (each with its id pair), step
   1  park the seated login                     (written next to the old one, then renamed)
   2  write the target's login into the seat
   3  write its oauthAccount into the seat's .claude.json
@@ -229,7 +231,7 @@ Account "work" may be pinned to project X while unpinned projects use it too. Th
 
 `pin` therefore asks for one more sign-in, and offers moving the existing one as the other choice:
 
-1. **Sign in to "work" once more**, for this seat. Two sign-ins of one account are independent, like a laptop and a desktop. Limits are kept per account, so a stop in one seat counts in both.
+1. **Sign in to "work" once more**, for this seat. It must end in the same pair, or it is refused. Two sign-ins of one account are independent, like a laptop and a desktop. Limits are kept per account, so a stop in one seat counts in both.
 2. **Move the sign-in here.** Unpinned projects then no longer use "work".
 
 ### Each case
@@ -246,7 +248,7 @@ Account "work" may be pinned to project X while unpinned projects use it too. Th
 
 `bin/lonca-role` and `bin/memory-review` also start Claude and use the same lookup.
 
-**A pin is a promise, so it is checked.** Lonca's prompt hook compares the session's config folder with the pin, and the seat's `accountUuid` with the project's account list. In a pinned project on the wrong seat it stops the prompt and shows the command that opens the same conversation in the right one. If a `/login` put an account from outside the list into the pinned seat, it stops the prompt and asks for a `/login` with an account of the list. The hook cannot move a running session: the folder is fixed at start, and Claude ignores `CLAUDE_CONFIG_DIR` in project settings.
+**A pin is a promise, so it is checked.** Lonca's prompt hook compares the session's config folder with the pin, and the seat's (`accountUuid`, `organizationUuid`) pair with the project's account list. In a pinned project on the wrong seat it stops the prompt and shows the command that opens the same conversation in the right one. If a `/login` put an account from outside the list, also the same user in another organisation, into the pinned seat, it stops the prompt and asks for a `/login` with an account of the list. The hook cannot move a running session: the folder is fixed at start, and Claude ignores `CLAUDE_CONFIG_DIR` in project settings.
 
 **Changing a pin** does not touch running sessions. The command lists them; lanes move at their next pause and resume, leads when restarted.
 
@@ -265,7 +267,7 @@ Account "work" may be pinned to project X while unpinned projects use it too. Th
 | **All accounts at their limit** | No switch; one message with the earliest reset time; continued when it passes |
 | **Refresh token rotation** | One sign-in in one place, always moved and never copied. Lonca never renews a token itself |
 | **A parked login has expired** | Claude renews it on first use. If that fails, the session reports `authentication_failed`, the account is marked "sign in again", and the next one is used |
-| **The user runs `/login` in a seat** | Seen before the next move by comparing the seat's `accountUuid` with the state. Lonca takes the new login as it is, and shows the overwritten account as signed out. In a pinned seat, an account outside the project's list is not used: the prompt hook stops the prompt (section 5) |
+| **The user runs `/login` in a seat** | Seen before the next move by comparing the seat's (`accountUuid`, `organizationUuid`) pair with the state. Lonca takes the new login as it is, and shows the overwritten account as signed out. In a pinned seat, an account outside the project's list is not used: the prompt hook stops the prompt (section 5) |
 | **A new Claude version stores logins differently** | An unknown layout stops the move and changes nothing. `lonca doctor` reports it. The mock test below runs against the installed version |
 
 No command prints a token, writes one to a log, or passes one as an argument, except the large macOS item in section 2.
@@ -292,7 +294,8 @@ Both tools would move logins in and out of `~/.claude`, and each would undo what
 - The switch is on when `account_auto_switch` is absent, and off when it is `false`; the output of `add` says it is on and how to turn it off.
 - Decision table: which account a stop belongs to, late replies, all out, a reset passing, overload (529) causing no switch, a pin never left.
 - Continuing: only sessions whose last entry is the limit; `Esc` only on the menu; never Enter.
-- Pins: seat in the lane record, on resume and after a pin change; the sync of `.claude.json`; the prompt hook, also after a `/login` to an account outside the list.
+- Pins: seat in the lane record, on resume and after a pin change; the sync of `.claude.json`; the prompt hook, also after a `/login` to an account outside the list, including the same user in another organisation.
+- `add` refuses a pair that is already signed in, and accepts the same user in another organisation.
 - Omarchy's registry with more than one account: the login and `oauthAccount` in `~/.claude` and `~/.claude.json` do not change.
 - macOS: the same tests with a fake `security` that has the 4096-byte limit, a locked state and a leftover file.
 
