@@ -8,6 +8,7 @@ Keys (all optional):
   page_viewer       = ""                        shell command `lonca page open` runs in place of xdg-open or open; $1 is the page's path
                                                 (copy it to your computer and open it there: README, "Pages")
   auto_merge        = "off"                     default for projects whose .lonca.toml doesn't say: off|low|medium|all
+  account_auto_switch = true                    the automatic switch between the accounts of `lonca account`; false: only `lonca account use` switches
   lead_skip_permissions = false                 true: `lonca lead` and the Herdr lead start run every command without asking (Codex: also without its sandbox)
   test_slots        = 2                         heavy test suites that may run at once on this machine (test-slot)
   test_slot_max_wait = 1800                     seconds test-slot waits before it exits 75
