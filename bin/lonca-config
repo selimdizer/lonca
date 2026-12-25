@@ -4,6 +4,7 @@ shell use: a list prints one item per line, true/false print as such. Missing fi
 
 Keys (all optional):
   tmpdir            = "~/.cache/lonca/tmp"      agents' TMPDIR in lanes and registered project sessions
+  language          = "en"                      the fixed words of the owner's digest box (en, tr); a project's .lonca.toml may set its own
   auto_merge        = "off"                     default for projects whose .lonca.toml doesn't say: off|low|medium|all
   lead_skip_permissions = false                 true: `lonca lead` and the Herdr lead start run every command without asking (Codex: also without its sandbox)
   test_slots        = 2                         heavy test suites that may run at once on this machine (test-slot)

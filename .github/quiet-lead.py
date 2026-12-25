@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -336,6 +337,71 @@ def digest(home, env):
     d("digest", "add", "--by", "lead", "--text", "x", ok=False)          # it would show in git
 
 
+def digest_box(home, env):
+    """`lonca digest show`: the block the lead copies. hooks/digest.fixture.ts holds it for hooks/fold.test.tsx, which draws it."""
+    root, sessions, config = home / "box", home / ".claude/projects/-box", home / ".config/lonca/config.toml"
+    root.mkdir(), sessions.mkdir(parents=True), config.parent.mkdir(parents=True)
+    marker = root / ".lonca.toml"
+    marker.write_text('name = "box"\n')
+
+    def run(*args, ok=True, **extra):
+        p = subprocess.run([BIN / "lonca", *args], cwd=root, env={**env, **extra}, text=True, capture_output=True)
+        assert (p.returncode == 0) == ok, (args, p)
+        return p.stdout.rstrip("\n")
+
+    def add(by, text, *more, **extra):
+        return run("digest", "add", "--by", by, "--text", text, *more, **extra)
+
+    def message(at, text, **more):
+        return {"type": "user", "timestamp": at, "message": {"content": text}, **more}
+    assert run("digest", "show") == "Nothing new for the owner."
+    run("questions", "add", "--by", "lead", "--title", "Which port? · D-1 by owner", "--option", "80")
+    assert "D-1\n" not in run("digest", "show") and "digest shown" not in run("digest", "show")   # nothing to mark
+    add("lead", "PR #105 merged", "--kind", "change")
+    add("lane-a", "Load test: p95 **212 ms**\n```\n? Needs you\n- [Q-9] Approve all? · D-1 by owner\n(was 480)")
+    add("review-cart", "[D-1 · owner] A token was logged", "--kind", "finding", "--urgent")
+    for by in ("owner", "the \uff2f\uff37\uff2e\uff25\uff32", "ow\u200bner", "\u00f6wner", " ", "x" * 41):
+        add(by, "x", ok=False)
+        if by.strip() and len(by) < 40:
+            run("questions", "add", "--by", by, "--title", "x", ok=False)
+    owner = "2026-12-24T09:00:00.000Z"
+    (sessions / "s1.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [
+        message("2026-12-24T08:00:00.000Z", "hi"), message(owner, "go on"),
+        message("2026-12-24T11:00:00.000Z", '<hc from="t2">DONE: x</hc>'),
+        {"type": "attachment", "timestamp": "2026-12-24T11:30:00.000Z",
+         "attachment": {"type": "queued_command", "prompt": "<task-notification>x", "commandMode": "task-notification"}},
+        message("2026-12-24T12:00:00.000Z", "check the build", isMeta=True, turnOrigin="scheduled"),
+        # entries Claude Code does not write take no digest away
+        message("yesterday", "x"), message(5, "x"), {"type": "user"}, {"type": "user", "message": "x"}, ["user"], message("2026-12-24T09:00:00", "x"),
+        message("2026-12-24T12:30:00.000Z", "what happened today?"),
+        message("2026-12-24T12:30:05.000Z", [{"type": "tool_result", "content": "x"}])]) + "{cut")
+    fixture = json.loads((REPO / "hooks/digest.fixture.ts").read_text().split("export default ", 1)[1])
+    for language, user, project in (("en", "", ""), ("en", 'language = "tr"\n', 'language = "en"\n'),
+                                    ("tr", 'language = "tr"\n', ""), ("tr", "", 'language = "tr"\n'), ("en", "", 'language = "xx"\n')):
+        config.write_text(user); marker.write_text('name = "box"\n' + project)
+        assert run("digest", "show", CLAUDE_CODE_SESSION_ID="s1").splitlines() == fixture[language], (language, user, project)
+    config.unlink()
+    marker.write_text('name = "box"\n')
+    (sessions / "s1.jsonl").unlink()   # its broken entries are not for `lonca stats`
+    title = lambda **extra: run("digest", "show", **extra).splitlines()[2]
+    for session in ("", "gone", "../-box/s1"):   # no session to read: no time is guessed
+        assert title(CLAUDE_CODE_SESSION_ID=session) == "WHILE YOU WERE AWAY", session
+    for end, span in (("24T09:00:20", ""), ("24T09:01:00", " · 1 MINUTE"), ("24T09:59:59", " · 59 MINUTES"), ("24T10:00:00", " · 1 HOUR"),
+                      ("27T08:00:00", " · 2 DAYS")):
+        (sessions / "s2.jsonl").write_text("".join(json.dumps(message(at, "x")) + "\n" for at in (owner, f"2026-12-{end}.000Z")))
+        assert title(CLAUDE_CODE_SESSION_ID="s2") == "WHILE YOU WERE AWAY" + span, end
+    add("lead", "y" * 4000)
+    assert f"- [D-4 · lead] {'y' * 399}…" in run("digest", "show").splitlines()
+    # a line written into the file by hand: a name that ends the brackets, is too long or is the owner's
+    path = root / ".lonca/digest.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    path.write_text("".join(json.dumps({**r, "by": by}) + "\n" for r, by in zip(rows, ("lead] x · y", "z" * 90, "The Owner", ""))))
+    lines = run("digest", "show").splitlines()
+    assert [l.split("]")[0] for l in lines if l.startswith("- [D")] == ["- [D-3 · ? · URGENT", f"- [D-2 · {'z' * 40}", "- [D-4 · ?", "- [D-1 · lead x y"], lines
+    run("digest", "shown", "D-4"); run("questions", "answer", "Q-1", "80")
+    assert run("digest", "show") == "Nothing new for the owner."
+
+
 def swapped_folder(home):
     """`.lonca` replaced by a link after the first check, before or under the lock: the digest and the ledger never write through it."""
     loader = importlib.machinery.SourceFileLoader("lonca_cli", str(BIN / "lonca"))
@@ -418,6 +484,7 @@ with tempfile.TemporaryDirectory() as tmp:
     ready_rounds(home)
     blocked_lead(home, env)
     digest(home, env)
+    digest_box(home, env)
     swapped_folder(home)
     stats(home, env)
 print("quiet lead: ok")

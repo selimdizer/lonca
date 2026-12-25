@@ -1,7 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { Color, EngineInterface, Register } from 'claude-code'
 
-import { fit, isLouder, type Message, type Part, readMessage, readTask, type Tone } from './messages'
+import { type Digest, digestBlock, isDigestCall, readDigest } from './digest'
+import { fit, isAutomatic, isLikeLane, isLouder, type Message, type Part, readMessage, readTask, type Tone } from './messages'
 
 const toggled = atom({ plugin: 'lonca', key: 'toggledMessages' } as const, [])
 
@@ -17,14 +18,31 @@ const BADGE: Record<Tone, { color: Color; backgroundColor: Color }> = {
   quiet: tinted('inactive'),
 }
 
+const GROUP: Record<Digest['groups'][number]['kind'], Color> = { needs: 'warning', results: 'suggestion', done: 'success' }
+
+/** Text without the marks of markdown a `Text` would show as typed. */
+const unmarked = (text: string) => text.replace(/`([^`]+)`|\*\*([^*]+)\*\*/g, '$1$2')
+
 /** The user row the turn answers, and its message when that is one of Lonca's. */
-type Turn = { row?: string; isAutomatic: boolean; message?: Message }
+type Turn = {
+  row?: string
+  isAutomatic: boolean
+  message?: Message
+  /** The first row with text the lead wrote in it. */
+  firstText?: string
+  /** The block `lonca digest show` printed in it. */
+  digest?: string
+}
 let turn: Turn = { isAutomatic: false }
 /** What each reply answers, by row id. */
 const answered = new Map<string, Turn>()
 const userRows = new Set<string>()
 /** Rows that came from elsewhere: a chat channel, another session. Their text can look like Lonca's. */
 const foreignRows = new Set<string>()
+/** Rows the owner is known to have typed; a row that is not here may be anyone's. */
+const ownerRows = new Set<string>()
+/** The turns whose `lonca digest show` has not answered yet, by the id of the call. */
+const digestCalls = new Map<string, Turn>()
 let lastRow: string | undefined
 let reading: Promise<void> = Promise.resolve()
 
@@ -32,15 +50,25 @@ let reading: Promise<void> = Promise.resolve()
 function readRows($: EngineInterface): Promise<void> {
   reading = reading.catch(() => {}).then(async () => {
     let rows = await $.session.messages(lastRow === undefined ? { last: 4096 } : { after: lastRow })
-    if ('deny' in rows) rows = await $.session.messages({ last: 4096 })   // the row read last is gone: a compaction or /clear
+    if ('deny' in rows) {   // the row read last is gone: a compaction or /clear
+      rows = await $.session.messages({ last: 4096 })
+      turn = { isAutomatic: false }   // what the first rows answer may be cut off
+    }
     if ('deny' in rows) return
-    for (const { role, text, toolResults, uuid = '' } of rows) {
+    for (const { role, text, toolResults, toolUses, uuid = '' } of rows) {
       lastRow = uuid || lastRow
-      if (role === 'assistant') answered.set(uuid, turn)
-      else userRows.add(uuid)
+      if (role === 'assistant') {
+        answered.set(uuid, turn)
+        if (text) turn.firstText ??= uuid
+        for (const { tool, input, tool_use_id } of toolUses) if (isDigestCall(tool, input)) digestCalls.set(tool_use_id, turn)
+      } else userRows.add(uuid)
+      for (const { tool_use_id, text: output, isError } of toolResults ?? []) {
+        const asking = digestCalls.get(tool_use_id)
+        if (asking && !isError) asking.digest = digestBlock(output)
+      }
       if (role === 'assistant' || (!text && toolResults?.length)) continue   // tool results do not start a turn
       const message = readMessage(text)
-      turn = { row: uuid, isAutomatic: message !== undefined || text.startsWith('<task-notification>'), message }
+      turn = { row: uuid, isAutomatic: message !== undefined || isAutomatic(text), message }
     }
   })
   return reading
@@ -69,9 +97,38 @@ function layout(message: Message, isOpen: boolean, { surface, viewport }: { surf
 
 export const register: Register = on => {
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
+    if (e.props.text.trimStart().startsWith('```lonca-digest\n')) {
+      if (!answered.has(e.requestId)) await readRows($)
+      const { row = '', firstText, digest: block } = answered.get(e.requestId) ?? {}
+      const found = ownerRows.has(row) && firstText === e.requestId && block !== undefined && readDigest(e.props.text, block)
+      if (!found) return next(e)   // whatever is not proven to be the owner's turn and the command's output stays a code block
+      const { digest, rest } = found
+      const { Box, Text } = $.ui.resolve(e)
+      return (
+        <Box flexDirection="column">
+          <Box flexDirection="column" marginTop={1} paddingX={1} borderStyle="round" borderColor="claude" backgroundColor="bashMessageBackgroundColor">
+            <Text color="claude" weight="bold">{digest.title}</Text>
+            {digest.groups.map(({ kind, name, items }) => (
+              <Box flexDirection="column" marginTop={1}>
+                <Text color={GROUP[kind]} weight="bold">{name}</Text>
+                {items.map(({ text, id, by, urgent }) => (
+                  <Box flexDirection="row" gap={1}>
+                    <Box flexShrink={0}><Text color="inactive">•</Text></Box>
+                    {urgent && <Box flexShrink={0}><Text weight="bold" {...filled('error')}>{` ${urgent} `}</Text></Box>}
+                    <Box flexGrow={1} flexShrink={1}><Text color="text">{unmarked(text)}<Text color="inactive"> · {by ? `${id} · ${by}` : id}</Text></Text></Box>
+                  </Box>
+                ))}
+              </Box>
+            ))}
+            <Box marginTop={1}><Text color="inactive">{digest.source}</Text></Box>
+          </Box>
+          {rest && await next({ ...e, props: { ...e.props, text: rest } })}
+        </Box>
+      )
+    }
     // Faint is a color of the theme, not the terminal's dim, whose contrast nobody can check. Markdown takes no color,
     // so only a line that reads the same without its marks is drawn here.
-    const text = e.props.text.trim().replace(/`([^`]+)`|\*\*([^*]+)\*\*/g, '$1$2')
+    const text = unmarked(e.props.text.trim())
     if (/[\n?`*<>|\[\]]/.test(text) || text.length > (e.viewport?.columns ?? 80) - 6) return next(e)   // "?": a question is for the owner
     if (!answered.has(e.requestId)) await readRows($)
     const { row = '', message } = answered.get(e.requestId) ?? {}
@@ -108,6 +165,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
     const { text, origin, isExpanded, task } = e.props
+    if ((origin.kind === 'composer' || origin.kind === 'bridge') && !isAutomatic(text) && !isLikeLane(text)) ownerRows.add(e.requestId)
     if (isExpanded) return next(e)   // ctrl+o shows the stored message
     // What hc types arrives as typed input; a chat channel, another session or a relay is never Lonca's.
     const message = origin.kind === 'composer' ? readMessage(text) : origin.kind === 'task-notification' ? readTask(text, task?.status) : undefined
