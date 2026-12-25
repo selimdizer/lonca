@@ -640,7 +640,7 @@ describe('the digest box', () => {
     let drawn = await texts(ui)
     for (const part of ['Many (17)', 'item 4.', '+12 more results']) expect(drawn).toContain(part)
     expect(drawn).not.toContain('item 5.')
-    await ui.press({ key: 'u1:results' })
+    await ui.press({ key: 'u1:results' })   // lonca:allow-secret (a button's key, not a credential)
     drawn = await texts(ui)
     expect(drawn).toContain('item 16.')
     expect(drawn).not.toContain('more results')
