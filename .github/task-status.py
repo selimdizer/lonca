@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """With `board = "files"` Lonca's own commands move a lane's tasks (real lane, merge-pr and lane-watch; stub hc and gh, disposable HOME)."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from lead_shell import lead_shell
 
 lead_shell()
 BIN = Path(__file__).resolve().parents[1] / "bin"
 HC = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 home, a = Path(os.environ["HOME"]), sys.argv[1:]
 file = home / "terms.json"
@@ -27,6 +30,11 @@ elif a[0] == "get": print(json.dumps(find(a[1])))
 elif a[0] == "send":
     if find(a[1])["status"] == "blocked": fail("blocked", 9)
     with open(home / "sent", "a") as f: f.write(a[-1] + "\n")
+    if (home / "hold.send").exists():   # the text is there, and hc takes its time to say so
+        (home / "hold.send").rename(home / "typed")
+        for _ in range(100):
+            if (home / "answered").exists(): break
+            time.sleep(0.05)
 elif a[0] in ("kill", "rm"):
     terms.remove(find(a[1])); file.write_text(json.dumps(terms))
 elif a[0] == "run":
@@ -37,7 +45,7 @@ elif a[0] == "run":
     file.write_text(json.dumps(terms))
 '''
 GH = r'''#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys, time
 from pathlib import Path
 file, a = Path(os.environ["HOME"]) / "prs.json", sys.argv[1:]
 prs = json.loads(file.read_text())
@@ -49,6 +57,8 @@ elif a[:2] == ["pr", "list"]:
     with open(os.environ["HOME"] + "/gh.lists", "a") as f: f.write(opt("--head") + "\n")
     print(json.dumps([p for p in prs if p["headRefName"] == opt("--head") and opt("--base") in (None, p["baseRefName"])
                       and (opt("--state") == "all" or p["state"] == "OPEN")]))
+    if (hook := file.parent / f"gh.hook.{opt('--head')}").exists():   # what happens while GitHub's answer is on its way
+        args = json.loads(hook.read_text()); hook.unlink(); subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
 elif a[:2] == ["pr", "view"]: print(json.dumps(next(p for p in prs if str(p["number"]) == a[2])))
 elif a[:2] == ["pr", "merge"]:
     next(p for p in prs if str(p["number"]) == a[2]).update(state="MERGED", closedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
@@ -101,6 +111,12 @@ def registry(code, *args):
                *args).stdout.strip()
 
 
+def status_code(code, *args):
+    """Code that uses lonca_task_status as `s`, with the first argument's lane record as `rec`."""
+    return [sys.executable, "-c", f"import json, sys; sys.path.insert(0, {str(BIN)!r}); import lonca_task_status as s; "
+            f"rec = s.read_lane_record(s.Path(sys.argv[1]))\n{code}", *map(str, args)]
+
+
 def tasks(*args):
     return run(BIN / "lonca", "tasks", *args).stdout.strip()
 
@@ -151,10 +167,10 @@ class Lane:
     def says(self, text):
         return run(L / "tell", "t1", text, LONCA_LANE=self.name, LONCA_LANE_ID=self.rec["lane_id"], HC_TERMINAL_ID=self.term["address"])
 
-    def done(self, outcome):
+    def done(self, outcome, ok=True, **more):
         head = git("-C", self.rec["worktree"], "rev-parse", "HEAD")
         self.result.write_text(f"HEAD {head}\n")
-        return run(L / "lane-done", self.result, outcome, LONCA_LANE=self.name, LONCA_LANE_ID=self.rec["lane_id"], HC_TERMINAL_ID=self.term["address"])
+        return run(L / "lane-done", self.result, outcome, ok=ok, **more, LONCA_LANE=self.name, LONCA_LANE_ID=self.rec["lane_id"], HC_TERMINAL_ID=self.term["address"])
 
     def goes(self, status, minutes=0):
         """The lane's terminal has this status since so many minutes."""
@@ -172,6 +188,12 @@ class Lane:
     def stop(self):
         put([t for t in terms() if t["name"] != self.name])
         self.saves(paused=True)
+
+    def record(self):
+        return f"{self.result}.lane.json"
+
+    def state(self):
+        return json.loads(self.state_file.read_text())
 
     def saves(self, **fields):
         old = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
@@ -486,6 +508,160 @@ lane.stop()
 lane.saves(closed=True)
 watch()
 assert status(both) == "todo", logged(both)
+
+# a later PR on the branch of a lane that is over is not that lane's work; its own PR, reopened, still is
+for tag, later, then in (("deps", 41, "todo"), ("deps-again", 40, "done")):
+    old = add()
+    lane = Lane(tag, f"Task: {old}")
+    lane.pr(40, "CLOSED")
+    lane.stop()
+    lane.saves(closed=True)
+    watch()
+    assert status(old) == "todo" and lane.state()["task_settled"] is True, logged(old)
+    lane.pr(later)
+    lane.merge(later)
+    assert status(old) == then, (later, logged(old))
+
+# two commands see the lane's new PR at the same time: one line in the log
+twice = add()
+lane = Lane("twice", f"Task: {twice}")
+lane.pr(42)
+watch()
+lane.saves(task_pr="")   # the other one read this before the first wrote it
+run(*status_code("s.pr_opened(rec, sys.argv[2])", lane.record(), "https://github.com/own/shop/pull/42"))
+assert logged(twice)[1:] == [f"lane {lane.name}: review, PR 42"], logged(twice)
+# the same for a task whose url is the owner's link
+file_of(twice).write_text(file_of(twice).read_text().replace("url: https://github.com/own/shop/pull/42", "url: https://example.com/spec"))
+lane.saves(task_pr="")
+run(*status_code("s.pr_opened(rec, sys.argv[2])", lane.record(), "https://github.com/own/shop/pull/42"))
+assert logged(twice)[1:] == [f"lane {lane.name}: review, PR 42"], logged(twice)
+# merged while GitHub's older answer is on its way to lane-watch: it is not in review again, also not after an answer
+late = add()
+lane = Lane("late", f"Part of: {late}")
+lane.pr(43)
+(home / "gh.hook.late").write_text(json.dumps([str(L / "merge-pr"), str(root), "43", str(run_dir), "late"]))
+watch()
+assert not (home / "gh.hook.late").exists()
+assert status(late) == "todo" and not lane.state().get("task_pr"), (logged(late), lane.state())
+
+# a lane starts on the task while lane-watch gives it back for a closed one: it stays with the new lane
+handed = add()
+lane = Lane("handed", f"Task: {handed}")
+lane.stop()
+lane.saves(closed=True)
+wait = """
+real = s.update
+def update(*args):
+    s.Path("ready").touch()
+    end = s.time.monotonic() + 60
+    while not s.Path("go").exists():
+        assert s.time.monotonic() < end, "the new lane did not start"
+        s.time.sleep(0.05)
+    return real(*args)
+s.update = update
+print(s.closed_without_pr(rec))
+"""
+with subprocess.Popen(status_code(wait, lane.record()), env=env, cwd=home, text=True, stdout=subprocess.PIPE) as closing:
+    end = time.monotonic() + 60
+    while not (home / "ready").exists():
+        assert closing.poll() is None and time.monotonic() < end
+        time.sleep(0.05)
+    other = Lane("handed-on", f"Task: {handed}")
+    (home / "go").touch()
+    assert closing.communicate(timeout=60)[0].strip() == "False"
+assert status(handed) == "doing", logged(handed)
+other.stop()
+other.saves(closed=True)
+watch()
+assert status(handed) == "todo", logged(handed)
+# a stopped lane is resumed after lane-watch saw that its worktree is gone, before it writes that: it is followed again
+source = (BIN / "lane-watch").read_text()
+source = source[source.index("def follow_tasks("):source.index("\ndef log(")]
+watched = {}
+
+
+def resumes_now(rec, prs):
+    watched.update(resumed)
+    return False
+
+
+env_of = {"DRY": False, "os": os, "lane_prs": lambda *a: [], "open_prs": lambda prs: prs, "lane_watch_path": lambda rec: None,
+          "state_lock": lambda path: nullcontext(), "read_state": lambda path: dict(watched), "save": lambda path, state: watched.update(state),
+          "lonca_task_status": SimpleNamespace(tasks_of=lambda rec: [("shop#1", False)], follow=lambda rec, prs: True, had_pr=resumes_now)}
+exec(source, env_of)
+for before, resumed, then in (({}, {"task_settled": False}, False), ({"task_settled": False, "resumed_at": 1}, {"resumed_at": 2}, False), ({}, {}, "stopped")):
+    watched.clear()
+    watched.update(before)
+    env_of["follow_tasks"]({"repo": str(root), "branch": "back", "worktree": str(home / "missing"), **before})
+    assert watched["task_settled"] == then, (before, resumed, watched)
+
+# a question that its lead does not get, or that goes to someone else, holds nothing up
+quiet = add()
+lane = Lane("quiet", f"Task: {quiet}")
+asks = [L / "tell", "t1", "QUESTION: which size?"]
+as_lane = {"LONCA_LANE": lane.name, "LONCA_LANE_ID": lane.rec["lane_id"], "HC_TERMINAL_ID": lane.term["address"]}
+boss = lambda state: put([{**t, "status": state} if t["name"] == "boss" else t for t in terms()])
+boss("blocked")
+run(*asks, ok=False, LONCA_TELL_QUEUE="0", **as_lane)
+assert status(quiet) == "doing", logged(quiet)
+assert "could not send" in lane.done("blocked on the size", ok=False, LONCA_TELL_QUEUE="0").stderr
+assert status(quiet) == "doing", logged(quiet)
+run(*asks, **as_lane)   # queued: the lead gets it later
+assert status(quiet) == "waiting", logged(quiet)
+boss("idle")
+run(L / "tell", "--flush")
+run(L / "tell", lane.name, "XL")
+peer = Lane("peer", f"Task: {add()}")
+run(L / "tell", peer.name, "QUESTION: do you use this file?", **as_lane)
+assert status(quiet) == "doing", logged(quiet)
+# the answer is typed before hc told the lane that its question arrived: it still counts as the later one
+for ask_now in (asks, [L / "lane-done", lane.result, "blocked on the size"]):
+    (home / "hold.send").touch()
+    with subprocess.Popen([str(a) for a in ask_now], env={**env, **as_lane}, cwd=root, stdout=subprocess.DEVNULL) as question:
+        end = time.monotonic() + 60
+        while not (home / "typed").exists():
+            assert question.poll() is None and time.monotonic() < end
+            time.sleep(0.02)
+        reply = subprocess.Popen([str(L / "tell"), lane.name, "XL"], env=env, cwd=root, stdout=subprocess.DEVNULL)
+        try:
+            reply.wait(timeout=2)
+            (home / "answered").touch()
+        except subprocess.TimeoutExpired:
+            pass
+        assert question.wait(timeout=60) == 0 and reply.wait(timeout=60) == 0
+    (home / "typed").unlink()
+    (home / "answered").unlink(missing_ok=True)
+    assert status(quiet) == "doing" and [line.split(": ")[1].split(",")[0] for line in logged(quiet)[-2:]] == ["waiting", "doing"], logged(quiet)
+# a lane that got its lead's old address and writes to it does not wait for itself
+lane.saves(lead=lane.term["address"])
+subprocess.run([str(L / "tell"), lane.term["address"], "QUESTION: is this me?"], env={**env, **as_lane}, cwd=root, check=True, timeout=60)
+assert status(quiet) == "doing" and "is this me?" in (home / "sent").read_text(), logged(quiet)
+lane.saves(lead="t1")
+# trouble with the tasks keeps no message back, and a queued one is typed once
+(home / "broken").mkdir()
+(home / "broken/sitecustomize.py").write_text(f"""import sys
+sys.path.insert(0, {str(BIN)!r})
+import lonca_task_status as s
+def fails(*args): raise RuntimeError("fixture")
+s.answered = s.waiting = fails
+""")
+broken = {"PYTHONPATH": str(home / "broken")}
+lane.goes("blocked")
+run(L / "tell", lane.name, "typed once")
+lane.goes("idle")
+assert "not changed: RuntimeError" in run(L / "tell", "--flush", **broken).stderr
+run(L / "tell", "--flush")
+assert "not changed: RuntimeError" in run(*asks, **as_lane, **broken).stderr
+assert (home / "sent").read_text().count("typed once") == 1 and not list((home / ".cache/ai-runs/setup/tell-queue").iterdir())
+
+# one question to GitHub per lane and tick, also for an idle lane, whose PR is checked for trouble too
+once = add()
+lane = Lane("once", f"Task: {once}")
+lane.pr(44)
+lane.goes("idle")
+(home / "gh.lists").unlink()
+watch()
+assert (home / "gh.lists").read_text().splitlines().count("once") == 1, (home / "gh.lists").read_text()
 
 # only the lead or the owner answers: not a lane that lost LONCA_LANE, not another project
 who = add()

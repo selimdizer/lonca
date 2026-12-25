@@ -15,7 +15,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 from lonca_ledger import atomic_at, clean, flat, hidden_from_git, indented, ledger_folder, owner_project, read_at, text_of

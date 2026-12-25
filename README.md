@@ -392,7 +392,8 @@ quotes the shell would run the backticks and `$(…)` in it.
 ### Tasks as Markdown files
 
 `lonca tasks` keeps a project's work list in `<project root>/.lonca/tasks/`, one Markdown file per task; closed ones are in `done/`.
-With `board = "files"` in `.lonca.toml` it takes the place of the project's Kanzo board (below).
+With `board = "files"` in `.lonca.toml` it takes the place of the project's Kanzo board (below). Without that setting `add` is refused:
+a new task could get the number of a Kanzo card.
 
 ```sh
 lonca tasks                               # open tasks, waiting ones first; --all: closed ones too
@@ -413,7 +414,7 @@ the task. Lonca's commands then keep the status, and `kanzo-sync` skips the proj
 | Event | New status |
 |---|---|
 | `lane` started the lane's terminal | `doing` |
-| The lane sent `QUESTION:` or `BLOCKED:` with `tell`, or a DONE that starts with "blocked" | `waiting`, with the message in the log |
+| The lane sent `QUESTION:` or `BLOCKED:` to its lead with `tell` (once it is delivered or queued), or a DONE that starts with "blocked" | `waiting`, with the message in the log |
 | You or the lead answered with `tell`, or resumed the lane | `review` when its PR is open, else `doing` |
 | Someone answered in the lane's own terminal, and it has worked for 10 minutes since | the same, from `lane-watch` |
 | The lane's PR is open: at its DONE, or when `lane-watch` sees a new one | `review`, with the PR in `url` (another link there stays) |
@@ -423,18 +424,21 @@ the task. Lonca's commands then keep the status, and `kanzo-sync` skips the proj
 
 - Only a new lane or `lonca tasks set` reopens a `done` task.
 - A task keeps the PRs whose end it has seen (`closed_by`, `unmerged` in its header), so one you reopen stays open.
+- Once a lane is closed and none of its PRs is open, a later PR on a branch of the same name moves none of its tasks when `merge-pr` merges it.
 - An answer with `tell` counts from the lead's terminal or from inside the lane's project, never from another lane.
 - A status set after a PR was closed without a merge is newer and stays.
 - Lanes that only read (`--read`, `--review`) move no task.
 - A task that cannot be written gets one line on stderr; the lane start or merge goes on.
 
 `lonca tasks import-kanzo --board shop --dry-run` shows what a Kanzo board would become; without `--dry-run` it writes the tasks, closed
-cards included, with the same numbers. It only reads Kanzo, and a second run adds only cards that have no file yet. The project's
+cards included, with the same numbers. It only reads Kanzo, and a second run adds only cards that have no file yet; it names each broken
+file that has a card's number and leaves it as it is. An escalated card gets the tag `escalated`. The project's
 `task_prefix` must be the board's name. An open card that mirrors a GitHub issue goes to `done/` with the issue in its log. A board that
 several registered projects share is refused while it has open cards.
 
 Git does not hold `.lonca/`. With `--timers`, a nightly job copies it for each registered project to
-`~/lonca-backups/<project>/<date and time>/` and keeps 30 days. To restore, move the damaged `.lonca` away and copy a backup in its place:
+`~/lonca-backups/<project>/<date and time>/` and keeps 30 days, also after `lonca remove`; the newest copy of a project always stays. A copy you want
+to keep longer belongs outside that folder. To restore, move the damaged `.lonca` away and copy a backup in its place:
 `cp -R ~/lonca-backups/shop/<date and time> <project root>/.lonca`. The drawing canvas's port and key are
 left out (the key is a secret), so run `lonca excalidraw enable` again after a restore; its drawings are in the copy.
 
