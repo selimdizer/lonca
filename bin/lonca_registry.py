@@ -41,9 +41,9 @@ HARNESS_CACHE = {(".codex", "cache"), (".omp", "cache"), (".omp", "agent", "cach
 LOCAL_DATA = re.compile(r"^\.env|\.db$|\.sqlite|\.pem$|\.key$", re.IGNORECASE)
 
 
-def lane_ancestor(proc=Path("/proc"), pid=None):
-    """True when a process above `pid` (default: our parent) has LONCA_LANE in its environment: a lane that unset it
-    (`env -i`) is still inside one. `proc` is the /proc to read (tests pass a fake tree).
+def lane_ancestor(proc=Path("/proc"), pid=None, marked=lambda name: name == "LONCA_LANE"):
+    """True when a process above `pid` (default: our parent) has LONCA_LANE (or another name `marked` accepts) in its environment:
+    a lane that unset it (`env -i`) is still inside one. `proc` is the /proc to read (tests pass a fake tree).
     An ancestor of ours whose environment we may not read cannot be ruled out, so it counts as a lane; the one exception is
     the top of the chain, a process whose parent is pid 1 (`systemd --user`: not dumpable, so never readable). Entries of
     other users are not ours and are skipped. False where there is no /proc (macOS).
@@ -59,7 +59,7 @@ def lane_ancestor(proc=Path("/proc"), pid=None):
         except (OSError, IndexError, ValueError):
             return False   # gone meanwhile
         try:
-            if b"\0LONCA_LANE=" in b"\0" + (entry / "environ").read_bytes():
+            if any(marked(os.fsdecode(name)) for name, is_set, _ in (v.partition(b"=") for v in (entry / "environ").read_bytes().split(b"\0")) if is_set):
                 return True
         except PermissionError:
             if parent > 1 and entry.stat().st_uid == os.getuid():
@@ -72,6 +72,21 @@ def lane_ancestor(proc=Path("/proc"), pid=None):
 
 def in_lane():
     return bool(os.environ.get("LONCA_LANE")) or lane_ancestor()
+
+
+def agent_mark(name):
+    """A variable an agent's session gives its commands. CODEX_HOME is a person's own setting, so it says nothing."""
+    return name in ("LONCA_LANE", "CLAUDECODE") or name.startswith("CODEX_") and name != "CODEX_HOME"
+
+
+def in_agent():
+    """True inside an agent's session or a lead's terminal; also when hc cannot tell what the terminal is. For what only the owner may ask.
+    A guard against mistakes, with the limits of lane_ancestor."""
+    if any(agent_mark(name) and value for name, value in os.environ.items()) or lane_ancestor(marked=agent_mark):
+        return True
+    me = os.environ.get("HC_TERMINAL_ID")
+    term, known = hc_term(me) if me else ({}, True)
+    return not known or (term.get("labels") or {}).get("lonca.role") == "lead"
 
 
 def printable(text):
@@ -173,11 +188,21 @@ def identity(path):
     return [st.st_dev, st.st_ino]
 
 
-def registered():
+def registered(damaged=None):
+    """{root: record} of the registered projects. A damaged record raises, so nobody who deletes takes its project for gone; a caller that
+    only shows passes a list, which gets the record's file name and what is wrong."""
     result = {}
     for record in REGISTRY.glob("*.json"):
-        data = json.loads(record.read_bytes())
-        root = Path(data["root"])
+        try:
+            data = json.loads(record.read_bytes())
+            root = Path(data["root"])
+            if damaged is not None and not isinstance(data["repos"], dict):
+                raise ValueError("repos is not a table")
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            if damaged is None:
+                raise
+            damaged.append((record.name, f"{type(error).__name__}: {error}"))
+            continue
         if root.resolve() == root and record.stem == key(root) and any(
             (root / marker).is_file() for marker in PROJECT_MARKERS
         ):
@@ -203,9 +228,10 @@ def files_board(root):
     return proc.returncode == 0 and proc.stdout.strip() == "files"
 
 
-def origin_of(path):
-    """(host, owner/name) of a checkout's origin remote, lowercased; None when it has none or an odd one."""
-    url = subprocess.run(["git", "-C", path, "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
+def origin_of(path, run):
+    """(host, owner/name) of a checkout's origin remote, lowercased; None when it has none or an odd one. `run` is the caller's
+    way to run a command: it holds the time limit and says so when git does not answer."""
+    url = run("git", "-C", path, "remote", "get-url", "origin").stdout.strip()
     if "://" not in url:
         match = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(.+)", url)
         if not match:
@@ -233,9 +259,10 @@ def save(path, data, *, sync=False):
 
 def read_state(path):
     try:
-        return json.loads(path.read_bytes())
+        state = json.loads(path.read_bytes())
     except (OSError, ValueError):
         return {}
+    return state if isinstance(state, dict) else {}
 
 
 @contextlib.contextmanager

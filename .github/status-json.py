@@ -3,6 +3,7 @@
 import importlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ BIN = Path(__file__).resolve().parents[1] / "bin"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lead_shell import lead_shell  # noqa: E402
 
-lead_shell()   # a lead's process tree, also when a lane runs this
+lead_shell(agents=True)   # the owner's process tree, also when a lead or a lane runs this
 
 HC = """#!/usr/bin/env python3
 import json, os, sys
@@ -28,6 +29,11 @@ else:
     sys.exit(9)
 """
 KANZO = '#!/bin/sh\necho "$*" >> "$HOME/kanzo-calls"\n[ "$1" = export ] || exit 9\ncat "$HOME/export.json"\n'
+# The real git; with $HOME/git-hangs it never says what a repository's origin is.
+GIT = f'#!/bin/sh\ncase "$*" in *"remote get-url"*) [ ! -e "$HOME/git-hangs" ] || exec sleep 60 ;; esac\nexec {shutil.which("git")} "$@"\n'
+
+
+SYSTEMCTL = '#!/bin/sh\ncase "$*" in "--user show ai-cleanup.timer"*) echo @1900000000 ;; *) exit 1 ;; esac\n'
 
 
 def snapshot(folder):
@@ -37,7 +43,7 @@ def snapshot(folder):
 with tempfile.TemporaryDirectory() as tmp:
     h = Path(tmp).resolve()
     (h / "bin").mkdir()
-    for name, text in (("hc", HC), ("kanzo", KANZO)):
+    for name, text in (("hc", HC), ("kanzo", KANZO), ("git", GIT), ("systemctl", SYSTEMCTL), ("gh", "#!/bin/sh\nexit 1\n")):
         (h / "bin" / name).write_text(text)
         (h / "bin" / name).chmod(0o755)
     path = [d for d in os.environ["PATH"].split(":") if not d.endswith("/shims")]
@@ -45,8 +51,8 @@ with tempfile.TemporaryDirectory() as tmp:
            "PATH": ":".join([str(h / "bin"), *path]), "PYTHONDONTWRITEBYTECODE": "1"}
     now = time.time()
 
-    def run(*args, ok=True, **extra):
-        p = subprocess.run([BIN / args[0], *map(str, args[1:])], capture_output=True, text=True, cwd=h, env=dict(env, **extra))
+    def run(*args, ok: bool = True, cwd=h, **extra: str):
+        p = subprocess.run([BIN / args[0], *map(str, args[1:])], capture_output=True, text=True, cwd=cwd, env=dict(env, **extra))
         assert (p.returncode == 0) == ok, (args, p.stdout, p.stderr)
         assert "Traceback" not in p.stderr, p.stderr
         return p.stdout if ok else p.stderr
@@ -92,12 +98,13 @@ with tempfile.TemporaryDirectory() as tmp:
     shop = project("shop", 'board = "files"\n')
     garden = project("garden", origin="git@github.com:example/garden.git")
     quiet = project("quiet", 'board = "files"\n')
-    terminals += [{"address": "t1", "state": "live", "agent": "claude-code", "status": {"state": "working", "msg": "Planning"}, "cwd": str(shop),
+    terminals += [{"address": "t1", "created_ms": 7, "state": "live", "agent": "claude-code", "status": {"state": "working", "msg": "Planning"}, "cwd": str(shop),
                    "labels": {"lonca.role": "lead", "lonca.does": "Release 2.1"}},
                   {"address": "t2", "state": "live", "agent": "codex", "status": "idle", "cwd": str(garden)}]
     lane(shop, "cart", status="working", card="shop#2", plan={"effort": "high"})
     lane(shop, "search", agent="codex:gpt-6:xhigh", status="blocked", started=now - 60)
-    lane(shop, "stock", agent="omp:example/deep-1", status="idle", watch={"screen_told": {"blocked": "old", "limit": "usage limit"}})
+    lane(shop, "stock", agent="omp:example/deep-1", status="idle", watch={"screen_told": {"blocked": "old", "limit": "usage limit"},
+                                                                              "stuck_since": {"blocked": now - 9000, "limit": now - 720}})
     lane(shop, "paused", watch={"paused": True})
     lane(shop, "old", report=True, state="finished")
     ready = h / "wt" / "ready"
@@ -108,6 +115,29 @@ with tempfile.TemporaryDirectory() as tmp:
     lane(shop, "merged", report=True, watch={"closed": True, "ready_head": f"117:{head}"})   # its worktree went with the merge
     lane(shop, "merged-kept", report=True, worktree=ready, watch={"closed": True, "ready_head": f"116:{head}"})
     (registry.STATE / "merge.log").write_text(f"2026-12-25 10:00:00 merged [auto:yes] {shop} #116 -> main (lane merged-kept, tier low)\n")
+    # Lanes that stopped: what CI and the review say counts for the commit the worktree is on, and only for that one.
+    for name, ci, review in (("ci-runs", (head, "running"), ""), ("ci-old", ("1" * 40, "failed"), f"VERDICT: SHIP\nHEAD: {'1' * 40}\n"),
+                             ("shipped", (head, "passed"), f"VERDICT: NEEDS_WORK\nHEAD: {'1' * 40}\n\nVERDICT: SHIP\nHEAD: {head[:10]}\n"),
+                             ("sent-back", (head, "failed"), f"VERDICT: SHIP\nHEAD: {head}\n\nVERDICT: NEEDS_WORK\nHEAD: {head}\n")):
+        lane(quiet, name, status="idle", report=True, worktree=ready, watch={"pr_ci": {"head": ci[0], "state": ci[1]}})
+        (h / f".cache/ai-runs/quiet/{name}.review.md").write_text(review)
+    (registry.STATE / "inbox").mkdir()
+    (registry.STATE / "inbox/t1-7.jsonl").write_text("".join(json.dumps({"at": now - 100 + n, "to": "t1", "from": f"lane-{n}", "kind": "paused", "text": f"note {n}\x1b[1m"}) + "\n"
+                                                             for n in range(5)) + "cut off")
+    (registry.STATE / "inbox/t1-7.json").write_text('{"read": 2}')
+    (registry.STATE / "inbox/t1-6.jsonl").write_text(json.dumps({"at": now, "from": "x", "kind": "paused", "text": "an older terminal with this address"}) + "\n")
+    sessions = h / ".codex/sessions/2026/12/25"
+    sessions.mkdir(parents=True)
+
+    def rollout(name, age, *limits):
+        (sessions / f"rollout-{name}.jsonl").write_text("".join(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "rate_limits": r}}) + "\n" for r in limits)
+                                                        + json.dumps({"type": "response_item", "payload": {"text": "PRIVATE WORDS"}}) + "\n")
+        os.utime(sessions / f"rollout-{name}.jsonl", (now - age, now - age))
+
+    window = lambda pct, resets: {"used_percent": pct, "window_minutes": 300, "resets_at": round(now + resets)}
+    rollout("old", 5000, {"primary": window(99.0, 900), "secondary": None})
+    rollout("new", 3000, {"primary": window(1.0, 900), "secondary": None}, {"primary": window(100.0, -5), "secondary": window(86.6, 4000)})
+    rollout("silent", 10)
     lane(garden, "beds", agent="claude:implementer", status="working", card="garden#3")
     (h / "hc.json").write_text(json.dumps({"terminals": terminals}))
 
@@ -137,7 +167,7 @@ with tempfile.TemporaryDirectory() as tmp:
         {"slug": "secret", "repos": ["example/other"], "tasks": [card(1, "doing", title="Not ours")]}]}))
 
     before = snapshot(h)
-    text = run("lonca", "status", "--json")
+    text = run("lonca", "status", "--json", "--all")
     data = json.loads(text)
     assert snapshot(h) == before, "a read changed a file"
     assert (h / "kanzo-calls").read_text() == "export --format json\n"   # one read for all boards, no write
@@ -156,17 +186,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [(t["id"], t["status"], t["note"]) for t in s["tasks"]] == [
         ("shop#1", "waiting", "keep cancelled ones?"), ("shop#2", "doing", None)] and s["todo"] == 1, s["tasks"]
     assert s["leads"] == [{"address": "t1", "agent": "claude-code", "status": "working", "doing": "Release 2.1"}]
+    assert s["inbox"]["unread"] == 4 and [(m["from"], m["text"]) for m in s["inbox"]["last"]] == [(f"lane-{n}", f"note {n} [1m") for n in (4, 3, 2)], s["inbox"]
+    assert g["inbox"] == {"unread": 0, "last": []}
+    assert data["cleanup"] == 1900000000
+    assert [(q["name"], q["used_pct"], q["resets"], q["at"]) for q in data["quotas"]] == [("Codex", 87, round(now + 4000), round(now - 3000))], data["quotas"]
+    assert "PRIVATE" not in text
+    assert {row["name"]: (row["ci"], row["ship"]) for row in by_name["quiet"]["lanes"]} == {
+        "ci-runs": ("running", False), "ci-old": (None, False), "shipped": ("passed", True), "sent-back": ("failed", False)}
     lanes = {row["name"]: row for row in s["lanes"]}
     assert [row["name"] for row in s["lanes"]][0] == "search" and set(lanes) == {"cart", "search", "stock", "paused"}, lanes   # newest first
     assert (lanes["cart"]["state"], lanes["cart"]["model"], lanes["cart"]["title"]) == ("working", "opus high", "Round prices once")
     assert (lanes["search"]["state"], lanes["search"]["model"]) == ("blocked", "gpt-6 xhigh")
-    assert (lanes["stock"]["stuck"], lanes["stock"]["model"]) == (["limit"], "deep-1")
+    assert (lanes["stock"]["stuck"], round(lanes["stock"]["stuck_since"]), lanes["stock"]["model"]) == (["limit"], round(now - 720), "deep-1")
     assert (lanes["paused"]["state"], lanes["paused"]["address"]) == ("paused", None)
 
     # A board belongs to the project whose repository it links, whatever its name; other boards stay out.
     assert [(t["id"], t["status"]) for t in g["tasks"]] == [("plants#2", "waiting"), ("plants#3", "waiting"), ("plants#4", "doing")] and g["todo"] == 1, g
     assert g["leads"] == [] and [(row["name"], row["model"]) for row in g["lanes"]] == [("beds", "implementer")]
-    assert "Not ours" not in text and by_name["quiet"]["lanes"] == by_name["quiet"]["tasks"] == []
+    assert "Not ours" not in text and by_name["quiet"]["tasks"] == []
 
     # `lanes` and `leads` say the same.
     table = run("lanes")
@@ -176,15 +213,118 @@ with tempfile.TemporaryDirectory() as tmp:
     lane(h / "work" / "unregistered", "guest", status="working")
     lane(shop, "loose", status="working", project="", repo="", worktree=h / "scratch")
     (h / "hc.json").write_text(json.dumps({"terminals": terminals}))
-    by_name = {p["name"]: p for p in json.loads(run("lonca", "status", "--json"))["projects"]}
+    by_name = {p["name"]: p for p in json.loads(run("lonca", "status", "--json", "--all"))["projects"]}
     assert [row["name"] for row in by_name["unregistered"]["lanes"]] == ["guest"]
     assert [row["name"] for row in by_name["scratch"]["lanes"]] == ["loose"], by_name
+
+    # Without --all: the project of the working folder and nothing of any other, for a lead and for a lane in its worktree.
+    for folder, extra in ((shop, {"CLAUDECODE": "1"}), (shop / ".git", {}), (ready, {"LONCA_LANE": "1"})):
+        text = run("lonca", "status", "--json", cwd=folder, **extra)
+        own = json.loads(text)
+        assert [p["name"] for p in own["projects"]] == ["shop"] and own["problems"] == [], own
+        whole = json.loads(run("lonca", "status", "--json", "--all"))
+        assert own["projects"] == [p for p in whole["projects"] if p["name"] == "shop"], own
+        assert not any(word in text for word in ("garden", "plants", "beds", "Card 2", "unregistered", "loose")), text
+    assert [t["id"] for t in json.loads(run("lonca", "status", "--json", cwd=garden))["projects"][0]["tasks"]] == ["plants#2", "plants#3", "plants#4"]
+    assert "project" in run("lonca", "status", "--json", ok=False)                 # a folder outside every project
+    assert "folder" in run("lonca", "status", "--json", shop, ok=False)            # no reading another project by name
+
+    # --all is the owner's: refused for an agent, by its environment, a parent's, or its terminal's label.
+    (h / "hc.json").write_text(json.dumps({"terminals": terminals}))
+    for extra in ({"LONCA_LANE": "1"}, {"CLAUDECODE": "1"}, {"CODEX_THREAD_ID": "x"}, {"CODEX_SANDBOX": "x"}, {"HC_TERMINAL_ID": "t1"}, {"HC_TERMINAL_ID": "t404"}):
+        said = run("lonca", "status", "--json", "--all", ok=False, **extra)
+        assert "owner" in said, (extra, said)
+    if sys.platform == "linux":
+        parent = subprocess.run(["sh", "-c", 'env -u CLAUDECODE "$0" status --json --all; echo "exit $?"', BIN / "lonca"], cwd=h,
+                                env=dict(env, CLAUDECODE="1"), capture_output=True, text=True)
+        assert parent.stdout == "exit 2\n" and "owner" in parent.stderr, parent
+    json.loads(run("lonca", "status", "--json", "--all", HC_TERMINAL_ID="t2"))     # an unlabelled terminal: the owner's shell
+    json.loads(run("lonca", "status", "--json", "--all", CODEX_HOME="/x"))         # a person's own setting, not a session's mark
+    assert "--json" in run("lonca", "status", "--all", ok=False)
+
+    # A damaged record costs its own entry and is named; the rest is there.
+    def problem(words, all_projects=True, **extra):
+        data = json.loads(run("lonca", "status", "--json", *["--all"] * all_projects, **extra))
+        assert any(all(word in p for word in words) for p in data["problems"]), (words, data["problems"])
+        return {p["name"]: p for p in data["projects"]}
+
+    entry = registry.REGISTRY / (registry.key(quiet) + ".json")
+    good = entry.read_text()
+    for damaged in ("{not json", "[]", '{"root": 7}', json.dumps({"root": str(quiet)}), json.dumps({"root": str(quiet), "repos": []})):
+        entry.write_text(damaged)
+        assert set(problem([entry.name])) >= {"garden", "shop"}
+        assert json.loads(run("lonca", "status", "--json", cwd=shop))["problems"] == [], "another project's record is not this one's problem"
+        assert "quiet" in problem(["quiet", "registered"], False, cwd=quiet)
+    entry.write_text(good)
+    kept = registry.lane_watch_path(json.loads((h / ".cache/ai-runs/shop/ready.result.md.lane.json").read_text()))
+    good = kept.read_text()
+    for damaged in (f"x:{head}", f"118:{head[:9]}", 118, ["118"]):
+        kept.write_text(json.dumps({"closed": True, "ready_head": damaged}))
+        by_name = problem(["shop", "ready", "ready_head"])
+        assert by_name["shop"]["ready"] == [] and by_name["shop"]["questions"] and "garden" in by_name
+    kept.write_text("[]")
+    assert json.loads(run("lonca", "status", "--json", "--all"))["projects"][0]["name"] == "garden"
+    kept.write_text(good)
+
+    # git that hangs costs its project's board, not the command; kanzo-sync goes on and writes it down.
+    (h / "git-hangs").touch()
+    began = time.monotonic()
+    by_name = problem(["garden", "git"], LONCA_STATUS_TIMEOUT="3")
+    assert time.monotonic() - began < 30 and by_name["shop"]["tasks"] and by_name["garden"]["lanes"], by_name
+    synced = subprocess.run([BIN / "kanzo-sync"], env=dict(env, LONCA_KANZO_SYNC_TIMEOUT="0.5"), capture_output=True, text=True, timeout=30)
+    assert synced.returncode == 0 and "git -C did not answer in 0.5s" in (h / ".cache/ai-runs/setup/kanzo-sync.log").read_text(), synced
+    (h / "git-hangs").unlink()
+
+    # A lane writes its own record, so its report opens only from the project's run folder or .lonca, and through no link.
+    def shown(result, name="cart"):
+        rec_file = h / ".cache/ai-runs/shop" / f"{name}.result.md.lane.json"
+        rec_file.write_text(json.dumps(dict(json.loads(rec_file.read_text()), result=str(result))))
+        data = json.loads(run("lonca", "status", "--json", cwd=shop))
+        return next(row["report"] for row in data["projects"][0]["lanes"] if row["name"] == name), data["problems"]
+
+    runs, secret = h / ".cache/ai-runs/shop", h / "secret.md"
+    secret.write_text("private\n")
+    (runs / "day").mkdir()
+    for allowed in (runs / "day/cart.result.md", shop / ".lonca/cart.md"):
+        allowed.write_text("Done.\n")
+        assert shown(allowed) == (str(allowed), [])
+    (runs / "link.md").symlink_to(secret)
+    (runs / "out").symlink_to(h)
+    (runs / "alias.md").symlink_to(runs / "day/cart.result.md")
+    (h / ".cache/ai-runs/garden/other.md").write_text("another project's\n")
+    for refused in (secret, runs / "link.md", runs / "out/secret.md", runs / "alias.md", runs / "../../../secret.md", h / ".cache/ai-runs/garden/other.md"):
+        path, problems = shown(refused)
+        assert path is None and any("cart" in p and "report" in p for p in problems), (refused, path, problems)
+    # A run folder with another name is the project's when `lane` registered a record there.
+    elsewhere = h / ".cache/ai-runs/spring-sale/day"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "x.result.md").write_text("Done.\n")
+    assert shown(elsewhere / "x.result.md")[0] is None
+    (elsewhere / "x.result.md.lane.json").write_text("{}")
+    registry.remember(shop, "lane", elsewhere / "x.result.md.lane.json")
+    assert shown(elsewhere / "x.result.md") == (str(elsewhere / "x.result.md"), [])
+    shown(runs / "cart.result.md")
+
+    # On a Mac launchd holds the times.
+    agents = h / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    import plistlib
+    (agents / "dev.lonca.ai-cleanup.plist").write_bytes(plistlib.dumps({"StartCalendarInterval": [{"Hour": hour, "Minute": 15} for hour in (0, 6, 12, 18)]}))
+    due = json.loads(run("lonca", "status", "--json", cwd=shop))["cleanup"]
+    assert 0 < due - time.time() <= 6 * 3600 + 3600 and time.localtime(due)[3:5] in ((0, 15), (6, 15), (12, 15), (18, 15)), due   # an hour more: a clock change
+    (agents / "dev.lonca.ai-cleanup.plist").write_text("<?xml version='1.0'?><plist><dict>")
+    assert "shop" in problem(["cleanup time"])
+
+    # What a lead wrote on its label cannot act on a terminal.
+    terminals[0]["labels"]["lonca.does"] = "Release\x1b[2J \u202e2.1"
+    (h / "hc.json").write_text(json.dumps({"terminals": terminals}))
+    assert not any(c in run("lonca", "status", "--json", cwd=shop) for c in ("\x1b", "\\u001b", "\u202e"))
 
     # A source that fails is named; it never looks like "nothing there".
     (shop / ".lonca/tasks/9-broken.md").write_text("no header\n")
     (h / "export.json").write_text("not json")
     (h / "hc.json").write_text(json.dumps({"down": True}))
-    data = json.loads(run("lonca", "status", "--json"))
+    data = json.loads(run("lonca", "status", "--json", "--all"))
     by_name = {p["name"]: p for p in data["projects"]}
     assert any("lanes" in p for p in data["problems"]) and any("leads" in p for p in data["problems"]), data["problems"]
     assert any("kanzo" in p for p in data["problems"]) and any("9-broken.md" in p for p in data["problems"]), data["problems"]
@@ -192,9 +332,6 @@ with tempfile.TemporaryDirectory() as tmp:
 
     (h / ".config/lonca").mkdir(parents=True)
     (h / ".config/lonca/config.toml").write_text('language = "tr"\n')
-    assert json.loads(run("lonca", "status", "--json"))["language"] == "tr"
-
-    assert "lead" in run("lonca", "status", "--json", ok=False, LONCA_LANE="1")   # a lane sees its own project only
-    assert "--json" in run("lonca", "status", "--json", shop, ok=False)           # it is about every project
+    assert json.loads(run("lonca", "status", "--json", "--all"))["language"] == "tr"
 
 print("status json: ok")

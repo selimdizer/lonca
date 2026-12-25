@@ -147,7 +147,7 @@ if sys.argv[1:2] in (["set"], ["set-all"]):
     except (ValueError, KeyError, TypeError) as error:
         sys.exit(f"kanzo-sync: cannot read the board, cards not set: {error}")
     url = command("git", "-C", repo, "remote", "get-url", "origin").stdout.strip()
-    origin = origin_of(repo)
+    origin = origin_of(repo, command)
     local = Path(urlsplit(url).path if url.startswith("file://") else url).resolve() if url.startswith(("file://", "/")) else None
     code = 0
     client = None
@@ -231,7 +231,7 @@ for root, project in projects.items():
         common = Path(path) / ".git"
         if not entry.get("ready") or not common.is_dir() or common.resolve() != common or identity(common) != entry["identity"]:
             continue
-        origin = origin_of(path)
+        origin = origin_of(path, command)
         if not origin:
             continue
         parsed_host, full_name = origin
