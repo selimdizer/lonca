@@ -81,7 +81,7 @@ def unsure(path, text):
 
 
 def maybe_typed(path, text):
-    return key(text) in read_state(path.with_suffix(".json")).get("unsure", {})
+    return time.time() - read_state(path.with_suffix(".json")).get("unsure", {}).get(key(text), 0) < KEEP
 
 
 def change(path, update):
