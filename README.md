@@ -312,8 +312,11 @@ cd ~/work/shop/api && lonca init          # no folder: the project containing th
 records, `hc`, the project's `.lonca` folder, its leads' message inbox, for a project whose board is Kanzo one `kanzo export`, and for the Codex
 quota the usage numbers in Codex's own session files (never their text). What could not be read is named in `problems`, so an empty list means
 that there is nothing. A lane's report is given only from the project's run folders or `.lonca`, never through a link.
-The owner's Herdr panel reads every project at once; that view is refused in an agent's session (a lane, Claude, Codex) and in a lead's terminal.
-On a Mac, an agent that hides its own environment is not recognised there.
+The owner's Herdr panel reads every project at once. That view is refused when the command, or a process above it, carries an agent's mark in its
+environment (`LONCA_LANE`, `CLAUDECODE` or `CODEX_*`, except `CODEX_HOME`), and when its terminal is labelled as a lead's or `hc` cannot tell.
+This guards against mistakes; it is not a boundary. A command that detaches from its parents (`setsid`, `nohup … &`, `(… &)`, `systemd-run`) and
+has cleared those marks from its own environment is not recognised, and gets every project. On a Mac clearing them is enough, because the processes
+above are not read there.
 
 The default agents are Claude and Codex. Start with `--agents codex` or `--agents claude` to select one.
 Running init again can add an agent. The other agent CLIs are opt-in (`--agents claude,codex,pi`): init gives
