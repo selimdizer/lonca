@@ -10,7 +10,7 @@ A script reads the diff and sets the risk tier (docs/tests = low, auth/payments/
 
 - `merge-pr` refuses a PR with a CHANGES_REQUESTED review decision or unresolved review threads (it lists them), and checks CI and evidence against the PR head.
 - `--wait <seconds>` waits for the project's `required_checks` (all checks when none are set) on check-suite events (`gh event listen`) instead of polling the API, refuses if the PR is pushed meanwhile, and says "still waiting, nothing merged" (exit 75) if they do not finish.
-- A high tier names the first files that made it high, and at high the security result must be `CLEAN` or `FINDINGS (n), highest: LOW` with at least n distinct cards in the result line's note (`SECURITY: FINDINGS (2), highest: LOW (lonca#12, lonca#13)`; cards elsewhere in the text do not count).
+- A high tier names the first files that made it high, and at high the security result must be `CLEAN` or `FINDINGS (n), highest: LOW` with at least n distinct tasks or cards in the result line's note (`SECURITY: FINDINGS (2), highest: LOW (lonca#12, lonca#13)`; those elsewhere in the text do not count). With `board = "files"` the tasks must exist in `.lonca/tasks/`, open or closed; for Kanzo cards only the form is checked.
 - MEDIUM at high needs your approval.
 
 A repo without CI checks needs `wait_for_ci = false` in its project's `.lonca.toml` to merge at all.
