@@ -389,7 +389,8 @@ quotes the shell would run the backticks and `$(…)` in it.
 ### Tasks as Markdown files
 
 `lonca tasks` keeps a project's work list in `<project root>/.lonca/tasks/`, one Markdown file per task; closed ones are in `done/`.
-With `board = "files"` in `.lonca.toml` it takes the place of the project's Kanzo board (below).
+With `board = "files"` in `.lonca.toml` it takes the place of the project's Kanzo board (below). Without that setting `add` is refused:
+a new task could get the number of a Kanzo card.
 
 ```sh
 lonca tasks                               # open tasks, waiting ones first; --all: closed ones too
@@ -426,12 +427,13 @@ the task. Lonca's commands then keep the status, and `kanzo-sync` skips the proj
 - A task that cannot be written gets one line on stderr; the lane start or merge goes on.
 
 `lonca tasks import-kanzo --board shop --dry-run` shows what a Kanzo board would become; without `--dry-run` it writes the tasks, closed
-cards included, with the same numbers. It only reads Kanzo, and a second run adds only cards that have no file yet. The project's
+cards included, with the same numbers. It only reads Kanzo, and a second run adds only cards that have no file yet; it names each broken
+file that has a card's number and leaves it as it is. An escalated card gets the tag `escalated`. The project's
 `task_prefix` must be the board's name. An open card that mirrors a GitHub issue goes to `done/` with the issue in its log. A board that
 several registered projects share is refused while it has open cards.
 
 Git does not hold `.lonca/`. With `--timers`, a nightly job copies it for each registered project to
-`~/lonca-backups/<project>/<date and time>/` and keeps 30 days. To restore, move the damaged `.lonca` away and copy a backup in its place:
+`~/lonca-backups/<project>/<date and time>/` and keeps 30 days, also after `lonca remove`; the newest copy of a project always stays. To restore, move the damaged `.lonca` away and copy a backup in its place:
 `cp -R ~/lonca-backups/shop/<date and time> <project root>/.lonca`. The drawing canvas's port and key are
 left out (the key is a secret), so run `lonca excalidraw enable` again after a restore; its drawings are in the copy.
 

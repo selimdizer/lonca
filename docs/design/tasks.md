@@ -59,7 +59,7 @@ Backlog.md 2.0.6 was installed at that exact version in a throwaway folder and r
 - **The project root** is the folder with `.lonca.toml`. A project with several repos has one task folder.
 - **Private by default.** `lonca init` lists `.lonca` in `.git/info/exclude`, which linked worktrees share. `lonca tasks` refuses to write when Git would show the folder, with the check `lonca questions` uses (`hidden_from_git`).
 - **One copy.** Commands find the folder through the lane record or `lonca-project`, never through the current folder, so a lane in a worktree reaches the same files.
-- **Backup.** Ignored files have no Git history, and `git clean -fdx` deletes them. A nightly `lonca-backup` job copies the `.lonca/` of each registered project that has one to `~/lonca-backups/<project>/<date and time>/` and keeps 30 days. This also covers the questions ledger. The drawing canvas's port and key are left out. `install.sh --timers` switches the job on. It runs beside `kanzo-backup`, which step 5 removes.
+- **Backup.** Ignored files have no Git history, and `git clean -fdx` deletes them. A nightly `lonca-backup` job copies the `.lonca/` of each registered project that has one to `~/lonca-backups/<project>/<date and time>/` and keeps 30 days, and always the newest copy. This also covers the questions ledger. The drawing canvas's port and key are left out. `install.sh --timers` switches the job on. It runs beside `kanzo-backup`, which step 5 removes.
 - **Limit:** private means "not in Git". Any process of the same user can read the files.
 
 ## A task file
@@ -125,6 +125,7 @@ One function in `lonca_tasks.py` makes every change. The commands below call it 
 lonca tasks add "Coupon field loses focus" --priority P3 --body-file -   # prints shop#45
 ```
 
+- **Where:** only in a project with `board = "files"`. Before the switch Kanzo gives out the numbers, and a new task could get one of them.
 - **Who:** the lead and the owner. A lane is refused and puts new work in its report, as the rules say today.
 - **Search first:** `lonca tasks --all <words>` searches titles and bodies, closed tasks included.
 - **In a brief:** `Task: shop#45`. The old labels `Card:` and `Cards:` stay valid, so existing briefs and paused lanes work.
@@ -202,7 +203,7 @@ What the import does:
 
 - **Open cards** become open tasks with the same number, status, priority, tags, URL, text and comments (in the log).
 - **Closed cards** go to `done/` once, one file each, so old references resolve with the same lookup.
-- **A card marked for a human** gets the tag `owner`. **"Waits on"** becomes a line in the body.
+- **A card marked for a human** gets the tag `owner`, an escalated one the tag `escalated`. **"Waits on"** becomes a line in the body.
 - **Images** stay in Kanzo; the task says how many.
 - **Each imported file** carries a `kanzo:` header key, the card's creation time, so a second run can tell it is the same card.
 - **An open card whose URL is a GitHub issue** goes to `done/` with a pointer to the issue, because GitHub holds that work. The dry run lists these first.

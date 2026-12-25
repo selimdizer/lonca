@@ -130,7 +130,7 @@ def shelves(root, create=True):
 
 
 def names_in(fd):
-    # Opened anew for each listing: on btrfs a second listdir of one descriptor misses files written since the first.
+    # Opened anew for each listing: on btrfs a descriptor lists only what was there when it was opened or last rewound.
     fresh = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
     try:
         return sorted(os.listdir(fresh))
@@ -293,7 +293,7 @@ def main(argv):
         parser.add_argument("words", nargs="*")
     elif action == "add":
         parser.add_argument("title")
-        parser.add_argument("--priority", help="P1 (first) to P9")
+        parser.add_argument("--priority", help="P0 (first) to P9")
         parser.add_argument("--body-file", metavar="FILE", help="the text from a file, - for stdin")
     elif action == "import-kanzo":
         parser.add_argument("--board", required=True, metavar="SLUG")
@@ -304,7 +304,7 @@ def main(argv):
         parser.add_argument("status", choices=STATUSES)
         parser.add_argument("--note", default="", help="why, for the task's log")
     args = parser.parse_args(argv)
-    from lonca_registry import in_lane, registered
+    from lonca_registry import files_board, in_lane, registered
     if (action in ("add", "set") or action == "import-kanzo" and not args.dry_run) and in_lane():
         parser.error("only the lead changes the task list; a lane puts new work in its report")
     if action == "list" and args.projects:
@@ -321,6 +321,9 @@ def main(argv):
             task = find(folders, args.id)
         print(clean("\n".join(task["lines"]).replace("\r\n", "\n")).strip())
         return
+    if action == "add" and not files_board(root):
+        parser.error(f'{root} does not keep its work list here, and a new task could get the number of a Kanzo card. '
+                     'Import the board (lonca tasks import-kanzo), then set board = "files" in .lonca.toml')
     hidden_from_git(parser, root, TASKS)
     if action == "import-kanzo":
         from lonca_kanzo_import import import_kanzo
@@ -331,6 +334,6 @@ def main(argv):
     title = flat(args.title)
     if not title:
         parser.error("the title is empty")
-    if args.priority and not re.fullmatch(r"P[1-9]", args.priority):
-        parser.error("--priority is P1 to P9")
+    if args.priority and not re.fullmatch(r"P[0-9]", args.priority):
+        parser.error("--priority is P0 to P9")
     print(add(root, title, args.priority, text_of(parser, args.body_file) if args.body_file else ""))

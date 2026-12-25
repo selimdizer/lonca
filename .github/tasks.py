@@ -32,10 +32,10 @@ with tempfile.TemporaryDirectory() as tmp:
     def git(*args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *map(str, args)], env=env, check=True, capture_output=True)
 
-    def project(name, marker=""):
+    def project(name, marker="", board='board = "files"\n'):
         folder = h / name
         folder.mkdir()
-        (folder / ".lonca.toml").write_text(marker)
+        (folder / ".lonca.toml").write_text(marker + board)
         registry = h / ".local/state/lonca/projects"
         registry.mkdir(parents=True, exist_ok=True)
         (registry / (hashlib.sha256(os.fsencode(folder)).hexdigest() + ".json")).write_text(json.dumps({"root": str(folder), "repos": {}}))
@@ -56,6 +56,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert listed.startswith("todo ") and "shop#1" in listed and 'Round "prices"' in listed and "P3" in listed, listed
     t("add", " ", ok=False)
     t("add", "x", "--priority", "high", ok=False)
+
+    # While Kanzo gives this project's cards their numbers, a task of our own could get the number of a card.
+    kanzo = project("kanzo", board="")
+    assert 'board = "files"' in t("add", "x", ok=False, cwd=kanzo) and not (kanzo / ".lonca").exists()
 
     # Parallel adds: every one lands, under its own number.
     with ThreadPoolExecutor(8) as pool:
@@ -143,16 +147,27 @@ with tempfile.TemporaryDirectory() as tmp:
     (tasks / "50-esc.md").write_text('---\nid: shop#50\ntitle: "a\\u001b[2Jb"\nstatus: todo\nurl: \x1b]0;x\n---\nbody \x1b[2J\n')
     assert "\x1b" not in t() + t("show", "50") and "\\u001b" not in t("--json")
 
+    # Kanzo's highest priority is one here too.
+    urgent = t("add", "Urgent", "--priority", "P0")
+    assert "P0" in t("Urgent"), t("Urgent")
+
     # A header value stays on its own line, whatever text it comes from.
-    lonca_tasks.update(root, "3", "test", lambda task: (None, "", {"url": "https://example.com\nstatus: done\n---\x1b"}))
-    held = lonca_tasks.find([(os.open(tasks, os.O_RDONLY), tasks)], "3")
+    lonca_tasks.update(root, urgent, "test", lambda task: (None, "", {"url": "https://example.com\nstatus: done\n---\x1b"}))
+    held = lonca_tasks.find([(os.open(tasks, os.O_RDONLY), tasks)], urgent)
     assert held["status"] == "todo" and held["url"] == "https://example.com status: done ---", held
     for key in ("status: done\nurl", "a b", ""):
         try:
-            lonca_tasks.update(root, "3", "test", lambda task: (None, "", {key: "x"}))
+            lonca_tasks.update(root, urgent, "test", lambda task: (None, "", {key: "x"}))
         except ValueError:
             continue
         raise AssertionError(f"wrote the header key {key!r}")
+
+    # A folder is listed whole through a descriptor that something else has read to its end (btrfs also hides newer files from one).
+    fd = os.open(tasks, os.O_RDONLY)
+    with os.scandir(fd) as reader:
+        next(reader)
+        assert lonca_tasks.names_in(fd) == sorted(os.listdir(tasks))
+    os.close(fd)
 
     # A lane reads; it does not create, change or look at other projects.
     for args in (("add", "x"), ("set", "3", "done"), ("--projects",)):
