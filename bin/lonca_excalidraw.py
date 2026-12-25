@@ -15,8 +15,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent.parent
@@ -106,25 +104,36 @@ def sign(root, text):
     return hmac.new(key(root).encode(), text.encode(), hashlib.sha256).hexdigest()
 
 
+def project_id(root):
+    """Tells a copied project folder, whose key is the same, from the original."""
+    return hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
+
+
 def holder(root, port):
-    """Who answers on `port`: (pid, version) of this project's canvas, () for any other program, None when nothing listens.
+    """Who answers on `port`: (pid, version, session) of this project's canvas, () for any other program, None when nothing listens.
     The canvas signs a fresh number with the project's key, so another program can neither pose as it nor learn the key."""
     nonce = secrets.token_hex(16)
-    request = urllib.request.Request(f"http://127.0.0.1:{port}/", headers={"X-Lonca-Nonce": nonce})
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as answer:
-            state, proof = answer.headers.get("X-Lonca-Canvas") or "", answer.headers.get("X-Lonca-Proof") or ""
-    except urllib.error.URLError as error:
-        return None if isinstance(error.reason, ConnectionRefusedError) else ()
+        connection.request("GET", "/", headers={"X-Lonca-Nonce": nonce})
+        answer = connection.getresponse()
+        state, proof = answer.getheader("X-Lonca-Canvas", ""), answer.getheader("X-Lonca-Proof", "")
+    except ConnectionRefusedError:
+        return None
     except (OSError, http.client.HTTPException):
         return ()
+    finally:
+        connection.close()
+    # the fields guard.mjs signs; anything else is not our canvas
+    fields = re.fullmatch(r"([0-9]+):([0-9a-f]{16}):([0-9]+):([0-9a-f]{12}):([0-9a-f]{32})", state)
+    if not fields or fields[1] != str(port) or fields[2] != project_id(root):
+        return ()
     try:
-        if not hmac.compare_digest(proof.encode(), sign(root, f"{nonce}:{state}").encode()):
+        if not hmac.compare_digest(proof.encode(), sign(root, f"proof:{nonce}:{state}").encode()):
             return ()
     except FileNotFoundError:   # no key: nothing here can be ours
         return ()
-    its_port, pid, its_version = state.split(":")
-    return (int(pid), its_version) if int(its_port) == port else ()
+    return int(fields[3]), fields[4], fields[5]
 
 
 def free(port):
@@ -169,6 +178,7 @@ def canvas_env(root, port):
         EXCALIDRAW_DATA_DIR=str(root / STATE / "data"),
         LOG_FILE_PATH=str(root / STATE / "canvas.log"),
         LONCA_CANVAS_KEY_FILE=str(root / STATE / "key"),
+        LONCA_CANVAS_PROJECT=project_id(root),
         LONCA_CANVAS_VERSION=version(),
         NODE_OPTIONS=f"--import={(CONFIG / 'guard.mjs').as_uri()}")
     for name in ("EXCALIDRAW_NO_AUTOSTART", "ENABLE_CANVAS_SYNC"):
@@ -258,11 +268,12 @@ def main(argv):
         sys.exit(f"lonca excalidraw: {problem}")
     if action == "open":
         run(root, port, "start", stdout=subprocess.DEVNULL)
-        if not holder(root, port):   # the browser sends the token to whatever answers there
+        found = holder(root, port)
+        if not found:   # the browser sends the token to whatever answers there
             refuse(port)
-        query = "/?token=" + sign(root, "pass")
+        query = "/?token=" + sign(root, f"pass:{found[2]}")
         print(f"http://127.0.0.1:{port}{query}\n\n"
-              f"The token lets a browser in once and is as good as a password: do not put this address in a file, a PR or a chat with others.\n"
+              f"The token lets a browser in until the canvas stops (each start makes a new one) and is as good as a password: do not put this address in a file, a PR or a chat with others.\n"
               f"From a browser on another computer, run one of these; never open the port itself:\n"
               f"  there: ssh -N -L {port}:127.0.0.1:{port} {socket.gethostname()}      then open the address above\n"
               f"  here:  tailscale serve --bg --https={port} http://127.0.0.1:{port}      then open the https address it prints, with {query[:8]}... from above")

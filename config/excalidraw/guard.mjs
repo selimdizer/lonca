@@ -7,11 +7,15 @@ import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 
-const { LONCA_CANVAS_KEY_FILE, LONCA_CANVAS_VERSION, EXPRESS_SERVER_URL, PORT } = process.env;
+const { LONCA_CANVAS_KEY_FILE, LONCA_CANVAS_PROJECT, LONCA_CANVAS_VERSION, EXPRESS_SERVER_URL, PORT } = process.env;
 const KEY = readFileSync(LONCA_CANVAS_KEY_FILE, 'utf8').trim();
 if (KEY.length < 32) throw new Error(`no key in ${LONCA_CANVAS_KEY_FILE}`);
 const sign = text => createHmac('sha256', KEY).update(text).digest('hex');
-const PASS = sign('pass');
+// The server's own: a new pass at every start, so a cookie that leaked after a stop is worth nothing at the next one.
+const SESSION = randomBytes(16).toString('hex');
+const PASS = sign(`pass:${SESSION}`);
+// What the canvas signs about itself: port, project, pid, version, session. lonca_excalidraw.py reads the same.
+const STATE = /^([0-9]+):([0-9a-f]{16}):[0-9]+:[0-9a-f]{12}:([0-9a-f]{32})$/;
 const REFUSED = 97;   // the exit status lonca_excalidraw.py turns into its message
 const COOKIE =`lonca_canvas_${PORT}`;   // browsers share cookies between the ports of a host
 
@@ -31,7 +35,7 @@ function ask(agent, url, options, body) {
   return new Promise((resolve, reject) => {
     const req = http.request(url, { ...options, agent }, async res => {
       try {
-        resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(await res.toArray()) });
+        resolve({ status: res.statusCode, statusText: res.statusMessage, headers: res.headers, body: Buffer.concat(await res.toArray()) });
       } catch (error) { reject(error); }
     });
     req.on('error', reject);
@@ -54,19 +58,21 @@ globalThis.fetch = async (input, init = {}) => {
   };
   try {
     const nonce = randomBytes(16).toString('hex');
-    let proven = false;
+    let proven = false, pass;
     try {
       const { headers } = await ask(agent, url.origin, { method: 'HEAD', headers: { 'X-Lonca-Nonce': nonce }, signal: AbortSignal.timeout(5000) });
       const state = headers['x-lonca-canvas'] ?? '';
-      proven = state.startsWith(`${url.port}:`) && same(headers['x-lonca-proof'] ?? '', sign(`${nonce}:${state}`));
+      const [, port, project, session] = state.match(STATE) ?? [];
+      proven = port === url.port && project === LONCA_CANVAS_PROJECT && same(headers['x-lonca-proof'] ?? '', sign(`proof:${nonce}:${state}`));
+      pass = sign(`pass:${session}`);
     } catch (error) {
       if (error.code === 'ECONNREFUSED') throw error;   // nothing listens: the tool starts the canvas
     }
     // Not an error the tool could catch: it would go on, and some of its commands would report success.
     if (!proven) process.exit(REFUSED);
-    const headers = { ...Object.fromEntries(new Headers(init.headers)), 'X-Lonca-Pass': PASS };
+    const headers = { ...Object.fromEntries(new Headers(init.headers)), 'X-Lonca-Pass': pass };
     const answer = await ask(agent, url, { method: init.method, headers, signal: init.signal }, init.body);
-    return new Response(answer.body.length ? answer.body : null, { status: answer.status, headers: { 'Content-Type': answer.headers['content-type'] ?? '' } });
+    return new Response(answer.body.length ? answer.body : null, { status: answer.status, statusText: answer.statusText, headers: { 'Content-Type': answer.headers['content-type'] ?? '' } });
   } finally {
     agent.destroy();
   }
@@ -99,10 +105,12 @@ function send(res, status, type, body, headers = {}) {
 function guard(req, res) {
   if (!samePage(req)) return send(res, 403, 'text/plain', 'Refused: not this canvas\'s own page.\n');
   const nonce = req.headers['x-lonca-nonce'];
-  if (nonce) {
-    const state = `${PORT}:${process.pid}:${LONCA_CANVAS_VERSION}`;
+  if (nonce !== undefined) {
+    // No free text gets signed: a nonce with fields of its own could make this canvas's answer look like another port's.
+    if (!/^[0-9a-f]{32}$/.test(nonce)) return send(res, 400, 'text/plain', 'Bad nonce.\n');
+    const state = `${PORT}:${LONCA_CANVAS_PROJECT}:${process.pid}:${LONCA_CANVAS_VERSION}:${SESSION}`;
     // with a length, or Node's client closes the connection after the answer to a HEAD
-    return send(res, 200, 'text/plain', '', { 'Content-Length': 0, 'X-Lonca-Canvas': state, 'X-Lonca-Proof': sign(`${nonce}:${state}`) });
+    return send(res, 200, 'text/plain', '', { 'Content-Length': 0, 'X-Lonca-Canvas': state, 'X-Lonca-Proof': sign(`proof:${nonce}:${state}`) });
   }
   const url = new URL(req.url, 'http://localhost');
   if (req.method === 'GET' && url.pathname === '/' && isPass(url.searchParams.get('token'))) {
@@ -110,7 +118,7 @@ function guard(req, res) {
     return send(res, 303, 'text/plain', '', { Location: `/${url.search}`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
       'Set-Cookie': `${COOKIE}=${PASS}; HttpOnly; SameSite=Lax; Path=/` });
   }
-  if (!hasPass(req)) return send(res, 401, 'text/plain', 'Open the full address that `lonca excalidraw open` prints.\n');
+  if (!hasPass(req)) return send(res, 401, 'text/plain', 'Run `lonca excalidraw open` and open the full address it prints; it is a new one after every start.\n');
   res.setHeader('Content-Security-Policy', CSP);
   const root = path.dirname(path.dirname(process.argv[1]));   // <package>/dist/server.js
   if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {

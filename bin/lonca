@@ -565,7 +565,10 @@ class Project:
             atomic(folder / "key", os.urandom(32).hex().encode())
         from lonca_registry import registered
         taken = canvas.stored_ports(root for root in registered() if root != self.root)
-        atomic(folder / "port", f"{canvas.choose_port(self.root, taken)}\n".encode())
+        port = canvas.choose_port(self.root, taken)
+        if port != canvas.stored_port(self.root):
+            canvas.stop(self.root)   # nothing would find it on its old port, and two canvases cannot share the drawings
+        atomic(folder / "port", f"{port}\n".encode())
 
     def policy(self):
         spec = json.loads(subprocess.check_output([SRC / "bin/deja-scope", "--policy", self.root]))
@@ -1770,3 +1773,5 @@ if __name__ == "__main__":
         main()
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"lonca: {error}")
+    except KeyboardInterrupt:
+        sys.exit(130)

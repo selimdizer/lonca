@@ -405,11 +405,13 @@ lonca excalidraw help          # the drawing commands agents use
   another project's canvas holds. `enable` adds an `excalidraw` skill for the project's Claude and Codex sessions; it adds no MCP server,
   whose 27 tools would fill every session's context. The package itself is installed once, in `~/.local/share/lonca/excalidraw/`.
 - **Who can reach it.** It listens on 127.0.0.1 only, and `config/excalidraw/guard.mjs` answers only who has the canvas's token: the address
-  `open` prints carries it once and leaves a cookie, and the commands send it by themselves. Treat that address as a password. Requests from
+  `open` prints carries it and leaves a cookie, and the commands send it by themselves. Treat that address as a password. Requests from
   other web pages are refused with the cookie too; the host names it accepts are this machine's own and `*.ts.net` (for `tailscale serve`).
   A command makes the program on the port prove that it is the canvas before it sends the token or a drawing, on the same connection.
   A browser cannot: it sends its cookie to every port of a host, and also to a program that takes the port of a stopped canvas while the
-  page is still open. Close the page before you stop the canvas on a machine you share; `disable` and `enable` make a new token.
+  page is still open. So every start of the canvas makes a new token, as Jupyter does: after a stop, a restart of the machine or a Lonca
+  update, an open page is out until you open the new address from `open`, and an old address or cookie lets nobody in. On a machine you
+  share, still close the page before you stop the canvas.
 - **Nothing leaves the machine.** `share` is refused, and the package's code can call no address but the canvas. The page may load and send
   nothing outside itself: fonts come from the package instead of esm.sh, so Nunito, Lilita One, Comic Shanns and Chinese, Japanese and Korean text show in a system font.
 - **In Herdr.** Its app has no web view, so the canvas opens in your browser: click the address `open` prints.
