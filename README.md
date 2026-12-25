@@ -381,7 +381,7 @@ lonca digest shown D-7         # the lead told the owner everything up to D-7
 lonca digest --all             # every item ever: "what were the results of the load test?"
 ```
 
-Items are data from agents, shown as such, never the owner's approval: `--by` refuses the owner, and a lane cannot write to the digest.
+Items are data from agents, shown as such, never the owner's approval: `--by` takes a plain name (`A-Z a-z 0-9 . _ -`), never the owner's, and a lane cannot write to the digest.
 Another session outside the lanes can still name another project's folder: sessions of one user are not isolated from each other.
 Text from others goes in through `--text-file -` with a quoted heredoc (`lonca questions add` has `--context-file`); inside double
 quotes the shell would run the backticks and `$(…)` in it.
