@@ -545,7 +545,7 @@ def follow_tasks(rec):
     path = lane_watch_path(rec)
     with state_lock(path):
         state = read_state(path)
-        if all(state.get(k) == rec.get(k) for k in ("closed", "task_settled", "resuming_at", "resumed_at")):   # not resumed while GitHub answered
+        if all(state.get(k) == rec.get(k) for k in ("closed", "task_settled", "resuming_at", "resumed_at")):   # not resumed meanwhile
             save(path, {**state, "task_settled": settled})
 
 

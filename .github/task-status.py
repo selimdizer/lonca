@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """With `board = "files"` Lonca's own commands move a lane's tasks (real lane, merge-pr and lane-watch; stub hc and gh, disposable HOME)."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from lead_shell import lead_shell
 
@@ -49,7 +52,7 @@ elif a[:2] == ["pr", "list"]:
     with open(os.environ["HOME"] + "/gh.lists", "a") as f: f.write(opt("--head") + "\n")
     print(json.dumps([p for p in prs if p["headRefName"] == opt("--head") and opt("--base") in (None, p["baseRefName"])
                       and (opt("--state") == "all" or p["state"] == "OPEN")]))
-    if (hook := file.parent / "gh.hook").exists():   # what happens while GitHub's answer is on its way
+    if (hook := file.parent / f"gh.hook.{opt('--head')}").exists():   # what happens while GitHub's answer is on its way
         args = json.loads(hook.read_text()); hook.unlink(); subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
 elif a[:2] == ["pr", "view"]: print(json.dumps(next(p for p in prs if str(p["number"]) == a[2])))
 elif a[:2] == ["pr", "merge"]:
@@ -526,9 +529,9 @@ assert logged(twice)[1:] == [f"lane {lane.name}: review, PR 42"], logged(twice)
 late = add()
 lane = Lane("late", f"Part of: {late}")
 lane.pr(43)
-(home / "gh.hook").write_text(json.dumps([str(L / "merge-pr"), str(root), "43", str(run_dir), "late"]))
+(home / "gh.hook.late").write_text(json.dumps([str(L / "merge-pr"), str(root), "43", str(run_dir), "late"]))
 watch()
-assert not (home / "gh.hook").exists()
+assert not (home / "gh.hook.late").exists()
 assert status(late) == "todo" and not lane.state().get("task_pr"), (logged(late), lane.state())
 
 # a lane starts on the task while lane-watch gives it back for a closed one: it stays with the new lane
@@ -561,22 +564,26 @@ other.stop()
 other.saves(closed=True)
 watch()
 assert status(handed) == "todo", logged(handed)
-# a stopped lane is resumed while lane-watch asks GitHub: it is followed again
-back = add()
-lane = Lane("back", f"Task: {back}")
-lane.stop()
-tree = Path(lane.rec["worktree"])
-away = tree.with_name("back-away")
-resume = f'mv "{away}" "{tree}" && exec "{L}/lane" --resume {lane.name}'
-tree.rename(away)
-for settled in (None, False):   # also one that was resumed before
-    lane.saves(task_settled=settled)
-    (home / "gh.hook").write_text(json.dumps(["sh", "-c", resume]))
-    watch()
-    assert not (home / "gh.hook").exists() and not lane.state()["task_settled"], lane.state()
-    lane.stop()
-    tree.rename(away)
-away.rename(tree)
+# a stopped lane is resumed after lane-watch saw that its worktree is gone, before it writes that: it is followed again
+source = (BIN / "lane-watch").read_text()
+source = source[source.index("def follow_tasks("):source.index("\ndef log(")]
+watched = {}
+
+
+def resumes_now(rec, prs):
+    watched.update(resumed)
+    return False
+
+
+env_of = {"DRY": False, "os": os, "lane_prs": lambda *a: [], "open_prs": lambda prs: prs, "lane_watch_path": lambda rec: None,
+          "state_lock": lambda path: nullcontext(), "read_state": lambda path: dict(watched), "save": lambda path, state: watched.update(state),
+          "lonca_task_status": SimpleNamespace(tasks_of=lambda rec: [("shop#1", False)], follow=lambda rec, prs: True, had_pr=resumes_now)}
+exec(source, env_of)
+for before, resumed, then in (({}, {"task_settled": False}, False), ({"task_settled": False, "resumed_at": 1}, {"resumed_at": 2}, False), ({}, {}, "stopped")):
+    watched.clear()
+    watched.update(before)
+    env_of["follow_tasks"]({"repo": str(root), "branch": "back", "worktree": str(home / "missing"), **before})
+    assert watched["task_settled"] == then, (before, resumed, watched)
 
 # a question that its lead does not get, or that goes to someone else, holds nothing up
 quiet = add()
