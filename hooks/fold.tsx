@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
-import type { Color, EngineInterface, Register } from 'claude-code'
+import type { Color, EngineInterface, Register, RenderInput } from 'claude-code'
 
-import { type Digest, digestBlock, isDigestCall, readDigest } from './digest'
+import { asPlainCode, boxWords, type Digest, digestBlock, isDigestCall, type Item, readDigest } from './digest'
 import { fit, isAutomatic, isLikeLane, isLouder, type Message, type Part, readMessage, readTask, type Tone } from './messages'
 
 const toggled = atom({ plugin: 'lonca', key: 'toggledMessages' } as const, [])
@@ -18,7 +18,8 @@ const BADGE: Record<Tone, { color: Color; backgroundColor: Color }> = {
   quiet: tinted('inactive'),
 }
 
-const GROUP: Record<Digest['groups'][number]['kind'], Color> = { needs: 'warning', results: 'suggestion', done: 'success' }
+const GROUP: Record<Digest['groups'][number]['kind'], Color> = { urgent: 'fastMode', decide: 'planMode', results: 'text' }
+const RESULTS_SHOWN = 5   // the other groups show every item: one that waits for the owner is never behind a count
 
 /** Text without the marks of markdown a `Text` would show as typed. */
 const unmarked = (text: string) => text.replace(/`([^`]+)`|\*\*([^*]+)\*\*/g, '$1$2')
@@ -26,14 +27,20 @@ const unmarked = (text: string) => text.replace(/`([^`]+)`|\*\*([^*]+)\*\*/g, '$
 /** The user row the turn answers, and its message when that is one of Lonca's. */
 type Turn = {
   row?: string
+  /** The text of that row. */
+  asked?: string
   isAutomatic: boolean
   message?: Message
   /** The first row with text the lead wrote in it. */
   firstText?: string
+  /** What that row says. */
+  reply?: string
   /** The block `lonca digest show` printed in it. */
   digest?: string
 }
 let turn: Turn = { isAutomatic: false }
+/** The blocks proven to be the box, each with the row it answers: a click asks for one again, also when later turns have come. */
+const proven = new Map<string, string>()
 /** What each reply answers, by row id. */
 const answered = new Map<string, Turn>()
 const userRows = new Set<string>()
@@ -59,7 +66,7 @@ function readRows($: EngineInterface): Promise<void> {
       lastRow = uuid || lastRow
       if (role === 'assistant') {
         answered.set(uuid, turn)
-        if (text) turn.firstText ??= uuid
+        if (text && turn.firstText === undefined) Object.assign(turn, { firstText: uuid, reply: text })
         for (const { tool, input, tool_use_id } of toolUses) if (isDigestCall(tool, input)) digestCalls.set(tool_use_id, turn)
       } else userRows.add(uuid)
       for (const { tool_use_id, text: output, isError } of toolResults ?? []) {
@@ -68,7 +75,7 @@ function readRows($: EngineInterface): Promise<void> {
       }
       if (role === 'assistant' || (!text && toolResults?.length)) continue   // tool results do not start a turn
       const message = readMessage(text)
-      turn = { row: uuid, isAutomatic: message !== undefined || isAutomatic(text), message }
+      turn = { row: uuid, asked: text, isAutomatic: message !== undefined || isAutomatic(text), message }
     }
   })
   return reading
@@ -95,34 +102,98 @@ function layout(message: Message, isOpen: boolean, { surface, viewport }: { surf
   return { source, mark, handle, part, count: count(part), isCalm: message.isCalm && part.hidden === 0 && part.lines === 0 }
 }
 
+const toggle = ($: EngineInterface, id: string) => update($, toggled, ids => (ids.includes(id) ? ids.filter(one => one !== id) : [...ids, id]))
+
+/** The owner's "While you were away" box. `row` is the message it answers: with it an item stays open when its reply is drawn again. */
+async function digestBox($: EngineInterface, e: RenderInput, digest: Digest, row: string) {
+  const { Box, Button, Text } = $.ui.resolve(e)
+  const open = await read($, toggled)
+  const words = boxWords(digest)
+  const isClickable = e.surface !== 'terminal' || e.viewport?.isFullscreen === true   // elsewhere in a terminal nobody can open an item
+  const line = ({ id, title, by, recommendation, full = title }: Item) => {
+    const key = `${row}:${id}`
+    const isOpen = open.includes(key)
+    return (
+      <Box flexDirection="column">
+        <Button key={key} plain label={[unmarked(title), by].filter(Boolean).join(', ')} onPress={() => toggle($, key)}>
+          <Box flexDirection="row" gap={1}>
+            <Box flexShrink={0}><Text color="inactive">{isOpen ? '▾' : '▸'}</Text></Box>
+            <Box flexGrow={1} flexShrink={1}><Text color="text" wrap="truncate-end">{unmarked(title)}</Text></Box>
+            {by && <Box flexShrink={0}><Text color={by.startsWith('“') ? 'inactive' : 'text'}>{by}</Text></Box>}
+          </Box>
+        </Button>
+        {recommendation && (
+          <Box paddingLeft={3}>
+            <Text color="text" wrap={isOpen ? 'wrap' : 'truncate-end'}><Text color="planMode" weight="bold">{recommendation.label}</Text> {unmarked(recommendation.text)}</Text>
+          </Box>
+        )}
+        {isOpen && <Box marginLeft={3} paddingX={1} borderStyle="round" borderColor="promptBorder"><Text color="text">{unmarked(full)}</Text></Box>}
+      </Box>
+    )
+  }
+  return (
+    <Box flexDirection="column" marginTop={e.surface === 'terminal' ? 0 : 1} paddingX={1} borderStyle="round" borderColor="promptBorder" backgroundColor="userMessageBackground">
+      <Text color="text" weight="bold">{digest.title}</Text>
+      {digest.groups.map(({ kind, name, items }) => {
+        const key = `${row}:${kind}`
+        const shown = kind === 'results' && !open.includes(key) ? items.slice(0, RESULTS_SHOWN) : items
+        const hidden = items.length - shown.length
+        return (
+          <Box flexDirection="column" marginTop={1}>
+            <Text color={GROUP[kind]} weight="bold">{`${kind === 'urgent' ? '● ' : ''}${name} (${items.length})`}</Text>
+            {shown.map(line)}
+            {hidden > 0 && (
+              <Button key={key} plain label={words.more(hidden)} onPress={() => toggle($, key)}>
+                <Box><Text color="inactive">▸ {words.more(hidden)}</Text></Box>
+              </Button>
+            )}
+          </Box>
+        )
+      })}
+      <Box marginTop={1}><Text color="inactive">{isClickable ? `▸ ${words.click}` : words.key}</Text></Box>
+    </Box>
+  )
+}
+
 export const register: Register = on => {
+  // The reply as it streams in. Drawn as code until its last line, a digest longer than the window leaves its first rows in the
+  // terminal for good: the language of the block on top, and an item torn where the box takes over. So nothing shows until the
+  // block is whole, and then the box, with the proof the finished reply needs below.
+  on('ui.render', { component: 'CodeBlock' }, async ($, e, next) => {
+    if (e.props.language !== 'lonca-digest') return next(e)
+    await readRows($)
+    const { row = '', reply, digest: block } = turn
+    const isOwners = ownerRows.has(row) && block !== undefined
+    if (!e.props.isClosed) {
+      const { Box } = $.ui.resolve(e)
+      return isOwners && reply === undefined ? <Box /> : next(e)
+    }
+    // The reply may be stored by the time its block closes.
+    if (isOwners && (reply === undefined || readDigest(reply, block))) proven.set(block, row)
+    const text = `\`\`\`lonca-digest\n${e.props.source.replace(/\n$/, '')}\n\`\`\``
+    const asked = proven.get(text)
+    const found = asked !== undefined && readDigest(text, text)
+    return found ? digestBox($, e, found.digest, asked) : next({ ...e, props: { ...e.props, language: '' } })
+  })
+
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
-    if (e.props.text.trimStart().startsWith('```lonca-digest\n')) {
+    if (/^```lonca-digest$/m.test(e.props.text)) {
       if (!answered.has(e.requestId)) await readRows($)
       const { row = '', firstText, digest: block } = answered.get(e.requestId) ?? {}
       const found = ownerRows.has(row) && firstText === e.requestId && block !== undefined && readDigest(e.props.text, block)
-      if (!found) return next(e)   // whatever is not proven to be the owner's turn and the command's output stays a code block
+      // Whatever is not proven to be the owner's turn and the command's output stays a code block.
+      if (!found) return next({ ...e, props: { ...e.props, text: asPlainCode(e.props.text) } })
       const { digest, rest } = found
-      const { Box, Text } = $.ui.resolve(e)
+      // In the terminal the box is the reply's code block, as in the stream: rows that are drawn twice have to be the same ones.
+      if (e.surface === 'terminal') {
+        proven.set(block, row)
+        return next({ ...e, props: { ...e.props, text: rest ? `${block}\n\n${asPlainCode(rest)}` : block } })
+      }
+      const { Box } = $.ui.resolve(e)
       return (
         <Box flexDirection="column">
-          <Box flexDirection="column" marginTop={1} paddingX={1} borderStyle="round" borderColor="claude" backgroundColor="bashMessageBackgroundColor">
-            <Text color="claude" weight="bold">{digest.title}</Text>
-            {digest.groups.map(({ kind, name, items }) => (
-              <Box flexDirection="column" marginTop={1}>
-                <Text color={GROUP[kind]} weight="bold">{name}</Text>
-                {items.map(({ text, id, by, urgent }) => (
-                  <Box flexDirection="row" gap={1}>
-                    <Box flexShrink={0}><Text color="inactive">•</Text></Box>
-                    {urgent && <Box flexShrink={0}><Text weight="bold" {...filled('error')}>{` ${urgent} `}</Text></Box>}
-                    <Box flexGrow={1} flexShrink={1}><Text color="text">{unmarked(text)}<Text color="inactive"> · {by ? `${id} · ${by}` : id}</Text></Text></Box>
-                  </Box>
-                ))}
-              </Box>
-            ))}
-            <Box marginTop={1}><Text color="inactive">{digest.source}</Text></Box>
-          </Box>
-          {rest && await next({ ...e, props: { ...e.props, text: rest } })}
+          {await digestBox($, e, digest, row)}
+          {rest && await next({ ...e, props: { ...e.props, text: asPlainCode(rest) } })}
         </Box>
       )
     }
@@ -174,8 +245,9 @@ export const register: Register = on => {
     const line = message && layout(message, isOpen, e)
     if (!line?.isCalm && !userRows.has(e.requestId)) {
       await readRows($)
-      // Queued while a turn runs: drawn, but no row of the session.
-      if (!userRows.has(e.requestId)) turn = { isAutomatic: message !== undefined && turn.isAutomatic }
+      // Queued while a turn runs: drawn, but no row of the session. A message just sent is drawn under a passing id first, when its
+      // row may be there already: that row's turn stays.
+      if (!userRows.has(e.requestId) && turn.asked !== text) turn = { isAutomatic: message !== undefined && turn.isAutomatic }
     }
     if (!message || !line) return next(e)
 
@@ -190,7 +262,7 @@ export const register: Register = on => {
           key="chip"
           plain
           label={[message.badge, source, mark, message.summary].join(', ')}
-          onPress={() => update($, toggled, ids => (ids.includes(e.requestId) ? ids.filter(id => id !== e.requestId) : [...ids, e.requestId]))}
+          onPress={() => toggle($, e.requestId)}
         >
           <Box flexDirection="row" gap={1}>
             <Box flexShrink={0}><Text weight="bold" {...BADGE[tone]}>{` ${message.badge} `}</Text></Box>

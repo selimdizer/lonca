@@ -33,11 +33,10 @@ for base, grounds in GROUNDS.items():
     pairs = [(word, c[word], g, 4.5) for word in WORDS for g in grounds]
     pairs += [(f"{t} on the owner's message", c[t], c["userMessageBackground"], 4.5)
               for t in ("text", "inactive", "success", "suggestion")]   # and a quiet chip's badge
-    pairs += [(f"{t} in the digest box", c[t], c["bashMessageBackgroundColor"], 4.5)
-              for t in ("claude", "inactive", "warning", "suggestion", "success")]
+    pairs += [(f"{t} in the digest box", c[t], c["userMessageBackground"], 4.5) for t in ("fastMode", "planMode")]   # and text, inactive
     pairs += [(f"text on {bg}", c["text"], c[bg], 4.5) for bg in c if "Background" in bg or bg.startswith("diff") or bg == "selectionBg"]
     pairs += [(f"badge on {fill}", c["inverseText"], c[fill], 4.5) for fill in FILLS]
-    pairs += [("promptBorder", c["promptBorder"], g, 3) for g in grounds]
+    pairs += [("promptBorder", c["promptBorder"], g, 3) for g in (*grounds, c["userMessageBackground"])]
     bad += [f"lonca-{base}: {what} {a} on {b} is {contrast(a, b):.2f}, needs {need}" for what, a, b, need in pairs if contrast(a, b) < need]
 assert names["dark"] == names["light"], names["dark"] ^ names["light"]
 

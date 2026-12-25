@@ -139,7 +139,7 @@ def split(data, below):
 def sweep(file):
     """Remove the temporary files of `rewrite` for this file that a killed run left behind. Claude's own are `<file>.tmp.<pid>.<hex>`."""
     for path in file.parent.iterdir():
-        if re.fullmatch(re.escape(file.name) + r"\.lonca-[a-z0-9_]{8}", path.name):   # the names mkstemp makes below
+        if re.fullmatch(re.escape(file.name) + r"\.lonca-tmp-[a-z0-9_]{8}", path.name):   # the names mkstemp makes below
             with contextlib.suppress(OSError):
                 if path.lstat().st_mtime < time.time() - 60:   # a live run writes it in far less
                     path.unlink()
@@ -165,7 +165,7 @@ def rewrite(link, change, backup=None):
         new = change(old)
         if new is None:
             return None
-        fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=file.name + ".lonca-")
+        fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=file.name + ".lonca-tmp-")
         try:
             with os.fdopen(fd, "wb") as out:
                 out.write(new)

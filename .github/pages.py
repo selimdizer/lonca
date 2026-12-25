@@ -19,14 +19,18 @@ PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4
 
 
 class Tags(HTMLParser):
-    """Every element of a page as a browser would see it, and its text."""
+    """Every element of a page as a browser would see it, and its text; Lonca's own logo apart."""
     def __init__(self, page):
         super().__init__()
-        self.found, self.text = [], ""
+        self.found, self.text, self.logo = [], "", []
         self.feed(page)
 
     def handle_starttag(self, tag, attrs):
-        self.found.append((tag, dict(attrs)))
+        attrs = dict(attrs)
+        if attrs.get("class") == "logo" or attrs.get("rel") == "icon":
+            self.logo.append((tag, attrs.get("src") or attrs.get("href")))
+        else:
+            self.found.append((tag, attrs))
 
     def handle_data(self, data):
         self.text += data
@@ -114,7 +118,9 @@ if x; then
         assert not re.search(r"url\(|@import|https?:|innerHTML|fetch|eval", inside), name
     assert rules == {"default-src": "'none'", "img-src": "data:", "base-uri": "'none'", "form-action": "'none'"}
     # The colors are the themes' own.
-    assert "--claude:#c22f5a" in text and "--claude:#ea7a98" in text and "prefers-color-scheme:dark" in text.replace(" ", "")
+    logo = "data:image/svg+xml;base64," + base64.b64encode((LONCA.parents[1] / "assets/logo.svg").read_bytes()).decode()
+    assert Tags(text).logo == [("link", logo), ("img", logo)]   # in the tab and on the page, from the file itself
+    assert "--claude:#2858d6" in text and "--claude:#7d9df2" in text and "prefers-color-scheme:dark" in text.replace(" ", "")
 
     # Hostile text stays text, wherever it stands.
     evil = """<script>alert(1)</script> <img src=x onerror=alert(1)> <meta http-equiv="refresh" content="0;url=https://evil.example">

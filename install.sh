@@ -60,7 +60,7 @@ sui_links() {
 }
 units=$HOME/.config/systemd/user
 if [ "$uninstall" = 1 ]; then
-  python3 "$src/bin/lonca-uninstall"
+  python3 "$src/bin/lonca-uninstall" --prune-backups   # asks once, in the terminal
   for unit in "$src"/config/systemd/*; do
     dst=$units/$(basename "$unit")
     if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$L/config/systemd/$(basename "$unit")" ]; then
@@ -77,7 +77,6 @@ if [ "$uninstall" = 1 ]; then
   rm -rf "$HOME/.local/share/lonca/excalidraw" "$canvas_state"
   rmdir "$HOME/.local/share/lonca" 2>/dev/null || true
   if [ -L "$L" ] && [ "$(cd "$L" && pwd -P)" = "$src" ]; then rm "$L"; fi
-  python3 "$src/bin/lonca-uninstall" --prune-backups
   echo "Uninstalled Lonca and pruned migration backups."
   exit 0
 fi

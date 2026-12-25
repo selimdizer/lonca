@@ -316,6 +316,7 @@ def whole(title, made, body):
     css, js = styled(), (SRC / "config/page/page.js").read_text(encoding="utf-8")
     style, script = (base64.b64encode(hashlib.sha256(text.encode()).digest()).decode() for text in (css, js))
     title = html.escape(title)
+    logo = "data:image/svg+xml;base64," + base64.b64encode((SRC / "assets/logo.svg").read_bytes()).decode()
     return f"""<!doctype html>
 <html>
 <head>
@@ -324,10 +325,12 @@ def whole(title, made, body):
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
+<link rel="icon" href="{logo}">
 <style>{css}</style>
 </head>
 <body>
 <main>
+<img class="logo" src="{logo}" alt="Lonca">
 <h1>{title}</h1>
 <p class="made">{made}</p>
 {body}</main>

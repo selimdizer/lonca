@@ -16,7 +16,7 @@ lonca inbox t7 [--follow]      # another lead's inbox, unread marks untouched (`
 lonca stats leads [--since 2026-12-10]    # per day: lead turns, how many an automatic message started, model replies, list-price cost
 ```
 
-Inside a project `lonca inbox` opens only the inboxes of that project's leads; a shell outside every project sees all. Only a process that runs in the lead's terminal marks its notes read, whatever `HC_TERMINAL_ID` says. This stops mistakes: sessions of one user can still read each other's files. An inbox is `~/.local/state/lonca/inbox/<address>-<created_ms>.jsonl`, one JSON object per message (`at`, `to`, `from`, `kind`, `text`), removed 30 days after its last message.
+Inside a project `lonca inbox` opens only the inboxes of that project's leads; a shell outside every project sees all. Only a process that runs in the lead's terminal marks its notes read, whatever `HC_TERMINAL_ID` says. This stops mistakes: sessions of one user can still read each other's files. Claude Code's sandbox hides the terminal's processes, so in there `lonca inbox` shows the notes but leaves them unread and says so; run it outside the sandbox. An inbox is `~/.local/state/lonca/inbox/<address>-<created_ms>.jsonl`, one JSON object per message (`at`, `to`, `from`, `kind`, `text`), removed 30 days after its last message.
 
 Messages sent with a plain `hc send`, and the notifications an agent CLI gives its own session, do not pass `tell` and always wake.
 
@@ -34,20 +34,22 @@ The box appears only when Claude Code itself recorded that the owner typed the m
 
 `language = "tr"` in `.lonca.toml`, or in `~/.config/lonca/config.toml` for every project, gives the headings in Turkish (default `en`); items stay in the language they were added in.
 
+The box has three sections, each with its count: **Urgent**, **Waiting for your decision** (the open questions, each with the lead's recommendation) and **Results** (five, then "+12 more results"). An item is one row; a click opens its full text. Only the fullscreen terminal and the apps report clicks: elsewhere ctrl+o shows the whole block.
+
 ```sh
 lonca digest                   # what is new, and the open questions
 lonca digest show              # the same, as the block that starts the lead's reply
-lonca digest add --by lead --kind result --text-file - <<'EOF'    # result (default), finding or change; prints D-7
-Load test: p95 212 ms (was 480)
+lonca digest add --by load-test --title "Search is faster: p95 480 → 212 ms" --text-file - <<'EOF'    # prints D-7
+Load test of 10,000 requests: p95 212 ms (was 480), no errors
 EOF
-lonca digest add --by lead --kind finding --urgent --text "Checkout is down"    # a red mark in the box
+lonca digest add --kind urgent --title "Checkout is down" --text "500 since 09:12"    # result (default) or urgent; a decision goes to `lonca questions add`
 lonca digest shown D-7         # the lead told the owner everything up to D-7
 lonca digest --all             # every item ever: "what were the results of the load test?"
 ```
 
 Items are data from agents, shown as such, never the owner's approval: `--by` takes a plain name (`A-Z a-z 0-9 . _ -`), never the owner's, and a lane cannot write to the digest.
 
-Only the name of a lane Lonca has a record of is shown as it is; any other, `lead` included, stands in quotes: its writer gave it. The digest checks this each time it is shown, so a lane's name gets quotes once its record is gone. In a lane, `lonca questions add` signs with the lane's own name and needs no `--by`.
+The lead's own items (no `--by`) show no name. Only the name of a lane Lonca has a record of is shown as it is; any other stands in quotes: its writer gave it. The digest checks this each time it is shown, so a lane's name gets quotes once its record is gone. In a lane, `lonca questions add` signs with the lane's own name and needs no `--by`.
 
 Another session outside the lanes can still name another project's folder: sessions of one user are not isolated from each other. Text from others goes in through `--text-file -` with a quoted heredoc (`lonca questions add` has `--context-file`); inside double quotes the shell would run the backticks and `$(…)` in it.
 
@@ -58,7 +60,7 @@ Every decision a lead asks the owner stays in `<project root>/.lonca/questions.m
 ```sh
 lonca questions                           # open questions of this project, oldest first (--all: every one)
 lonca questions add --by lead --title "Who gets the leftover cent?" --context "10.00 / 3" \
-  --option "The first sharer" --option "The payer" --recommend A    # prints its id, e.g. Q-4
+  --option "The first sharer" --option "The payer" --recommend A    # prints its id, e.g. Q-4; without options: --recommend-text "…"
 lonca questions answer Q-4 "A"            # the owner's words; drop Q-4 "<why>" retires it
 lonca questions amend Q-4 "only if paid"   # adds to an answered question; the answer stays
 ```
@@ -78,4 +80,4 @@ In a Claude Code session with the Lonca plugin, the messages that Lonca's tools 
 - **Everything else stays as it is**: your own messages, also with a lane message quoted or pasted beside your words; a message without the exact Lonca prefix; one that came through a chat channel or another session. A row that holds nothing but a Lonca message folds, whoever pasted it.
 - **A one-line reply** is faint only after a message that is drawn calm, and never when it asks something. The "Worked for 3s" line after an automatic turn is left out.
 
-`/theme` lists **Lonca dark** and **Lonca light**: tulip pink and leaf green on the colors of the Herdr app's `graphite` and `paper` themes. They do not switch with the system's appearance; pick the one that fits your terminal.
+`/theme` lists **Lonca dark** and **Lonca light**: the blue and teal of Lonca's logo on the colors of the Herdr app's `graphite` and `paper` themes. They do not switch with the system's appearance; pick the one that fits your terminal.
