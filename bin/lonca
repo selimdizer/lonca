@@ -1352,7 +1352,7 @@ def digest_block(items, questions, language):
     wrote it, and only Lonca fills them; in the text, what looks like them is changed."""
     from lonca_stats import owner_away
     words = DIGEST_WORDS[language]
-    away = owner_away(os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+    away = owner_away(os.environ.get("CLAUDE_CODE_SESSION_ID", ""), [i["at"] for i in items])
     minutes = int(away.total_seconds() // 60) if away else 0
     n, unit = (minutes, "minute") if minutes < 60 else (minutes // 60, "hour") if minutes < 48 * 60 else (minutes // 1440, "day")
     lines = ["```lonca-digest", words["away"] + (f" · {n} {words[unit][n != 1]}" if n > 0 else "")]

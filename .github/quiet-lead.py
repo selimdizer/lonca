@@ -391,10 +391,25 @@ def digest_box(home, env):
                       ("27T08:00:00", " · 2 DAYS")):
         (sessions / "s2.jsonl").write_text("".join(json.dumps(message(at, "x")) + "\n" for at in (owner, f"2026-12-{end}.000Z")))
         assert title(CLAUDE_CODE_SESSION_ID="s2") == "WHILE YOU WERE AWAY" + span, end
+    # with new items: the longest gap that ended after the oldest of them was added
+    path = root / ".lonca/digest.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+
+    def added(*times):
+        path.write_text("".join(json.dumps({**r, "at": at}) + "\n" for r, at in zip(rows, times)))
+    came = ("23T20:00:00", "24T06:00:00", "24T09:00:00", "24T09:00:30")   # gaps of 10 h, 3 h and 30 s
+    (sessions / "s3.jsonl").write_text("".join(json.dumps(message(f"2026-12-{at}.000Z", "x")) + "\n" for at in came))
+    for times, span in ((("2026-12-24 08:00", "2026-12-24 07:00", "2026-12-24 08:30"), " · 3 HOURS"), (("2026-12-23 21:00", "2026-12-24 07:00", "x"), " · 10 HOURS"),
+                        (("2026-12-24 09:10",) * 3, ""), (("x",) * 3, "")):
+        added(*times)
+        assert title(CLAUDE_CODE_SESSION_ID="s3") == "WHILE YOU WERE AWAY" + span, times
+    path.write_text("")   # only the open question is left: the last gap
+    assert title(CLAUDE_CODE_SESSION_ID="s3") == "WHILE YOU WERE AWAY"
+    assert title(CLAUDE_CODE_SESSION_ID="s2") == "WHILE YOU WERE AWAY · 2 DAYS"
+    added(*(r["at"] for r in rows))
     add("lead", "y" * 4000)
     assert f"- [D-4 · lead] {'y' * 399}…" in run("digest", "show").splitlines()
     # a line written into the file by hand: only a name `add` takes is shown
-    path = root / ".lonca/digest.jsonl"
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     path.write_text("".join(json.dumps({**r, "by": by}) + "\n" for r, by in zip(rows, ("lead] x · y", "z" * 90, "\u043ewner", "review.lane_1"))))
     lines = run("digest", "show").splitlines()
