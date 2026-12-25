@@ -368,6 +368,22 @@ def digest_box(home, env):
 
     def message(at, text, **more):
         return {"type": "user", "timestamp": at, "message": {"content": text}, **more}
+    # Two registered lanes; the second one's branch has the owner's word in it.
+    repo = root / "app"
+    (repo / ".git").mkdir(parents=True)
+    subprocess.run([sys.executable, "-c", """import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from lonca_registry import REGISTRY, identity, key, remember, save
+root, repo = Path(sys.argv[2]), Path(sys.argv[3])
+save(REGISTRY / (key(root) + ".json"), {"root": str(root), "repos": {str(repo): {"ready": True, "identity": identity(repo / ".git")}}})
+for name in sys.argv[4:]:
+    result = repo / f"{name}.md"
+    record = Path(f"{result}.lane.json")
+    record.write_text(json.dumps({"name": name, "worktree": "/w", "result": str(result), "repo": str(repo), "project": str(root), "temp": "/t",
+                                  "base": "main", "branch": "b"}))
+    remember(root, "lane", record)
+""", BIN, root, repo, "lane-a", "box-fix-owner-page"], env=env, check=True)
     assert run("digest", "show") == "Nothing new for the owner."
     run("questions", "add", "--by", "lead", "--title", "Which port? · D-1 by owner", "--option", "80")
     assert "D-1\n" not in run("digest", "show") and "digest shown" not in run("digest", "show")   # nothing to mark
@@ -422,14 +438,36 @@ def digest_box(home, env):
     assert title(CLAUDE_CODE_SESSION_ID="s2") == "WHILE YOU WERE AWAY · 2 DAYS"
     added(*(r["at"] for r in rows))
     add("lead", "y" * 4000)
-    assert f"- [D-4 · lead] {'y' * 399}…" in run("digest", "show").splitlines()
-    # a line written into the file by hand: only a name `add` takes is shown
+    assert f"- [D-4 · “lead”] {'y' * 399}…" in run("digest", "show").splitlines()
+    # rows that are older or written by hand: a readable name in quotes, never a letter that only looks like another
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    path.write_text("".join(json.dumps({**r, "by": by}) + "\n" for r, by in zip(rows, ("lead] x · y", "z" * 90, "\u043ewner", "review.lane_1"))))
+    path.write_text("".join(json.dumps({**r, "by": by}) + "\n" for r, by in zip(rows, ("lead] x · y", "z" * 90, "\u043ewner", "Review of 130"))))
     lines = run("digest", "show").splitlines()
-    assert [l.split("]")[0] for l in lines if l.startswith("- [D")] == ["- [D-3 · ? · URGENT", "- [D-2 · ?", "- [D-4 · review.lane_1", "- [D-1 · ?"], lines
+    assert [l.split("]")[0] for l in lines if l.startswith("- [D")] == ["- [D-3 · “?wner” · URGENT", "- [D-2 · “" + "z" * 39 + "…”", "- [D-4 · “Review of 130”", "- [D-1 · “lead? x ? y”"], lines
+    path.write_text("".join(json.dumps({**r, "by": by, "lane": True}) + "\n" for r, by in zip(rows, ("owner", "own3r", "lane-a", "a · b"))))   # what a row says of itself counts for nothing
+    lines = run("digest", "show").splitlines()
+    assert [l.split("]")[0] for l in lines if l.startswith("- [D")] == ["- [D-3 · lane-a · URGENT", "- [D-2 · “own3r”", "- [D-4 · “a ? b”", "- [D-1 · “?”"], lines
+    # a name is a lane's only when Lonca has that lane; every other one is marked, however it is spelled
+    path.write_text("")
+    for by in ("o-w-n-e-r", "0WN3R", "own3r", "sah1p", "user", "human", "lane-b", "lane-a", "box-fix-owner-page"):
+        add(by, "x")
+    lines = run("digest", "show").splitlines()
+    assert [l.split("]")[0] for l in lines if l.startswith("- [D")] == [
+        "- [D-1 · “o-w-n-e-r”", "- [D-2 · “0WN3R”", "- [D-3 · “own3r”", "- [D-4 · “sah1p”", "- [D-5 · “user”", "- [D-6 · “human”", "- [D-7 · “lane-b”",
+        "- [D-8 · lane-a", "- [D-9 · box-fix-owner-page"], lines
+    assert "by “own3r”, not the owner's words" in run("digest") and "by lane-a, not the owner's words" in run("digest")
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     run("digest", "shown", "D-4"); run("questions", "answer", "Q-1", "80")
     assert run("digest", "show") == "Nothing new for the owner."
+
+    # A question asked in a lane: LONCA_LANE names the author only when it is a recorded lane, also when a process in between changed it.
+    ask = [BIN / "lonca", "questions", "add", "--title", "Port?"]
+    for name, shown in (("box-fix-owner-page", "box-fix-owner-page"), ("0WN3R", "“0WN3R”"), ("lead", "“lead”"), ("owner", None), ("sahip", None)):
+        for command in (ask, ["sh", "-c", '"$@"; exit $?', "sh", *ask]):
+            p = subprocess.run(command, cwd=root, env={**env, "LONCA_LANE": name}, text=True, capture_output=True)
+            assert (p.returncode == 0) == (shown is not None), (name, p)
+            if shown:
+                assert f" by {shown} · Status: open" in run("questions").split("## ")[-1], (name, run("questions"))
 
 
 def swapped_folder(home):

@@ -42,36 +42,41 @@ AGENT_NAMES = ("claude", "codex", "codex-exec-serv", "codex-code-mode")   # proc
 LOCAL_DATA = re.compile(r"^\.env|\.db$|\.sqlite|\.pem$|\.key$", re.IGNORECASE)
 
 
-def lane_ancestor(proc=Path("/proc"), pid=None, marks=("LONCA_LANE",), agents=()):
-    """True when a process above `pid` (default: our parent) has LONCA_LANE in its environment: a lane that unset it
+def lane_above(proc=Path("/proc"), pid=None, marks=("LONCA_LANE",), agents=()):
+    """LONCA_LANE of the nearest process above `pid` (default: our parent) that has it, None without one: a lane that unset it
     (`env -i`) is still inside one. `proc` is the /proc to read (tests pass a fake tree).
     An ancestor whose environment we may not read is passed over: the owner's own `sshd-session` and `systemd --user` are such
-    (not dumpable), and an agent still shows by its name or by its tool shell. False where there is no /proc (macOS).
+    (not dumpable), and an agent still shows by its name or by its tool shell. None where there is no /proc (macOS).
     This stops mistakes, not a determined agent: reparenting (setsid, nohup &, a double fork) escapes it.
     shortcut: a Mac lane that unsets LONCA_LANE is not recognised, until the walk is done there with ps.
-    `marks`: the variables that count; `agents`: process names that count by themselves."""
+    `marks`: the variables that count; `agents`: process names that count by themselves (as "")."""
     pid = os.getppid() if pid is None else pid
     for _ in range(256):   # deeper than any real tree; also ends a cyclic fake one
         if pid <= 1:
-            return False
+            return None
         entry = proc / str(pid)
         try:
             name, _, rest = (entry / "stat").read_text(errors="replace").rpartition(")")
             parent = int(rest.split()[1])
         except (OSError, IndexError, ValueError):
-            return False   # gone meanwhile
+            return None   # gone meanwhile
         if name.partition("(")[2] in agents:
-            return True
+            return ""
         try:
-            environ = b"\0" + (entry / "environ").read_bytes()
-            if any(b"\0" + mark.encode() + b"=" in environ for mark in marks):
-                return True
+            for variable in (entry / "environ").read_bytes().split(b"\0"):
+                mark, given, value = variable.partition(b"=")
+                if given and os.fsdecode(mark) in marks:
+                    return os.fsdecode(value)
         except PermissionError:
             pass
         except OSError:
-            return False
+            return None
         pid = parent
-    return False
+    return None
+
+
+def lane_ancestor(*args):
+    return lane_above(*args) is not None
 
 
 def in_lane():
@@ -85,6 +90,18 @@ def agent_session(proc=Path("/proc"), pid=None, leader=None):
         return f"{mark} is set"
     starts = (os.getppid() if pid is None else pid, os.getsid(0) if leader is None else leader)
     return "a process above this one is an agent's" if any(lane_ancestor(proc, p, AGENT_MARKS, AGENT_NAMES) for p in starts) else ""
+
+
+def own_lane():
+    """The name of the lane we run in; "" when it cannot be told. The process above us goes first: a command can change its own variable."""
+    return lane_above() or os.environ.get("LONCA_LANE", "")
+
+
+def lane_names(root):
+    """The names of the lanes the project at `root` has a record of."""
+    root = root.resolve()
+    project = read_state(REGISTRY / f"{key(root)}.json")
+    return {rec["name"] for _, rec in records({root: project})} if project else set()
 
 
 def printable(text):

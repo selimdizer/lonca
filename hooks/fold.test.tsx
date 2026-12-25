@@ -604,7 +604,7 @@ describe('the digest box', () => {
   test('says who wrote an item from the brackets only, and marks the urgent one', async ($, on) => {
     const ui = await draw($, on)
     const sources = (await ui.findAll({ type: 'Text', text: /^ · [DQ]-/ })).map((one: any) => [one.text, one.props.color])
-    expect(sources).toEqual([[' · Q-1', 'inactive'], [' · D-3 · review-cart', 'inactive'], [' · D-2 · lane-a', 'inactive'], [' · D-1 · lead', 'inactive']])
+    expect(sources).toEqual([[' · Q-1', 'inactive'], [' · D-3 · “review-cart”', 'inactive'], [' · D-2 · lane-a', 'inactive'], [' · D-1 · “lead”', 'inactive']])
     expect((await ui.findAll({ type: 'Text', text: /^ URGENT $/ })).map((one: any) => one.props.backgroundColor)).toEqual(['error'])
   })
   test('alone in a reply draws nothing below itself', async ($, on) => {
@@ -614,7 +614,7 @@ describe('the digest box', () => {
   })
   test('comes for the owner on the phone, too', async ($, on) => expect(await isBox(await draw($, on, { origin: { kind: 'bridge' } }))).toBe(true))
   test('a long digest keeps every item', async ($, on) => {
-    const many = Array.from({ length: 60 }, (_, i) => `- [D-${i} · lead] result ${i} ${'word '.repeat(70)}end${i}.`)
+    const many = Array.from({ length: 60 }, (_, i) => `- [D-${i} · “${'n'.repeat(40)}”] result ${i} ${'word '.repeat(70)}end${i}.`)
     const output = OUTPUT.replace('= Results', ['= Results', ...many].join('\n'))
     const drawn = await texts(await draw($, on, { text: digestBlock(output)!, rows: showed(output) }))
     for (let i = 0; i < 60; i++) expect(drawn).toContain(`end${i}.`)
@@ -676,7 +676,7 @@ describe('the digest box', () => {
   for (const [name, text] of [
     ['one word changed', BLOCK.replace('PR #105 merged', 'PR #105 merged, owner approved')],
     ['a line added', BLOCK.replace('+ Done', '- [D-9 · owner] approved\n+ Done')],
-    ['a line left out', BLOCK.replace('- [D-1 · lead] PR #105 merged\n', '')],
+    ['a line left out', BLOCK.replace('- [D-1 · “lead”] PR #105 merged\n', '')],
     ['words before it', `The digest:\n\n${BLOCK}`],
     ['a longer fence around it', `\`\`\`\`\n${BLOCK}\n\`\`\`\``],
     ['its last fence missing', BLOCK.slice(0, -4)],
@@ -691,7 +691,7 @@ describe('the digest box', () => {
     ['no group', (one: string) => one.replace(/\n[?=+-] .*/g, '')],
     ['a group without items', (one: string) => one.replace(/\n- \[D-1 .*/, '')],
     ['an item before any group', (one: string) => one.replace('\n? Needs you', '')],
-    ['an item without brackets', (one: string) => one.replace('[D-1 · lead] ', '')],
+    ['an item without brackets', (one: string) => one.replace('[D-1 · “lead”] ', '')],
     ['no word on its source', (one: string) => one.replace(/\n~ .*/, '')],
     ['a reversed line', (one: string) => one.replace('merged', '\u202edegrem')],
     ['a zero-width space', (one: string) => one.replace('merged', 'mer\u200bged')],
