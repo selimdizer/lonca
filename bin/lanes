@@ -47,7 +47,7 @@ for f in glob.glob(str(RUN_ROOT / "**/*.lane.json"), recursive=True):
         held = [] if state == "working" else [k for k in ("limit", "pr", "nw") if k in told]
         times = [since[k] for k in (*held, *(["blocked"] * (state == "blocked"))) if k in told and isinstance(since.get(k), (int, float))]
         plan = r.get("plan")
-        rows.append((r.get("started", 0), {**{k: r.get(k) or None for k in ("name", "agent", "project", "repo", "worktree", "branch", "card", "part_of", "check_of", "lead", "started", "result")},
+        rows.append((r.get("started", 0), {**{k: r.get(k) or None for k in ("name", "agent", "project", "repo", "worktree", "branch", "base", "card", "part_of", "check_of", "lead", "started", "result")},
                                            "effort": plan.get("effort") if isinstance(plan, dict) else None, "address": term.get("address"), "state": state, "open": not ended,
                                            "stuck": held, "stuck_since": min(times, default=None), "pr_ci": watch.get("pr_ci"), "ready_head": watch.get("ready_head")}))
         continue

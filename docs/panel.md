@@ -6,7 +6,9 @@ The Herdr desktop app (0.1.21 or later) can keep a Lonca panel on its right side
 
 - **Waits for you**: open questions, PRs whose checks passed, and tasks or cards that wait for you. The app's icon carries their number.
 - **Lanes** per project: the lead, and each lane with its task, model and state: working, needs you, stuck and for how long, CI, SHIP, ready.
-  A lane counts as live while it runs, waits, is paused or has an open PR. The others are one line with their number; click it for their names.
+  A lane has a row while it runs, waits or is paused. It also keeps one while its worktree exists, if it stopped without a report and
+  nobody closed it ("stopped"), or if `lane-watch` saw an open PR of it: a lane closed before that has no row. The others are one line with their
+  number; click it for their names.
   A project with a closed lead and no live lane is that line alone. Projects with a live lane or an open question come first.
   Herdr reports working and "needs you" at once; the rest is read every minute.
 - **Tasks** per project, from its Markdown tasks or its Kanzo board. Click a project to open its list.

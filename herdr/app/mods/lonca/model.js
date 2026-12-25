@@ -23,7 +23,7 @@ export const WORDS = {
     inbox: "Inbox of the leads", prReady: n => `PR #${n} is ready`, prReadyFix: n => `PR #${n} is ready (fix round running)`, isPaused: lane => `${lane} is paused`,
     quotas: "Quotas", percent: n => `${n}%`, resets: at => `resets ${at}`, readAt: ago => `read ${ago}`, cleanup: "Cleanup",
     ci: "CI", ciFailed: "CI failed", ciPassed: "CI passed", ship: "SHIP",
-    blocked: "needs you", working: "working", stuck: "stuck", ready: "ready", report: "report in", idle: "idle", done: "idle", paused: "paused", gone: "gone", finished: "gone", live: "open",
+    blocked: "needs you", working: "working", stuck: "stuck", ready: "ready", report: "report in", idle: "idle", done: "idle", paused: "paused", gone: "stopped", finished: "stopped", live: "open",
     limit: "usage limit", pr: "its PR cannot go on", nw: "three reviews asked for changes",
     waiting: "waiting", doing: "doing", review: "review", todo: "to do",
     disk: "Disk", load: "Load", memory: "Memory", refresh: "Refresh", loading: "Reading…", now: "now", ago: span => `${span} ago`, minutes: n => `${n}m`, hours: n => `${n}h`, days: n => `${n}d`,
@@ -38,7 +38,7 @@ export const WORDS = {
     inbox: "Lead'lerin gelen kutusu", prReady: n => `PR #${n} hazır`, prReadyFix: n => `PR #${n} hazır (düzeltme turu sürüyor)`, isPaused: lane => `${lane} duraklatıldı`,
     quotas: "Kotalar", percent: n => `%${n}`, resets: at => `sıfırlanma: ${at}`, readAt: ago => `${ago} okundu`, cleanup: "Temizlik",
     ci: "CI", ciFailed: "CI başarısız", ciPassed: "CI geçti", ship: "SHIP",
-    blocked: "seni bekliyor", working: "çalışıyor", stuck: "takıldı", ready: "hazır", report: "rapor geldi", idle: "boşta", done: "boşta", paused: "duraklatıldı", gone: "kapandı", finished: "kapandı", live: "açık",
+    blocked: "seni bekliyor", working: "çalışıyor", stuck: "takıldı", ready: "hazır", report: "rapor geldi", idle: "boşta", done: "boşta", paused: "duraklatıldı", gone: "durdu", finished: "durdu", live: "açık",
     limit: "kullanım sınırı", pr: "PR'ı ilerleyemiyor", nw: "üç inceleme düzeltme istedi",
     waiting: "bekliyor", doing: "sürüyor", review: "incelemede", todo: "sırada",
     disk: "Disk", load: "Yük", memory: "Bellek", refresh: "Yenile", loading: "Okunuyor…", now: "şimdi", ago: span => `${span} önce`, minutes: n => `${n} dk`, hours: n => `${n} sa`, days: n => `${n} gün`,
@@ -86,6 +86,7 @@ export function chip(w, state, lane, ready, now) {
   if (state === "working") return { text: w.working, tone: state };
   if (state === "blocked") return { text: w.blocked + since, tone: state };
   if (ready) return { text: w.ready, tone: "done" };
+  if (state === "gone" || state === "finished") return { text: w[state], tone: "warn" };
   if (state !== "paused") {
     if (lane.stuck.length) return { text: w.stuck + since, tone: "warn", why: lane.stuck.map(k => w[k] ?? k).join(", ") };
     if (lane.ci === "failed") return { text: w.ciFailed, tone: "blocked" };

@@ -101,12 +101,13 @@ def ready(lane, at, done):
 
 
 def live(lane, done):
-    """Whether the lane runs, waits or is paused, or left a PR that is still open: lane-watch saw one, merge-pr did not merge it and its
-    worktree is there, which goes with the merge. shortcut: as in ready(), a PR that ended on GitHub by hand counts until then."""
+    """Whether the lane runs, waits or is paused, or left work: its worktree is there, which goes with the merge, and it was never closed or
+    lane-watch saw a PR of it. shortcut: as in ready(), a PR that ended on GitHub by hand counts until its worktree is gone."""
     if lane["open"] and lane["state"] not in ("gone", "finished"):
         return True
     number = str(lane["ready_head"] or "").partition(":")[0]
-    return bool(number or lane["pr_ci"]) and os.path.isdir(lane["worktree"] or "") and (lane["repo"], number) not in done
+    left = lane["open"] and lane["base"] != "-" or number or lane["pr_ci"]   # base "-": a read lane, which makes nothing
+    return bool(left) and os.path.isdir(lane["worktree"] or "") and (lane["repo"], number) not in done
 
 
 def gates(lane, at, report):
@@ -263,6 +264,7 @@ def status_json(only=None):
         name, on_files = known.get(root, (root.name, None))
         every = [lane for lane in lanes if folder(lane) == root]
         own = [lane for lane in every if live(lane, done)]
+        shown = {id(lane) for lane in own}
         allowed = attempt(f"{name}: lanes: ", [], run_dirs, root, name)
         numbers = {id(lane): attempt(f"{name}: lane {flat(lane['name'])}: ", None, ready, lane, heads[id(lane)], done) for lane in own}
         reports = {id(lane): attempt(f"{name}: lane {flat(lane['name'])}: ", None, report_path, lane["result"] or "", allowed)
@@ -283,7 +285,7 @@ def status_json(only=None):
             "lanes": [row(lane, titles) for lane in own],
             # A checker's copy has no terminal, so nothing says that it runs; it is over once the copy is gone.
             "closed": [{"name": flat(lane["name"]), "model": flat(model(lane["agent"], lane["effort"]))} for lane in every
-                       if lane not in own and not (lane["check_of"] and os.path.isdir(lane["worktree"] or ""))],
+                       if id(lane) not in shown and not (lane["check_of"] and os.path.isdir(lane["worktree"] or ""))],
             "digest": attempt(f"{name}: digest: ", [], digest, root),
             "tasks": [t for t in tasks if t["status"] != "todo"], "todo": sum(t["status"] == "todo" for t in tasks)})
     outside = [lead for lead in leads if lead["root"] not in {p["root"] for p in result}] if only is None else []

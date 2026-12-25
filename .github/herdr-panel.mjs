@@ -35,6 +35,8 @@ assert.deepEqual(say("report", { ci: "failed", ship: true }), ["CI failed", "blo
 assert.deepEqual(say("report", { ci: "passed", ship: true }), ["SHIP", "done"]);
 assert.deepEqual(say("report", { ci: "passed" }), ["CI passed", "done"]);
 assert.deepEqual(say("paused", { stuck: ["pr"], ci: "failed" }), ["paused", "quiet"]);
+assert.deepEqual(say("gone", { stuck: ["limit"], stuck_since: 1, ci: "passed" }), ["stopped", "warn"], "its agent is gone, whatever held it up before");
+assert.deepEqual([say("finished", {}, false, WORDS.tr), say("gone", {}, true)], [["durdu", "warn"], ["ready", "done"]]);
 assert.equal(say("something-new")[0], "something-new", "a state this version does not know is shown as it is");
 
 // The panel is the owner's own view, so it asks for every project.

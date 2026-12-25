@@ -118,7 +118,9 @@ with tempfile.TemporaryDirectory() as tmp:
     (registry.STATE / "merge.log").write_text(f"2026-12-25 10:00:00 merged [auto:yes] {shop} #116 -> main (lane merged-kept, tier low)\n")
     # Lanes that ended. A checker's copy (`lane --check`) has no terminal and never a report of its own; its end is that the copy is gone.
     lane(shop, "stopped", watch={"closed": True})
-    lane(shop, "crashed", worktree=ready)
+    lane(shop, "crashed", worktree=ready)   # never closed, and its work is still there: somebody has to decide
+    lane(shop, "crashed-empty")
+    lane(shop, "crashed-read", base="-", worktree=shop)   # read only, so nothing of it is left
     lane(shop, "cart-check-reviewer-1a", agent="claude:reviewer", base="-", check_of="cart")
     lane(shop, "cart-check-verifier-2b", agent="claude:verifier", base="-", check_of="cart", worktree=ready)   # may run now: nothing says
     lane(shop, "open-pr", worktree=ready, watch={"closed": True, "pr_ci": {"head": head, "state": "failed"}})
@@ -206,10 +208,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert {row["name"]: (row["ci"], row["ship"]) for row in by_name["quiet"]["lanes"]} == {
         "ci-runs": ("running", False), "ci-old": (None, False), "shipped": ("passed", True), "sent-back": ("failed", False)}
     lanes = {row["name"]: row for row in s["lanes"]}
-    assert [row["name"] for row in s["lanes"]][0] == "search" and set(lanes) == {"cart", "search", "stock", "paused", "ready", "stale", "open-pr"}, lanes   # newest first
+    assert [row["name"] for row in s["lanes"]][0] == "search" and set(lanes) == {"cart", "search", "stock", "paused", "ready", "stale", "open-pr", "crashed"}, lanes   # newest first
     assert {row["name"]: row["model"] for row in s["closed"]} == {
         "old": "opus", "merged": "opus", "merged-kept": "opus", "merged-pr": "opus", "stopped": "opus",
-        "crashed": "opus", "cart-check-reviewer-1a": "reviewer"}, s["closed"]
+        "crashed-empty": "opus", "crashed-read": "opus", "cart-check-reviewer-1a": "reviewer"}, s["closed"]
+    assert lanes["crashed"]["state"] == "gone", lanes["crashed"]
     assert lanes["open-pr"]["ci"] == "failed" and by_name["quiet"]["closed"] == []
     assert (lanes["cart"]["state"], lanes["cart"]["model"], lanes["cart"]["title"]) == ("working", "opus high", "Round prices once")
     assert (lanes["search"]["state"], lanes["search"]["model"]) == ("blocked", "gpt-6 xhigh")
