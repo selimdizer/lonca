@@ -719,7 +719,7 @@ p.write_text(json.dumps(data))
     (other / "lonca.toml").unlink()
     lonca("init", "--agents", "claude", other)
     assert git(other, "check-ignore", ".lonca.toml") == ".lonca.toml"
-    assert lonca("questions", "add", other, "--by", "lead", "--title", "Kept?") == "Q-1"
+    assert lonca("questions", "add", other, "--by", "lead", "--title", "Kept?", "--recommend-text", "yes") == "Q-1"
     assert not (other / ".codex").exists() and not git(other, "status", "--porcelain")
     lonca("remove", other)
     # The owner's ledger survives remove, and so does its exclusion: git add -A must not commit it.

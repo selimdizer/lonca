@@ -108,4 +108,9 @@ assert.deepEqual((({ inbox, quotas, unread }) => [inbox, quotas, unread])(overvi
 assert.deepEqual([age(20, en), age(150, en), age(7300, en), age(200000, en)], ["now", "2m ago", "2h ago", "2d ago"]);
 assert.equal(age(150, WORDS.tr), "2 dk önce");
 assert.deepEqual([day("2026-12-25 22:41", "2026-12-25", en), day("2026-12-24 22:41", "2026-12-25", en), day("2026-12-24 22:41", "2026-12-25", WORDS.tr)], ["22:41", "Dec 24", "24 Ara"]);
+// The app gets this folder alone, so the logo in it is a copy.
+const file = path => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+assert.equal(file("herdr/app/mods/lonca/logo.svg"), file("assets/logo.svg"), "cp assets/logo.svg herdr/app/mods/lonca/logo.svg");
+assert.match(file("herdr/app/mods/lonca/main.js"), /image\("mods\/lonca\/logo\.svg"\)/);
+
 console.log("herdr panel: ok");

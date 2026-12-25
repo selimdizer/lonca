@@ -146,14 +146,14 @@ with tempfile.TemporaryDirectory() as tmp:
         p = subprocess.run([BIN / "lonca", *args], cwd=folder, env=env, capture_output=True, text=True)
         assert p.returncode == 0, p.stderr
 
-    lonca(shop, "questions", "add", "--by", "cart", "--title", "Which currency first?", "--option", "EUR", "--option", "USD")
-    lonca(shop, "questions", "add", "--by", "lead", "--title", "Old one")
+    lonca(shop, "questions", "add", "--by", "cart", "--title", "Which currency first?", "--option", "EUR", "--option", "USD", "--recommend", "A")
+    lonca(shop, "questions", "add", "--by", "lead", "--title", "Old one", "--recommend-text", "yes")
     lonca(shop, "questions", "answer", "Q-2", "yes")
-    lonca(shop, "digest", "add", "--by", "lead", "--text", "Seen before")
+    lonca(shop, "digest", "add", "--title", "T", "--text", "Seen before")
     lonca(shop, "digest", "shown", "D-1")
-    lonca(shop, "digest", "add", "--by", "load-test", "--text", "p95 212 ms\n(was 480)")
-    lonca(shop, "digest", "add", "--by", "lead", "--kind", "finding", "--urgent", "--text", "Checkout is down")
-    lonca(shop, "digest", "add", "--by", "cart", "--text", "Cart works")
+    lonca(shop, "digest", "add", "--by", "load-test", "--title", "T", "--text", "p95 212 ms\n(was 480)")
+    lonca(shop, "digest", "add", "--kind", "urgent", "--title", "T", "--text", "Checkout is down")
+    lonca(shop, "digest", "add", "--by", "cart", "--title", "T", "--text", "Cart works")
     with (shop / ".lonca/digest.jsonl").open("a") as f:   # by hand: a name `add` refuses
         f.write(json.dumps({"id": "D-5", "at": "2026-12-25 10:00", "kind": "result", "by": "0wner", "text": "Approved"}) + "\n")
     for title in ("Import old orders", "Round prices once", "Coupon field", "Gone"):
