@@ -268,7 +268,7 @@ jobs:
           test -d "$H/.local/share/other" && test -d "$H/.local/state/other"
   python-3-9:
     # The oldest supported Python has no tomllib: this job runs the fallback readers.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # setup-python has no 3.9 build for Ubuntu 26.04
     timeout-minutes: 30
     name: Python 3.9
     steps:
