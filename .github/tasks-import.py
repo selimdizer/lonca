@@ -157,6 +157,19 @@ with tempfile.TemporaryDirectory() as tmp:
     run("cp", "-R", kept[0], root / ".lonca")
     assert snapshot(root / ".lonca") == state and "shop#8" in lonca()
 
+    # The canvas's key stays out. A file that cannot be copied is reported and costs only itself.
+    canvas = root / ".lonca/excalidraw"
+    (canvas / "data").mkdir(parents=True)
+    (canvas / "data/drawing.json").write_text("{}")
+    for name in ("port", "key"):
+        (canvas / name).write_text("fixture")
+    os.mkfifo(canvas / "data/pipe")
+    known = set(kept[0].parent.iterdir())
+    assert "pipe" in run(BIN / "project-job", "lonca-backup", ok=False)
+    partial = (set(kept[0].parent.iterdir()) - known).pop()
+    assert snapshot(partial) == {**state, "excalidraw/data/drawing.json": b"{}"}, snapshot(partial).keys()
+    (canvas / "data/pipe").unlink()
+
     # 30 days stay; only copies this job made go, and a folder of the owner's never does.
     def aged(path, days):
         return path.parent / f"{date.today() - timedelta(days=days)}-000000"

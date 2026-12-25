@@ -48,7 +48,12 @@ if jobs == ["lonca-backup"]:
             owned = set(resources(root, "backup"))
             temp = Path(tempfile.mkdtemp(dir=folder, prefix="."))
             with ledger_folder(root):   # no lonca command writes while the copy is made
-                shutil.copytree(root / ".lonca", temp / "copy", symlinks=True)
+                try:
+                    # Without the canvas's port and key (a secret): what `lonca excalidraw disable` removes too.
+                    shutil.copytree(root / ".lonca", temp / "copy", symlinks=True, ignore=lambda src, _: {"port", "key"} if Path(src) == root / ".lonca/excalidraw" else set())
+                except shutil.Error as error:   # some files only: the rest is copied, and kept
+                    print(f"lonca-backup: {root}: not copied: {error}", file=sys.stderr)
+                    failed = True
             destination = folder / f"{datetime.now():%Y-%m-%d-%H%M%S-%f}"   # microseconds: two runs in one second keep both copies
             os.rename(temp / "copy", destination)
             remember(root, "backup", destination)
@@ -56,7 +61,7 @@ if jobs == ["lonca-backup"]:
                 if path.parent == folder and path.name[:10] < (date.today() - timedelta(days=30)).isoformat():
                     shutil.rmtree(path)
                     forget_resource(root, "backup", path)
-        except (OSError, ValueError) as error:   # shutil.Error is an OSError; one project does not stop the others
+        except (OSError, ValueError) as error:   # one project does not stop the others
             print(f"lonca-backup: {root}: {error}", file=sys.stderr)
             failed = True
         finally:
