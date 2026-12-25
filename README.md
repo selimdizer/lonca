@@ -359,16 +359,24 @@ the list prices in `bin/lonca_stats.py`.
 ### What the owner has not heard yet
 
 On a turn that an automatic message started, a lead acts and writes at most one line of chat. Results (tests and measurements with
-their numbers), findings and changes go to
-`<project root>/.lonca/digest.jsonl`; at the owner's next message the lead first gives them in one short digest, with the questions still
-open, then answers. Urgent goes to chat at once, with a notification: a client-facing breakage, data at risk, a security finding of
-MEDIUM or higher, or a failed release gate.
+their numbers), findings and changes go to `<project root>/.lonca/digest.jsonl`; at the owner's next message the lead starts its
+reply with them and the questions still open, then answers. Urgent goes to chat at once, with a notification: a client-facing
+breakage, data at risk, a security finding of MEDIUM or higher, or a failed release gate.
+
+`lonca digest show` prints that start as a block. Claude Code draws it as a "While you were away" box, titled with the time since
+the owner's previous message in that session (no time where the session cannot be read); other CLIs show a code block. The box
+appears only when Claude Code itself recorded that the owner typed the message, `lonca digest show` ran in that turn, and the
+reply starts with exactly what it printed. In every other case, a resumed session whose rows are not on screen included, the block
+stays a code block. `language = "tr"` in `.lonca.toml`, or in `~/.config/lonca/config.toml` for every project, gives the headings
+in Turkish (default `en`); items stay in the language they were added in.
 
 ```sh
 lonca digest                   # what is new, and the open questions
+lonca digest show              # the same, as the block that starts the lead's reply
 lonca digest add --by lead --kind result --text-file - <<'EOF'    # result (default), finding or change; prints D-7
 Load test: p95 212 ms (was 480)
 EOF
+lonca digest add --by lead --kind finding --urgent --text "Checkout is down"    # a red mark in the box
 lonca digest shown D-7         # the lead told the owner everything up to D-7
 lonca digest --all             # every item ever: "what were the results of the load test?"
 ```
@@ -478,7 +486,7 @@ skills go in `<project root>/.claude/skills/`, next to the repos rather than ins
 | Run folders (briefs, reports, evidence) | `~/.cache/ai-runs/<project>/` |
 | Merge log | `~/.local/state/lonca/merge.log` |
 | Per-project deja scope | `~/.local/state/lonca/deja/<project>.json` |
-| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `auto_merge`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `go_cache_floor_hours`, `go_cache_safe_floor_hours`, `gocache` (see `lonca-config --help`) |
+| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `language`, `auto_merge`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `go_cache_floor_hours`, `go_cache_safe_floor_hours`, `gocache` (see `lonca-config --help`) |
 
 **Starting the lead.** Run `lonca lead` in the project folder or one of its repos. It passes the lead role, its `effort:`, the project's
 `claude_context_window` and its deja scope; Herdr's "start a lead" runs `lonca lead --new`. The model is the one the role file
