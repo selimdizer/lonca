@@ -453,8 +453,10 @@ lonca page open load-test                         # or a file; the lead or you, 
   page's Content-Security-Policy runs only Lonca's own script and loads nothing. A link opens a web address only when you click it.
 - **`open` checks the file first.** It writes everything around the content anew (so an old page gets the current look) and refuses content
   that `new` does not write. A file you open by hand in the file manager is not checked.
-- **Pictures** are PNG, JPEG, GIF or WebP files up to 10 MB, named in the Markdown as `![what it shows](shot.png)`. One that is missing or
-  is no picture gets a warning.
+- **`--replace` overwrites only a page** that `new` wrote, in `.lonca/pages/` or a run folder (`~/.cache/ai-runs/`), never another HTML file.
+- **Pictures** are PNG, JPEG, GIF or WebP files, named in the Markdown as `![what it shows](shot.png)`: at most 10 MB for one and 50 MB for
+  all of a page (one shown twice is stored and counted once). One that is missing, too large or no picture is left out with a warning.
+  The Markdown itself may have 2 MB.
 - **On another computer.** By default a page opens with `xdg-open` or macOS `open`. When the agents run on a server, set a command of your
   own in `~/.config/lonca/config.toml`; `$1` is the page's path:
 

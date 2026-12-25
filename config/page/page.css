@@ -17,15 +17,17 @@ li > ul, li > ol { margin-bottom: 0 }
 a { color: var(--suggestion); text-underline-offset: .15em }
 :focus-visible { outline: 2px solid var(--suggestion); outline-offset: 2px }
 hr { border: 0; border-top: 1px solid var(--rate_limit_empty); margin: 2rem 0 }
-img { display: block; max-width: 100%; height: auto; border: 1px solid var(--rate_limit_empty); border-radius: 6px }
+img { vertical-align: middle; max-width: 100%; height: auto; border: 1px solid var(--rate_limit_empty); border-radius: 6px }
 code { font: .875em/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--userMessageBackground); padding: .1em .35em; border-radius: 4px }
 pre { background: var(--userMessageBackground); padding: .9rem 1rem; border-radius: 6px; overflow-x: auto }
 pre code { padding: 0; background: none }
 blockquote { margin-left: 0; padding-left: 1rem; border-left: 1px solid var(--promptBorder); color: var(--inactive) }
 .table { overflow-x: auto }
 table { border-collapse: collapse; font-variant-numeric: tabular-nums }
-th, td { padding: .45rem 1.25rem .45rem 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--rate_limit_empty) }
-th { color: var(--inactive); font-weight: 600; border-color: var(--promptBorder); white-space: nowrap }
+th, td { padding: .45rem 1.25rem .45rem 0; text-align: left; vertical-align: top }
+tr { border-bottom: 1px solid var(--rate_limit_empty) }
+thead tr { border-color: var(--promptBorder) }
+th { color: var(--inactive); font-weight: 600; white-space: nowrap }
 .num { text-align: right }
 th button { all: unset; cursor: pointer }
 th button:focus-visible { outline: 2px solid var(--suggestion); outline-offset: 2px }

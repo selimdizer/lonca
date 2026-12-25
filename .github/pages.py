@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -61,7 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # A report: every block an agent uses.
     path, text = new("load-test", """# Load test & result
 
-First **bold** and `a < b`, *soft*, [docs](https://example.com/?a=1&b=2), snake_case_name.
+First **bold** and `a < b`, *soft*, [docs](https://example.com/?a=1&b=2), [wiki](https://example.com/A_(b)), snake_case_name.
 Same paragraph.
 
 | run | ms |
@@ -97,7 +98,7 @@ if x; then
     assert path == pages / "load-test.html" and path.stat().st_mode & 0o777 == 0o600
     tags = Tags(text)
     assert "<title>Load test &amp; result</title>" in text and text.count("Load test &amp; result") == 2   # the first heading is the title, once
-    for part in ("<strong>bold</strong>", "<code>a &lt; b</code>", "<em>soft</em>", '<a href="https://example.com/?a=1&amp;b=2">docs</a>', "snake_case_name",
+    for part in ("<strong>bold</strong>", "<code>a &lt; b</code>", "<em>soft</em>", '<a href="https://example.com/?a=1&amp;b=2">docs</a>', '<a href="https://example.com/A_(b)">wiki</a>', "snake_case_name",
                  "<td>one <code>a|b</code></td>", '<th class="num">ms</th>', '<td class="num">12</td>', "<li>☑\ufe0e done</li>", "<li>open\n<ol>\n<li>nested</li>",
                  '<ol start="3">', '<div class="warning">', "<blockquote>\n<p>quoted</p>", "<details>\n<summary>Full log</summary>",
                  "<pre><code>if x; then\n    echo &quot;&lt;b&gt;&quot;\n</code></pre>", "<hr>", "<h4>Small</h4>"):
@@ -155,8 +156,33 @@ if x; then
         new("odd", body, "--title", "t", "--replace")
         page("open", "odd")
 
+    # The words of a box in Turkish capitals are no box (İ is not i), and the page still opens.
+    for word, box in (("TİP", None), ("TıP", None), ("WARNİNG", None), ("CAUTİON", None), ("TIP", "tip"), ("Warning", "warning")):
+        _, text = new("box", f"> [!{word}] İpucu\n> metin", "--title", "t", "--replace")
+        assert (f'<div class="{box}">\n<p class="kind">İpucu</p>' if box else f"<blockquote>\n<p>[!{word}] İpucu") in text, (word, text)
+        page("open", "box")
+
+    # Twice the text takes about twice the time: 80 KB of what makes a reader look for an end again and again.
+    size = 80_000
+    for body in ("**a ", "**a** **b ", "*a ", "~~a ", "[a](", "[a](b ", "[a]((b)", "![a](", "`a``b ", "<https://a", "https://a.", "<details>\n", "<details>\n<details>\n</details>\n",
+                 "<details><summary>", "```\n", "> ", "- ", "1. ", "| a ", "\\", "<"):
+        started = time.monotonic()
+        new("long", body * (size // len(body)), "--title", "t", "--replace")
+        assert time.monotonic() - started < 2, (body, time.monotonic() - started)
+    for body in ("# a" + " " * size + "b", "# a" + " #" * (size // 2) + "b", "<details>" + " " * size + "x", "<summary>" + " " * size, "- " + " " * size + "x",
+                 "".join("`" * n + "a" for n in range(1, 400)), "|" * (size // 4) + "\n" + "|-" * (size // 4) + "\n" + "|\n" * (size // 4)):
+        started = time.monotonic()
+        path_, text = new("long", body, "--title", "t", "--replace")
+        assert time.monotonic() - started < 2 and len(text) < 20 * size, (body[:12], time.monotonic() - started, len(text))
+        page("open", "long")
+    started = time.monotonic()   # and a changed file does not hold `open` or `list` up either
+    path_.write_text('<h1>a</h1>\n<p class="made">2026-01-01 00:00</p>\n' * 20000)
+    assert "not a Lonca page" in page("open", "long", ok=False) and "not a Lonca page" in page("list") and time.monotonic() - started < 4
+    path_.unlink()
+    assert "2 MB" in page("new", "huge", "--title", "t", "--body-file", "-", body="word " * 420_000, ok=False)
+
     # Pictures: only real ones, embedded; the path counts from the Markdown file. Anything else stays text, with a warning.
-    run = h / "runs/lane"
+    run = h / ".cache/ai-runs/shop"
     run.mkdir(parents=True)
     (run / "shot.png").write_bytes(PNG)
     (run / "secret.png").write_text("not a picture: hunter2")
@@ -167,23 +193,58 @@ if x; then
     assert [a["alt"] for a in Tags(text).named("img")] == ['before "x"'] and base64.b64encode(PNG).decode() in text
     assert "hunter2" not in text and "![gone](gone.png)" in text and "secret.png" in p.stderr and "gone.png" in p.stderr, p.stderr
 
+    def pictures(body, name="album"):
+        """(the page's size, its img tags, the warnings) for a page of pictures in the run folder."""
+        (run / "album.md").write_text(body)
+        p = subprocess.run([sys.executable, LONCA, "page", "new", run / f"{name}.html", "--title", "t", "--replace", "--body-file", run / "album.md"],
+                           capture_output=True, text=True, cwd=root, env=env)
+        assert p.returncode == 0, p.stderr
+        text = (run / f"{name}.html").read_text()
+        page("open", run / f"{name}.html")
+        return len(text), Tags(text).named("img"), p.stderr.splitlines()
+
+    # A picture shown a hundred times is in the file once, whatever its path is called; the others point to it.
+    for n in range(7):
+        (run / f"big{n}.png").write_bytes(PNG + bytes(9 * 1024 * 1024))
+    total, shown, warned = pictures("![x](big0.png)\n\n" * 50 + f"![x]({run}/big0.png)\n\n" * 50)
+    assert total < 13 * 1024 * 1024 and len(shown) == 100 and not warned, (total, len(shown), warned)
+    assert shown[0]["src"].startswith("data:image/png") and all("src" not in a and a["data-picture"] == shown[0]["id"] for a in shown[1:])
+    # All pictures of a page together have a limit, and so has one; a small one still fits after a large one did not.
+    _, shown, warned = pictures("".join(f"![x](big{n}.png)\n" for n in range(7)) + "![x](big6.png) ![x](shot.png)")
+    assert len(shown) == 6 and len(warned) == 2 and all("50 MB" in w for w in warned) and "big5.png" in warned[0] and "big6.png" in warned[1], (len(shown), warned)
+    (run / "big0.png").write_bytes(PNG + bytes(10 * 1024 * 1024))
+    _, shown, warned = pictures("![x](big0.png)")
+    assert not shown and "10 MB" in warned[0], warned
+
     # Names, titles, overwriting.
     before = path.read_bytes()
     assert "--replace" in page("new", "load-test", "--body-file", "-", body="# other", ok=False) and path.read_bytes() == before
     new("load-test", "# Second", "--replace")
     assert "Second" in path.read_text()
+    # Only a page Lonca wrote is replaced, and only where pages live: not a build's index.html that git ignores, not a page moved elsewhere.
+    site = root / "dist"
+    site.mkdir()
+    for file, data in ((run / "site.html", b"<h1>Site</h1>"), (pages / "site.html", b"<!doctype html><title>x</title>"), (run / "bytes.html", b"\xff\xfe"),
+                       (site / "index.html", b"<h1>Build</h1>"), (site / "page.html", before)):
+        file.write_bytes(data)
+        assert "not replaced" in page("new", file, "--replace", "--body-file", "-", body="# x", ok=False), file
+        assert file.read_bytes() == data
+        file.unlink()
+    new(run / "report.html", "# Third", "--replace")
+    assert "Third" in (run / "report.html").read_text()
+    new(pages / "load-test.html", "# Second", "--replace")   # the same page by its file name
     assert "--title" in page("new", "untitled", "--body-file", "-", body="no heading", ok=False)
     for name in ("Bad Name", "../up", "x;y", ".hidden", str(run / "a b.html"), str(run / "$(x).html"), str(run / "report.txt")):
         page("new", name, "--body-file", "-", body="# x", ok=False)
         page("open", name, ok=False)
-    page("new", h / "missing/x.html", "--body-file", "-", body="# x", ok=False)
+    assert "no folder" in page("new", h / "missing/x.html", "--body-file", "-", body="# x", ok=False)
     page("new", "x", "--body-file", "-", body="# x", ok=False, cwd=h)   # no project here
 
     # The list: newest first, one line each, also for a file that is no page.
     (pages / "load-test.html").write_text(re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d", "2020-01-02 03:04", path.read_text()))
     (pages / "broken.html").write_text("<h1>\x1b[31mx</h1>")
     listed = page("list").splitlines()
-    assert len(listed) == 4 and listed[-2].split() == ["load-test", "2020-01-02", "03:04", "Second"], listed
+    assert len(listed) == 5 and listed[-2].split() == ["load-test", "2020-01-02", "03:04", "Second"], listed
     assert listed[-1].split(maxsplit=1) == ["broken", "(not a Lonca page)"], listed
 
     # Git: refused where the page would show, fine once hidden.

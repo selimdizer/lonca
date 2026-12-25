@@ -1,3 +1,8 @@
+// A picture shown more than once is in the file once.
+for (const image of document.querySelectorAll("img[data-picture]")) {
+  const first = document.getElementById(image.dataset.picture)
+  if (first) image.src = first.src
+}
 // A click on a table heading sorts by that column. It only moves rows that are there: it never makes markup from text.
 for (const table of document.querySelectorAll("table")) {
   const body = table.tBodies[0], heads = [...table.tHead.rows[0].cells]
