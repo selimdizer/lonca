@@ -436,9 +436,12 @@ def pause_if_idle(rec):
         print(msg)
         return True
     r = subprocess.run([os.path.join(HERE, "lane-pause"), "pause", "--done" if done else "--auto", name], capture_output=True, text=True)
-    msg = msg if r.returncode == 0 else f"could not pause {name}: {(r.stderr or r.stdout).strip()[:200]}"
-    print(msg)
-    log([msg])
+    refusal = (r.stderr or r.stdout).strip()[:200] if r.returncode else ""
+    if not refusal or refusal != rec.get("pause_refused"):   # the same refusal can come back every run until the PR merges
+        msg = f"could not pause {name}: {refusal}" if refusal else msg
+        print(msg)
+        log([msg])
+    rec["pause_refused"] = refusal
     if r.returncode == 0 and not done and (lead := lead_of(rec)) and not any(c < " " for c in name):   # once per pause: the lead learns the lane waits
         note = lonca_inbox.PAUSED.format(name, name)
         if unreported(rec):   # no longer the inbox's text: it wakes the lead
@@ -748,7 +751,7 @@ for _, rec in lanes:
                 notified.add(cause)
                 rec["notified_causes"] = sorted(notified)
                 delivery = msg
-        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "ready_held", "lead", "checked", "screen_told", "pr_bad", "nw_seen") if k in rec}
+        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "ready_held", "lead", "checked", "screen_told", "pr_bad", "nw_seen", "pause_refused") if k in rec}
         if not DRY and state != previous:
             if "pr_bad" in previous and "pr_bad" not in state and current.get("pr_bad") == previous["pr_bad"]:
                 current.pop("pr_bad")

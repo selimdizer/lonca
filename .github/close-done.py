@@ -114,7 +114,7 @@ LEAD = {"name": "boss", "address": "t1", "state": "live", "status": "idle", "cwd
 
 
 class Lane:
-    def __init__(self, tag, status="working", work=True):
+    def __init__(self, tag, status="working", work=True, agent="claude:implementer:opus:high"):
         self.name, self.result = f"demo-{tag}", run_dir / f"{tag}.result.md"
         self.wt = Path(registry("print(r.branch_worktree(Path(sys.argv[1]), sys.argv[2]))", root, tag))
         run("git", "-C", root, "worktree", "add", "-q", "-b", tag, self.wt)
@@ -125,7 +125,7 @@ class Lane:
         (self.temp / "lane.env").write_text("")
         brief = run_dir / f"{tag}.brief.md"
         brief.write_text("do it\n")
-        self.id = run(BIN / "lane-record", self.name, self.wt, "t1", "claude:implementer:opus:high", "main", self.result, "", tag, root, root,
+        self.id = run(BIN / "lane-record", self.name, self.wt, "t1", agent, "main", self.result, "", tag, root, root,
                       self.temp, "1", brief, SID, "0", "", "", "", "high").stdout.strip()
         self.state_file = Path(registry("print(r.lane_watch_path(json.load(open(sys.argv[1]))))", f"{self.result}.lane.json"))
         self.result.write_text("done, HEAD " + run("git", "-C", self.wt, "rev-parse", "HEAD").stdout)
@@ -468,6 +468,26 @@ os.utime(lane.result, (time.time() - 700, time.time() - 700))
 out = run(BIN / "lane-watch").stdout
 if Path("/proc").is_dir():
     assert lane.state.get("closed") and not lane.wt.exists(), (out, lane.state)
+
+# without /proc a finished Codex lane stays open: lane-watch says why once, not on every run
+noproc = home / "noproc"
+noproc.mkdir()
+(noproc / "sitecustomize.py").write_text("import pathlib\nreal = pathlib.Path.is_dir\n"
+                                         "pathlib.Path.is_dir = lambda self, **k: str(self) != '/proc' and real(self, **k)\n")
+env["PYTHONPATH"] = str(noproc)
+lane = Lane("codex", agent="codex:gpt-x")
+rollout = home / ".codex/sessions/2026/12/25/rollout-x.jsonl"
+rollout.parent.mkdir(parents=True)
+lane.log = rollout
+lane.logs("session_meta", payload={"id": SID, "cwd": str(lane.wt)})
+lane.done()
+lane.goes("idle")
+outs = [run(BIN / "lane-watch").stdout for _ in range(3)]
+refused = f"could not pause {lane.name}: "
+assert [refused in out for out in outs] == [True, False, False] and "no /proc" in outs[0], outs
+assert (home / ".cache/ai-runs/setup/lane-watch.log").read_text().count(refused) == 1
+assert not killed(lane.name) and not lane.state.get("paused"), lane.state
+del env["PYTHONPATH"]
 
 # without /proc a Claude lane's jobs come from ps: a helper of the agent is none, what its tool shell runs is one
 agent = subprocess.Popen([sys.executable, "-c", """import subprocess, sys
