@@ -29,6 +29,7 @@ TIMEOUT = timeout_from_env("LONCA_STATUS_TIMEOUT", 20)   # seconds one command m
 ASKED = re.compile(r"Asked: (.+?) by (.*?)(?: · Status: .*)?")
 READY_HEAD = re.compile(r"(\d+):([0-9a-f]{40,64})")
 INBOX_SHOWN = 3
+SKIPPED_LANE = "skipped lane record "   # how `lanes` begins its line about a record it cannot read
 
 
 def run(*args):
@@ -42,13 +43,16 @@ def run(*args):
         raise ValueError(f"{name}: {error.strerror}") from None
 
 
-def command(*args):
-    """The JSON a command prints; ValueError says in one line why there is none."""
+def command(*args, skipped=None):
+    """The JSON a command prints; ValueError says in one line why there is none. `skipped` gets the lines about what it left out."""
     name, p = Path(args[0]).name, run(*args)
     why = (p.stderr.strip().splitlines() or [f"exit {p.returncode}"])[-1]
     if p.returncode == 0:
         try:
-            return json.loads(p.stdout)
+            data = json.loads(p.stdout)
+            if skipped is not None:
+                skipped += [flat(line) for line in p.stderr.splitlines() if line.startswith((SKIPPED_LANE, "leads: skipping terminal "))]
+            return data
         except ValueError:
             why = "its output is not JSON"
     raise ValueError(f"{name}: {flat(why).removeprefix(name + ': ')}")
@@ -222,11 +226,16 @@ def status_json(only=None):
         projects = {only: projects.get(only, {"repos": {}})}
     # A lead outside every registered project (setup work), or a lane of a project that is no longer registered, still shows with --all.
     folder = lambda lane: Path(lane["project"] or lane["repo"] or lane["worktree"] or lane["name"])
+    skipped = []
     with ThreadPoolExecutor() as pool:
-        lanes, leads = pool.submit(attempt, "", [], command, BIN / "lanes", "--json"), pool.submit(attempt, "", [], command, BIN / "leads", "--json")
+        lanes, leads = (pool.submit(attempt, "", [], lambda name=name: command(BIN / name, "--json", skipped=skipped)) for name in ("lanes", "leads"))
         known = dict(zip(projects, pool.map(lambda root: attempt(f"{root.name}: ", (root.name, None), about, root), projects)))
         lanes, leads = [lane for lane in lanes.result() if only in (None, folder(lane))], [lead for lead in leads.result() if lead["role"] == "lead"]
         heads = dict(zip((id(lane) for lane in lanes), pool.map(lambda lane: attempt(f"{folder(lane).name}: lane {flat(lane['name'])}: ", None, head, lane), lanes)))
+    if only:   # a record nobody can read names no project; the folder it lies in does
+        own = tuple(f"{SKIPPED_LANE}{folder}/" for folder in attempt(f"{only.name}: lanes: ", [], run_dirs, only, known[only][0]))
+        skipped = [line for line in skipped if line.startswith(own)]
+    problems += sorted(skipped)
     boards = [] if all(files for _, files in known.values()) or not shutil.which("kanzo") else attempt("", [], lambda: command("kanzo", "export", "--format", "json")["projects"])
     done, result = merged(), []
 

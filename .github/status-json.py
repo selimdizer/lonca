@@ -266,6 +266,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(run("lonca", "status", "--json", "--all"))["projects"][0]["name"] == "garden"
     kept.write_text(good)
 
+    # What `lanes` and `leads` leave out is named too, and a project hears only of its own run folders.
+    torn, nameless = h / ".cache/ai-runs/shop/torn.result.md.lane.json", h / ".cache/ai-runs/garden/nameless.result.md.lane.json"
+    torn.write_text("{not json")
+    nameless.write_text('{"agent": "claude:x"}')
+    (h / "broken").mkdir()
+    (h / "broken/.lonca.toml").write_text("= no toml")
+    (h / "hc.json").write_text(json.dumps({"terminals": [*terminals, {**terminals[0], "address": "t66", "cwd": str(h / "broken")}]}))
+    problem([str(torn), "unreadable"])
+    problem([str(nameless), "missing name"])
+    problem(["skipping terminal t66"])
+    assert [str(torn) in p for p in json.loads(run("lonca", "status", "--json", cwd=shop))["problems"]] == [True]
+    for made in (torn, nameless):
+        made.unlink()
+    (h / "hc.json").write_text(json.dumps({"terminals": terminals}))
+
     # git that hangs costs its project's board, not the command; kanzo-sync goes on and writes it down.
     (h / "git-hangs").touch()
     began = time.monotonic()
@@ -300,7 +315,7 @@ with tempfile.TemporaryDirectory() as tmp:
     elsewhere.mkdir(parents=True)
     (elsewhere / "x.result.md").write_text("Done.\n")
     assert shown(elsewhere / "x.result.md")[0] is None
-    (elsewhere / "x.result.md.lane.json").write_text("{}")
+    (elsewhere / "x.result.md.lane.json").write_text(json.dumps({"name": "x", "project": str(shop), "result": str(elsewhere / "x.result.md")}))
     registry.remember(shop, "lane", elsewhere / "x.result.md.lane.json")
     assert shown(elsewhere / "x.result.md") == (str(elsewhere / "x.result.md"), [])
     shown(runs / "cart.result.md")

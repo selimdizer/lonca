@@ -21,7 +21,10 @@ terms = {t["name"]: t for t in (json.loads(ls.stdout).get("terminals", []) if ls
 rows = []
 for f in glob.glob(str(RUN_ROOT / "**/*.lane.json"), recursive=True):
     r = read_lane_record(Path(f))
-    if r is None or "name" not in r:
+    if r is None:
+        continue
+    if "name" not in r:
+        print(f"skipped lane record {f}: missing name", file=sys.stderr)
         continue
     if MINE is not None and r.get("lead") != MINE:
         continue
