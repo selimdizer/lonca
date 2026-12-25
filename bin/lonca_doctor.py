@@ -8,7 +8,6 @@ lane-watch recorded per provider (information only, asked of the CLIs' own statu
 
 Never changes anything: no fetch, no plugin command that writes, no timer command that is not a read.
 """
-import calendar
 import json
 import os
 import re
@@ -24,7 +23,6 @@ import lonca_agent
 HOME = Path.home().resolve()
 LIVE = HOME / "lonca"          # the installed checkout: install.sh links and the timers point here
 REGISTRY = HOME / ".local/state/lonca/projects"
-REPO = "selimdizer/lonca"
 OPTIONAL = ("docker", "claude", "codex", "omp")
 problems = 0
 
@@ -601,49 +599,6 @@ def lead_permissions_check():
         fail(str(error), "by hand: correct it; `lonca lead` refuses to start until then")
 
 
-def weekly_macos_check():
-    """In a checkout of Lonca itself: the weekly macOS smoke run, which nobody is told about when it fails or when GitHub turns
-    its schedule off. Without gh, a login or a network it is not checked; that is never a FAIL. Every ~/lonca is such a
-    checkout, so a bad run is a FAIL only for who can push to the repository; for others it is information."""
-    if not re.search(rf"github\.com[:/]{REPO}(\.git)?/?$", stdout("git", "config", "--get", "remote.origin.url") or ""):
-        return
-    print("weekly macOS run")
-    p = run("gh", "run", "list", "-R", REPO, "--workflow", "check.yml", "--event", "schedule", "--limit", "5",
-            "--json", "conclusion,status,createdAt,url", timeout=5)
-    try:
-        runs = [(calendar.timegm(time.strptime(r["createdAt"], "%Y-%m-%dT%H:%M:%SZ")), r["status"], r["conclusion"], r["url"])
-                for r in json.loads(p.stdout)] if p and p.returncode == 0 else None
-    except (ValueError, KeyError, TypeError):
-        runs = None
-    if runs is None:
-        info("not checked: gh gave no answer (not installed, not logged in or no network)")
-        return
-
-    def bad(message, fix):
-        p = run("gh", "api", f"repos/{REPO}", "--jq", ".permissions.push", timeout=5)
-        if p and p.returncode == 0 and p.stdout.strip() == "true":
-            fail(message, fix)
-        else:
-            info(f"{message} (for Lonca's maintainers, nothing to fix here)")
-
-    since = time.time() - 8 * 86400
-    if not runs or runs[0][0] < since:
-        # the schedule itself may be younger than its first run
-        added = stdout("git", "log", "-1", "--format=%ct", "-S", "cron:", "--", ":/.github/workflows/check.yml") if not runs else None
-        if added and int(added) > since:
-            info("no scheduled run yet: the schedule was added less than 8 days ago")
-        else:
-            bad("no scheduled macOS run in 8 days: GitHub may have turned the schedule off", f"gh workflow enable check.yml -R {REPO}")
-        return
-    done = next((r for r in runs if r[1] == "completed"), None)
-    if done is None:
-        info("the first scheduled run has not finished")
-    elif done[2] != "success":
-        bad(f"the last scheduled macOS run ended with {done[2]}: {done[3]}", "by hand: read the run and fix what broke on macOS")
-    else:
-        ok(f"passed on {time.strftime('%Y-%m-%d', time.gmtime(done[0]))}")
-
-
 def doctor():
     tools_check()
     providers_check()
@@ -658,7 +613,6 @@ def doctor():
     lead_permissions_check()
     checkout_check()
     plugin_check()
-    weekly_macos_check()
     from lonca_health import report as health_report
     summary, metrics, limits = health_report()
     print("machine health")

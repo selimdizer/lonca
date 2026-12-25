@@ -1,6 +1,7 @@
 """Measure and trim Go build caches without keeping an inventory of their entries."""
 from collections import Counter
 from contextlib import nullcontext
+import errno
 import os
 from pathlib import Path
 import re
@@ -10,7 +11,7 @@ import subprocess
 import time
 
 from lonca_registry import STATE, read_state, save, state_lock
-from lonca_walk import tree_entries
+from lonca_walk import remove_tree, tree_entries
 
 BIN = Path(__file__).resolve().parent
 GIB = 2**30
@@ -40,24 +41,22 @@ def foreign(st):
     return stat.S_ISDIR(st.st_mode) and os.geteuid() not in (0, st.st_uid)
 
 
-def cache_entries(cache, device, skipped, window=None):
+def cache_entries(root, device, skipped, window=None):
+    """Yield each entry of the cache open at descriptor `root` with the descriptor of its open shard, valid until the next one: a shard
+    is reached only through the one and an entry only through the other, so a folder put in the place of either leads nowhere."""
     for i in range(256):
         prefix = f"{i:02x}"
-        sub = cache / prefix
         try:
-            shard = sub.lstat()
-        except FileNotFoundError:
-            continue
-        except OSError:
-            skipped["shards"] += 1
-            continue
-        if not stat.S_ISDIR(shard.st_mode):
-            continue
-        if shard.st_dev != device:
-            skipped["shards"] += 1
+            shard = os.open(prefix, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+        except OSError as error:
+            if error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):   # absent, or not a directory
+                skipped["shards"] += 1
             continue
         try:
-            with os.scandir(sub) as entries:
+            if os.fstat(shard).st_dev != device:
+                skipped["shards"] += 1
+                continue
+            with os.scandir(shard) as entries:
                 for entry in entries:
                     if not (entry.name.startswith(prefix) and ENTRY.fullmatch(entry.name)):
                         continue
@@ -67,21 +66,23 @@ def cache_entries(cache, device, skipped, window=None):
                             skipped["entries"] += 1
                         elif stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode):
                             if window is None or window[0] <= st.st_mtime_ns <= window[1]:
-                                size, can_remove = allocated(entry, st, skipped)
-                                yield entry, st, size, can_remove
+                                size, can_remove = allocated(entry, st, skipped, shard)
+                                yield entry, st, size, can_remove, shard
                     except (OSError, RecursionError):
                         skipped["entries"] += 1
         except OSError:
             skipped["shards"] += 1
+        finally:
+            os.close(shard)
 
 
-def allocated(entry, st, skipped):
+def allocated(entry, st, skipped, shard):
     blocks, can_remove = st.st_blocks, True
     if stat.S_ISDIR(st.st_mode):
         if foreign(st):
             skipped["entries owned by another user"] += 1
             can_remove = False
-        for _, child in tree_entries(entry.path, st):
+        for _, child in tree_entries(entry.name, st, parent=shard):
             if child.st_dev != st.st_dev:
                 skipped["cross-device children"] += 1
                 can_remove = False   # include the local bytes but keep the whole mounted entry
@@ -105,6 +106,22 @@ def number(key, default):
     raise ValueError(f"{key} in ~/.config/lonca/config.toml is not a number: {raw!r}")
 
 
+def open_cache(raw):
+    """The real path of the Go cache at `raw` and its open folder. That folder itself has to hold Go's README: what the path names
+    can change until it is open."""
+    if not os.path.isabs(raw):
+        raise FileNotFoundError(raw)
+    cache = Path(os.path.realpath(raw))
+    root = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISREG(os.stat("README", dir_fd=root).st_mode):
+            raise FileNotFoundError(raw)
+    except OSError:
+        os.close(root)
+        raise
+    return cache, root
+
+
 def go_cache_trim(say, dry, *, cache_only=False):
     try:
         cap_gb = number("go_cache_max_gb", "50")
@@ -120,15 +137,22 @@ def go_cache_trim(say, dry, *, cache_only=False):
     if not configured and not shutil.which("go"):
         return "skipped (no go)"
     raw = configured or command("go", "env", "GOCACHE").stdout.strip()
-    if not os.path.isabs(raw) or not os.path.isfile(os.path.join(raw, "README")):
+    try:
+        cache, root = open_cache(raw)
+    except (FileNotFoundError, NotADirectoryError):
         say(f"Go build cache not trimmed: {raw!r} ({'gocache config key' if configured else 'go env GOCACHE'}) is not an existing Go cache")
         return "none"
-    cache = Path(os.path.realpath(raw))
-    lock = nullcontext(True) if dry else state_lock(STATE / "go-cache.json", blocking=False)
-    with lock as acquired:
-        if not acquired:
-            return "skipped (cache check already running)"
-        return measure_and_trim(cache, cap_gb, floors, say, dry, cache_only)
+    except OSError as error:
+        say(f"Go build cache not trimmed: cannot open {raw}: {error}")
+        return "error"
+    try:
+        lock = nullcontext(True) if dry else state_lock(STATE / "go-cache.json", blocking=False)
+        with lock as acquired:
+            if not acquired:
+                return "skipped (cache check already running)"
+            return measure_and_trim(cache, root, cap_gb, floors, say, dry, cache_only)
+    finally:
+        os.close(root)
 
 
 def notice_due(key, now, interval):
@@ -143,13 +167,13 @@ def notice_due(key, now, interval):
     return True
 
 
-def lru_cutoff(cache, device, lower, upper, remaining):
+def lru_cutoff(root, device, lower, upper, remaining):
     """Find the last timestamp needed in the boundary hour, without sorting entries in memory."""
     # Each scan narrows the time window by up to 1024, with a fixed-size histogram.
     while lower < upper:
         bins = [0] * 1024
         width = (upper - lower) // len(bins) + 1
-        for _, st, size, can_remove in cache_entries(cache, device, Counter(), (lower, upper)):
+        for _, st, size, can_remove, _ in cache_entries(root, device, Counter(), (lower, upper)):
             if can_remove:
                 bins[(st.st_mtime_ns - lower) // width] += size
         for index, size in enumerate(bins):
@@ -164,12 +188,9 @@ def lru_cutoff(cache, device, lower, upper, remaining):
     return upper
 
 
-def measure_and_trim(cache, cap_gb, floors, say, dry, cache_only):
-    try:
-        device = cache.stat().st_dev
-    except OSError as error:
-        say(f"Go build cache not trimmed: cannot open {cache}: {error}")
-        return "error"
+def measure_and_trim(cache, root, cap_gb, floors, say, dry, cache_only):
+    """Every read and delete goes through the open folder `root`; `cache` is its path, for the messages."""
+    device = os.fstat(root).st_dev
     os.nice(10)
     # Lower I/O priority as well where Linux ionice is available.
     if shutil.which("ionice"):
@@ -185,7 +206,7 @@ def measure_and_trim(cache, cap_gb, floors, say, dry, cache_only):
     oldest = short_floor
     by_hour, total, regular_bytes = {}, 0, 0
     skipped = Counter()
-    for _, st, size, can_remove in cache_entries(cache, device, skipped):
+    for _, st, size, can_remove, _ in cache_entries(root, device, skipped):
         total += size
         if can_remove and st.st_mtime_ns <= short_floor:
             oldest = min(oldest, st.st_mtime_ns)
@@ -222,7 +243,7 @@ def measure_and_trim(cache, cap_gb, floors, say, dry, cache_only):
             if by_hour[bucket] >= remaining:
                 lower = oldest if bucket == first_bucket else bucket * HOUR_NS
                 upper = min(floor, (bucket + 1) * HOUR_NS - 1)
-                cutoff = lru_cutoff(cache, device, lower, upper, remaining)
+                cutoff = lru_cutoff(root, device, lower, upper, remaining)
                 # Always exhaust older entries before any ties at the cutoff timestamp.
                 windows = [(oldest, cutoff - 1), (cutoff, cutoff)]
                 break
@@ -233,25 +254,25 @@ def measure_and_trim(cache, cap_gb, floors, say, dry, cache_only):
     for window in windows:
         if window[0] > window[1] or freed >= goal or time.monotonic() > deadline:
             continue
-        for entry, st, size, can_remove in cache_entries(cache, device, Counter(), window):
+        for entry, st, size, can_remove, shard in cache_entries(root, device, Counter(), window):
             if freed >= goal or time.monotonic() > deadline:
                 break
             if not can_remove:
                 continue
             if not dry:
                 try:
-                    again = os.lstat(entry.path)  # Go could have refreshed or replaced the entry
+                    again = os.stat(entry.name, dir_fd=shard, follow_symlinks=False)  # Go could have refreshed or replaced the entry
                     if (again.st_mtime_ns != st.st_mtime_ns or again.st_ino != st.st_ino or again.st_dev != st.st_dev
                             or again.st_mode != st.st_mode):
                         continue
                     if stat.S_ISDIR(st.st_mode):
-                        shutil.rmtree(entry.path)
+                        remove_tree(entry.name, st, parent=shard)
                     else:
-                        os.unlink(entry.path)
+                        os.unlink(entry.name, dir_fd=shard)
                 except FileNotFoundError:
                     continue
                 except OSError as error:
-                    failed, first_error = failed + 1, first_error or f"{entry.path}: {error}"
+                    failed, first_error = failed + 1, first_error or f"{cache / entry.name[:2] / entry.name}: {error}"
                     continue
             freed, files = freed + size, files + 1
     if failed and notice_due("not removed", now, 24 * HOUR):

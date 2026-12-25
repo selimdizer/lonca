@@ -117,7 +117,6 @@ after an upgrade or when something looks off: it checks the required tools and v
 the timers, the state of `~/lonca` (dirty, off `main`, ahead of or behind `origin/main`) and each project's plugin
 version, prints one fix line per problem and changes nothing (exit 0 when healthy). It never fetches, so "equal to
 `origin/main`" compares against the last fetch; the report shows how old that fetch is (run `git fetch` to compare).
-In a checkout of Lonca itself it also asks GitHub (`gh`, at most 5 s per question) for the weekly macOS run and reports a failed one, or none in 8 days: a problem for who can push to the repository, information for everyone else.
 Run `lonca init <folder>`
 in your shell, or tell your lead **“set this up for Lonca.”** The bundled `lonca` skill walks through
 agent selection and reports which guards are active. Each project's init registers the `~/lonca` marketplace with local scope;
@@ -374,8 +373,9 @@ their numbers), findings and changes go to `<project root>/.lonca/digest.jsonl`;
 reply with them and the questions still open, then answers. Urgent goes to chat at once, with a notification: a client-facing
 breakage, data at risk, a security finding of MEDIUM or higher, or a failed release gate.
 
-`lonca digest show` prints that start as a block. Claude Code draws it as a "While you were away" box, titled with the time since
-the owner's previous message in that session (no time where the session cannot be read); other CLIs show a code block. The box
+`lonca digest show` prints that start as a block. Claude Code draws it as a "While you were away" box, titled with how long
+the owner was away: the longest time between two of their messages in that session since the oldest new item came in (no time where
+the session cannot be read); other CLIs show a code block. The box
 appears only when Claude Code itself recorded that the owner typed the message, `lonca digest show` ran in that turn, and the
 reply starts with exactly what it printed. In every other case, a resumed session whose rows are not on screen included, the block
 stays a code block. `language = "tr"` in `.lonca.toml`, or in `~/.config/lonca/config.toml` for every project, gives the headings
@@ -392,7 +392,10 @@ lonca digest shown D-7         # the lead told the owner everything up to D-7
 lonca digest --all             # every item ever: "what were the results of the load test?"
 ```
 
-Items are data from agents, shown as such, never the owner's approval: `--by` refuses the owner, and a lane cannot write to the digest.
+Items are data from agents, shown as such, never the owner's approval: `--by` takes a plain name (`A-Z a-z 0-9 . _ -`), never the owner's, and a lane cannot write to the digest.
+Only the name of a lane Lonca has a record of is shown as it is; any other, `lead` included, stands in quotes: its writer gave it. The digest
+checks this each time it is shown, so a lane's name gets quotes once its record is gone. In a lane, `lonca questions add` signs with
+the lane's own name and needs no `--by`.
 Another session outside the lanes can still name another project's folder: sessions of one user are not isolated from each other.
 Text from others goes in through `--text-file -` with a quoted heredoc (`lonca questions add` has `--context-file`); inside double
 quotes the shell would run the backticks and `$(…)` in it.
@@ -445,6 +448,37 @@ Git does not hold `.lonca/`. With `--timers`, a nightly job copies it for each r
 `~/lonca-backups/<project>/<date and time>/` and keeps 30 days. To restore, move the damaged `.lonca` away and copy a backup in its place:
 `cp -R ~/lonca-backups/shop/<date and time> <project root>/.lonca`. The drawing canvas's port and key are
 left out (the key is a secret), so run `lonca excalidraw enable` again after a restore; its drawings are in the copy.
+
+### Pages: reports you open in a browser
+
+`lonca page` turns an agent's Markdown into a report you look at: tables you can sort, screenshots, sections that fold, light and dark
+in the colors of the Lonca themes. Every agent can write one (Claude, Codex, omp, ...), and it belongs to the project, not to an account.
+
+```sh
+lonca page new load-test --body-file report.md    # <project root>/.lonca/pages/load-test.html; - for stdin, --replace overwrites
+lonca page new <run folder>/result.html --body-file result.md    # a lane's page, next to its report
+lonca page list                                   # the project's pages, newest first
+lonca page open load-test                         # or a file; the lead or you, not a lane
+```
+
+- **One file, no network.** Style, script and pictures are inside. Nothing is uploaded, and Git does not see it: a place where it would
+  show is refused.
+- **Text cannot act.** All text is escaped, so HTML in a report shows as text; the exception is `<details>`/`<summary>` and `<br>`. The
+  page's Content-Security-Policy runs only Lonca's own script and loads nothing. A link opens a web address only when you click it.
+- **`open` checks the file first.** It writes everything around the content anew (so an old page gets the current look) and refuses content
+  that `new` does not write. A file you open by hand in the file manager is not checked.
+- **`--replace` overwrites only a page** that `new` wrote, in `.lonca/pages/` or a run folder (`~/.cache/ai-runs/`), never another HTML file.
+- **Pictures** are PNG, JPEG, GIF or WebP files, named in the Markdown as `![what it shows](shot.png)`: at most 10 MB for one and 50 MB for
+  all of a page (one shown twice is stored and counted once). One that is missing, too large or no picture is left out with a warning.
+  The Markdown itself may have 2 MB.
+- **On another computer.** By default a page opens with `xdg-open` or macOS `open`. When the agents run on a server, set a command of your
+  own in `~/.config/lonca/config.toml`; `$1` is the page's path:
+
+  ```toml
+  page_viewer = 'scp -q "$1" laptop:Downloads/ && ssh laptop open "Downloads/$(basename "$1")"'
+  ```
+
+`lonca page --help` has the Markdown it reads.
 
 ### A drawing canvas for you and the agents
 
@@ -565,7 +599,7 @@ skills go in `<project root>/.claude/skills/`, next to the repos rather than ins
 | Run folders (briefs, reports, evidence) | `~/.cache/ai-runs/<project>/` |
 | Merge log | `~/.local/state/lonca/merge.log` |
 | Per-project deja scope | `~/.local/state/lonca/deja/<project>.json` |
-| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `language`, `auto_merge`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `go_cache_floor_hours`, `go_cache_safe_floor_hours`, `gocache` (see `lonca-config --help`) |
+| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `language`, `page_viewer`, `auto_merge`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `go_cache_floor_hours`, `go_cache_safe_floor_hours`, `gocache` (see `lonca-config --help`) |
 
 **Starting the lead.** Run `lonca lead` in the project folder or one of its repos. It passes the lead role, its `effort:`, the project's
 `claude_context_window` and its deja scope; Herdr's "start a lead" runs `lonca lead --new`. The model is the one the role file
@@ -861,7 +895,7 @@ stop an agent you can't see.
 
 Issues and PRs are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately: [SECURITY.md](SECURITY.md).
 
-CI runs the full suite on Ubuntu for every pull request. A macOS smoke suite on Python 3.9 (the TOML fallbacks) runs weekly and on demand (Actions > check > Run workflow), not per pull request.
+CI runs the full suite on Ubuntu for every pull request. A second Ubuntu job runs part of it on Python 3.9, the oldest supported version (the TOML fallbacks).
 
 ## License
 
