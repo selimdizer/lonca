@@ -7,6 +7,47 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 Pending changes are in `changelog.d/` (one fragment per PR); the release step folds them in.
 
+## [0.9.4] - 2026-12-25
+
+Leads stay quiet on automatic turns and keep an owner digest; Lonca's automatic messages fold to one line in Claude Code, with Lonca dark and light themes; `lonca lead` starts or resumes the lead; finished lanes close at once and resume on the next message; the Go cache trim no longer breaks running builds; lane starts write `~/.claude.json` under Claude's lock.
+
+### Added
+
+- `lonca digest`: results, findings and changes the owner has not heard yet, kept per project in `.lonca/digest.jsonl`. On a turn an automatic message started, a lead writes them there instead of in chat; at the owner's next message it gives them first, together with the questions still open. `lonca digest --all` finds an old result again.
+- `lonca doctor`, run in a checkout of Lonca itself, reports the weekly macOS run: a failed one, or none in 8 days (GitHub turns schedules off in quiet repositories). It is a problem for who can push to the repository and information for everyone else. Without `gh`, a login or a network it says "not checked"; in other projects it does not ask.
+- Notes of `lane-watch` that need nothing from a lead (a paused lane, READY while a fix round runs, a repeated READY) no longer wake it: `tell` keeps them in its inbox and the next typed message says how many are unread. `lonca inbox [terminal] [--all] [--follow]` shows them.
+- `lonca stats leads [--since DATE]`: lead turns, how many an automatic message started, model replies and list-price cost per day.
+- Lonca's automatic messages in a Claude Code chat (lanes, `lane-watch`, other leads) and background task notices show as one line with a badge, the sending terminal and "not the owner"; a click or `ctrl+o` opens them. A message is as loud as the worst word in it, and calm only when it is one of Lonca's own messages word for word with nothing cut off; what the line leaves out is counted, your own messages never fold, and the stored message does not change. One-line replies to calm messages are faint.
+- Two themes for Claude Code's `/theme`, **Lonca dark** and **Lonca light**, that match the Herdr app's `graphite` and `paper`.
+- The DONE of a read or review lane carries every `VERDICT`, `PERF` or `SECURITY` line of its report that is not exactly a good one (`SHIP`, `PASS`, `OK`, `CLEAN`), and marks a first line it had to cut.
+- `lonca lead` resumes the project's last lead session, or starts one; `--new` always starts one and `--pick` opens the resume picker. It passes the lead role, its effort, the project's context window and deja scope, and works for Codex leads (`LONCA_LEAD_CMD=codex`), which are chosen in Codex's own picker. Herdr's "start a lead" uses the same command.
+- `lead_skip_permissions` in `~/.config/lonca/config.toml` (off by default) starts leads without permission prompts; `--skip-permissions` and `--ask-permissions` override it for one run, and `lonca doctor` shows it.
+- `lonca help` lists the commands.
+
+### Changed
+
+- With `allow_force_with_lease = true`, `lane --approve` also accepts `git commit --amend` of the lane's own commit on its own branch.
+- `lonca init` and `lonca migrate` update an installed Lonca plugin to the version of `~/lonca`; before, each project folder kept its old version until someone updated it by hand. A failed update is a warning with the command to retry, and the setup goes on.
+- A lane's terminal closes as soon as its DONE (check OK) reached the lead and its agent is idle, instead of staying open for 15 minutes or until the merge. Its worktree, branch, record, session and report stay as before. A QUESTION, an outcome that starts with BLOCKED, a failed check, uncommitted changes, unpushed commits, or a later message, fix round or text typed into its terminal keeps it open. `close_done_lanes = false` in `.lonca.toml` turns it off.
+- `tell <lane> <text>` and `tell --fix <lane> <fix-file>` resume a closed or paused lane with its recorded agent and effort, give it the message as its first prompt and print `resumed lane <lane>`; before, a message to a paused lane failed. A lane whose worktree is gone gets it back at the same path, from its local or its pushed branch, whichever is ahead (refused when they have diverged). Only the lead or the owner can resume a lane, from inside its project; a lane is refused, also for `lane --resume`. When the resume fails, the send fails with the reason. `lane --resume <lane> --message <text>` does the same by hand.
+
+### Fixed
+
+- Two Lonca processes that find the same stale lock of `installed_plugins.json` can no longer both take it, and taking it over never removes a fresh lock of Claude's.
+- Starting a Claude lane writes the folder trust into `~/.claude.json` under Claude Code's own lock, so neither side loses the other's change. A temporary file left by a killed Lonca write is removed at the next start; Claude's own `~/.claude.json.tmp.*` files are left alone.
+- A READY, STUCK, CHECK or UNWATCHED message for a blocked lead is no longer lost when the lead's terminal is replaced: `lane-watch` marks it only once it was typed and sends it again on its next run, to the lead there is then.
+- `lonca stats leads` counts the turn that a `/loop`, cron or scheduled prompt starts, as an automatic one; it was left out of the turns.
+- The Go build cache trim no longer deletes entries a running build still needs. Go records a use at most once an hour, so the trim adds that hour to its age floors: 24 hours first (`go_cache_floor_hours`), then as far as the cap needs, but never an entry used in the last 2 hours (`go_cache_safe_floor_hours`).
+- A Go cache folder owned by another user (left by `sudo go run`, for example) is skipped, and the same scan or removal error is logged once a day instead of every 15 minutes.
+- Lonca's own tests can no longer reach the Go build cache of the person who runs them.
+- `lonca lead` no longer stops with another project's error when that project has a broken `.lonca.toml` and an open lead, or a lead transcript in a folder whose name starts the same.
+- On Python 3.9 and 3.10, `config.toml` strings that contain `true` or `false` are read unchanged (`/x/untrue` became `/x/unTrue`), and a line of a multi-line array that starts with `[` no longer hides the keys after it.
+
+### Security
+
+- `lonca inbox` inside a project opens only the inboxes of that project's leads, and marks notes read only when it runs in the lead's own terminal: a caller-set `HC_TERMINAL_ID` no longer does.
+- `lonca digest` and `lonca questions` open the project's `.lonca` folder once, without following a link, and read and write relative to it: a link put in its place after the check can no longer move the write elsewhere.
+
 ## [0.9.3] - 2026-12-23
 
 On Linux, `lane --resume` can recover lanes left as a bare shell by a host reboot; role efforts are kept on resume and the lead gets its effort on its start command; lane records can no longer steer another lane's cleanup; opt-in `--force-with-lease` on a lane's own branch; stale plugin records of removed worktrees are pruned; macOS CI runs weekly instead of per pull request.
@@ -583,7 +624,8 @@ First public release.
 - `kanzo-sync`, `lane-watch`, `ai-cleanup` and their timers.
 - `install.sh` (with `--uninstall`) and the Herdr plugin.
 
-[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.4...HEAD
+[0.9.4]: https://github.com/selimdizer/lonca/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/selimdizer/lonca/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/selimdizer/lonca/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/selimdizer/lonca/compare/v0.9.0...v0.9.1

@@ -182,6 +182,13 @@ function describe(body: string, sender: Sender): Message {
   return make(word, quoted.test(rest) ? rest.replace(quoted, '$1 ').replace(/\n> /g, '\n') : rest)
 }
 
+// How a message that a program sent starts; the same list as AUTO in bin/lonca_stats.py.
+const AUTOMATIC = /^(?:<pasted_content[^>]*>\s*)?(?:<hc\b|\[lonca\b|<task-notification>|\[system notification)/
+/** Whether no person typed this text: by its first words, whether Lonca can read the rest or not. */
+export const isAutomatic = (text: string): boolean => AUTOMATIC.test(plain(text).trim())
+/** Text that starts as a lane's message does, without the tag: not proven to be automatic, but not the owner's for sure either. */
+export const isLikeLane = (text: string): boolean => KINDS.has(/^\s*([A-Z]+(?: [A-Z]+)?)\b\s*(?:\([^)]*\)\s*)?:/.exec(text)?.[1] ?? '')
+
 /** The message a row holds; undefined when it holds anything else, or anything besides: that row stays as it is. */
 export function readMessage(text: string): Message | undefined {
   const row = text.trim()

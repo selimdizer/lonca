@@ -1,6 +1,6 @@
 {
   "name": "lonca",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "Agents, skills and hooks for a Lonca project",
   "types": "./types/index.d.ts",
   "mcpServers": {
