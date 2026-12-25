@@ -40,6 +40,7 @@ from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 import lonca_done, lonca_inbox, lonca_stuck, lonca_secrets, lonca_task_status
+from lonca_accounts import finish_unfinished
 from lonca_closing import RESUMING_S, finished
 from lonca_plugins import forget as forget_plugins
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
@@ -205,14 +206,19 @@ def gh_pr(repo, *args):
         return None
 
 
-@lru_cache(maxsize=None)
 def lane_prs(repo, branch, base):
-    """One snapshot per tick, shared by READY, STUCK and the CHECK backstop. None means the lookup failed."""
+    """The branch's PRs into `base`, or into any with "". None means the lookup failed."""
     if not branch or base == "-" or not os.path.isdir(repo or ""):
         return []
-    target = ["--base", base] if base else []
-    prs = gh_pr(repo, "list", "--head", branch, *target, "--state", "all",
-                "--json", "number,headRefOid,isCrossRepository,state,mergeable,statusCheckRollup,url,createdAt,closedAt")
+    prs = branch_prs(repo, branch)
+    return [p for p in prs if p.get("baseRefName") == base] if prs and base else prs
+
+
+@lru_cache(maxsize=None)
+def branch_prs(repo, branch):
+    """One snapshot per tick, shared by READY, STUCK, the CHECK backstop and the tasks."""
+    prs = gh_pr(repo, "list", "--head", branch, "--state", "all",
+                "--json", "number,headRefOid,baseRefName,isCrossRepository,state,mergeable,statusCheckRollup,url,createdAt,closedAt")
     if not isinstance(prs, list) or any(not isinstance(p, dict) for p in prs):
         return None
     return [p for p in prs if not p.get("isCrossRepository")]
@@ -445,7 +451,8 @@ PR_MIN = 300   # a PR that cannot go on for this long (seconds) while the lane w
 
 def stuck(rec):
     """Tell the lead once per episode what holds a lane up (lonca_stuck). State in rec: screen_told (episode key blocked, limit, pr
-    or nw -> signature), pr_bad (PR id and when first seen), nw_seen (NEEDS_WORK heads kept as history)."""
+    or nw -> signature), stuck_since (episode key -> when it was first told), pr_bad (PR id and when first seen), pr_ci (its head and what its
+    checks say, for `lanes --json`), nw_seen (NEEDS_WORK heads kept as history)."""
     if rec.get("paused") or rec.get("closed"):
         return
     lane = os.path.basename(rec["result"])
@@ -482,6 +489,8 @@ def stuck(rec):
             rec.pop("pr_bad", None)
             told.pop("pr", None)
         if prs is not None:
+            for pr in open_prs(prs)[:1]:
+                rec["pr_ci"] = {"head": pr.get("headRefOid"), "state": lonca_stuck.ci_state(pr)}
             bad = lonca_stuck.pr_issue(open_prs(prs))
             if not bad:
                 rec.pop("pr_bad", None)
@@ -510,6 +519,9 @@ def stuck(rec):
         print(msg)
         if not DRY and subprocess.run([os.path.join(HERE, "tell"), lead, msg],
                                       env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_QUEUE": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0:
+            since = rec.setdefault("stuck_since", {})
+            if f not in told or f not in since:   # a new message about the same episode does not restart its clock
+                since[f] = rec["pr_bad"]["since"] if f == "pr" else time.time()
             told[f] = sig   # not delivered: tell again next run
             log([msg])
             if f == "limit":   # the last limit notice per provider: `lonca doctor` shows it (no quota spent to ask)
@@ -537,7 +549,11 @@ def follow_tasks(rec):
             settled = "stopped"
         elif not lonca_task_status.closed_without_pr(rec):
             return
-    lonca_done.update_state(rec, task_settled=settled)
+    path = lane_watch_path(rec)
+    with state_lock(path):
+        state = read_state(path)
+        if all(state.get(k) == rec.get(k) for k in ("closed", "task_settled", "resuming_at", "resumed_at")):   # not resumed meanwhile
+            save(path, {**state, "task_settled": settled})
 
 
 def log(lines):
@@ -740,7 +756,7 @@ for _, rec in lanes:
                 notified.add(cause)
                 rec["notified_causes"] = sorted(notified)
                 delivery = msg
-        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "ready_held", "lead", "checked", "screen_told", "pr_bad", "nw_seen") if k in rec}
+        state = {k: rec[k] for k in ("done", "closed", "closed_by", "close_reason", "closed_at", "notified_causes", "ready_head", "ready_held", "lead", "checked", "screen_told", "stuck_since", "pr_bad", "pr_ci", "nw_seen") if k in rec}
         if not DRY and state != previous:
             if "pr_bad" in previous and "pr_bad" not in state and current.get("pr_bad") == previous["pr_bad"]:
                 current.pop("pr_bad")
@@ -817,6 +833,10 @@ tell_stale_shells()
 # messages `tell` queued while their terminal was blocked
 if not DRY:
     subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "tell"), "--flush"])
+
+# a Claude account switch that a crash cut off: finished before Claude renews one of the logins
+if not DRY and (line := finish_unfinished()):
+    log([line])
 
 # keep every project's deja scope current (a project that appeared since the last run is left out of the others)
 if not DRY:

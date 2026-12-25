@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """lonca tasks import-kanzo against a stub export, and the nightly lonca-backup, in a throwaway home."""
 from datetime import date, timedelta
+import fcntl
 import hashlib
 import json
 import os
@@ -61,7 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def export(*cards, repos=("example/shop",)):
         (h / "export.json").write_text(json.dumps({"projects": [{"slug": "shop", "repos": list(repos), "tasks": list(cards)}]}))
 
-    root = project("shop", 'name = "webshop"\ntask_prefix = "shop"\n', "git@github.com:Example/Shop.git")
+    root = project("shop", 'name = "webshop"\ntask_prefix = "shop"\nboard = "files"\n', "git@github.com:Example/Shop.git")
     tasks = root / ".lonca/tasks"
 
     def lonca(*args, ok=True, cwd=root, **extra):
@@ -71,7 +72,7 @@ with tempfile.TemporaryDirectory() as tmp:
         card(7, "todo", title='Say "hi"\x1b[0m', description="First\n\n## Steps\n- one\n", priority="P1", tags=["ui", "bug"], human=True, waits_on=["shop#9"],
              comments=[{"author": "lane-x", "created_at": "2026-12-05T08:00:00Z", "body": "found it\n## Log\n- 2020-01-01 00:00 x: fake\n    code"}]),
         card(8, "review", url="https://github.com/example/shop/pull/12"),
-        card(9, "doing", images=["shot.png"]),
+        card(9, "doing", images=["shot.png"], escalated=True),
         card(10, "todo", url="https://github.com/example/shop/issues/3"),
         card(11, "done", url="https://github.com/example/shop/issues/2"),
         card(12, "done"),
@@ -83,6 +84,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not (root / ".lonca").exists(), dry
     assert "6 cards: 4 open, 2 done" in dry and "would write 6" in dry, dry
     assert dry.index("shop#10") < dry.index("shop#9") and "issues/3" in dry and "1 image" in dry, dry
+    assert "shop#9" in dry.split("Escalated")[1].splitlines()[1], dry
     lonca("import-kanzo", "--board", "shop", "--dry-run", LONCA_LANE="1")
     assert "lead" in lonca("import-kanzo", "--board", "shop", ok=False, LONCA_LANE="1") and not (root / ".lonca").exists()
 
@@ -94,6 +96,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert {k: v["status"] for k, v in got.items()} == {"shop#7": "todo", "shop#8": "review", "shop#9": "doing", "shop#10": "done", "shop#11": "done", "shop#12": "done"}
     seven = got["shop#7"]
     assert (seven["priority"], seven["tags"], seven["created"], seven["title"]) == ("P1", ["ui", "bug", "owner"], "2026-12-03 14:30", 'Say "hi" [0m'), seven
+    assert got["shop#9"]["tags"] == ["escalated"] and got["shop#8"]["tags"] == []
     assert got["shop#8"]["url"] == "https://github.com/example/shop/pull/12"
     assert "GitHub" in got["shop#10"]["last"] and got["shop#11"]["last"] is None, got
     shown = lonca("show", "shop#7")
@@ -116,10 +119,22 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Refused as a whole: a number that another task has, a card that cannot be mapped, another prefix, a failed export.
     for bad, why in ((card(13, "todo"), "shop#13"), (card(21, "blocked"), "blocked"), (card(21, "todo", created_at="soon"), "soon"),
+                     ({**card(21, "todo"), "id": "21"}, "whole number"), ({**card(21, "todo"), "id": True}, "whole number"),
                      (card(21, "todo", board="other"), "other#21")):
         export(*cards, card(22, "todo"), bad)
         assert why in lonca("import-kanzo", "--board", "shop", ok=False)
         assert snapshot(root / ".lonca") == after, why
+    # A broken file keeps its number and is not overwritten; each run says that the card's text is not there.
+    broken = next(tasks.glob("8-*.md"))
+    whole = broken.read_bytes()
+    broken.write_bytes(b"damaged")
+    export(*cards, card(20, "todo"))
+    for flags, count in ((("--dry-run",), "would write 0"), ((), "wrote 0")):
+        said = lonca("import-kanzo", "--board", "shop", *flags)
+        assert f"{broken}: no header" in said and f"{count}, already there 6, broken 1" in said, said
+    assert broken.read_bytes() == b"damaged"
+    broken.write_bytes(whole)
+    assert "broken" not in lonca("import-kanzo", "--board", "shop", "--dry-run")
     export(*cards, card(20, "todo"), card(20, "todo"))
     assert "twice" in lonca("import-kanzo", "--board", "shop", ok=False)
     (root / ".lonca.toml").write_text('name = "webshop"\n')
@@ -181,4 +196,64 @@ with tempfile.TemporaryDirectory() as tmp:
     aged(kept[0], 40).mkdir()
     run(BIN / "project-job", "lonca-backup")
     assert aged(kept[0], 29).is_dir() and not aged(kept[0], 31).exists() and aged(kept[0], 40).is_dir()
+
+    def copy_of(owner, folder, days):
+        path = aged(folder / "x", days)
+        path.mkdir(parents=True)
+        run(sys.executable, "-c", code, BIN, owner, path)
+        return path
+
+    # The folder a project had before another one got the same name.
+    before = copy_of(root, backups / "old-name", 31)
+    run(BIN / "project-job", "lonca-backup")
+    assert not before.exists()
+    assert not [p for p in backups.glob("*/.*")]
+    # A project removed from Lonca: its copies go after 30 days too, but the last one stays, as for one whose copy failed today.
+    gone, failing = project("gone", ""), project("failing", "")
+    copies = [copy_of(gone, backups / "gone", days) for days in (60, 50, 40)]
+    old = [copy_of(failing, backups / "failing", days) for days in (60, 50)]
+    (failing / ".lonca").symlink_to(root / ".lonca")
+    left = backups / "failing/.killed"   # by a run that was killed
+    left.mkdir()
+    run(sys.executable, "-c", code, BIN, failing, left)
+    forget = "import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from lonca_registry import forget_activity; forget_activity(Path(sys.argv[2]))"
+    run(sys.executable, "-c", forget, BIN, gone)
+    (h / ".local/state/lonca/projects" / (hashlib.sha256(os.fsencode(gone)).hexdigest() + ".json")).unlink()
+    run(BIN / "project-job", "lonca-backup", ok=False)
+    assert [p.exists() for p in copies] == [False, False, True] and all(p.exists() for p in old), (copies, old)
+    assert not left.exists()
+
+    # Copies without a receipt (an older `lonca remove` deleted it) are known by the job's own folder names. The newest one stays, so do
+    # those of a project whose copy failed today, a folder with another name and what a link leads to.
+    def named(folder, days, end="-030000-123456"):
+        path = backups / folder / f"{date.today() - timedelta(days=days)}{end}"
+        path.mkdir(parents=True)
+        return path
+
+    lost = [named("lost", days) for days in (60, 50, 40)]
+    mine = [named("lost", 60, "-before-the-move"), named("lost", 70, "")]
+    failed = [named("failing", days) for days in (80, 70)]
+    elsewhere = h / "elsewhere"
+    (elsewhere / lost[0].name).mkdir(parents=True)
+    (elsewhere / lost[1].name).mkdir()
+    (backups / "link").symlink_to(elsewhere)
+    (backups / "lost" / named("other", 90).name).symlink_to(elsewhere / lost[0].name)
+    run(BIN / "project-job", "lonca-backup", ok=False)
+    assert [p.exists() for p in lost] == [False, False, True] and all(p.exists() for p in [*mine, *failed]), (lost, mine, failed)
+    assert len(list(elsewhere.iterdir())) == 2 and len(list((backups / "lost").iterdir())) == 4
+
+    # A second run waits for the first one: it would take the unfinished copy for a leftover.
+    (failing / ".lonca").unlink()
+    unfinished = kept[0].parent / ".other"
+    unfinished.mkdir()
+    run(sys.executable, "-c", code, BIN, root, unfinished)
+    with (h / ".local/state/lonca/lonca-backup.lock").open("a") as first:
+        fcntl.flock(first, fcntl.LOCK_EX)
+        second = subprocess.Popen([BIN / "project-job", "lonca-backup"], env=env, cwd=h)
+        try:
+            second.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+        assert second.poll() is None and unfinished.exists()
+    assert second.wait(timeout=60) == 0 and not unfinished.exists()
 print("tasks import and backup: ok")

@@ -106,6 +106,11 @@ try:
 finally:
     shutil.rmtree(d)
 
+run = lambda conclusion, status="COMPLETED": {"status": status, "conclusion": conclusion}
+for checks, want in (([], None), ([run("SUCCESS"), run("SKIPPED"), {"state": "SUCCESS"}], "passed"), ([run("SUCCESS"), run("", "IN_PROGRESS")], "running"),
+                     ([run("SUCCESS"), {"state": "PENDING"}], "running"), ([run("TIMED_OUT"), run("", "QUEUED")], "failed"), ([{"state": "ERROR"}], "failed")):
+    assert s.ci_state({"statusCheckRollup": checks}) == want, (checks, want)
+
 # the stuck() wiring of lane-watch, run with fakes: a read lane is checked, a hung gh leaves the PR state, the message is redacted
 import subprocess, time, types
 from functools import lru_cache
@@ -164,6 +169,9 @@ try:   # the session log of a lane that merely quotes the words: quiet; one with
     lg.write_text(json.dumps(claude_ok) + "\n" + json.dumps(err) + "\n"); env["stuck"](rec); env["stuck"](rec)
     assert len(sent) == 4 and "provider limit or overload" in sent[-1], sent
     assert literal not in sent[-1] and "withheld" in sent[-1]
+    first = rec["stuck_since"]["limit"]
+    rec["stuck_since"]["limit"] = first - 500; rec["screen_told"]["limit"] = "said before"; env["stuck"](rec); sent.pop()
+    assert rec["stuck_since"]["limit"] == first - 500, rec   # other words about the same stop
     kept = json.loads((STATE_DIR / "provider-limits.json").read_text())   # `lonca doctor` shows the last limit notice per provider
     assert list(kept) == ["claude"] and kept["claude"]["lane"] == "read-x" and "withheld" in kept["claude"]["message"] and literal not in json.dumps(kept), kept
 finally:
@@ -177,13 +185,14 @@ TERM["status"] = "idle"
 gh["hang"] = True
 env["stuck"](rec)
 assert rec["pr_bad"] == aged and len(sent) == 4                          # a hung gh changes nothing
-env["lane_prs"].cache_clear()
+env["branch_prs"].cache_clear()
 gh["hang"] = False
-gh["prs"] = [{"number": 7, "headRefOid": "abc", "state": "OPEN", "isCrossRepository": False,
+gh["prs"] = [{"number": 7, "baseRefName": "main", "headRefOid": "abc", "state": "OPEN", "isCrossRepository": False,
               "mergeable": "CONFLICTING", "statusCheckRollup": []}]
 assert env["lane_prs"](rec["repo"], rec["branch"], rec["base"]) == gh["prs"]   # the READY lookup primes the shared snapshot
 env["stuck"](rec)
 assert gh["reads"] == 2 and len(sent) == 5 and "CONFLICTING" in sent[-1], sent
+assert rec["pr_ci"] == {"head": "abc", "state": None} and rec["stuck_since"] == {"pr": aged["since"]}, rec   # the panel shows how long, not since when it was told
 for status in ("working", None):
     TERM["status"] = status
     env["stuck"](dict(rec, screen_told={}))
@@ -199,6 +208,7 @@ TERM["status"] = "idle"
 rec["pr_bad"]["since"] -= 360
 env["stuck"](rec)
 assert len(sent) == 6 and "CONFLICTING" in sent[-1], sent
+assert rec["stuck_since"]["pr"] == rec["pr_bad"]["since"] != aged["since"], rec   # a new episode, a new clock
 # a lane whose terminal is gone (or not its own) gets no repeated-finding notice, even with three NEEDS_WORK rounds on file
 nd = tempfile.mkdtemp(prefix="stuck-")
 try:

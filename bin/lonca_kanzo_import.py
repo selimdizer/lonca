@@ -32,6 +32,8 @@ def issue_of(card):
 def task_file(card, prefix):
     """(name, text) of the task file for a card; ValueError when the card does not map."""
     number, issue = card["id"], issue_of(card)
+    if type(number) is not int or number < 1:
+        raise ValueError("its number is not a whole number")
     if card["key"] != f"{prefix}#{number}":
         raise ValueError("its key is not the board's name and its number")
     notes = [f"Waits on: {', '.join(map(flat, card['waits_on']))}"] if card.get("waits_on") else []
@@ -39,7 +41,8 @@ def task_file(card, prefix):
         notes.append(f"Images left in Kanzo: {len(card['images'])}")
     title = flat(card["title"])
     text = new_text([("id", card["key"]), ("title", json.dumps(title, ensure_ascii=False)), ("status", "done" if issue else card["status"]),
-                     ("priority", flat(card.get("priority") or "")), ("tags", ", ".join([*map(flat, card.get("tags") or []), *(["owner"] if card.get("human") else [])])),
+                     ("priority", flat(card.get("priority") or "")), ("tags", ", ".join([*map(flat, card.get("tags") or []), *(["owner"] if card.get("human") else []),
+                                         *(["escalated"] if card.get("escalated") else [])])),
                      ("url", flat(card.get("url") or "")), ("created", local(card["created_at"])), ("kanzo", card["created_at"])],
                     "\n\n".join(filter(None, [(card.get("description") or "").strip("\n"), *notes])))
     comments = card.get("comments") or []
@@ -98,38 +101,46 @@ def import_kanzo(root, board, dry):
         raise ValueError("\n".join(["nothing was written; these cards do not map to a task:", *wrong]))
 
     def missing(folders):
-        """The cards without a file. A number that another task has stops the import."""
+        """(the cards without a file, the broken files that have a card's number). A number that another task has stops the import."""
         tasks, broken = load(folders)
-        have = {b["number"] for b in broken}   # listed as broken by `lonca tasks`, and never overwritten
+        have = set()
         by_id = {card["id"]: card for card in cards}
         for task in tasks:
             card = by_id.get(task["number"])
             if card and f"kanzo: {card['created_at']}" not in [row.rstrip() for row in task["lines"][:task["header_end"]]]:
                 raise ValueError(f"nothing was written; {task['path']} has the number of card {card['key']} and is not that card")
             have.add(task["number"])
-        return [card for card in cards if card["id"] not in have]
+        broken = [b for b in broken if b["number"] in by_id and b["number"] not in have]   # never overwritten
+        have |= {b["number"] for b in broken}
+        return [card for card in cards if card["id"] not in have], broken
+
+    def result(verb, new, broken):
+        if broken:
+            print("Broken files with a card's number; the card is not imported. Repair the file, or move it away and import again:")
+            print("\n".join(f"  {flat(str(b['path']))}: {b['error']}" for b in broken))
+        print(f"{verb} {len(new)}, already there {len(cards) - len(new) - len(broken)}" + (f", broken {len(broken)}" if broken else ""))
 
     print(f"{board}: {len(cards)} cards: {len(still_open)} open, {len(cards) - len(still_open)} done")
     for title, rows in (("Open cards that mirror a GitHub issue, archived in done/:", [line(c, f"  {flat(c['url'])}") for c in cards if issue_of(c)]),
+                        ("Escalated cards, tagged `escalated`:", [line(c) for c in cards if c.get("escalated")]),
                         ("Images are not copied:", [line(c, f"  {len(c['images'])} image(s)") for c in cards if c.get("images")])):
         if rows:
             print("\n".join([title, *rows]))
     if dry:
-        new = cards
+        new, broken = cards, []
         if (root / TASKS).is_dir():
             with shelves(root, create=False) as folders:
-                new = missing(folders)
-        print(f"would write {len(new)}, already there {len(cards) - len(new)}")
-        return
+                new, broken = missing(folders)
+        return result("would write", new, broken)
     with shelves(root) as folders:
-        new = missing(folders)
+        new, broken = missing(folders)
         if not (root / TASKS / EXPORT).exists():
             atomic_at(folders[0][0], root / TASKS / EXPORT, raw.encode())
         for card in new:
             name, text = files[card["id"]]
             fd, folder = folders[card["status"] == "done" or issue_of(card) is not None]
             atomic_at(fd, folder / name, text.encode())
-        left = missing(folders)
+        left, _ = missing(folders)
     if left:
         raise ValueError(f"{len(left)} cards have no file after the import: {', '.join(card['key'] for card in left)}")
-    print(f"wrote {len(new)}, already there {len(cards) - len(new)}")
+    result("wrote", new, broken)

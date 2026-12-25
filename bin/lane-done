@@ -61,7 +61,7 @@ def main(argv):
     out = line(rec)
     print("check: " + out)
     waits = len(argv) == 2 and re.match(r"(blocked|question)\b", argv[1].strip(), re.I)
-    if len(argv) == 2:
+    if len(argv) == 2 and not (waits and rec.get("lead")):   # `tell` sets them to waiting once the lead has, or will get, the message
         move_tasks(argv[0], argv[1] if waits else None)
     if len(argv) == 2 and rec.get("lead"):
         # `tell`: waits for a lead in a dialog, queues the message, never types into it

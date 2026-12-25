@@ -208,14 +208,19 @@ def linux_pressure():
             yield Metric(f"{name} PSI {group} (60s)", value, "%", f"health_{kind}_{group}_pct")
 
 
-def sample(tmpdir):
+def memory_use():
+    """(memory, swap) in use, in percent; None for what cannot be read."""
     if sys.platform == "darwin":
-        memory, swap = mac_memory(command("vm_stat") or "", command("sysctl", "-n", "hw.memsize"),
-                                  command("sysctl", "-n", "vm.swapusage"))
+        return mac_memory(command("vm_stat") or "", command("sysctl", "-n", "hw.memsize"), command("sysctl", "-n", "vm.swapusage"))
+    return linux_memory(read_text("/proc/meminfo"))
+
+
+def sample(tmpdir):
+    memory, swap = memory_use()
+    if sys.platform == "darwin":
         pressure = [Metric("I/O latency (max disk)", mac_io(command("iostat", "-od", "-w", "1", "-c", "2") or ""),
                            " ms", "health_io_ms")]
     else:
-        memory, swap = linux_memory(read_text("/proc/meminfo"))
         pressure = linux_pressure()
     cores = os.cpu_count() or 1
     try:

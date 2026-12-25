@@ -11,10 +11,17 @@ lonca init ~/work/shop                    # one repo, or a folder containing sev
 lonca status ~/work/shop                  # includes newly cloned repos and configuration conflicts
 lonca init ~/work/shop                    # pick up new repos
 lonca status                              # all registered projects
+lonca status --json                       # not the settings but the work of this folder's project: open questions, ready PRs, leads, lanes, unread digest and tasks
 lonca remove ~/work/shop
 
 cd ~/work/shop/api && lonca init          # no folder: the project containing this folder, else its git top level, else this folder
 ```
+
+### lonca status --json
+
+`lonca status --json` is for programs. It shows the project of the current folder and nothing of any other. It only reads this machine: the lane records, `hc`, the project's `.lonca` folder, its leads' message inbox, for a project whose board is Kanzo one `kanzo export`, and for the Codex quota the usage numbers in Codex's own session files (never their text). What could not be read is named in `problems`, so an empty list means that there is nothing. A lane's report is given only from the project's run folders or `.lonca`, never through a link.
+
+The owner's Herdr panel reads every project at once. That view is refused when the command, or a process above it, carries an agent's mark in its environment (`LONCA_LANE`, `CLAUDECODE` or `CODEX_*`, except `CODEX_HOME`), and when its terminal is labelled as a lead's or `hc` cannot tell. This guards against mistakes; it is not a boundary. A command that detaches from its parents (`setsid`, `nohup … &`, `(… &)`, `systemd-run`) and has cleared those marks from its own environment is not recognised, and gets every project. On a Mac clearing them is enough, because the processes above are not read there.
 
 ### Agents
 

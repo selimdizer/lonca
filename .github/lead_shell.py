@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
-from lonca_registry import lane_ancestor  # noqa: E402
+from lonca_registry import agent_mark, lane_ancestor  # noqa: E402
 
 # Fork twice and exec sh. Only the detached shell holds the status pipe open.
 LAUNCH = """import os, sys
@@ -19,10 +19,12 @@ os.execvp("sh", ["sh", "-c", '"$@" >"$0" 2>&1; echo $?'] + sys.argv[1:])
 """
 
 
-def lead_shell():
-    if not lane_ancestor() or os.environ.get("LONCA_LEAD_SHELL"):
+def lead_shell(agents=False):
+    """agents=True: the owner's shell, so no agent above either (`lonca status --json --all`)."""
+    marked = agent_mark if agents else lambda name: name == "LONCA_LANE"
+    if not lane_ancestor(marked=marked) or os.environ.get("LONCA_LEAD_SHELL"):
         return
-    env = {k: v for k, v in os.environ.items() if k != "LONCA_LANE"}
+    env = {k: v for k, v in os.environ.items() if not marked(k)}
     env["LONCA_LEAD_SHELL"] = "1"   # the detached run is the one that runs the test
     with tempfile.TemporaryDirectory() as work:
         out = Path(work) / "out"

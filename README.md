@@ -145,7 +145,7 @@ lonca tasks add "Coupon field loses focus" --priority P3 # prints its id, e.g. s
 lonca tasks set shop#45 done --note "dropped: the field is gone"
 ```
 
-Without that setting the board is [Kanzo](https://github.com/emanuele-em/kanzo), whose cards move to *doing*, *review* and *done* the same way.
+Without that setting `lonca tasks add` is refused, and the board is [Kanzo](https://github.com/emanuele-em/kanzo), whose cards move to *doing*, *review* and *done* the same way.
 More, with the Kanzo import and backups: [Tasks and the board](docs/tasks.md).
 
 ### Pages: reports you open in a browser
@@ -173,6 +173,20 @@ lonca excalidraw save flow     # docs/diagrams/flow.excalidraw to edit later, fl
 ```
 
 More: [the canvas](docs/excalidraw.md).
+
+### Several Claude accounts
+
+Sign in to each of your Claude subscriptions once and switch between them; open sessions follow on their next message. Linux only so
+far, and Claude only.
+
+```sh
+lonca account add claude <name>    # sign in once more; the login you have becomes "main"
+lonca account list                 # the accounts and which one is in use
+lonca account use claude <name>    # switch
+```
+
+Using several subscriptions of your own to get past a limit is a grey area in Anthropic's terms. That decision is yours.
+More, with removing an account and Omarchy: [Accounts](docs/accounts.md).
 
 ### Questions for the owner
 
@@ -271,6 +285,7 @@ Keep the checkout at `~/lonca`: briefs and roles read two standards by path, [st
 ```sh
 lonca init ~/work/shop      # one repo, or a folder containing several repos; again to pick up new repos
 lonca status ~/work/shop    # what is active, new repos and conflicts; without a folder: every project
+lonca status --json         # for programs: this folder's project, its questions, PRs, lanes and tasks
 lonca remove ~/work/shop    # restore the project's own settings
 ```
 
@@ -286,6 +301,7 @@ board = "files"      # the work list is `lonca tasks`; default: Kanzo
 wait_for_ci = false  # needed to merge at all in a repo without CI checks
 ```
 
+`lonca status --json` keeps to one project to prevent mistakes; it is [not a boundary](docs/configuration.md#lonca-status---json).
 All keys, agent files, roles and project isolation: [Configuration](docs/configuration.md).
 
 ### Where things are
@@ -299,7 +315,7 @@ All keys, agent files, roles and project isolation: [Configuration](docs/configu
 | Run folders (briefs, reports, evidence) | `~/.cache/ai-runs/<project>/` |
 | Merge log | `~/.local/state/lonca/merge.log` |
 | Per-project deja scope | `~/.local/state/lonca/deja/<project>.json` |
-| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `language`, `page_viewer`, `auto_merge`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `go_cache_floor_hours`, `go_cache_safe_floor_hours`, `gocache` (see `lonca-config --help`) |
+| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `language`, `page_viewer`, `auto_merge`, `account_auto_switch`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `go_cache_floor_hours`, `go_cache_safe_floor_hours`, `gocache` (see `lonca-config --help`) |
 
 ### Commands
 
@@ -308,7 +324,7 @@ All keys, agent files, roles and project isolation: [Configuration](docs/configu
 | Command | What it does |
 |---|---|
 | `lonca lead`, `init`, `status`, `remove`, `migrate` | start a lead; set up, inspect and undo a project |
-| `lonca questions`, `digest`, `tasks`, `inbox`, `stats leads`, `page`, `excalidraw` | what a lead and you keep track of ([Everyday use](#everyday-use)) |
+| `lonca questions`, `digest`, `tasks`, `inbox`, `stats leads`, `page`, `excalidraw`, `account` | what a lead and you keep track of ([Everyday use](#everyday-use)) |
 | `lonca doctor` | a read-only check of the installation, with one fix line per problem |
 | `lonca cleanup-merged`, `lonca prune-plugins`, `ai-cleanup` | [clean up](docs/maintenance.md#worktree-cleanup) worktrees, temp folders and plugin records |
 | `lonca redact` | [remove a secret](docs/guards.md#secrets-in-lane-reports-and-diffs) from a report or transcript |
@@ -368,6 +384,25 @@ More: [Lane environment](docs/guards.md#lane-environment).
 - **Lonca: start a lead here** opens a new tab running the lead in the focused folder.
 - **Lonca: lanes** is a popup listing every lane with its agent, state, card and report.
 - **Lonca: set up** runs the installer.
+
+## Panel in the Herdr app
+
+The Herdr desktop app (0.1.21 or later) can keep a Lonca panel on its right side: what waits for you, the lanes and tasks of every
+project, new digest items, quotas and the state of the machine. It only shows and opens; it cannot answer, merge or start anything.
+It shows **every** project on your machines, so think of that before you share your screen.
+
+Install it on the computer where the app runs, with the app open:
+
+```sh
+# Lonca on this computer
+git -C ~/lonca fetch -q && git -C ~/lonca show origin/main:herdr/panel.sh | sh -s -- install
+# or Lonca on a server
+ssh server 'cd lonca && git fetch -q && git show origin/main:herdr/panel.sh' | sh -s -- install server
+# optional; lonca-light for the light appearance
+herdr-app do app.theme '{"name":"lonca-dark"}'
+```
+
+The same line updates it, and with `remove` in place of `install` (or of `install server`) removes it. More: [Panel](docs/panel.md).
 
 ## Troubleshooting
 
