@@ -488,6 +488,11 @@ assert [refused in out for out in outs] == [True, False, False] and "no /proc" i
 assert (home / ".cache/ai-runs/setup/lane-watch.log").read_text().count(refused) == 1
 assert not killed(lane.name) and not lane.state.get("paused"), lane.state
 del env["PYTHONPATH"]
+put(LEAD)   # its terminal is gone: the closer that DONE started ends, before the home it writes to does
+end = time.time() + 20
+while subprocess.run(["pgrep", "-f", f"lane-pause close-done {lane.id}"], capture_output=True).returncode == 0:
+    assert time.time() < end, "the closer still runs"
+    time.sleep(0.1)
 
 # without /proc a Claude lane's jobs come from ps: a helper of the agent is none, what its tool shell runs is one
 agent = subprocess.Popen([sys.executable, "-c", """import subprocess, sys
