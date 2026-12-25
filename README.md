@@ -787,6 +787,32 @@ In a Claude Code session with the Lonca plugin, the messages that Lonca's tools 
 - **Lonca: lanes** is a popup listing every lane with its agent, state, card and report.
 - **Lonca: set up** runs the installer.
 
+## Panel in the Herdr app
+
+The Herdr desktop app (0.1.21 or later) can keep a Lonca panel on its right side. From top to bottom it shows:
+
+- **Waits for you**: open questions, PRs whose checks passed, and tasks or cards that wait for you. The app's icon carries their number.
+- **Lanes** per project: the lead, and each lane with its task, model and state. Herdr reports working and "needs you" at once; the rest is read every minute.
+- **Tasks** per project, from its Markdown tasks or its Kanzo board. Click a project to open its list.
+- **New for you**: the digest items the lead has not told you yet. The panel does not mark them as told.
+- The machine's disk, load and memory, and above them any source that could not be read.
+
+It only shows and opens: a click goes to a lead's or a lane's terminal, or opens a report. It cannot answer a question, merge or start anything.
+It follows `language` in `~/.config/lonca/config.toml` (English and Turkish). While the window is hidden it reads nothing.
+
+It is a Herdr mod, so install it on the computer where the app runs; Lonca may run there or on any machine you added to Herdr, in `~/lonca`:
+
+```sh
+cp -R ~/lonca/herdr/app/. ~/.config/herdr-app/                  # Lonca on this computer
+scp -r 'server:lonca/herdr/app/*' ~/.config/herdr-app/          # or Lonca on a server
+herdr-app do layout.clone '{"name":"main","as":"lonca"}'        # Herdr adds panels to your own layouts only, not to the ones it ships
+herdr-app do app.theme '{"name":"lonca-dark"}'                  # optional; lonca-light for the light appearance
+```
+
+Run the first line again after an update of Lonca; the app picks the change up by itself. To remove the panel, delete `mods/lonca` and
+`themes/lonca-*.json` there and choose another layout. The app has no web view, so the panel is drawn with the app's own elements. The Herdr TUI
+does not show it.
+
 ## Uninstall
 
 ```sh
