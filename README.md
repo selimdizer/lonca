@@ -148,6 +148,19 @@ lonca tasks set shop#45 done --note "dropped: the field is gone"
 Without that setting the board is [Kanzo](https://github.com/emanuele-em/kanzo), whose cards move to *doing*, *review* and *done* the same way.
 More, with the Kanzo import and backups: [Tasks and the board](docs/tasks.md).
 
+### Pages: reports you open in a browser
+
+`lonca page` turns an agent's Markdown into a report you look at: tables you can sort, screenshots, sections that fold, light and
+dark. It is one file in the project, and nothing is uploaded.
+
+```sh
+lonca page new load-test --body-file report.md   # <project root>/.lonca/pages/load-test.html
+lonca page list                                  # the project's pages, newest first
+lonca page open load-test                        # or a file; the lead or you, not a lane
+```
+
+When the agents run on another computer, set `page_viewer` so that `open` shows the page on yours. More: [Pages](docs/pages.md).
+
 ### A drawing canvas for you and the agents
 
 A local [Excalidraw](https://excalidraw.com) canvas that agents draw on and that you edit in the browser at the same time. It is
@@ -286,7 +299,7 @@ All keys, agent files, roles and project isolation: [Configuration](docs/configu
 | Run folders (briefs, reports, evidence) | `~/.cache/ai-runs/<project>/` |
 | Merge log | `~/.local/state/lonca/merge.log` |
 | Per-project deja scope | `~/.local/state/lonca/deja/<project>.json` |
-| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `language`, `auto_merge`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `go_cache_floor_hours`, `go_cache_safe_floor_hours`, `gocache` (see `lonca-config --help`) |
+| Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `language`, `page_viewer`, `auto_merge`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `go_cache_floor_hours`, `go_cache_safe_floor_hours`, `gocache` (see `lonca-config --help`) |
 
 ### Commands
 
@@ -295,7 +308,7 @@ All keys, agent files, roles and project isolation: [Configuration](docs/configu
 | Command | What it does |
 |---|---|
 | `lonca lead`, `init`, `status`, `remove`, `migrate` | start a lead; set up, inspect and undo a project |
-| `lonca questions`, `digest`, `tasks`, `inbox`, `stats leads`, `excalidraw` | what a lead and you keep track of ([Everyday use](#everyday-use)) |
+| `lonca questions`, `digest`, `tasks`, `inbox`, `stats leads`, `page`, `excalidraw` | what a lead and you keep track of ([Everyday use](#everyday-use)) |
 | `lonca doctor` | a read-only check of the installation, with one fix line per problem |
 | `lonca cleanup-merged`, `lonca prune-plugins`, `ai-cleanup` | [clean up](docs/maintenance.md#worktree-cleanup) worktrees, temp folders and plugin records |
 | `lonca redact` | [remove a secret](docs/guards.md#secrets-in-lane-reports-and-diffs) from a report or transcript |
