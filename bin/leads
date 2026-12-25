@@ -16,7 +16,7 @@ an entry in ~/.local/state/lonca/notices/<project>.log, no message typed into th
 tell) for a notice that needs action. `leads --done <id> [--notice "<text>"]` closes it in place (start and end are one
 entry). `leads --notices` prints the entries of the project of the current folder (SessionStart shows them); entries
 older than 7 days go. Lanes cannot send notices.
-`leads --json` prints the same rows as a JSON list (lane-watch uses it to find a project's current lead).
+`leads --json` prints the same rows as a JSON list, with the project's root and the terminal's creation time (lane-watch uses it to find a project's current lead).
 """
 import json, os, re, shutil, subprocess, sys, time
 
@@ -128,9 +128,11 @@ try:
     ls = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, env=env)
 except FileNotFoundError:
     sys.exit("leads: herdr-core (hc) is not installed")
+if "--json" in cli and ls.returncode:   # a program that reads this must not take a silent hc for "no leads"
+    sys.exit(f"leads: hc did not answer: {ls.stderr.strip()}")
 terms = json.loads(ls.stdout).get("terminals", []) if ls.returncode == 0 and ls.stdout.strip() else []
 me = "" if health_sender else os.environ.get("HC_TERMINAL_ID", "")
-rows, roots, unresolved = [], {}, set()
+rows, roots, found, unresolved = [], {}, {}, set()
 for t in terms:
     agent = t.get("agent") or ""
     if t.get("state") != "live" or agent in ("", "sh", "bash", "zsh", "fish"):
@@ -155,6 +157,7 @@ for t in terms:
     st = st.get("state") if isinstance(st, dict) else st
     doing = (labels.get("lonca.does") or msg or "-")[:60]
     roots[proj] = p.stdout.split("\t")[1].strip() if p.returncode == 0 and "\t" in p.stdout else ""
+    found[t["address"]] = {"root": roots[proj] or None, "created_ms": info.get("created_ms")}
     rows.append((proj, t["address"] + (" (you)" if t["address"] == me else ""),
                  agent, role, st or "-", doing, t.get("where") or "-", cwd))
 args = cli
@@ -329,7 +332,7 @@ if "--ask" in args or "--ask-file" in args:
     sys.exit(0 if sent else 1)
 if "--json" in args:
     keys = ("project", "address", "agent", "role", "status", "doing", "where", "folder")
-    print(json.dumps([dict(zip(keys, (r[0], r[1].removesuffix(" (you)")) + r[2:])) for r in sorted(rows)]))
+    print(json.dumps([{**dict(zip(keys, (r[0], address) + r[2:])), **found[address]} for r in sorted(rows) for address in [r[1].removesuffix(" (you)")]]))
     sys.exit(0)
 if not rows:
     print("No open agent sessions.")

@@ -1600,6 +1600,8 @@ finally:
             state["pr_bad"]["since"] -= 300
             pr_state.write_text(json.dumps(state))
             assert "CONFLICTING" in run(BIN / "lane-watch")
+            kept = json.loads(pr_state.read_text())   # what `lanes --json` shows of it
+            assert kept["pr_ci"] == {"head": "abc", "state": None} and kept["stuck_since"] == {"pr": state["pr_bad"]["since"]}, kept
             assert "CONFLICTING" not in run(BIN / "lane-watch")
         finally:
             gh.write_text(saved_gh)

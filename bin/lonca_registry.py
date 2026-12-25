@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import types
+from urllib.parse import urlsplit
 
 HOME = Path.home().resolve()
 WORKTREE_ROOT = (HOME / ".herdr/worktrees").resolve()
@@ -40,13 +41,14 @@ HARNESS_CACHE = {(".codex", "cache"), (".omp", "cache"), (".omp", "agent", "cach
 LOCAL_DATA = re.compile(r"^\.env|\.db$|\.sqlite|\.pem$|\.key$", re.IGNORECASE)
 
 
-def lane_above(proc=Path("/proc"), pid=None):
-    """LONCA_LANE of the nearest process above `pid` (default: our parent) that has it, None without one: a lane that unset it
-    (`env -i`) is still inside one. `proc` is the /proc to read (tests pass a fake tree).
+def lane_above(proc=Path("/proc"), pid=None, marked=lambda name: name == "LONCA_LANE"):
+    """LONCA_LANE (or another name `marked` accepts) of the nearest process above `pid` (default: our parent) that has it, None without one:
+    a lane that unset it (`env -i`) is still inside one. `proc` is the /proc to read (tests pass a fake tree).
     An ancestor of ours whose environment we may not read cannot be ruled out, so it counts as a lane without a name (""); the one exception is
     the top of the chain, a process whose parent is pid 1 (`systemd --user`: not dumpable, so never readable). Entries of
     other users are not ours and are skipped. None where there is no /proc (macOS).
-    This stops mistakes, not a determined agent: reparenting (setsid, nohup &, a double fork) escapes it.
+    This stops mistakes, not a determined agent: a process that left its parents (setsid, nohup &, a double fork, systemd-run) and no
+    longer carries the name itself is not recognised. The README says so ("lonca status --json"); keep the two in line.
     shortcut: a Mac lane that unsets LONCA_LANE is not recognised, until the walk is done there with ps."""
     pid = os.getppid() if pid is None else pid
     for _ in range(256):   # deeper than any real tree; also ends a cyclic fake one
@@ -59,8 +61,9 @@ def lane_above(proc=Path("/proc"), pid=None):
             return None   # gone meanwhile
         try:
             for variable in (entry / "environ").read_bytes().split(b"\0"):
-                if variable.startswith(b"LONCA_LANE="):
-                    return os.fsdecode(variable.partition(b"=")[2])
+                name, is_set, value = variable.partition(b"=")
+                if is_set and marked(os.fsdecode(name)):
+                    return os.fsdecode(value)
         except PermissionError:
             if parent > 1 and entry.stat().st_uid == os.getuid():
                 return ""   # ours and unreadable, below the top: cannot tell
@@ -70,12 +73,27 @@ def lane_above(proc=Path("/proc"), pid=None):
     return None
 
 
-def lane_ancestor(proc=Path("/proc"), pid=None):
-    return lane_above(proc, pid) is not None
+def lane_ancestor(proc=Path("/proc"), pid=None, **marked):
+    return lane_above(proc, pid, **marked) is not None
 
 
 def in_lane():
     return bool(os.environ.get("LONCA_LANE")) or lane_ancestor()
+
+
+def agent_mark(name):
+    """A variable an agent's session gives its commands. CODEX_HOME is a person's own setting, so it says nothing."""
+    return name in ("LONCA_LANE", "CLAUDECODE") or name.startswith("CODEX_") and name != "CODEX_HOME"
+
+
+def in_agent():
+    """True inside an agent's session or a lead's terminal; also when hc cannot tell what the terminal is. For what only the owner may ask.
+    A guard against mistakes, with the limits of lane_ancestor."""
+    if any(agent_mark(name) and value for name, value in os.environ.items()) or lane_ancestor(marked=agent_mark):
+        return True
+    me = os.environ.get("HC_TERMINAL_ID")
+    term, known = hc_term(me) if me else ({}, True)
+    return not known or (term.get("labels") or {}).get("lonca.role") == "lead"
 
 
 def own_lane():
@@ -189,11 +207,21 @@ def identity(path):
     return [st.st_dev, st.st_ino]
 
 
-def registered():
+def registered(damaged=None):
+    """{root: record} of the registered projects. A damaged record raises, so nobody who deletes takes its project for gone; a caller that
+    only shows passes a list, which gets the record's file name and what is wrong."""
     result = {}
     for record in REGISTRY.glob("*.json"):
-        data = json.loads(record.read_bytes())
-        root = Path(data["root"])
+        try:
+            data = json.loads(record.read_bytes())
+            root = Path(data["root"])
+            if damaged is not None and not isinstance(data["repos"], dict):
+                raise ValueError("repos is not a table")
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            if damaged is None:
+                raise
+            damaged.append((record.name, f"{type(error).__name__}: {error}"))
+            continue
         if root.resolve() == root and record.stem == key(root) and any(
             (root / marker).is_file() for marker in PROJECT_MARKERS
         ):
@@ -219,6 +247,20 @@ def files_board(root):
     return proc.returncode == 0 and proc.stdout.strip() == "files"
 
 
+def origin_of(path, run):
+    """(host, owner/name) of a checkout's origin remote, lowercased; None when it has none or an odd one. `run` is the caller's
+    way to run a command: it holds the time limit and says so when git does not answer."""
+    url = run("git", "-C", path, "remote", "get-url", "origin").stdout.strip()
+    if "://" not in url:
+        match = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(.+)", url)
+        if not match:
+            return None
+        url = f"ssh://{match[1]}/{match[2]}"
+    parsed = urlsplit(url)
+    full_name = parsed.path.strip("/").removesuffix(".git").lower()
+    return (parsed.hostname.lower(), full_name) if parsed.hostname and full_name.count("/") == 1 else None
+
+
 def save(path, data, *, sync=False):
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent)
@@ -236,9 +278,10 @@ def save(path, data, *, sync=False):
 
 def read_state(path):
     try:
-        return json.loads(path.read_bytes())
+        state = json.loads(path.read_bytes())
     except (OSError, ValueError):
         return {}
+    return state if isinstance(state, dict) else {}
 
 
 @contextlib.contextmanager
