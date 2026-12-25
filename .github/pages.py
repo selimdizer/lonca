@@ -186,6 +186,18 @@ if x; then
     assert "not a Lonca page" in page("open", "long", ok=False) and "not a Lonca page" in page("list") and time.monotonic() - started < 4
     path_.unlink()
     assert "2 MB" in page("new", "huge", "--title", "t", "--body-file", "-", body="word " * 420_000, ok=False)
+    # A text over the limit is refused after 2 MB of it: a log of any size, from a file or a pipe, does not fill the memory.
+    log = root / "big.log"
+    with log.open("wb") as file:
+        file.truncate(600 * 1024 * 1024)
+    for source, stdin in ((log, "/dev/null"), ("-", log)):
+        with open(stdin, "rb") as file:
+            p = subprocess.run(["sh", "-c", 'ulimit -v 400000; exec "$@"', "sh", sys.executable, LONCA, "page", "new", "huge", "--title", "t", "--body-file", source],
+                               stdin=file, capture_output=True, text=True, cwd=root, env=env)
+        assert p.returncode == 2 and "2 MB" in p.stderr and "Traceback" not in p.stderr, (source, p.returncode, p.stderr[-300:])
+    log.unlink()
+    new("full", "ş" * (1024 * 1024), "--title", "t")[0].unlink()   # exactly 2 MB
+    assert "2 MB" in page("new", "over", "--title", "t", "--body-file", "-", body="ş" * (1024 * 1024) + "x", ok=False)
 
     # Pictures: only real ones, embedded; the path counts from the Markdown file. Anything else stays text, with a warning.
     run = h / ".cache/ai-runs/shop"

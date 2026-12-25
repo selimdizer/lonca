@@ -33,7 +33,7 @@ PAGES = ".lonca/pages"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")   # a viewer command may hand it to another shell (ssh)
 DEEPEST = 20   # blocks inside blocks; deeper ones show as text
 MB = 1024 * 1024
-LARGEST, TOGETHER, LONGEST = 10 * MB, 50 * MB, 2 * MB   # one picture, all pictures of a page, the Markdown in characters
+LARGEST, TOGETHER, LONGEST = 10 * MB, 50 * MB, 2 * MB   # one picture, all pictures of a page, the Markdown
 PICTURES = {"png": rb"\x89PNG\r\n\x1a\n", "jpeg": rb"\xff\xd8\xff", "gif": rb"GIF8[79]a", "webp": rb"RIFF....WEBP"}
 KINDS = ("note", "tip", "important", "warning", "caution")
 
@@ -390,10 +390,7 @@ def replaceable(parser, path, data):
 
 
 def new(parser, args):
-    text = text_of(parser, args.body_file)
-    if len(text) > LONGEST:
-        parser.error(f"the Markdown has {len(text) / MB:.1f} MB, at most {LONGEST // MB} MB: keep long logs in a file and name its path")
-    text = clean(text.replace("\r\n", "\n").expandtabs(4))
+    text = clean(text_of(parser, args.body_file, LONGEST).replace("\r\n", "\n").expandtabs(4))
     lines = text.split("\n")
     first = next((i for i, line in enumerate(lines) if line.strip()), 0)
     heading = HEADING.fullmatch(lines[first])

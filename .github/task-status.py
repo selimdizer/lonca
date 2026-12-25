@@ -522,6 +522,16 @@ for tag, later, then in (("deps", 41, "todo"), ("deps-again", 40, "done")):
     lane.merge(later)
     assert status(old) == then, (later, logged(old))
 
+# the lane's own PR, which lane-watch's list missed before it settled the lane, still moves the task
+missed = add()
+lane = Lane("missed", f"Task: {missed}")
+lane.pr(44)
+watch()
+lane.stop()
+lane.saves(closed=True, task_settled=True)
+lane.merge(44)
+assert status(missed) == "done", logged(missed)
+
 # two commands see the lane's new PR at the same time: one line in the log
 twice = add()
 lane = Lane("twice", f"Task: {twice}")
@@ -535,6 +545,12 @@ file_of(twice).write_text(file_of(twice).read_text().replace("url: https://githu
 lane.saves(task_pr="")
 run(*status_code("s.pr_opened(rec, sys.argv[2])", lane.record(), "https://github.com/own/shop/pull/42"))
 assert logged(twice)[1:] == [f"lane {lane.name}: review, PR 42"], logged(twice)
+# a PR with the same number in another repository of the project is another PR
+api = Lane("twice-api", f"Part of: {twice}")
+tasks("set", twice, "review")
+file_of(twice).write_text(file_of(twice).read_text().rstrip("\n") + f"\n- 2026-12-25 10:00 lane {lane.name}: review, PR 42\n")
+run(*status_code("s.pr_opened(rec, sys.argv[2])", api.record(), "https://github.com/own/api/pull/42"))
+assert logged(twice)[-1] == f"lane {api.name}: review, PR 42", logged(twice)
 # merged while GitHub's older answer is on its way to lane-watch: it is not in review again, also not after an answer
 late = add()
 lane = Lane("late", f"Part of: {late}")

@@ -112,8 +112,8 @@ def pr_opened(rec, url, asks=False):
         fields = {"url": url} if not task["url"] or "/pull/" in task["url"] else {}   # a link to something else is the owner's
         if url in task["unmerged"]:   # reopened on GitHub
             fields["unmerged"] = " ".join(u for u in task["unmerged"] if u != url)
-        # the log says it where `url` is the owner's link, and another command may have written it since `again` was read
-        seen = again or task["url"] == url or (task["last"] or "").endswith(f": review, {pull(url)}")
+        # the log says it where `url` is the owner's link (with the lane, as another repository can have the same number), and another command may have written it since `again` was read
+        seen = again or task["url"] == url or (task["last"] or "").endswith(f" lane {rec['name']}: review, {pull(url)}")
         if asks and task["status"] == "waiting" or task["status"] == "review" and seen:
             return None, "", fields
         return "review", pull(url), fields
@@ -234,11 +234,12 @@ def follow(rec, prs):
 
 def merged(repo, branch, url):
     """merge-pr merged this PR. A lane whose tasks are settled (closed, and none of its PRs open) is over: another PR on a branch of
-    that name is not its work."""
+    that name is not its work. The PR its tasks are in review for is, also when GitHub's list missed it."""
     common = subprocess.run(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
     for _, rec in records(registered()):
         if rec["repo"] == str(Path(common).parent) and rec["branch"] == branch:
-            pr_ended(rec, url, reopened_only=state_of(rec).get("task_settled") is True)
+            seen = state_of(rec)
+            pr_ended(rec, url, reopened_only=seen.get("task_settled") is True and seen.get("task_pr") != url)
 
 
 def main(action, *args):

@@ -142,8 +142,8 @@ def go_cache_trim(say, dry, *, cache_only=False):
     except (FileNotFoundError, NotADirectoryError):
         say(f"Go build cache not trimmed: {raw!r} ({'gocache config key' if configured else 'go env GOCACHE'}) is not an existing Go cache")
         return "none"
-    except OSError as error:
-        say(f"Go build cache not trimmed: cannot open {raw}: {error}")
+    except (OSError, ValueError) as error:   # ValueError: a NUL in the path
+        say(f"Go build cache not trimmed: cannot open {raw!r}: {error}")
         return "error"
     try:
         lock = nullcontext(True) if dry else state_lock(STATE / "go-cache.json", blocking=False)
