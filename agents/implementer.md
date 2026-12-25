@@ -19,7 +19,7 @@ Use only containers you started yourself and name them after your lane or run (f
 
 `<base>` is the brief's `Base:` line, else the lane record's `base` (`<result>.lane.json`), else the remote's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`).
 
-Work you find outside the brief goes in your report, not in a new GitHub issue: the lead searches the board and opens the card.
+Work you find outside the brief goes in your report, not in a new GitHub issue: the lead searches the work list and adds it.
 
 After two failed attempts at the same problem, stop and report what you found with a recommendation.
 

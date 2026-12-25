@@ -17,7 +17,9 @@ head, as the tier asks (default medium): verify PASS, review SHIP and a security
 (for low the security result may come from the scanners alone); PERF: OK required for high, and for medium whenever a
 PERF line exists (perf runs on hot paths); low ignores PERF. At high the security result must also be CLEAN or
 FINDINGS (n), highest: LOW with the cards in its note, at least n distinct (case-insensitive) <project>#<number>:
-`SECURITY: FINDINGS (2), highest: LOW (lonca#12, lonca#13)`; cards elsewhere in the text do not count. MEDIUM at high needs the owner's approval.
+`SECURITY: FINDINGS (2), highest: LOW (lonca#12, lonca#13)`; cards elsewhere in the text do not count. In a project with
+`board = "files"` (found through -R, else the lane record) they must be n tasks that exist in .lonca/tasks/, open or closed; for a
+Kanzo card, and when the project is unknown, only the syntax is checked. MEDIUM at high needs the owner's approval.
 
 Files (written by the lead from each checker's own result; verdict words ignore case, PERF and SECURITY allow
 parenthesized notes free of verdict words):
@@ -31,7 +33,10 @@ When -R, --base and --pr are given, the first parent of a locally verified clean
 
 """
 import argparse, json, os, re, subprocess, sys
+from pathlib import Path
 from uuid import uuid4
+
+BIN = os.path.dirname(os.path.realpath(__file__))
 
 KINDS = {
     "verify": {"VERDICT": ("PASS", "NEEDS_WORK"), "PERF": ("OK", "REGRESSION", "RISK")},
@@ -245,6 +250,44 @@ def clean_base_merge(repo, base, pr, head, stale):
         git("update-ref", "-d", base_ref)
 
 
+def lane_repo(run, lane):
+    try:
+        with open(os.path.join(run, f"{lane}.result.md.lane.json")) as f:
+            return json.load(f)["repo"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def files_project(repo):
+    """The root of the repo's project when its work list is `lonca tasks` (`board = "files"`), else None."""
+    if not repo:
+        return None
+    def ask(*args):
+        p = subprocess.run([os.path.join(BIN, "lonca-project"), *args, repo], capture_output=True, text=True)
+        if p.returncode:
+            sys.exit(f"merge-evidence: cannot read the project of {repo}: {p.stderr.strip()}")
+        return p.stdout.rstrip("\n")
+    return Path(ask().split("\t")[1]) if ask("--board") == "files" else None
+
+
+def existing_tasks(root, refs):
+    """(how many different tasks of the project the ids name, why each other id names none)."""
+    from lonca_tasks import TASKS, find, shelves
+    if not (root / TASKS).is_dir():
+        return 0, []
+    found, missing = set(), []
+    try:
+        with shelves(root, create=False) as folders:
+            for ref in refs:
+                try:
+                    found.add(find(folders, ref)["path"])
+                except ValueError as error:
+                    missing.append(str(error))
+    except (OSError, ValueError) as error:
+        sys.exit(f"merge-evidence: cannot read the tasks of {root}: {error}")
+    return len(found), missing
+
+
 if len(sys.argv) > 3 and sys.argv[3] in KINDS:
     if {"-h", "--help"} & set(sys.argv[1:]):
         print(__doc__.strip()); sys.exit(0)
@@ -273,7 +316,13 @@ if tier == "high":
     if "highest: LOW" in value:
         count = int(re.search(r"\((\d+)\)", value)[1])
         cards = {c.casefold() for c in re.findall(r"(?<![\w.-])[A-Za-z][\w.-]*#\d+\b", note)}   # syntax only: lonca#12 and lonca#012 differ
-        if len(cards) < count:
+        root = files_project(args.repo or lane_repo(run, lane))
+        if root:
+            found, missing = existing_tasks(root, sorted(cards))
+            if found < count:
+                sys.exit(f"{name}: '{line}': at tier high each LOW finding needs a task in {root}/.lonca/tasks, named in the result line's note; "
+                         f"{count} findings, {found} distinct tasks found" + "".join(f"; {why}" for why in missing))
+        elif len(cards) < count:
             sys.exit(f"{name}: '{line}': at tier high each LOW finding needs its card in the result line's note, "
                      f"`SECURITY: FINDINGS ({count}), highest: LOW (<project>#<number>, ...)`; {count} findings, {len(cards)} distinct cards found")
 stale = [item for item in results if item and not head.startswith(item[2])]
