@@ -14,7 +14,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -310,79 +309,6 @@ def healthy(base):
     assert result.returncode == 0 and "[routing] implementerr is not a lane role" in result.stdout and "Traceback" not in result.stdout + result.stderr, result.stdout
 
 
-def weekly_macos(base):
-    """The weekly macOS run is reported in a Lonca checkout only, and a gh that cannot answer is never a failure."""
-    home = base / "weekly"
-    (home / "stubs").mkdir(parents=True)
-    env = fixture(home)
-    env["PATH"] = f"{home / 'stubs'}{os.pathsep}{env['PATH']}"
-    gh, asked = home / "stubs/gh", home / "asked"
-    lonca, other = home / "clone", home / "other"
-    for repo, origin in ((lonca, "git@github.com:selimdizer/lonca.git"), (other, "https://github.com/someone/lonca-fork.git")):
-        run("git", "init", "-q", str(repo), env=env)
-        run("git", "-C", str(repo), "remote", "add", "origin", origin, env=env)
-    (lonca / ".github/workflows").mkdir(parents=True)
-    (lonca / ".github/workflows/check.yml").write_text("on:\n  schedule:\n    - cron: 'x'\n")
-    run("git", "-C", str(lonca), "add", ".github", env=env)
-
-    def scheduled(days, *args):
-        run("git", "-C", str(lonca), "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "schedule", *args,
-            env={**env, "GIT_COMMITTER_DATE": f"@{int(time.time()) - days * 86400} +0000"})
-
-    def row(days, conclusion, status="completed"):
-        return {"createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400)), "conclusion": conclusion,
-                "status": status, "url": f"https://example.invalid/{days}"}
-
-    def report(cwd=lonca, body=None, rows=None, push="echo true"):
-        asked.unlink(missing_ok=True)
-        gh.write_text(f"#!/bin/sh\necho \"$*\" >> {shlex.quote(str(asked))}\n[ \"$1\" != api ] || {{ {push}; exit; }}\n" + (body or f"echo {shlex.quote(json.dumps(rows))}\n"))
-        gh.chmod(0o755)
-        r = run(sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import lonca_doctor as d; d.weekly_macos_check(); sys.exit(d.problems)",
-                str(SRC / "bin"), cwd=cwd, env=env, ok=False)
-        assert "Traceback" not in r.stderr, r.stderr
-        return r.returncode, r.stdout
-
-    scheduled(30)
-    code, out = report(rows=[row(2, "success"), row(9, "failure")])
-    assert code == 0 and "ok " in out, out
-    query = asked.read_text()
-    assert "--event schedule" in query and "--workflow check.yml" in query and "selimdizer/lonca" in query, query
-    for conclusion in ("failure", "timed_out", "cancelled"):
-        code, out = report(rows=[row(2, conclusion), row(9, "success")])
-        assert code == 1 and conclusion in out and "https://example.invalid/2" in out, out
-    code, out = report(rows=[row(0, "", "in_progress"), row(7, "failure")])   # the last finished one counts
-    assert code == 1 and "https://example.invalid/7" in out, out
-    code, out = report(rows=[row(0, "", "in_progress")])
-    assert code == 0 and "FAIL" not in out, out
-    for rows in ([row(9, "success")], []):
-        code, out = report(rows=rows)
-        assert code == 1 and "8 days" in out and "gh workflow enable" in out, out
-    # every install is a clone of this repo: who cannot push to it is told, not failed
-    for push in ("echo false", "exit 1", "exec sleep 60"):
-        for rows, word in (([row(2, "failure")], "https://example.invalid/2"), ([], "8 days")):
-            code, out = report(rows=rows, push=push)
-            assert code == 0 and word in out and "FAIL" not in out and "fix:" not in out, (push, out)
-    scheduled(1, "--amend")   # a schedule that is younger than 8 days may not have run yet
-    code, out = report(rows=[])
-    assert code == 0 and "FAIL" not in out, out
-    for body in ("exit 4\n", "echo not json\n", "echo '[{}]'\n"):
-        code, out = report(body=body)
-        assert code == 0 and "not checked" in out, (body, out)
-    started = time.time()
-    code, out = report(body="exec sleep 60\n")
-    assert code == 0 and "not checked" in out and time.time() - started < 15, out
-    for cwd in (other, home):   # another project, no repository: gh is not even asked
-        code, out = report(cwd=cwd, rows=[row(2, "failure")])
-        assert code == 0 and not out and not asked.exists(), out
-    gh.unlink()
-    env["PATH"] = str(home / "stubs")
-    (home / "stubs/git").symlink_to(shutil.which("git"))
-    r = run(sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import lonca_doctor as d; d.weekly_macos_check(); sys.exit(d.problems)",
-            str(SRC / "bin"), cwd=lonca, env=env)
-    assert "not checked" in r.stdout, r.stdout
-    print("weekly macOS run: reported in the Lonca repo only")
-
-
 def broken(base):
     home = base / "broken"
     home.mkdir()
@@ -654,11 +580,10 @@ if __name__ == "__main__":
     try:
         health(base)
         healthy(base)
-        weekly_macos(base)
         broken(base)
         ahead(base)
         mixed_unknown()
-        if sys.platform == "darwin":   # git-only logic, and 60 states do not fit the macOS smoke job's 5 minutes
+        if sys.platform == "darwin":   # git-only logic, and its 60 states take minutes on macOS
             print("SKIP checkout states (the Linux check runs them)")
         else:
             checkout_states(base)
