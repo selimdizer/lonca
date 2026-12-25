@@ -18,6 +18,7 @@ from lonca_disk import btrfs_warning
 from lonca_legacy import Legacy
 from lonca_plugins import forget as forget_plugins
 from lonca_task_status import began, tasks_of
+from lonca_lane_archive import archive
 from lonca_registry import DEFAULT_TMPDIR, RUN_ROOT, STATE, registered, records, resources, identity, names, forget_resource, remember
 from lonca_registry import read_state, save, state_lock, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
@@ -547,7 +548,7 @@ def prune_records():
     """Remove the records of lanes that are over: nothing of the lane is left on this machine, its lead knows, and its PR merged or was
     closed, or it never had one. A lane that can still be resumed stays (an open PR; paused without a PR of its own that ended), and so
     does one whose task or containers still need the record. A checker's copy goes with its lane. What cannot be answered keeps the
-    record. The report stays: its run folder ends in the sweep below.
+    record. The record goes to the project's archive first (lonca_lane_archive.py). The report stays: its run folder ends in the sweep below.
     shortcut: prs_for_repo reads the newest 3000 PRs, page through them when a lane's PR can stay open for longer than that."""
     terminals, known = hc_terminals()
     if not known:
@@ -559,7 +560,7 @@ def prune_records():
 
     def over(rec, state):
         report = os.stat(rec["result"]) if os.path.exists(rec["result"]) else None
-        times = [rec.get("started", 0), *(state.get(k) or 0 for k in ("closed_at", "resumed_at", "resuming_at", "round_at")), report.st_mtime if report else 0]
+        times = [rec.get("started", 0), *(state.get(k) or 0 for k in ("closed_at", "resumed_at", "resuming_at", "round_at", "restored_at")), report.st_mtime if report else 0]
         if (rec["name"] in running or max(times) > limit or os.path.lexists(rec["temp"])
                 or rec["worktree"] != rec["repo"] and os.path.lexists(rec["worktree"])):
             return False
@@ -600,14 +601,15 @@ def prune_records():
             with state_lock(watch):
                 if read_state(watch) != state:
                     continue   # resumed or closed meanwhile: look again next run
+                archive(rec["project"], file, rec)
                 remember(rec["project"], "run", file.parent)
                 file.unlink()
                 forget_resource(rec["project"], "lane", file)
                 forget_resource(rec["project"], "watch", rec["temp"])
-        except OSError as error:
-            say(f"could not remove lane record {file}: {error}")
+        except (OSError, ValueError) as error:
+            say(f"lane record {file} kept, it could not be archived and removed: {error}")
             continue
-        say(f"removed lane record {file}")
+        say(f"removed lane record {file} (archived)")
 
 
 prune_records()
@@ -624,6 +626,13 @@ for folder, members in runs.items():
             or set(folder.glob("*.lane.json")) != {Path(rec["result"] + ".lane.json") for rec in members}):
         continue
     if safe_to_sweep(folder, 30 * 24):
+        if not DRY:
+            try:
+                for rec in members:
+                    archive(rec["project"], Path(rec["result"] + ".lane.json"), rec)
+            except (OSError, ValueError) as error:
+                say(f"run folder {folder} kept, its lane records could not be archived: {error}")
+                continue
         if remove(folder, "recorded run unused for 30 days") and not DRY:
             for rec in members:
                 forget_resource(rec["project"], "lane", rec["result"] + ".lane.json")

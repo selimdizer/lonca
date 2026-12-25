@@ -148,9 +148,76 @@ with tempfile.TemporaryDirectory() as tmp:
     assert files() == before and all(f"would remove lane record {records[name]}" in said for name in left() - kept), said
     assert "open-paused" not in said
 
+    # Every record is archived before it goes; when that fails it stays.
+    def lines(folder=shop):
+        return [json.loads(line) for file in sorted((folder / ".lonca/lanes-archive").glob("*.jsonl")) for line in file.read_text().splitlines()]
+
+    def lanes(*args, code=0, **more):
+        p = subprocess.run([sys.executable, BIN / "lanes", *args], env={**env, **more}, capture_output=True, text=True, cwd=shop)
+        assert p.returncode == code and "Traceback" not in p.stderr, p
+        return p.stdout + p.stderr
+
+    waiting = left()
+    said = cleanup()
+    assert left() == waiting and f"lane record {records['merged']} kept" in said and "would show in git" in said, said
+    for folder in (shop, tasks):
+        (folder / ".git/info/exclude").write_text(".lonca\n")
+        assert not (folder / ".lonca").exists()
+    (shop / ".lonca").mkdir()
+    (shop / ".lonca/lanes-archive").write_text("in the way")
+    cleanup()
+    assert left() & waiting == waiting - {"task-settled"} and records["merged"].exists(), "another project's archive works on"
+    (shop / ".lonca/lanes-archive").unlink()
+    texts = {name: records[name].read_text() for name in waiting if records[name].exists()}
+    watches = {name: registry.read_state(registry.lane_watch_path(json.loads(text))) for name, text in texts.items()}
+
     said = cleanup()
     assert left() == kept, (left() - kept, kept - left())
     assert f"removed lane record {records['merged']}" in said, said
+    entries = {e["name"]: e for e in lines()}
+    assert len(entries) == len(lines()) and set(entries) == set(texts) - kept, entries.keys()
+    assert all(e["record"] == texts[name] and e["watch"] == watches[name] and e["removed"] for name, e in entries.items())
+    assert (entries["merged"]["branch"], entries["merged"]["result"]) == ("merged", str(records["merged"])[:-len(".lane.json")])
+    assert [e["name"] for e in lines(tasks)] == ["task-settled"]
+
+    # Archived is not live: only --archived names it, and only in its own project.
+    assert "merged" not in {row["name"] for row in json.loads(lanes("--json"))}
+    assert "rejected" in lanes("--archived") and "task-settled" not in lanes("--archived")
+    assert "rejected" in lanes("--archived", "REJ", "day1") and "No archived lanes match rej nothing" in lanes("--archived", "rej", "nothing")
+
+    # Restored, it is the lane it was for every reader; ai-cleanup leaves it alone for a day.
+    assert "only the lead or the owner" in lanes("--restore", "rejected", code=1, LONCA_LANE="x")
+    assert "no archived lane" in lanes("--restore", "running", code=1)
+    lanes("--restore", "rejected")
+    assert records["rejected"].read_text() == texts["rejected"]
+    back = {rec["name"]: rec for _, rec in registry.records(registry.registered())}["rejected"]
+    assert back == json.loads(texts["rejected"]) and registry.read_state(registry.lane_watch_path(back)).items() >= closed.items()
+    assert "rejected" in {row["name"] for row in json.loads(lanes("--json"))} and "rejected" not in lanes("--archived")
+    assert "no archived lane" in lanes("--restore", "rejected", code=1)
+    cleanup()
+    assert records["rejected"].exists()
+    watch = registry.lane_watch_path(back)
+    registry.save(watch, {**registry.read_state(watch), "restored_at": now - 2 * day})
+    cleanup()
+    assert not records["rejected"].exists() and lanes("--archived", "rejected").count("removed ") == 1
+
+    # A run that stopped between the archive and the removal: archived once. Half a line of a broken write harms no other.
+    lane("cut", watch=closed)
+    text, receipt = records["cut"].read_text(), registry.STATE / "activity" / registry.key(shop) / "lane" / (registry.key(records["cut"]) + ".json")
+    seen = registry.lane_watch_path(json.loads(text))
+    state, kept_receipt = seen.read_text(), json.loads(receipt.read_text())
+    month = sorted((shop / ".lonca/lanes-archive").glob("*.jsonl"))[-1]
+    with month.open("a") as out:
+        out.write('{"name": "half')
+    cleanup()
+    assert not records["cut"].exists() and "cut" in lanes("--archived", "cut")
+    records["cut"].write_text(text)
+    registry.save(receipt, {**kept_receipt, "identity": registry.identity(records["cut"])})
+    seen.write_text(state)
+    cleanup()
+    assert not records["cut"].exists() and month.read_text().count('\n{"name": "cut"') == 1, month.read_text()
+    month.write_text("".join(line + "\n" for line in month.read_text().splitlines() if not line.endswith("half")))
+
     reports = h / ".cache/ai-runs/shop/day1"
     assert (reports / "merged.result.md").is_file(), "the report stays with its run folder"
     known = {rec["name"] for _, rec in registry.records(registry.registered())}
@@ -164,6 +231,23 @@ with tempfile.TemporaryDirectory() as tmp:
     cleanup()
     assert "last" not in left() and folder.is_dir()
     ages = "import os, sys; sys.path.insert(0, sys.argv.pop(1)); import runpy, time; now = time.time; time.time = lambda: now() + 40 * 86400; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
-    p = subprocess.run([sys.executable, "-c", ages, BIN, BIN / "ai-cleanup"], env=env, capture_output=True, text=True, cwd=h)
-    assert p.returncode == 0 and not folder.exists() and reports.is_dir(), p
+
+    def later():
+        p = subprocess.run([sys.executable, "-c", ages, BIN, BIN / "ai-cleanup"], env=env, capture_output=True, text=True, cwd=h)
+        assert p.returncode == 0, p
+        return p.stdout
+
+    later()
+    assert not folder.exists() and reports.is_dir()
+    # That sweep also takes records that were kept until then: archived first, or the folder stays.
+    lane("swept", run="day2", watch=closed)
+    (h / "gh.down").touch()
+    (shop / ".git/info/exclude").write_text("")
+    assert "could not be archived" in later() and records["swept"].exists()
+    (shop / ".git/info/exclude").write_text(".lonca\n")
+    later()
+    assert not records["swept"].parent.exists() and "swept" in lanes("--archived", "swept")
+    (h / "gh.down").unlink()
+    lanes("--restore", "last")   # its folder is gone with the report: the record comes back without it
+    assert records["last"].is_file() and "last" in {rec["name"] for _, rec in registry.records(registry.registered())}
 print("lane records: ok")

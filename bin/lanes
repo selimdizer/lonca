@@ -3,6 +3,8 @@
 unless --all (a closed lane or a checker's copy is not open, also without a report); --mine: only the lanes this terminal (the lead calling it) started, hiding gone lanes. --json: every lane as a JSON
 list with the record's fields, `open` for the ones shown here, `live` while its terminal runs, what holds it up (`stuck`, `stuck_since`), its PR's CI (`pr_ci`) and the PR head
 that passed all checks (`ready_head`).
+lanes --archived [WORDS]: the lanes of this project whose record `ai-cleanup` removed, newest first; only those with every word.
+lanes --restore <name, id or report>: put the record of one of them back (the lead or the owner).
 
 Reads ~/.cache/ai-runs/**/*.lane.json (written by `lane`) and one `hc ls` for the terminals' state.
 """
@@ -10,6 +12,9 @@ import glob, json, os, subprocess, sys, time
 from pathlib import Path
 from lonca_registry import RUN_ROOT, lane_watch_path, read_lane_record, read_state
 
+if sys.argv[1:2] in (["--archived"], ["--restore"]):
+    from lonca_lane_archive import main as archive_command
+    sys.exit(archive_command(sys.argv[1:]))
 JSON = "--json" in sys.argv
 ALL = "--all" in sys.argv or JSON
 MINE = os.environ.get("HC_TERMINAL_ID", "") if "--mine" in sys.argv else None
