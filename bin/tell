@@ -33,7 +33,7 @@ from contextlib import nullcontext
 from pathlib import Path
 import lonca_inbox, lonca_task_status
 from lonca_closing import QUEUE, delivery_lock, done_delivered, lane_of, resume, resume_refused, resuming, sent_done, stopped, update
-from lonca_registry import (caller_project, find_lane, framed, in_lane, live_address, hc_call, hc_term, lane_id, lane_watch_path, printable,
+from lonca_registry import (caller_project, find_lane, framed, in_lane, live_address, hc_call, hc_term, lane_id, lane_watch_path, own_lane, printable,
                             read_state, records, registered)
 
 WAIT, STEP = float(os.environ.get("LONCA_TELL_WAIT", 120)), float(os.environ.get("LONCA_TELL_STEP", 5))
@@ -274,13 +274,13 @@ def main():
     if sys.argv[1] == "--fix":
         if len(sys.argv) != 4:
             sys.exit("usage: tell --fix <lane> <fix-file>")
-        if os.environ.get("LONCA_LANE"):
+        if in_lane():
             sys.exit("tell --fix: for the lead, not for a lane")
         text, request, target, rec = fix_request(sys.argv[2], sys.argv[3])   # the record's terminal, however the lane was named
         sys.argv[1:] = [target, text]
-    # Anyone can set these: they name a lane, a terminal or lane-watch, never the owner, and cannot end the sender line early.
-    lane, term_id = (re.sub(r"[^\w.~-]", "?", os.environ.get(k, "")) for k in ("LONCA_LANE", "HC_TERMINAL_ID"))
-    sender = (f"lane {lane} via tell" if lane else "lane-watch" if os.environ.get("LONCA_TELL_AS") == "lane-watch"
+    # Outside a lane's scope anyone can set these: they name a lane, a terminal or lane-watch, never the owner, and cannot end the sender line early.
+    lane, term_id = (None if v is None else re.sub(r"[^\w.~-]", "?", v) for v in (own_lane(), os.environ.get("HC_TERMINAL_ID", "")))
+    sender = (f"lane {lane or '?'} via tell" if lane is not None else "lane-watch" if os.environ.get("LONCA_TELL_AS") == "lane-watch"
               else f"terminal {term_id or '?'} via tell")
     to, plain = sys.argv[1], " ".join(sys.argv[2:])
     text, (term, known) = framed(sender, plain), hc_term(to)
@@ -293,7 +293,7 @@ def main():
     except ValueError as e:
         sys.exit(f"tell: not delivered to {to}: {e}")
     asker = asked = None   # the lane whose tasks wait once its lead has, or will get, this question
-    if lane and (own := next((r for _, r in records(registered()) if lane_id(r) and lane_id(r) == os.environ.get("LONCA_LANE_ID")), None)):
+    if lane and (own := next((r for _, r in records(registered()) if lane_id(r) and lane_id(r) == own_lane(name="LONCA_LANE_ID")), None)):
         blocked = re.match(r"DONE:\s*((?:blocked|question)\b.*) \[check: ", plain, re.I | re.S)   # how lane-done sends such an outcome
         asked = blocked[1] if blocked else plain
         if blocked or re.match(r"(QUESTION|BLOCKED)\b", plain):   # it waits for an answer: an earlier DONE no longer closes it

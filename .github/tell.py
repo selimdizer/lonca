@@ -9,6 +9,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from lead_shell import lead_shell
+
 BIN = Path(__file__).resolve().parents[1] / "bin"
 HC = """#!/usr/bin/env python3
 import json, os, sys, time
@@ -56,6 +58,7 @@ if state == "hang":
 
 
 def main():
+    lead_shell()   # a lead's process tree, also when a lane runs this
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
         (home / "bin").mkdir()

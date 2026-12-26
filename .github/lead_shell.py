@@ -22,7 +22,7 @@ os.execvp("sh", ["sh", "-c", '"$@" >"$0" 2>&1; echo $?'] + sys.argv[1:])
 def lead_shell():
     if os.environ.get("LONCA_LEAD_SHELL") or not (agent_session() or lane_ancestor(marked=agent_mark)):
         return
-    env = {k: v for k, v in os.environ.items() if not agent_mark(k)}
+    env = {k: v for k, v in os.environ.items() if not agent_mark(k) and not k.startswith("LONCA_LANE_")}
     env["LONCA_LEAD_SHELL"] = "1"   # the detached run is the one that runs the test
     with tempfile.TemporaryDirectory() as work:
         out = Path(work) / "out"

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -283,6 +284,42 @@ with tempfile.TemporaryDirectory() as tmp:
     (shop / ".git/info/exclude").write_text(".lonca\n")
     later()
     assert not records["swept"].parent.exists() and "swept" in lanes("--archived", "swept")
+    # A lane's canvas is stopped before the record goes; while one that cannot be stopped uses the temp folder, the record stays.
+    CANVAS = """import http.server, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import lonca_excalidraw as c
+root = Path.cwd()
+class Canvas(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        state = f"{self.server.server_port}:{c.project_id(root)}:{os.getpid()}:{'0' * 12}:{'0' * 32}"
+        self.send_response(200)
+        self.send_header("X-Lonca-Canvas", state)
+        self.send_header("X-Lonca-Proof", c.sign(root, f"proof:{self.headers['X-Lonca-Nonce']}:{state}") if sys.argv[2] == "signs" else "0")
+        self.end_headers()
+    def log_message(self, *a): pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Canvas)
+(root / c.STATE).mkdir(parents=True)
+(root / c.STATE / "key").write_text("k")
+(root / c.STATE / "port").write_text(str(server.server_port))
+print("up", flush=True)
+server.serve_forever()
+"""
+    for name, kind, keeps in (("drew", "signs", False), ("draws", "silent", True)):
+        temp = Path(lane(name, run=f"day-{name}", watch=closed)["temp"])
+        temp.mkdir(parents=True)
+        canvas = subprocess.Popen([sys.executable, "-c", CANVAS, BIN, kind], cwd=temp, env=env, stdout=subprocess.PIPE, text=True)
+        try:
+            assert canvas.stdout.readline() == "up\n"
+            threading.Thread(target=canvas.wait).start()   # reaps it: a process that ended but was not waited for looks alive
+            said = later()
+            assert records[name].exists() == keeps and (canvas.poll() is None) == keeps, (name, said)
+            assert ("a process still uses" if keeps else f"stopped the canvas of lane {name}") in said, said
+        finally:
+            canvas.kill()
+            canvas.wait()
+        later()
+        assert not records[name].exists() and name in lanes("--archived", name)
     (h / "gh.down").unlink()
     lanes("--restore", "last")   # its folder is gone with the report: the record comes back without it
     assert records["last"].is_file() and "last" in {rec["name"] for _, rec in registry.records(registry.registered())}

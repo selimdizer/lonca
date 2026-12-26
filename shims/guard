@@ -182,11 +182,11 @@ lane_compose_run() {
   echo "lonca guard: could not list docker for compose project $project; it is not tracked" >&2
 }
 
-# A lane's command that dropped its variables is still the lane's (own_lane in lonca_registry.py; without an answer the variable alone counts).
+# A lane's command that dropped or changed its variables is still the lane's (own_lane in lonca_registry.py; without an answer the variable alone counts).
 case $name in hc|docker|lane)
-  if [ -z "${LONCA_LANE:-}" ] && own=$(python3 -I "$L/bin/lonca_registry.py" --own-lane 2>/dev/null) && [ "$own" != none ]; then
-    LONCA_LANE=$(printf '%s\n' "$own" | sed -n 2p) LONCA_LANE_ID=$(printf '%s\n' "$own" | sed -n 3p) HC_TERMINAL_ID=$(printf '%s\n' "$own" | sed -n 4p)
-    LONCA_LANE=${LONCA_LANE:-1}   # a lane whose name is not known
+  if { [ -z "${LONCA_LANE:-}" ] || grep -q '/lonca-lane-' /proc/self/cgroup 2>/dev/null; } && own=$(python3 -I "$L/bin/lonca_registry.py" --own-lane 2>/dev/null) && [ "$own" != none ]; then
+    lane=$(printf '%s\n' "$own" | sed -n 2p) LONCA_LANE_ID=$(printf '%s\n' "$own" | sed -n 3p) HC_TERMINAL_ID=$(printf '%s\n' "$own" | sed -n 4p)
+    LONCA_LANE=${lane:-${LONCA_LANE:-1}}   # 1: a lane whose name is not known
   fi ;;
 esac
 

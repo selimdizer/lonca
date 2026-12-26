@@ -660,6 +660,13 @@ for folder, members in runs.items():
         continue
     if safe_to_sweep(folder, 30 * 24) and not any(author_unshown(rec) for rec in members):
         if not DRY:
+            stopped = [line for rec in members for line in stop_lane_canvas(rec)]   # nothing finds a canvas once its lane's record is gone
+            if stopped:
+                say(*stopped)
+                USED = UNREAD
+            if using := [rec["temp"] for rec in members if os.path.lexists(rec["temp"]) and busy(rec["temp"])]:
+                say(f"run folder {folder} kept: a process still uses {', '.join(using)}")
+                continue
             try:
                 for rec in members:
                     archive(rec["project"], Path(rec["result"] + ".lane.json"), rec)

@@ -52,7 +52,7 @@ def main():
         p, sent = run("--ask", "who touched X?")
         assert p.returncode == 0 and [s[0] for s in sent] == ["t2", "t5"], (p, sent)   # not me (t1), not the dev (t4)
         assert sent[0][1].split("] ", 1)[1].startswith("QUESTION from the tebli lead") and "\n> who touched X?" in sent[0][1]
-        assert 'hc send t1 "ANSWER from ganbitera: ..."' in sent[0][1]
+        assert 'Answer once with: ~/lonca/bin/tell t1 "ANSWER from ganbitera: ..."' in sent[0][1]
         assert "failed to send to dead lead t3: gone" in p.stdout and "no live lead for dead" not in p.stdout
         p, sent = run("--ask", "q", "ganbitera", "nope")
         assert p.returncode == 0 and "no live lead for nope" in p.stdout and len(sent) == 1, p.stdout

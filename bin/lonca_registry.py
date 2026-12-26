@@ -111,6 +111,24 @@ def scope_lane(proc=Path("/proc"), name="LONCA_LANE"):
     return "" if scope.name.startswith("lonca-lane-") else None
 
 
+def scope_record(proc=Path("/proc")):
+    """The registered record of the lane whose scope we run in, only its `lane_id` when no registered lane has that id; None in no scope that
+    `lane` named. The kernel says which scope that is and the registry who has the id, so no variable of a command counts."""
+    scope = lane_scope(proc=proc)
+    found = scope and re.fullmatch(r"lonca-lane-([0-9a-f]{32})-.+\.scope", scope.name)
+    if not found:
+        return None
+    for folder in (STATE / "activity").glob("*/lane"):
+        for file, receipt in receipts_in(folder):
+            pinned = receipt.get("pinned")
+            if isinstance(pinned, dict) and pinned.get("lane_id") not in (None, found[1]):
+                continue   # another lane's: not read, so nothing wrong with it is reported here
+            rec = read_lane_record(file, receipt)
+            if rec and lane_id(rec) == found[1]:
+                return {**rec, "lane_id": found[1]}
+    return {"lane_id": found[1]}
+
+
 def named_above(pid, agents):
     """Whether `pid` or a process above it is called one of `agents`, from ps, which on macOS prints the whole path. False when ps does not run."""
     try:
@@ -165,8 +183,14 @@ def in_agent():
 
 
 def own_lane(proc=Path("/proc"), pid=None, leader=None, name="LONCA_LANE"):
-    """The name of the lane we run in, or another variable the lane was started with; None outside one, "" when it cannot be told. The processes above us go first: a command can change
-    its own variable. Then the session leader and the lane's scope, which a detached command does not leave."""
+    """The name of the lane we run in, or another variable the lane was started with; None outside one, "" when it cannot be told.
+    In a scope that `lane` named, the lane's registered record says it, or for what it does not hold the lane's first process. Elsewhere the
+    processes above us go first: a command can change its own variable. Then the session leader and the lane's scope, which a detached
+    command does not leave."""
+    rec = scope_record(proc)
+    if rec is not None:
+        known = {"LONCA_LANE": rec.get("name", ""), "LONCA_LANE_ID": rec["lane_id"], "LONCA_LANE_ENV": f"{rec['temp']}/lane.env" if rec.get("temp") else ""}
+        return known[name] if name in known else scope_lane(proc, name) or ""
     found = [lane_above(proc, start, marked=name.__eq__) for start in (os.getppid() if pid is None else pid, os.getsid(0) if leader is None else leader)]
     found += [scope_lane(proc, name), os.environ.get(name) or None]
     return next(filter(None, found), None if found == [None] * 4 else "")
