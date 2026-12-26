@@ -559,19 +559,27 @@ def signed_in(account):
         account.pop("limit")
 
 
-def seat_newer(at):
-    """Whether the seat has a login that was written after this time: by a `/login`, or renewed."""
-    return bool(login_of(SEAT)) and (SEAT / ".credentials.json").stat().st_mtime > at
+def failed_login(at):
+    """The mark of the seat's login, for a failed sign-in that is seen now for the first time. None when the file was written after it: that can
+    be a new login, and if it is not, the session stops again."""
+    login = login_of(SEAT)
+    return None if login and (SEAT / ".credentials.json").stat().st_mtime > at else mark(login)
+
+
+def other_login(known):
+    """Whether the seat has another login than this one: from a `/login`, or renewed. Its file also changes with MCP logins."""
+    login = login_of(SEAT)
+    return bool(login) and mark(login) != known
 
 
 def signed_in_since(account):
-    return refused(account) and seat_newer(account["limit"]["at"])
+    return refused(account) and other_login(account["limit"].get("login"))
 
 
 def holds(stop):
     """Whether what stopped the session still stops the account in use."""
     if stop["window"] == AUTH:
-        return not seat_newer(stop["at"])
+        return not other_login(stop.get("login"))
     return stop["reset"] is None or stop["reset"] > time.time()
 
 
@@ -625,7 +633,7 @@ def note_limit(account, stops):
     before = limited(account)
     known = [account["limit"]] if before else []
     if stops:
-        account["limit"] = max(known + [{k: s[k] for k in ("at", "reset", "window")} for s in stops], key=lambda l: l["reset"] or float("inf"))
+        account["limit"] = max(known + [{k: s[k] for k in ("at", "reset", "window", "login") if k in s} for s in stops], key=lambda l: l["reset"] or float("inf"))
     return bool(stops) and not before
 
 

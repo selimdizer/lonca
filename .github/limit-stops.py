@@ -683,7 +683,38 @@ def login_by_hand(h):
     assert "main" not in limits(h)
 
 
-AUTOMATIC = (automatic, choosing, by_hand, all_out, forged, at_once, omarchys, doctors, expired, failing, login_by_hand)
+def rewritten(h):
+    """The file of a dead login that Claude left there also holds MCP logins: only another login of the account is a new sign-in."""
+    shop, digest = project(h)
+    seat, waiting = h.seat / ".credentials.json", stored(h)["work"]
+    parked = json.loads(waiting.read_text())
+    del parked["claudeAiOauth"]["refreshToken"]
+    waiting.write_text(json.dumps(parked))
+    h.session("t1", ask(), refused(), cwd=str(shop))
+    h.watch()
+    assert h.typed() == [] and len(digest()) == 1, digest()
+    for n in range(3):
+        time.sleep(0.02)
+        seat.write_text(json.dumps({**json.loads(seat.read_text()), "mcpOAuth": {"server": {"accessToken": f"mcp-{n}"}}}))
+        log = h.watch()
+        assert h.typed() == [] and len(digest()) == 1, (n, log, digest())
+        assert "needs sign-in" in next(l for l in h.run("list").stdout.splitlines() if " main " in l)
+    new = json.loads(seat.read_text())
+    new["claudeAiOauth"].update(accessToken="new-access", refreshToken="new-refresh")
+    seat.write_text(json.dumps(new))
+    h.watch()
+    assert [t[:2] for t in h.typed()] == [["send", "t1"]] and "needs sign-in" not in next(l for l in h.run("list").stdout.splitlines() if " main " in l)
+    assert len(digest()) == 1
+    # signed in again before Lonca saw the stop: the new login is not blamed for it
+    h.session("t2", said("user", "x", at=stamp(time.time() - 9)), refused(at=time.time() - 8), cwd=str(shop))
+    new["claudeAiOauth"].update(accessToken="newer-access", refreshToken="newer-refresh")
+    seat.write_text(json.dumps(new))
+    (h.root / "state.json").write_text(json.dumps({"claude": {**h.state(), "since": 0}}))
+    h.watch()
+    assert ["send", "t2"] in [t[:2] for t in h.typed()] and "main" not in limits(h) and len(digest()) == 1
+
+
+AUTOMATIC = (automatic, choosing, by_hand, all_out, forged, at_once, omarchys, doctors, expired, failing, login_by_hand, rewritten)
 
 
 def main(base):

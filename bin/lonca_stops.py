@@ -13,8 +13,8 @@ import sys
 import time
 from pathlib import Path
 
-from lonca_accounts import (AUTH, SEAT, STATE as ACCOUNTS, account_at, available, clock, holds, in_use, is_time, limit_text, limited, load,
-                            login_of, omarchy_owns, profile_of, refused, switch_at_limit, told, who)
+from lonca_accounts import (AUTH, SEAT, STATE as ACCOUNTS, account_at, available, clock, failed_login, holds, in_use, is_time, limit_text,
+                            limited, load, login_of, omarchy_owns, profile_of, refused, switch_at_limit, told, who)
 from lonca_closing import BIN, detached, lane_of, outside_env
 from lonca_ledger import TITLE_LONGEST
 from lonca_registry import STATE, hc_call, hc_term, hc_terminals, lane_paused, lane_watch_path, read_state, save, state_lock, watch_log
@@ -122,6 +122,8 @@ def note(stops, session, stop, address, by):
     if old.get("at") != stop["at"]:
         account = account_of(stop)
         stop = {**stop, "account": account, "tries": old.get("tries", 0) if old.get("account") == account else 0}
+        if stop["window"] == AUTH:
+            stop["login"] = failed_login(stop["at"])
         stops[session] = {**stop, "terminal": address, "by": by}   # by: shows whether the hook works
     else:
         old["terminal"] = address
@@ -172,7 +174,9 @@ def scan():
         stops = prune({s: stop for s, stop in stops.items() if s in found or stop["terminal"] in silent or stop != before.get(s)}, found)
         if stops != before:
             save(STOPS, stops)
-    return stops, [{**stop, "terminal": address} for stop, address in found.values()]
+    # Which login a failed sign-in was about is known only from its first sight.
+    return stops, [{**stop, "terminal": address, **({"login": stops[session].get("login")} if stop["window"] == AUTH else {})}
+                   for session, (stop, address) in found.items()]
 
 
 # ---- what the owner has to know
