@@ -1,6 +1,6 @@
 # Several accounts per agent CLI: switching, and pinning projects
 
-**Status: decided, ready to build. Nothing is built yet.** Card: lonca#1954. The answered questions are in [Decisions (25 Dec)](#decisions-25-dec).
+**Status: decided. Steps 1 and 3 of [the steps](#9-steps) are built, for Linux; the key for the account dialog waits for the live test.** Card: lonca#1954. The answered questions are in [Decisions (25 Dec)](#decisions-25-dec).
 
 A user with several Claude or Codex subscriptions signs in to each one once. When the account in use hits its usage limit, Lonca moves to the next account and the stopped leads and lanes go on. This is on by default and works as soon as a second account is added. A user can also tie a project to an account.
 

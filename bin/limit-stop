@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+"""StopFailure hook (rate_limit): record that this session stopped at a usage limit (lonca_stops)."""
+from lonca_stops import main
+
+main()
