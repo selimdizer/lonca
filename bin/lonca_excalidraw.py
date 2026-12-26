@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import hmac
 import http.client
+import json
 import os
 import re
 import secrets
@@ -188,6 +189,7 @@ def project_root():
 
 
 def canvas_env(root, port):
+    from lonca_registry import in_lane
     env = dict(os.environ)
     env.update(
         EXPRESS_SERVER_URL=f"http://127.0.0.1:{port}",   # the server it starts binds this address
@@ -199,6 +201,8 @@ def canvas_env(root, port):
         NODE_OPTIONS=f"--import={(CONFIG / 'guard.mjs').as_uri()}")
     for name in ("EXCALIDRAW_NO_AUTOSTART", "ENABLE_CANVAS_SYNC"):
         env.pop(name, None)
+    if in_lane():   # only start_in_lane may start a server: the tool's own start would hand it this environment and folder
+        env["EXCALIDRAW_NO_AUTOSTART"] = "1"
     return env
 
 
@@ -327,15 +331,28 @@ def start_in_lane(root):
     run(root, port, "start", env=env, cwd=root, stdout=subprocess.DEVNULL)
 
 
+def leads_lane(rec):
+    """Whether the agent session this runs in started the lane or belongs to its project. Its terminal says so, not the folder of the
+    command: an agent can run one anywhere."""
+    me = os.environ.get("HC_TERMINAL_ID")
+    if not me:
+        return False
+    if me == rec.get("lead"):
+        return True
+    p = subprocess.run([SRC / "bin/leads", "--json"], stdout=subprocess.PIPE, text=True)
+    return p.returncode == 0 and any(s["address"] == me and s["root"] == rec["project"] for s in json.loads(p.stdout))
+
+
 def open_lane(argv):
-    from lonca_registry import caller_project, find_lane, in_lane
+    from lonca_registry import find_lane, in_agent, in_lane
     if in_lane():
         sys.exit("lonca excalidraw open: --lane is for the owner or lead; a lane opens its own canvas without it")
     if len(argv) != 3 or argv[1] != "--lane":
         sys.exit("usage: lonca excalidraw open --lane <name>")
     rec = find_lane(argv[2], "lonca excalidraw open")
-    if (caller := caller_project()) and caller != rec["project"]:
-        sys.exit(f"lonca excalidraw open: lane {rec['name']} belongs to another project")
+    if in_agent() and not leads_lane(rec):
+        sys.exit(f"lonca excalidraw open: lane {rec['name']} belongs to another project than this agent's terminal, or that cannot be told; "
+                 "its lead opens it, or the owner in a terminal of their own")
     root = Path(rec["temp"])
     port = stored_port(root)
     found = holder(root, port) if port else None
@@ -378,6 +395,8 @@ def main(argv):
         if action not in ("stop", "status"):
             ready_in_lane()
             start_in_lane(root)
+            if action == "start":   # the tool's `start` ignores EXCALIDRAW_NO_AUTOSTART
+                return
         elif not stored_port(root):
             return print("no canvas has run in this lane; the first drawing command starts it")
     else:
@@ -396,7 +415,8 @@ def main(argv):
     if found and found[1] != version() and (problem := stop(root)):   # started before a Lonca update: the next line starts the new one
         sys.exit(f"lonca excalidraw: {problem}")
     if action == "open":
-        run(root, port, "start", stdout=subprocess.DEVNULL)
+        if not lane:   # a lane's runs since start_in_lane
+            run(root, port, "start", stdout=subprocess.DEVNULL)
         found = holder(root, port)
         if not found:   # the browser sends the token to whatever answers there
             refuse(port)

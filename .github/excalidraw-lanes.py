@@ -28,6 +28,7 @@ if (name === 'render') writeFileSync(out, '<svg>' + readFileSync(rest[0], 'utf8'
 else if (name === 'help') console.log('Usage: ' + rest[0]);
 else {
   if (!await up()) {
+    if (name !== 'start' && process.env.EXCALIDRAW_NO_AUTOSTART === '1') { console.error('Error: auto-start disabled'); process.exit(3); }
     spawn(process.execPath, [new URL('server.js', import.meta.url).pathname],
       { detached: true, stdio: 'ignore', env: { ...process.env, PORT: new URL(url).port } }).unref();
     for (let n = 0; n < 100 && !await up(); n++) await new Promise(r => setTimeout(r, 50));
@@ -76,7 +77,8 @@ def scenario(tmp, stub):
     for folder in (home / "tmp", fake):
         folder.mkdir(parents=True)
     (home / "lonca").symlink_to(SRC, target_is_directory=True)
-    executable(fake / "hc", "#!/bin/sh\n[ \"$1\" = ls ] && { echo '{\"terminals\": []}'; exit 0; }\n"
+    executable(fake / "hc", f"#!/bin/sh\n[ \"$1\" = ls ] && {{ cat '{tmp}/terminals' 2>/dev/null || echo '{{\"terminals\": []}}'; exit 0; }}\n"
+                            f"[ ! -f '{tmp}/terminal-'\"$2\" ] || exec cat '{tmp}/terminal-'\"$2\"\n"
                             "echo '{\"error\": {\"kind\": \"not_found\"}}' >&2; exit 1\n")
     executable(fake / "docker", "#!/bin/sh\nexit 0\n")
     executable(fake / "systemctl", "#!/bin/sh\nexit 0\n")
@@ -105,7 +107,7 @@ def scenario(tmp, stub):
     run(sys.executable, SRC / "bin/lonca", "init", "--agents", "codex", shop)
 
     class Lane:
-        def __init__(self, name):
+        def __init__(self, name, lead=""):
             self.name = name
             self.tree = Path(run(sys.executable, SRC / "bin/lonca_registry.py", "--branch-path", "--", shop, name).strip())
             run("git", "-C", shop, "worktree", "add", "-q", self.tree, "-b", name)
@@ -114,7 +116,7 @@ def scenario(tmp, stub):
             (self.temp / "lane.env").touch()
             result = home / f".cache/ai-runs/shop/{name}/result.md"
             result.parent.mkdir(parents=True)
-            self.id = run(SRC / "bin/lane-record", name, self.tree, "", "claude:implementer", "main", result, "", name, shop, shop, self.temp, "1").strip()
+            self.id = run(SRC / "bin/lane-record", name, self.tree, lead, "claude:implementer", "main", result, "", name, shop, shop, self.temp, "1").strip()
             self.state = self.temp / ".lonca/excalidraw"
 
         def draw(self, *args, cwd=None, **options):
@@ -136,7 +138,7 @@ def scenario(tmp, stub):
     def owner(*args, cwd=shop, **options):
         return run(sys.executable, SRC / "bin/lonca", "excalidraw", *args, cwd=cwd, **options)
 
-    lanes = one, two, three = [Lane(n) for n in ("one", "two", "three")]
+    lanes = one, two, three = [Lane("one"), Lane("two", lead="tsetup"), Lane("three")]
     started = []
     try:
         # without Node: one clear line; the lane's other work does not need the canvas
@@ -196,7 +198,19 @@ def scenario(tmp, stub):
         blog = home / "work/blog"
         run("git", "init", "-q", "-b", "main", blog)
         run(sys.executable, SRC / "bin/lonca", "init", "--agents", "codex", blog)
-        assert "another project" in owner("open", "--lane", "one", cwd=blog, ok=False)
+        assert owner("open", "--lane", "one", cwd=blog).split("\n")[0] == address[one]   # the owner: every project, from anywhere
+
+        # an agent is known by its own terminal, whatever folder the command runs in
+        sessions = {"tshop": shop, "tblog": blog, "tsetup": home}
+        for session, folder in sessions.items():
+            (tmp / f"terminal-{session}").write_text(json.dumps({"address": session, "state": "live", "foreground": {"cwd": str(folder), "argv": ["claude", "--agent", "lonca:lead"]}}))
+        (tmp / "terminals").write_text(json.dumps({"terminals": [{"address": s, "state": "live", "agent": "claude-code"} for s in sessions]}))
+        for session, lane, allowed in (("tshop", one, True), ("tblog", one, False), ("tsetup", one, False), ("tsetup", two, True), ("", one, False)):
+            for cwd in (home, shop, blog):
+                said = owner("open", "--lane", lane.name, cwd=cwd, ok=allowed, CLAUDECODE="1", **({"HC_TERMINAL_ID": session} if session else {}))
+                assert (address[lane] in said) == allowed and ("token=" in said) == allowed, (session, lane.name, cwd, said)
+        for path in [tmp / "terminals", *tmp.glob("terminal-*")]:
+            path.unlink()
         assert "a lane needs no enable" in one.draw("enable", ok=False) and "ask your lead" in one.draw("disable", ok=False)
 
         # saved into the worktree, wherever in or outside it the lane stands
@@ -229,7 +243,37 @@ def scenario(tmp, stub):
         finally:
             thief.kill()
             thief.wait()
+
+        # a killed canvas is started again the same way: without the lane's variables, outside its worktree
+        os.kill(one.pid(), 9)
+        assert "Red" in one.draw("describe", LANE_SECRET="hunter")
         started.append(one.pid())
+        assert started[-1]
+
+        def servers():
+            """The canvas servers of this scenario: (pid, folder, environment)."""
+            for entry in Path("/proc").glob("[0-9]*"):
+                try:
+                    environ = (entry / "environ").read_bytes()
+                    if b"/dist/server.js" in (entry / "cmdline").read_bytes() and str(home).encode() in environ:
+                        yield int(entry.name), (entry / "cwd").resolve(), environ
+                except OSError:
+                    pass
+        # it dies between the start and the drawing itself: this `node` kills it there. Nothing but Lonca's own start may bring it back.
+        racy = tmp / "racy"
+        racy.mkdir()
+        executable(racy / "node", f"""#!/bin/sh
+case " $* " in *" $DIES_AT "*) kill -9 "$(cat '{racy}/pid')"; sleep 0.3 ;; esac
+exec '{shutil.which("node")}' "$@"
+""")
+        for command in (["describe"], ["save", "raced"], ["open"], ["start"]):
+            (racy / "pid").write_text(str(started[-1]))
+            one.draw(*command, ok=command[0] in ("open", "start"), LANE_SECRET="hunter", PATH=f"{racy}:{env['PATH']}",
+                     DIES_AT={"save": "export", "open": "start"}.get(command[0], command[0]))
+            for pid, folder, environ in servers():
+                assert b"hunter" not in environ and not folder.is_relative_to(one.tree), (command, folder)
+            assert "Red" in one.draw("describe")
+            started.append(one.pid())
 
         # a running canvas is not the lane's work: it neither holds a finished lane open nor its worktree
         if Path("/proc").is_dir():

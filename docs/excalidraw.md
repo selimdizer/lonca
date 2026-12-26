@@ -22,7 +22,8 @@ canvas of the lane's own, so several lanes can draw at the same time.
 - It stops when the lane ends, is paused, or its terminal closes after DONE. Its data goes with the temp folder; saved files stay. The drawing
   of a paused lane is back after `lane --resume`.
 - Without Node.js 20 or newer the command says so in one line and fails; the rest of the lane does not need it.
-- You open a running lane's canvas from your own terminal, and a lead does so for the lanes of its project:
+- You open any running lane's canvas from your own terminal. An agent's session opens those it started and those of its own project, told by
+  the terminal it runs in and not by the current folder:
 
 ```sh
 lonca excalidraw open --lane shop-feat-cart   # the lane's name as `lanes` shows it
