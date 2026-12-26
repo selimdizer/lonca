@@ -1,0 +1,290 @@
+"""Claude sessions that stopped at a usage limit, and continuing them once ~/.claude is on another account (docs/design/accounts.md, section 3).
+
+The StopFailure hook (bin/limit-stop) records a stop at once; `scan` finds the ones it missed and drops those that went on. A stop
+counts only while it is the last message of the session that runs in that terminal now. Nothing types into a blocked terminal,
+except one key in two dialogs, each recognised by its exact rows. Enter is never pressed in a dialog.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from lonca_accounts import SEAT, STATE as ACCOUNTS, load, login_of, omarchy_owns, profile_of, who
+from lonca_closing import BIN, lane_of
+from lonca_registry import STATE, hc_call, hc_term, hc_terminals, lane_paused, lane_watch_path, read_state, save, state_lock
+from lonca_stuck import _lines, _stamp, tail_entries
+
+STOPS = STATE / "limit-stops.json"   # session id -> its stop
+TEXT = "The usage limit stop is over. Continue what you were doing."
+TRIES = 2
+LATE = 60      # seconds after a switch in which a request of the old account can still fail
+SETTLE = 60    # seconds a typed message gets to show up in the transcript
+WAIT = 5       # seconds for Claude to write its transcript, or to close a dialog
+MENU, MENU_ROW = "What do you want to do?", "Stop and wait for limit to reset"   # measured on 2.1.355
+ACCOUNT_CHOICE = re.compile(r"Continue, and don['’]t ask again")
+# shortcut: no key is pressed in the account dialog and the lead is told, until the live test has recorded how the row looks and which
+# key it has. Then: a pattern for the whole row, with that key as group 1.
+ACCOUNT_ROW = None
+
+
+# ---- which sessions stopped
+
+def on_seat(env):
+    """Whether a Claude with this environment uses the login in ~/.claude."""
+    home = env.get("CLAUDE_CONFIG_DIR")
+    return ((not home or Path(home).resolve() == SEAT.resolve())
+            and not any(env.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")))
+
+
+def environment(pid):
+    entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    return dict(os.fsdecode(e).split("=", 1) for e in entries if b"=" in e)
+
+
+def last_message(session):
+    """The last entry of the conversation; None when it cannot be told. What a local command such as a menu leaves behind is no message."""
+    for path in (SEAT / "projects").glob(f"*/{session}.jsonl"):
+        for entry in reversed(tail_entries(path)):
+            content = (entry.get("message") or {}).get("content")
+            if (entry.get("type") in ("user", "assistant") and not entry.get("isSidechain") and not entry.get("isMeta")
+                    and not (isinstance(content, str) and content.startswith(("<command-name>", "<local-command")))):
+                return entry
+    return None
+
+
+def limit_stop(entry):
+    """When and until when, for a message that is a real usage-limit stop: another account does not help against an overload."""
+    quota = entry.get("quotaLimits")
+    at = _stamp(entry)
+    if entry.get("apiError") != "usage_limit_reached" or not isinstance(quota, dict) or quota.get("status") != "rejected" or not at:
+        return None
+    return {"at": at, "reset": quota.get("resetsAt"), "window": quota.get("rateLimitType")}
+
+
+def look(address):
+    """(session id, its last message, terminal) of the Claude that runs in this terminal on ~/.claude's login. The session is None when there
+    is none, the message None when nobody can tell."""
+    term, known = hc_term(address)
+    pid = (term.get("foreground") or {}).get("pid")
+    if not known:
+        return None, None, None
+    if term.get("state") != "live" or not pid:
+        return None, None, term
+    # Claude's own record of the session it has open: `/clear` starts another one, and a `claude -p` below it has its own pid.
+    session = read_state(SEAT / f"sessions/{pid}.json").get("sessionId")
+    try:
+        if not re.fullmatch(r"[A-Za-z0-9-]+", str(session or "")) or not on_seat(environment(pid)):
+            return None, None, term
+    except OSError:
+        return None, None, term
+    return session, last_message(session), term
+
+
+def account_of(stop, stops):
+    """The account that was at its limit: the one in use, or for a request that was under way during a switch the one before."""
+    seated = who(profile_of(SEAT))
+    try:
+        since = load()["since"]
+    except ValueError:
+        since = 0
+    if stop["reset"] and 0 <= stop["at"] - since <= LATE:
+        for other in stops.values():
+            if other["account"] != seated and (other["window"], other["reset"]) == (stop["window"], stop["reset"]):
+                return other["account"]
+    return seated
+
+
+def note(stops, session, stop, address):
+    """Put a stop into `stops`. One that is there already keeps its account: it was found out when it happened."""
+    old = stops.get(session, {})
+    if old.get("at") != stop["at"]:
+        account = account_of(stop, stops)
+        stop = {**stop, "account": account, "tries": old.get("tries", 0) if old.get("account") == account else 0}
+        stops[session] = {**stop, "terminal": address}
+    else:
+        old["terminal"] = address
+
+
+def hook(event):
+    """StopFailure: record the stop of this session. Claude writes its transcript a little later than it calls the hook."""
+    address = os.environ.get("HC_TERMINAL_ID")
+    if sys.platform != "linux" or event.get("error") != "rate_limit" or not address:
+        return
+    end = time.monotonic() + WAIT
+    while True:
+        session, entry, _ = look(address)
+        if session != event.get("session_id"):
+            return
+        if entry and entry.get("isApiErrorMessage"):
+            break
+        if time.monotonic() > end:   # lane-watch finds it later
+            return
+        time.sleep(0.1)
+    if stop := limit_stop(entry):
+        with state_lock(STOPS):
+            stops = read_state(STOPS)
+            note(stops, session, stop, address)
+            save(STOPS, stops)
+
+
+def scan():
+    """Bring the record up to date with every live terminal, and return it; {} when hc does not answer."""
+    terminals, known = hc_terminals()
+    if not known:
+        return {}
+    before, found, silent = read_state(STOPS), {}, set()
+    for address in (t["address"] for t in terminals if t.get("state") == "live" and t.get("agent") == "claude-code"):
+        session, entry, term = look(address)
+        if term is None or session and entry is None:
+            silent.add(address)
+        elif session and (stop := limit_stop(entry)):
+            found[session] = stop, address
+    with state_lock(STOPS):
+        stops = read_state(STOPS)
+        for session, (stop, address) in found.items():
+            note(stops, session, stop, address)
+        # One the hook wrote while we looked stays.
+        stops = {s: stop for s, stop in stops.items() if s in found or stop["terminal"] in silent or stop != before.get(s)}
+        if stops != before:
+            save(STOPS, stops)
+    return stops
+
+
+# ---- continuing them
+
+def choices(screen):
+    """(line above, [(key, text)], line below) of the numbered rows a screen ends with, else None. Text further up can quote a dialog."""
+    lines = [re.sub(r"\s+", " ", l) for l in _lines(screen) if l]
+    row = re.compile(r"(?:❯ ?)?(\d)\. ?(.+)")
+    below = "" if not lines or row.fullmatch(lines[-1]) else lines.pop()
+    rows = []
+    while lines and (m := row.fullmatch(lines[-1])):
+        rows.insert(0, (m[1], lines.pop()))
+    if not rows or [key for key, _ in rows] != [str(n + 1) for n in range(len(rows))]:
+        return None
+    return lines[-1] if lines else "", rows, below
+
+
+def dialog_key(screen):
+    """(key, why not) for the dialog on this screen; (None, None) when it is neither of the two."""
+    if not (shown := choices(screen)):
+        return None, None
+    above, rows, below = shown
+    texts = [re.sub(r"^(?:❯ ?)?\d\. ?", "", row) for _, row in rows]
+    if above == MENU and MENU_ROW in texts and "esc to cancel" in below.lower():
+        return "esc", None   # never Enter or a number: one row switches to paid usage credits
+    if any(ACCOUNT_CHOICE.match(text) for text in texts):
+        keys = [m[1] for _, row in rows if ACCOUNT_ROW and (m := re.fullmatch(ACCOUNT_ROW, row))]
+        return (keys[0], None) if len(keys) == 1 else (None, "it shows Claude's account dialog, whose key Lonca does not know yet: choose "
+                                                             "\"Continue, and don't ask again\" there")
+    return None, None
+
+
+def until(true, seconds):
+    end = time.monotonic() + seconds
+    while not (done := true()) and time.monotonic() < end:
+        time.sleep(0.1)
+    return done
+
+
+def is_blocked(address):
+    status = hc_term(address)[0].get("status")
+    return (status.get("state") if isinstance(status, dict) else status) == "blocked"
+
+
+def tell(address, text):
+    return subprocess.run([BIN / "tell", address, text], capture_output=True, text=True,
+                          env={**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_QUEUE": "0", "LONCA_TELL_AS": "lane-watch"}).returncode == 0
+
+
+def go_on(session, stop):
+    """(typed, why not): close a dialog Lonca knows and type the message. (False, "") when there is nothing left to do."""
+    address = stop["terminal"]
+
+    def waits():
+        now, entry, _ = look(address)
+        return now == session and entry is not None and (limit_stop(entry) or {}).get("at") == stop["at"]
+
+    code, screen, _ = hc_call("read", address)
+    if code:
+        return False, "hc did not show its screen"
+    key, why = dialog_key(screen)
+    blocked = is_blocked(address)
+    if why or blocked and not key:
+        return False, why or "it waits on a dialog Lonca does not know"
+    if not waits():
+        return False, ""
+    if key:
+        if not blocked:
+            return False, "its screen shows a dialog, but hc does not call it blocked, so no key was pressed"
+        hc_call("keys", address, key)
+        if not until(lambda: not is_blocked(address), WAIT):
+            return False, "its dialog stayed open"
+        # After the account dialog Claude may send the message that opened it.
+        if key != "esc" and until(lambda: not waits(), WAIT) or not waits():
+            return False, ""
+    return (True, "") if tell(address, TEXT) else (False, "the message could not be typed")
+
+
+def continue_stopped(blocking=True):
+    """Continue every session that stopped on another account than the one in use now. Returns a line for each that got the message or
+    needs somebody."""
+    lines = []
+    with state_lock(STOPS.with_name("limit-stops-run.json"), blocking=blocking) as mine:   # `use` and lane-watch at once: one message
+        if not mine:
+            return lines
+        stops = scan()
+        seated = who(profile_of(SEAT))
+        if not seated[0] or not login_of(SEAT):
+            return lines
+        for session, stop in stops.items():
+            if stop["account"] == seated or time.time() - stop.get("sent", 0) < SETTLE:
+                continue
+            address = stop["terminal"]
+            lane = lane_of(address, *hc_term(address))
+            if lane and lane_paused(lane):
+                continue
+            name = lane["name"] if lane else address
+            if stop["tries"] >= TRIES:
+                typed, why = False, f"it stopped again after {TRIES} messages"
+            else:
+                typed, why = go_on(session, stop)
+            change = {}
+            if typed:
+                change = {"tries": stop["tries"] + 1, "sent": time.time()}
+                lines.append(f"{name} was told to go on after its usage-limit stop")
+            elif why and why != stop.get("told"):
+                line = f"{name} stopped at a usage limit and was not continued: {why}. Look at it: hc attach {address}"
+                lines.append(line)
+                lead = lane and (read_state(lane_watch_path(lane)).get("lead") or lane.get("lead"))
+                if not lead or tell(lead, f"STUCK: {line}"):   # not delivered: again on the next run
+                    change = {"told": why}
+            if change:
+                with state_lock(STOPS):
+                    now = read_state(STOPS)
+                    if now.get(session, {}).get("at") == stop["at"]:
+                        now[session].update(change)
+                        save(STOPS, now)
+    return lines
+
+
+def watch():
+    """For lane-watch: stops the hook missed, sessions that need a second message, a switch made in Omarchy. Log lines; never raises."""
+    try:
+        if sys.platform != "linux" or not (omarchy_owns() or ACCOUNTS.exists() and len(load()["accounts"]) > 1):
+            return []
+        return continue_stopped(blocking=False)
+    except Exception as error:   # the rest of the lane-watch run goes on
+        return [f"could not continue the sessions that stopped at a usage limit: {str(error) or type(error).__name__}"]
+
+
+def main():
+    try:
+        event = json.load(sys.stdin)
+        if isinstance(event, dict):
+            hook(event)
+    except Exception as error:   # Claude ignores a StopFailure hook's result; lane-watch looks again
+        print(f"limit-stop: {str(error) or type(error).__name__}", file=sys.stderr)

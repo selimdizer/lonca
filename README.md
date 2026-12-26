@@ -184,7 +184,7 @@ far, and Claude only.
 ```sh
 lonca account add claude <name>    # sign in once more; the login you have becomes "main"
 lonca account list                 # the accounts and which one is in use
-lonca account use claude <name>    # switch
+lonca account use claude <name>    # switch; leads and lanes that stopped at a usage limit go on
 ```
 
 Using several subscriptions of your own to get past a limit is a grey area in Anthropic's terms. That decision is yours.

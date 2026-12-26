@@ -33,6 +33,7 @@ A session (outside the lanes) whose agent has background shells older than STALE
 (program names and pids, never command lines) per set of root shells, in its own input (label `lonca.keep-shells` silences it).
 With `board = "files"` a lane's tasks follow its PR on GitHub: opened -> review, merged by hand -> done, closed without a merge
 -> todo, as when the lane is closed and never had a PR; a task that waits goes on once the lane has worked for 10 min after its question (lonca_task_status).
+Any Claude session that stopped at the usage limit of another account than the one in use now is told to go on, twice at most (lonca_stops).
 It also delivers the messages `tell` queued for a blocked terminal, and refreshes every project's deja scope (deja-scope --refresh).
 """
 import copy, json, os, shlex, shutil, subprocess, sys, time
@@ -41,6 +42,7 @@ from functools import lru_cache
 from pathlib import Path
 import lonca_done, lonca_inbox, lonca_stuck, lonca_secrets, lonca_task_status
 from lonca_accounts import finish_unfinished
+from lonca_stops import watch as continue_stopped
 from lonca_closing import RESUMING_S, finished
 from lonca_plugins import forget as forget_plugins
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
@@ -848,6 +850,10 @@ if not DRY:
 # a Claude account switch that a crash cut off: finished before Claude renews one of the logins
 if not DRY and (line := finish_unfinished()):
     log([line])
+
+# Claude sessions that stopped at a usage limit of another account than the one in use now
+if not DRY and (lines := continue_stopped()):
+    log(lines)
 
 # keep every project's deja scope current (a project that appeared since the last run is left out of the others)
 if not DRY:
