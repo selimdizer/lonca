@@ -2447,11 +2447,12 @@ print(json.dumps(bool(agent_session(gone, 13, 13))))
     (fake_claude / "claude").write_text("#!/bin/sh\necho '2.1.355 (Claude Code)'\n"); (fake_claude / "claude").chmod(0o755)
     api_env = {**env, "PATH": f"{fake_claude}{os.pathsep}{env['PATH']}", "LONCA_TELL_WAIT": "0"}
     api_sid = "22222222-2222-4222-8222-222222222222"
-    api_log = home / f".claude/projects/api/{api_sid}.jsonl"
-    def api_run(*a):
-        return subprocess.run([str(x) for x in a], cwd=root, env=api_env, text=True, capture_output=True)
-    def ended(session=api_sid, since=None):
-        r = api_run(BIN / "lane-pause", "ended", "close-api", session, time.time() - 5 if since is None else since)
+    side = home / "side-account"   # another account than the active one: only the lane's own run has it in its environment, everything after it reads the lane's state
+    api_log = side / f"projects/api/{api_sid}.jsonl"
+    def api_run(*a, **more):
+        return subprocess.run([str(x) for x in a], cwd=root, env={**api_env, **more}, text=True, capture_output=True)
+    def ended(session=api_sid, since=None, total=0):
+        r = api_run(BIN / "lane-pause", "ended", "close-api", session, time.time() - 5 if since is None else since, total)
         assert r.returncode == 0, r.stderr
         return r.stdout.strip()
     cwt_api, ctemp_api, res_api = paused_lane("api", agent="claude-api:implementer", result=False)
@@ -2465,20 +2466,39 @@ print(json.dumps(bool(agent_session(gone, 13, 13))))
     for f in cwt_api.rglob("*"):
         os.utime(f, (1, 1), follow_symlinks=False)
     assert "close-api" not in run(BIN / "lane-watch") and "paused" not in api_state()
+    r = api_run(BIN / "lane-pause", "began", "close-api", 7, 5, CLAUDE_CONFIG_DIR=str(side))
+    assert r.returncode == 0 and api_state()["claude_home"] == str(side) and api_state()["api_usd"] == {"run 7": 5.0}, (r, api_state())
     # a message while it runs is queued, not typed into a run that reads nothing; its end lets the queue resume it
     r = api_run(BIN / "tell", "close-api", "the answer")
     assert r.returncode == 0 and "queued" in r.stdout and "send close-api" not in calls.read_text(), (r, calls.read_text())
     assert ended() == "silent" and api_state()["paused"] and api_state()["session"] is None, api_state()   # Claude saved no session: none to resume
     api_log.parent.mkdir(parents=True, exist_ok=True); api_log.write_text("{}\n")
     assert ended() == "silent" and api_state()["session"] == api_sid
+    # the cost: a session's own total counts once, a run's cap until its cost is known, and for good when that is never said (killed, no result)
+    spent = lambda: [float(n) for n in api_run(BIN / "lane-pause", "spent", "close-api", api_sid).stdout.split()]
+    assert spent() == [5, 0]   # run 7 was never settled
+    ended(since=7, total=2); assert spent() == [2, 2]
+    for since, total in ((8, 3), (9, "-")):
+        assert api_run(BIN / "lane-pause", "began", "close-api", since, 5, CLAUDE_CONFIG_DIR=str(side)).returncode == 0
+        ended(since=since, total=total)
+    assert spent() == [8, 3], api_state()["api_usd"]
+    # at the lane's cap no run starts: the message is not delivered, its sender hears why once, and the lane stays paused
+    cap = lambda usd: (root / ".lonca.toml").write_text(f'api_key_env = "K"\napi_max_usd_lane = {usd}\n' + toml_was)
+    cap(8); put(); calls.write_text("")
+    r = api_run(BIN / "tell", "close-api", "go on")
+    assert r.returncode == 1 and r.stderr.count("api_max_usd_lane") == 1 and "run --bg" not in calls.read_text() and api_state()["paused"], r
+    assert "resuming_at" not in api_state() and api_state()["session"] == api_sid, api_state()
+    cap(20)   # raised: the queued answer below goes through
     arrive("api", cwt_api, ctemp_api); calls.write_text("")
     r = api_run(BIN / "tell", "--flush")
     run_line = calls.read_text()[calls.read_text().index("run --bg"):]
     assert "lane-api' run" in run_line and "-- --agent" in run_line and f"--resume '{api_sid}'" in run_line and "the answer" in run_line and "--session-id" not in run_line, (r, run_line)
+    assert f"CLAUDE_CONFIG_DIR={side} " in run_line, run_line   # the account its session is in, not the active one
+    assert json.loads((side / ".claude.json").read_text())["projects"][str(root)]["hasTrustDialogAccepted"]
     assert "paused" not in api_state() and api_state()["resumed_at"], api_state()
     # a resumed run that is over before `lane` looks: its own mark and session stay, and no second session is started
     ended(); put()
-    (home / "run.py").write_text("import subprocess; subprocess.run([%r, 'ended', 'close-api', %r, '0'], check=True)" % (str(BIN / "lane-pause"), api_sid))
+    (home / "run.py").write_text("import subprocess; subprocess.run([%r, 'ended', 'close-api', %r, '0', '-'], check=True)" % (str(BIN / "lane-pause"), api_sid))
     calls.write_text("")
     r = api_run(BIN / "lane", "--resume", "close-api", fix)
     assert r.returncode == 0 and calls.read_text().count("run --bg") == 1 and "NEW session" not in r.stderr, (r, calls.read_text())

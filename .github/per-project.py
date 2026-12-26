@@ -354,6 +354,11 @@ def lane_routing(home, base, repo, brief, main):
         (fake_claude / "claude").write_text("#!/bin/sh\necho '2.1.355 (Claude Code)'\n")
         (fake_claude / "claude").chmod(0o755)
         api_env = dict(os.environ, PATH=f"{fake_claude}{os.pathsep}{os.environ['PATH']}", HC_TERMINAL_ID="lead-fixture")
+        records = home / ".local/state/lonca/projects"   # the key goes only to a registered project
+        assert not records.exists() or not any(records.iterdir())
+        records.mkdir(parents=True, exist_ok=True)
+        record = records / (hashlib.sha256(os.fsencode(repo.resolve())).hexdigest() + ".json")
+        record.write_text(json.dumps({"root": str(repo.resolve()), "repos": {}}))
         r = subprocess.run([SRC / "bin/lane", repo, "feat/api", "claude-api:implementer:haiku:low", brief, run_dir / "api.result", main], capture_output=True, text=True, env=api_env)
         assert r.returncode == 1 and "no key folder" in r.stderr and not git(repo, "branch", "--list", "feat/api"), r.stderr
         secret, keyfile = "fake-" + "k" * 20, home / ".config/lonca/secrets/fixture.env"
@@ -372,6 +377,7 @@ def lane_routing(home, base, repo, brief, main):
         r = subprocess.run([SRC / "bin/lane", "--review", repo, "api-review", "claude-api:reviewer", brief, run_dir / "api-review.result"], capture_output=True, text=True, env=api_env)
         assert r.returncode == 2 and "takes --read" in r.stderr, r.stderr
         keyfile.unlink()
+        record.unlink()
         marker.write_bytes(original)
         # `[routing]`: one list per lane role; a spec must start a lane, a role must be a lane role
         marker.write_bytes(original + b'\n[routing]\nimplementer = ["claude:implementer:sonnet", "omp:github-copilot/claude-opus-5.5"]\n')

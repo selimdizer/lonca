@@ -101,9 +101,13 @@ def last_lead(root, home):
     return None
 
 
-def claude_account(program):
+def claude_account(program, keep=None):
     """(config folder, environment that keeps `program` on it): the account whose sessions the launched Claude will see.
-    The one place that decides this; Lonca follows the account that is active and never selects one."""
+    The one place that decides this; Lonca follows the account that is active and never selects one. `keep`: the config folder
+    a session is in already, which a headless lane goes on in whatever account is active now (it uses no login)."""
+    if keep:
+        main = Path(keep) == Path.home() / ".claude"
+        return Path(keep), {"OMARCHY_AGENT_CLAUDE_HOME": ""} if main else {"CLAUDE_CONFIG_DIR": keep}
     home = os.environ.get("CLAUDE_CONFIG_DIR")
     if home:
         return Path(home), {"CLAUDE_CONFIG_DIR": home}

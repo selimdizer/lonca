@@ -78,7 +78,8 @@ def session_log(rec):
     home = Path.home()
     try:
         if kind == "claude":
-            root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects"
+            # claude_home: the folder of the account a headless lane started on (its state); another one may be active by now
+            root = Path(rec.get("claude_home") or os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects"
             if rec.get("session"):
                 return _newest(glob.glob(f"{root}/*/{glob.escape(rec['session'])}.jsonl"))
             return _newest(glob.glob(f"{root}/{re.sub('[^A-Za-z0-9]', '-', wt)}/*.jsonl"), since)

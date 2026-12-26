@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """lane-api: run `claude -p` headless on the project's API credit (a `claude-api:<role>` lane, or a checker via `lonca-role --api`).
 
-  lane-api check <dir>                                    the project's API settings, key file and claude version are usable
+  lane-api check <dir> [lane]                             the project's API settings, key file and claude version are usable, and the lane's budget is not spent
   lane-api run <dir> [--lane N] [--lead T] [--log F] [--answer F] -- <claude args...>
   lane-api key <key-file> <NAME>                          prints the key: Claude's `apiKeyHelper` (not for you)
 
@@ -9,7 +9,8 @@ The key lives only in ~/.config/lonca/secrets/<project>.env (mode 600, line `NAM
 Claude's own API calls through `apiKeyHelper` (--settings), which runs `lane-api key` when Claude needs the key: it is in no command line
 and no environment. Every other credential and provider setting is taken away, and the run is stopped at once unless the stream's first
 (init) event says apiKeySource is apiKeyHelper, so it can never spend a subscription. The key is redacted from every line this writes.
-Limits per run: `--max-budget-usd` (api_max_usd) and `--max-turns` (api_max_turns).
+Limits per run: `--max-budget-usd` (api_max_usd) and `--max-turns` (api_max_turns). Per lane: all its runs together get api_max_usd_lane; a run
+starts with what is left of it at most, and not at all when it is spent.
 
 --lane N: a writer lane. However its run ends, it is paused with its session (`lane-pause ended`), so a message or `lane --resume` continues it.
 --lead T: gets one notice when the run stopped (budget, turns, no credit, a failure), or ended without a word to it. Without it: stderr only.
@@ -42,8 +43,24 @@ def settings(directory):
         die(f"{directory} is not inside a Lonca project")
     if p.returncode:
         die(p.stderr.strip() or "cannot read the project's API settings")
-    keyfile, var, usd, turns = p.stdout.rstrip("\n").split("\t")
-    return keyfile, var, float(usd), int(turns)
+    keyfile, var, usd, turns, lane_usd = p.stdout.rstrip("\n").split("\t")
+    return keyfile, var, float(usd), int(turns), float(lane_usd)
+
+
+def lane_pause(*args):
+    """The lane's own state, kept by `lane-pause`. When it cannot be read or written, no run may start: its cost would count nowhere."""
+    p = subprocess.run([os.path.join(BIN, "lane-pause"), *args], capture_output=True, text=True)
+    if p.returncode:
+        die(p.stderr.strip() or f"lane-pause {args[0]} failed")
+    return p.stdout.split()
+
+
+def lane_budget(lane, session, lane_usd):
+    """(what the lane may still spend, what this session has cost so far)."""
+    spent, before = map(float, lane_pause("spent", lane, session))
+    if lane_usd - spent < 0.01:
+        die(f"lane {lane} has spent ${spent:.2f} of its ${lane_usd:.2f} (api_max_usd_lane): raise it in .lonca.toml")
+    return lane_usd - spent, before
 
 
 def read_key(keyfile, var):
@@ -105,12 +122,14 @@ def run(directory, argv):
     lane, lead, args, key, began = opts["--lane"], opts["--lead"], argv[1:], None, time.time()
     session = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--session-id", "--resume")), "")
     clean = lambda t: str(t).replace(key, "[REDACTED]") if key else str(t)
+    total = before = 0   # the session's cost, which Claude reports for all its runs together: now (None: not known), and before this run
 
     def pause():
         """What `lane-pause ended` says the lead knows; a lane that could not be paused is told about, never silent."""
         if not lane:
             return ""
-        return subprocess.run([os.path.join(BIN, "lane-pause"), "ended", lane, session, str(began)], stdout=subprocess.PIPE, text=True).stdout.strip() or "silent"
+        return subprocess.run([os.path.join(BIN, "lane-pause"), "ended", lane, session, str(began), "-" if total is None else str(total)],
+                              stdout=subprocess.PIPE, text=True).stdout.strip() or "silent"
 
     def tell(why):
         msg = clean(f"API lane {lane or 'headless'} {why}")
@@ -129,11 +148,17 @@ def run(directory, argv):
         return code
 
     try:
-        keyfile, var, usd, turns = settings(directory)
+        keyfile, var, usd, turns, lane_usd = settings(directory)
+        capped_by = "api_max_usd"
         key = read_key(keyfile, var)   # checked now; Claude's helper reads it again when it needs it
         check_version()
         if bad := [v for v in REFUSED_ENV if os.environ.get(v)]:
             die(f"{', '.join(bad)} is set: the run could go to another provider or account than this project's API key; unset it (lane.env or the lane's environment)")
+        if lane:
+            left, before = lane_budget(lane, session, lane_usd)
+            if left < usd:
+                usd, capped_by = left, "what was left of api_max_usd_lane"
+            lane_pause("began", lane, str(began), str(usd))
         helper = shlex.join([sys.executable, os.path.join(BIN, "lane-api"), "key", keyfile, var])
         cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(usd), "--max-turns", str(turns), *with_helper(args, helper)]
     except Refuse as e:   # the lane is up: tell the lead once, like any stop
@@ -179,15 +204,16 @@ def run(directory, argv):
                 return no_auth("the stream gave a result before any init event")
             result = d
     rc = proc.wait()
-    r = result or {}
-    cost = r.get("total_cost_usd") or 0
-    text = clean(r["result"]) if isinstance(r.get("result"), str) else ""
     if not inited:
         return no_auth("the stream ended without an init event")
+    r = result or {}
+    total = r.get("total_cost_usd")
+    cost = max((total or 0) - before, 0)
+    text = clean(r["result"]) if isinstance(r.get("result"), str) else ""
     if r.get("is_error") and (r.get("api_error_status") == 402 or billing):
         return stop(4, f"the provider reports no API credit (billing error); top up the account, then lane --resume. Spent ${cost:.2f}.")
     if r.get("subtype") == "error_max_budget_usd":
-        return stop(3, f"cost ${cost:.2f} reached the cap ${usd:.2f} (api_max_usd); raise it, then lane --resume.")
+        return stop(3, f"cost ${cost:.2f} reached the cap ${usd:.2f} ({capped_by}); raise it, then lane --resume.")
     if r.get("subtype") == "error_max_turns":
         return stop(3, f"hit --max-turns {turns} (api_max_turns); raise it, then lane --resume.")
     if rc or not result or r.get("is_error"):
@@ -208,17 +234,19 @@ USAGE_RUN = "lane-api run <dir> [--lane N] [--lead T] [--log F] [--answer F] -- 
 
 
 def main(a):
-    if len(a) == 2 and a[0] == "check":
-        keyfile, var, usd, turns = settings(a[1])
+    if len(a) in (2, 3) and a[0] == "check":
+        keyfile, var, usd, turns, lane_usd = settings(a[1])
         read_key(keyfile, var)
         check_version()
+        if len(a) == 3:
+            lane_budget(a[2], "", lane_usd)
         print(f"lane-api: ok (key {var} in {keyfile}, cap ${usd:.2f}, {turns} turns)")
     elif len(a) == 3 and a[0] == "key":
         print(read_key(a[1], a[2]))
     elif len(a) >= 2 and a[0] == "run":
         sys.exit(run(a[1], a[2:]))
     else:
-        die("usage: lane-api check <dir> | " + USAGE_RUN + " | key <key-file> <NAME>", 2)
+        die("usage: lane-api check <dir> [lane] | " + USAGE_RUN + " | key <key-file> <NAME>", 2)
 
 
 if __name__ == "__main__":

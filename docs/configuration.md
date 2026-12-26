@@ -94,6 +94,7 @@ lane_memory_max = "8G"     # optional: this project's lanes get their own system
 claude_context_window = 400000 # optional: tokens a Claude lead or lane may fill before it compacts (integer, at least 100000; 0 = leave it to Claude); default 400000
 api_key_env = "SHOP_KEY"   # optional: the variable with this project's API key in ~/.config/lonca/secrets/<name>.env, for headless API lanes (docs/lanes.md)
 api_max_usd = 5            # optional: the cost cap of one headless API run in dollars; default 5
+api_max_usd_lane = 20      # optional: the cost cap of all headless API runs of one lane together; default 4 x api_max_usd
 api_max_turns = 200        # optional: the turn cap of one headless API run; default 200
 allowed_providers = ["github-copilot"]   # optional: every lane spec and helper must spend its quota here (client work)
 

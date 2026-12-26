@@ -8,10 +8,13 @@ Before it, make the key file (folder mode 700, file mode 600), with an editor so
 
 It makes a throwaway repo, starts `lane … claude-api:implementer:haiku` there, and lets the lane run a script through the Bash tool, past a
 PreToolUse hook; both write down their environment. Then `grep -F -f` looks for the key in the stream log, both environments, the lane's
-folders, the terminal, Claude's transcript and, during the run, the process list. PASS: everything it made is removed again, except the key
-file (delete it yourself). FAIL: the lane and its files stay, and the message names the files. A key found in one of them: revoke it."""
-import glob, json, os, re, shutil, subprocess, sys, time
+folders, the terminal, Claude's whole config folder of the account the lane ran in (every transcript, debug, telemetry, backups, …; this can
+take a while) and, during the run, the process list. PASS: everything it made is removed again, except the key file (delete it yourself).
+FAIL: the lane and its files stay, and the message names the files. A key found in one of them: revoke it."""
+import json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
+
+from lonca_registry import lane_watch_path, read_state
 
 BIN = Path(__file__).resolve().parent
 PROJECT, VAR, LIMIT = "lonca-api-livetest", "LIVETEST_KEY", float(os.environ.get("LONCA_LIVETEST_WAIT", 900))   # the variable is for tests
@@ -37,17 +40,19 @@ def fail(*why):
 
 
 def holds_key(key, paths=(), text=None):
-    """The files (or `text`) that hold the key: `grep -F -f`, with the key on a file descriptor, never in an argument. An error of grep is no pass."""
+    """The files (or `text`) that hold the key: `grep -F -f`, with the key on a file descriptor, never in an argument. An error of grep is no pass,
+    except for a file another session removed meanwhile."""
     r, w = os.pipe()
     os.write(w, key.encode() + b"\n")
     os.close(w)
     try:
-        p = subprocess.run(["grep", "-r", "-l", "-a", "-F", "-f", f"/dev/fd/{r}", "--", *map(str, paths or ["-"])], input=text or "", capture_output=True,
-                           text=True, pass_fds=[r])
+        p = subprocess.run(["grep", "-r", "-l", "-a", "-D", "skip", "-F", "-f", f"/dev/fd/{r}", "--", *map(str, paths or ["-"])], input=text or "",
+                           capture_output=True, text=True, errors="replace", pass_fds=[r], env={**os.environ, "LC_ALL": "C"})
     finally:
         os.close(r)
-    if p.returncode > 1:
-        fail(f"grep could not search: {p.stderr.strip()[:300]}")
+    errors = [l for l in p.stderr.splitlines() if not l.endswith(": No such file or directory")]
+    if p.returncode > 1 and (errors or not p.stderr):
+        fail(f"grep could not search: {' '.join(errors)[:300] or p.returncode}")
     return p.stdout.splitlines()
 
 
@@ -105,7 +110,12 @@ def main():
     events = [json.loads(l) for l in stream.read_text().splitlines() if l.startswith("{")] if stream.exists() else []
     init = next((e for e in events if e.get("subtype") == "init"), {})
     final = next((e for e in reversed(events) if e.get("type") == "result"), {})
-    transcripts = glob.glob(str(Path.home() / f".claude/projects/*/{init.get('session_id') or 'none'}.jsonl"))
+    main_home, claude_home = Path.home() / ".claude", Path(read_state(lane_watch_path(rec)).get("claude_home") or "/nonexistent")
+    # each entry by name: another account's folder may link to the main one's, and grep follows only the links it is given
+    config = [*claude_home.iterdir()] if claude_home.is_dir() else []
+    if claude_home == main_home:
+        config += Path.home().glob(".claude.json*")   # beside the main account's folder, inside another one's
+    transcripts = [*claude_home.glob(f"projects/*/{init.get('session_id') or 'none'}.jsonl")]
     (run / "terminal.txt").write_text(out("hc", "read", rec["name"], "--lines", "5000").stdout)
     why = []
     if init.get("apiKeySource") != "apiKeyHelper":
@@ -116,8 +126,8 @@ def main():
         if not (temp / name).exists() or "LONCA_LANE=" not in (temp / name).read_text(errors="replace"):
             why.append(f"{who} left no environment dump: this test did not reach it")
     if not transcripts:
-        why.append("Claude's transcript was not found, so it was not searched")
-    leaks = holds_key(key, [run, temp, rec["worktree"], *transcripts, *([KEYFILE.parent / "claude-api"] if (KEYFILE.parent / "claude-api").exists() else [])])
+        why.append(f"Claude's transcript was not found in {claude_home}, so it was not searched")
+    leaks = holds_key(key, [run, temp, rec["worktree"], *config, *([KEYFILE.parent / "claude-api"] if (KEYFILE.parent / "claude-api").exists() else [])])
     why += [f"THE KEY IS IN {f}: revoke it" for f in leaks] + (["THE KEY WAS IN THE PROCESS LIST: revoke it"] if seen else [])
     if why:
         fail(*why, f"left in place: {run} and {temp} (when done: lane --close {rec['name']} in {repo})")
@@ -128,7 +138,7 @@ def main():
             break
     else:
         shutil.rmtree(run)
-    print(f"PASS: the lane ran on the API key (${cost:.2f}); the key is in no log, environment dump, transcript, terminal or process list. Delete {KEYFILE} when you no longer need it.")
+    print(f"PASS: the lane ran on the API key (${cost:.2f}); the key is in no log, environment dump, terminal or process list, and nowhere in {claude_home}. Delete {KEYFILE} when you no longer need it.")
 
 
 main()

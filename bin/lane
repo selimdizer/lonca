@@ -206,8 +206,8 @@ case $agent in
     check_helper "$slow"; check_helper "$smol" ;;
   *) [ -z "$slow$smol" ] || { echo "lane --slow/--smol: omp lanes only (their helper models)" >&2; exit 2; } ;;
 esac
-# A headless API lane needs its key file and settings before anything is created, or its old agent stopped
-headless=0; case $agent in claude-api:*) headless=1; python3 "$self/lane-api" check "$repo" || exit 1 ;; esac
+# A headless API lane needs its key file, settings and (resumed) some of its lane budget before anything is created, or its old agent stopped
+headless=0; case $agent in claude-api:*) headless=1; python3 "$self/lane-api" check "$repo" ${r_name:+"$r_name"} || exit 1 ;; esac
 # A project may cap its lanes lower (or higher) than 16G: a full web test run hit the shared cap and kept being killed.
 mmax=$("$HOME/lonca/bin/lonca-project" --memory-max "$repo") || exit 1
 lease=$("$HOME/lonca/bin/lonca-project" --force-with-lease "$repo") || exit 1   # allow_force_with_lease in the marker
@@ -560,7 +560,9 @@ esac
   case $agent in
     claude:*|claude-api:*)  # Claude keeps trust per git repo root and a worktree inherits its main checkout's: trust that once
       # and in the account it runs on: the terminal gets none of this environment, so the pin goes in with `env` below
-      account=$(python3 "$HOME/lonca/bin/lane-trust" "$(realpath "$repo")") || exit 1
+      # (a resumed headless lane: the account its session is in)
+      keep=; [ $headless = 0 ] || keep=${r_claude_home:-}
+      account=$(python3 "$HOME/lonca/bin/lane-trust" "$(realpath "$repo")" ${keep:+"$keep"}) || exit 1
       dialog_off=CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1   # a lane resumed after an account switch would wait at it
       ;;
     agy:*)     # Antigravity trusts exact paths only: this worktree, for this session

@@ -9,7 +9,9 @@ No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a ba
   lonca-project --lane-env <dir>   the marker's [lane.env] table as shell `export` lines (`lane` gives them to every
                                    lane); exits with an error rather than skip an entry it cannot apply.
   lonca-project --api <dir>        the marker's API-lane settings for `claude-api:` lanes, tab separated: key file, name of the
-                                   variable inside it (`api_key_env`), `api_max_usd` (default 5), `api_max_turns` (default 200).
+                                   variable inside it (`api_key_env`), `api_max_usd` (default 5), `api_max_turns` (default 200),
+                                   `api_max_usd_lane` (default 4 x api_max_usd). Refused (exit 2) unless the project is registered
+                                   and no other registered project has its name: the name picks the key file.
   lonca-project --resources <dir>  the names of the marker's `[resources.<name>]` tables, one per line (test-slot resources).
   lonca-project --memory-max <dir> the marker's `lane_memory_max` (e.g. "8G"); exit 0 with no output without a marker
                                    or a configured cap. `lane` uses it
@@ -156,8 +158,21 @@ def api_config(path, name):
     var = marker_value(path, "api_key_env")
     if not isinstance(var, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", var):
         fail(f"lonca-project: claude-api lanes need api_key_env = \"NAME\" in {path}: the variable in ~/.config/lonca/secrets/{name}.env that holds the key")
+    # The name picks the key file, and a repo's committed marker can claim any name: it counts only for a project the owner set up, alone with it.
+    from lonca_registry import names, registered
+    root = Path(os.path.dirname(path)).resolve()
+    try:
+        projects = registered()
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        fail(f"lonca-project: cannot read the registered projects ({e}): no API key is used")
+    if root not in projects:
+        fail(f"lonca-project: {root} is not set up as a Lonca project (lonca init {root}): no API key is used")
+    same = [str(r) for r in projects if r != root and name.casefold() in {n.casefold() for n in names([r])}]
+    if same:
+        fail(f"lonca-project: {root} and {', '.join(same)} are both named {name}, so it is unclear whose API key {name}.env is: give each its own `name`")
     keyfile = os.path.join(os.path.expanduser("~"), ".config/lonca/secrets", name + ".env")
-    return f"{keyfile}\t{var}\t{number('api_max_usd', 5, float)}\t{number('api_max_turns', 200, int)}"
+    usd = number("api_max_usd", 5, float)
+    return f"{keyfile}\t{var}\t{usd}\t{number('api_max_turns', 200, int)}\t{number('api_max_usd_lane', 4 * usd, float)}"
 
 
 def resource_names(path):

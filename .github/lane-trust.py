@@ -56,6 +56,12 @@ def main(home):
     r = trust("/side", CLAUDE_CONFIG_DIR=str(side))
     assert r.returncode == 0 and r.stdout == f"CLAUDE_CONFIG_DIR={side}\n", (r.stdout, r.stderr)
     assert json.loads((side / ".claude.json").read_text()) == {"projects": {"/side": trusted}} and "/side" not in read()["projects"]
+    # a resumed headless lane names the folder its session is in: that one, whatever is active; the main account's stays implicit
+    (side / ".claude.json").unlink()
+    for folder, active, pin, file_ in ((side, {}, f"CLAUDE_CONFIG_DIR={side}\n", side / ".claude.json"),
+                                       (home / ".claude", {"CLAUDE_CONFIG_DIR": str(side)}, "OMARCHY_AGENT_CLAUDE_HOME=\n", file)):
+        r = subprocess.run([*command("/kept"), folder], env={**env, **active}, capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout == pin and json.loads(file_.read_text())["projects"]["/kept"] == trusted, (r.stdout, r.stderr)
     (side / ".claude.json").unlink()
     side.rmdir()
 

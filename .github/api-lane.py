@@ -2,7 +2,7 @@
 """Headless API lanes (lonca#1558): .lonca.toml settings, key file checks, the key reaching only Claude's own API calls (apiKeyHelper; no credential variable in its environment), every end of a run pausing its lane, budget/credit stops, redaction.
 A stub `claude` replays real recorded `claude -p --output-format stream-json --verbose` streams (.github/api-streams, from a subscription login,
 ids stripped); no real key."""
-import importlib.machinery, importlib.util, json, os, shutil, subprocess, sys, tempfile, time
+import hashlib, importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -57,9 +57,10 @@ if mode.startswith("live"):   # the owner's live test: a Bash tool and a PreTool
     for name in ("bash-env.txt", "hook-env.txt"):
         if mode != "live-nohook" or name != "hook-env.txt":
             open(os.environ["TMPDIR"] + "/" + name, "w").write(tool_env + (key if mode == "live-leak" and name == "hook-env.txt" else ""))
-    t = os.path.expanduser("~/.claude/projects/x/sid-of-the-run.jsonl")
-    os.makedirs(os.path.dirname(t), exist_ok=True)
-    open(t, "w").write("{}")
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    for name, text in (("projects/x/sid-of-the-run.jsonl", "{}"), ("debug/log.txt", key if mode == "live-debug" else "")):
+        os.makedirs(os.path.dirname(config + "/" + name), exist_ok=True)
+        open(config + "/" + name, "w").write(text)
     if mode == "live-argv":
         subprocess.run([sys.executable, "-c", "import time; time.sleep(3)", key])
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok", "total_cost_usd": 0.02}))
@@ -75,14 +76,17 @@ def main():
         home, stubs, bin_ = base / "home", base / "stub", base / "bin"
         for d in (home, stubs, bin_):
             d.mkdir()
-        for n in ("lane-api", "lonca-project", "lonca_registry.py"):
-            shutil.copy(SRC / "bin" / n, bin_ / n)
+        for f in (SRC / "bin/lane-api", SRC / "bin/lonca-project", *(SRC / "bin").glob("*.py")):
+            shutil.copy(f, bin_ / f.name)
         (stubs / "version").write_text("2.1.346 (Claude Code)")
         (stubs / "claude").write_text(STUB)
         (stubs / "claude").chmod(0o755)
         (bin_ / "tell").write_text('#!/bin/sh\nprintf "%s|%s\\n" "$1" "$2" >> "$STUB_DIR/tell"\n')
         (bin_ / "tell").chmod(0o755)
-        (bin_ / "lane-pause").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$STUB_DIR/marks"\ncat "$STUB_DIR/known"\n'); (bin_ / "lane-pause").chmod(0o755)   # the real one is tested in project-jobs.py
+        # the real one is tested in project-jobs.py. `spent` says what the file holds: all runs, this session
+        (bin_ / "lane-pause").write_text('#!/bin/sh\ncase $1 in spent) exec cat "$STUB_DIR/spent" ;; esac\nprintf "%s\\n" "$*" >> "$STUB_DIR/marks"\n[ "$1" = began ] || cat "$STUB_DIR/known"\n')
+        (bin_ / "lane-pause").chmod(0o755)
+        (stubs / "spent").write_text("0 0\n")
         proj = base / "proj"
         proj.mkdir()
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), GIT_CONFIG_GLOBAL=str(home / ".gitconfig"),
@@ -94,19 +98,42 @@ def main():
         known = lambda k: (stubs / "known").write_text(k + "\n")   # what `lane-pause ended` answers
         known("told")
 
-        def paused(session):   # the lane was paused exactly once, with this session and the start of the run
-            name, lane, sid, since = (stubs / "marks").read_text().rstrip("\n").split(" ")
-            return (name, lane, sid) == ("ended", "demo-x", session) and time.time() - 120 < float(since) <= time.time()
+        def paused(session, total=None):   # the lane was paused exactly once, with this session, the start of the run and the session's cost
+            name, lane, sid, since, usd = (stubs / "marks").read_text().rstrip("\n").split("\n")[-1].split(" ")
+            return ((name, lane, sid) == ("ended", "demo-x", session) and time.time() - 120 < float(since) <= time.time() and (total is None or usd == total)
+                    and (stubs / "marks").read_text().count("ended ") == 1)
+
+        def register(root):   # what `lonca init` leaves behind
+            root, records = Path(root).resolve(), home / ".local/state/lonca/projects"
+            records.mkdir(parents=True, exist_ok=True)
+            (records / (hashlib.sha256(os.fsencode(root)).hexdigest() + ".json")).write_text(json.dumps({"root": str(root), "repos": {}}))
 
         # settings: absent key name, defaults, custom caps, refused values
         (proj / ".lonca.toml").write_text('name = "demo"\n')
         r = run(bin_ / "lonca-project", "--api", proj)
         assert r.returncode == 2 and "api_key_env" in r.stderr, r
         (proj / ".lonca.toml").write_text('name = "demo"\napi_key_env = "ANTHROPIC_API_KEY_DEMO"\n')
+        # the name picks the key file, so it counts only for a project the owner set up, and only while no other one has it
         r = run(bin_ / "lonca-project", "--api", proj)
-        assert r.stdout == f"{home}/.config/lonca/secrets/demo.env\tANTHROPIC_API_KEY_DEMO\t5.0\t200\n", r
+        assert r.returncode == 2 and "is not set up as a Lonca project" in r.stderr and not r.stdout, r
+        register(proj)
+        r = run(bin_ / "lonca-project", "--api", proj)
+        assert r.stdout == f"{home}/.config/lonca/secrets/demo.env\tANTHROPIC_API_KEY_DEMO\t5.0\t200\t20.0\n", r
+        inner = proj / "vendored"   # a repo inside it that brings its own marker
+        inner.mkdir()
+        (inner / ".lonca.toml").write_text('name = "demo"\napi_key_env = "ANTHROPIC_API_KEY_DEMO"\n')
+        assert run(bin_ / "lonca-project", "--api", inner).returncode == 2
+        shutil.rmtree(inner)
+        twin = base / "twin"
+        twin.mkdir()
+        (twin / ".lonca.toml").write_text('name = "Demo"\napi_key_env = "ANTHROPIC_API_KEY_DEMO"\n')
+        register(twin)
+        for d in (proj, twin):
+            r = run(bin_ / "lonca-project", "--api", d)
+            assert r.returncode == 2 and "both named" in r.stderr and str(proj) in r.stderr and str(twin) in r.stderr and not r.stdout, r
+        shutil.rmtree(twin)
         (proj / ".lonca.toml").write_text('name = "demo"\napi_key_env = "K"\napi_max_usd = 2.5\napi_max_turns = 30\n')
-        assert run(bin_ / "lonca-project", "--api", proj).stdout.endswith("\tK\t2.5\t30\n")
+        assert run(bin_ / "lonca-project", "--api", proj).stdout.endswith("\tK\t2.5\t30\t10.0\n")
         # the key is the folder's own project's, also when a session of another project (LONCA_PROJECT) asks
         r = subprocess.run([bin_ / "lonca-project", "--api", proj], capture_output=True, text=True, env={**env, "LONCA_PROJECT": "other"})
         assert "/secrets/demo.env\t" in r.stdout, r
@@ -247,6 +274,30 @@ def main():
             assert r.returncode == code and not (stubs / "tell").exists() and not (stubs / "marks").exists() and word in ans.read_text(), (m, r)
         assert "boom [REDACTED]" in log.read_text() and KEY not in log.read_text()   # the crash line echoed the key
 
+        # the lane's budget: a run gets what is left of it at most, its own cost is the session's total minus what that was before, and an
+        # unknown cost is said to be unknown; nothing starts once it is spent, until the cap is raised
+        def budget(spent):
+            for f in ("tell", "marks", "seen"):
+                (stubs / f).unlink(missing_ok=True)
+            (stubs / "spent").write_text(spent + "\n")
+            return api("run", proj, "--lead", "t7h", "--lane", "demo-x", "--", "p")
+        mode("credit")   # its result: a session total of 0.1
+        r = budget("9 0.04")
+        seen, sent = json.loads((stubs / "seen").read_text())["argv"], (stubs / "tell").read_text()
+        assert seen[seen.index("--max-budget-usd") + 1] == "1.0" and "Spent $0.06" in sent and paused("sid-of-the-run", "0.1"), (seen, sent)
+        assert re.search(r"^began demo-x [\d.]+ 1\.0$", (stubs / "marks").read_text(), re.M)
+        mode("crash")
+        assert budget("0 0").returncode == 1 and paused("sid-of-the-run", "-")
+        r = budget("10 3")
+        sent = (stubs / "tell").read_text().splitlines()
+        assert r.returncode == 1 and len(sent) == 1 and "spent $10.00 of its $10.00 (api_max_usd_lane)" in sent[0] and not (stubs / "seen").exists(), (r, sent)
+        r = api("check", proj, "demo-x")
+        assert r.returncode == 1 and "api_max_usd_lane" in r.stderr and api("check", proj).returncode == 0, r
+        with (proj / ".lonca.toml").open("a") as f:
+            f.write("api_max_usd_lane = 11\n")
+        assert api("check", proj, "demo-x").returncode == 0
+        (stubs / "spent").write_text("0 0\n")
+
         # redaction: a run that echoes the key leaks it nowhere this writes
         mode("leak")
         r = api("run", proj, "--log", log, "--answer", ans, "--", "p")
@@ -255,11 +306,19 @@ def main():
         # bin/lane-api-livetest, with a fake key and stub `lane`, `lonca`, `hc` and `claude`: PASS only when both dumps exist and the key is nowhere
         shutil.copy(SRC / "bin/lane-api-livetest", bin_ / "lane-api-livetest")
         (home / "lonca").symlink_to(base)
-        (bin_ / "lonca").write_text("#!/bin/sh\nexit 0\n")
-        (bin_ / "lane").write_text('''#!/bin/sh
+        (bin_ / "lonca").write_text(f'''#!{sys.executable}
+import hashlib, json, os, sys
+if sys.argv[1] == "init":
+    root = os.path.realpath(sys.argv[2])
+    open(os.path.expanduser("~/.local/state/lonca/projects/") + hashlib.sha256(root.encode()).hexdigest() + ".json", "w").write(json.dumps({{"root": root, "repos": {{}}}}))
+''')
+        (bin_ / "lane").write_text(f'''#!/bin/sh
 if [ "$1" = --close ]; then rm -r "$(cat "$STUB_DIR/temp")"; exit 0; fi
 t=$(mktemp -d "$STUB_DIR/temp.XXXXXX"); echo "$t" > "$STUB_DIR/temp"
-printf '{"name": "live-lane", "temp": "%s", "worktree": "%s"}' "$t" "$1" > "$5.lane.json"
+printf '{{"name": "live-lane", "temp": "%s", "worktree": "%s", "project": "%s"}}' "$t" "$1" "$1" > "$5.lane.json"
+[ -z "$STUB_ACCOUNT" ] || export CLAUDE_CONFIG_DIR="$STUB_ACCOUNT"   # the pin `lane` gives the terminal, and what `lane-pause began` keeps of it
+'{sys.executable}' -c 'import json, os, sys; sys.path.insert(0, sys.argv[1]); import lonca_registry as r
+r.save(r.lane_watch_path(json.load(open(sys.argv[2]))), {{"claude_home": os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")}})' "$(dirname "$0")" "$5.lane.json"
 LONCA_LANE=live-lane TMPDIR=$t "$(dirname "$0")/lane-api" run "$1" --lane live-lane --log "$t/api-stream.jsonl" -- p
 touch "$STUB_DIR/over"
 ''')
@@ -274,6 +333,21 @@ touch "$STUB_DIR/over"
         key_file.write_text(f"LIVETEST_KEY={live_key}\n"); key_file.chmod(0o600)
         r = live(LONCA_LANE="x")
         assert r.returncode and "never a lane" in r.stderr, r
+        # the account the lane ran in: another one's folder (its transcripts behind a link, as Omarchy shares them) is searched instead of ~/.claude
+        side, shared = home / "side-account", home / "shared-projects"
+        side.mkdir(); shared.mkdir()
+        (side / "projects").symlink_to(shared)
+        for account, m, word in ((side, "live", f"nowhere in {side}"), (side, "live-debug", f"{side}/debug/log.txt: revoke it"), ("", "live-debug", f"{home}/.claude/debug/log.txt: revoke it")):
+            mode(m)
+            (stubs / "over").unlink(missing_ok=True)
+            r = live(STUB_ACCOUNT=str(account))
+            assert word in r.stdout and (r.returncode == 0) == (m == "live") and live_key not in r.stdout + r.stderr, (account, m, r)
+            shutil.rmtree(home / ".cache/ai-runs/lonca-api-livetest")
+        (shared / "x/other.jsonl").write_text(live_key)
+        mode("live"); (stubs / "over").unlink()
+        r = live(STUB_ACCOUNT=str(side))
+        assert r.returncode and "projects/x/other.jsonl: revoke it" in r.stdout, r
+        shutil.rmtree(home / ".cache/ai-runs/lonca-api-livetest")
         for m, passed, word in (("live", True, "PASS: "), ("live-leak", False, "hook-env.txt: revoke it"), ("live-nohook", False, "the PreToolUse hook left no environment dump"),
                                 ("live-argv", False, "IN THE PROCESS LIST"), ("oauth", False, "did not use the key file"), ("budget", False, "did not end well")):
             mode(m)
