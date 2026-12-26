@@ -265,7 +265,7 @@ def adding(base):
     h.run("use", "claude", "work")
     h.agree(again, fifth=byhand, other=other, team=team)
     listed = h.run("list").stdout
-    assert "fifth@example.test" in listed and "signed out" in next(l for l in listed.splitlines() if " main " in l), listed
+    assert "fifth@example.test" in listed and "needs sign-in" in next(l for l in listed.splitlines() if " main " in l), listed
     known = login("other")
     h.sign_in(known)
     h.run("use", "claude", "team")

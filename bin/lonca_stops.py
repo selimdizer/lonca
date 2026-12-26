@@ -13,15 +13,17 @@ import sys
 import time
 from pathlib import Path
 
-from lonca_accounts import (SEAT, STATE as ACCOUNTS, account_at, available, clock, is_time, limit_text, limited, load, login_of, omarchy_owns, profile_of,
-                            switch_at_limit, who)
+from lonca_accounts import (AUTH, SEAT, STATE as ACCOUNTS, account_at, available, clock, holds, in_use, is_time, limit_text, limited, load,
+                            login_of, omarchy_owns, profile_of, refused, switch_at_limit, told, who)
 from lonca_closing import BIN, detached, lane_of, outside_env
+from lonca_ledger import TITLE_LONGEST
 from lonca_registry import STATE, hc_call, hc_term, hc_terminals, lane_paused, lane_watch_path, read_state, save, state_lock, watch_log
 from lonca_stuck import _lines, _stamp, tail_entries
 
 STOPS = STATE / "limit-stops.json"   # session id -> its stop
 RUN = STATE / "limit-stops-run.json"   # its lock: one check at a time. "out": the owner knows that every account is out
 TEXT = "The usage limit stop is over. Continue what you were doing."
+TEXT_AUTH = "Claude has a working sign-in again. Continue what you were doing."
 TRIES = 2
 SETTLE = 60    # seconds a typed message gets to show up in the transcript
 KEEP, MOST = 86400, 200   # seconds a stop stays after its reset time, and how many stay, when no scan can settle them
@@ -48,20 +50,27 @@ def environment(pid):
 
 
 def last_message(session):
-    """The last entry of the conversation; None when it cannot be told. What a local command such as a menu leaves behind is no message."""
+    """The last entry of the conversation, with "asked": when the last thing was sent to Claude. None when it cannot be told. What a local
+    command such as a menu leaves behind is no message."""
+    last = None
     for path in (SEAT / "projects").glob(f"*/{session}.jsonl"):
         for entry in reversed(tail_entries(path)):
             content = (entry.get("message") or {}).get("content")
             if (entry.get("type") in ("user", "assistant") and not entry.get("isSidechain") and not entry.get("isMeta")
                     and not (isinstance(content, str) and content.startswith(("<command-name>", "<local-command")))):
-                return entry
-    return None
+                last = last or {**entry, "asked": 0}
+                if entry["type"] == "user":
+                    return {**last, "asked": _stamp(entry) or 0}
+    return last
 
 
 def limit_stop(entry):
-    """When and until when, for a message that is a real usage-limit stop: another account does not help against an overload."""
+    """When and until when, for a message that is a real usage-limit stop or a sign-in that does not work any more: another account does not
+    help against an overload."""
     quota = entry.get("quotaLimits")
     at = _stamp(entry)
+    if at and entry.get("isApiErrorMessage") and entry.get("error") == AUTH:
+        return {"at": at, "reset": None, "window": AUTH, "asked": entry["asked"]}
     if entry.get("apiError") != "usage_limit_reached" or not isinstance(quota, dict) or quota.get("status") != "rejected" or not at:
         return None
     reset = quota.get("resetsAt")
@@ -121,7 +130,7 @@ def note(stops, session, stop, address, by):
 def hook(event):
     """StopFailure: record the stop of this session. Claude writes its transcript a little later than it calls the hook."""
     address = os.environ.get("HC_TERMINAL_ID")
-    if event.get("error") != "rate_limit" or not address or not several_accounts():
+    if event.get("error") not in ("rate_limit", AUTH) or not address or not several_accounts():
         return
     end = time.monotonic() + WAIT
     while True:
@@ -166,23 +175,34 @@ def scan():
     return stops, [{**stop, "terminal": address} for stop, address in found.values()]
 
 
-# ---- every account is out
+# ---- what the owner has to know
 
-def tell_owner(stops):
-    """One urgent digest item until an account is in again, in the project of the latest stop: the leads are at the limit themselves.
-    Returns log lines."""
-    if read_state(RUN).get("out"):
+def tell_owner(stops, out, need):
+    """One urgent digest item, in the project of the latest stop: every account is out (once until one is in again; the leads are out
+    themselves), or these accounts need a sign-in (once per account). Returns log lines."""
+    out = out and not read_state(RUN).get("out")
+    if not out and not need:
         return []
-    seated = who(profile_of(SEAT))
-    accounts = [a for a in load()["accounts"] if limited(a) and (a["who"] == seated or available(a))]   # the reset of another one helps nobody
-    resets = [(a["limit"]["reset"], a["name"]) for a in accounts if a["limit"]["reset"]]
-    text = " ".join(f"{a['name']} is {limit_text(a)}." for a in accounts)
-    if resets:
-        title = f"No Claude account left: all at their usage limit until {clock(min(resets)[0])}"
-        text += f" Work goes on by itself on {min(resets)[1]} at most 10 minutes after its reset time. An account that is not named here is signed out or busy: lonca account list."
-    else:
-        title = "No Claude account left: all at their usage limit"
-        text += " No reset time is known. Once a limit is raised: lonca account use claude <name>."
+    title = f"Claude sign-in needed: {', '.join(need)}"
+    if len(title) > TITLE_LONGEST:
+        title = f"Claude sign-in needed for {len(need)} accounts"
+    text = ""
+    if out:
+        state = load()
+        seated = in_use(state)
+        # The reset of an account that needs a sign-in or is busy helps nobody.
+        accounts = [a for a in state["accounts"] if limited(a) and not refused(a) and (a["who"] == seated or available(a))]
+        resets = [(a["limit"]["reset"], a["name"]) for a in accounts if a["limit"]["reset"]]
+        text = " ".join(f"{a['name']} is {limit_text(a)}." for a in accounts)
+        if resets:
+            title = f"No Claude account left until {clock(min(resets)[0])}"
+            text += f" Work goes on by itself on {min(resets)[1]} at most 10 minutes after its reset time."
+        else:
+            title = "No Claude account left"
+            text += " No reset time is known. Once a limit is raised: lonca account use claude <name>." if accounts else ""
+        text += " An account that is not named here needs a sign-in or is busy: lonca account list."
+    if need:
+        text += " Lonca passes over an account whose sign-in does not work any more. To use it again: " + "; ".join(f"lonca account add claude {n}" for n in need)
     why = ""
     for stop in sorted(stops, key=lambda s: -s["at"]):
         term, _ = hc_term(stop["terminal"])
@@ -190,7 +210,10 @@ def tell_owner(stops):
         r = subprocess.run([sys.executable, BIN / "lonca", "digest", "add", folder, "--by", "lane-watch", "--kind", "urgent", "--title", title, "--text", text],
                            env=outside_env(), capture_output=True, text=True)
         if r.returncode == 0:
-            save(RUN, {"out": True})
+            if out:
+                save(RUN, {"out": True})
+            if need:
+                told(need)
             return [f"{title}; the owner was told in {folder}"]
         why = " ".join(r.stderr.split())[-200:]
     return [f"{title}; the owner was not told, next try at the next run: {why}"]
@@ -269,7 +292,7 @@ def go_on(session, stop):
         # After the account dialog Claude may send the message that opened it.
         if key != "esc" and until(lambda: not waits(), WAIT) or not waits():
             return False, ""
-    return (True, "") if tell(address, TEXT) else (False, "the message could not be typed")
+    return (True, "") if tell(address, TEXT if stop["window"] != AUTH else TEXT_AUTH) else (False, "the message could not be typed")
 
 
 def continue_stopped(blocking=True):
@@ -279,22 +302,23 @@ def continue_stopped(blocking=True):
         if not mine:
             return []
         stops, seen = scan()
-        lines, out = switch_at_limit(seen)
+        lines, out, need = switch_at_limit(seen)
+        lines += tell_owner(seen, out, need)
         if out:
-            return lines + tell_owner(seen)
+            return lines
         seated, state = who(profile_of(SEAT)), load()
         if not seated[0] or not login_of(SEAT) or any(a["who"] == seated and limited(a) for a in state["accounts"]):
             return lines
         RUN.unlink(missing_ok=True)
         for session, stop in stops.items():
             here = stop["account"] == seated and stop["at"] >= state["since"]   # before that: it was put back with `use`, or is not its stop
-            if here and (not stop["reset"] or stop["reset"] > time.time()) or time.time() - stop.get("sent", 0) < SETTLE:
+            if here and holds(stop) or time.time() - stop.get("sent", 0) < SETTLE:
                 continue
             address = stop["terminal"]
             lane = lane_of(address, *hc_term(address))
             if lane and lane_paused(lane):
                 continue
-            name = lane["name"] if lane else address
+            name, cause = lane["name"] if lane else address, "failed sign-in" if stop["window"] == AUTH else "usage limit"
             if stop["tries"] >= TRIES:
                 typed, why = False, f"it stopped again after {TRIES} messages"
             else:
@@ -302,9 +326,9 @@ def continue_stopped(blocking=True):
             change = {}
             if typed:
                 change = {"tries": stop["tries"] + 1, "sent": time.time()}
-                lines.append(f"{name} was told to go on after its usage-limit stop")
+                lines.append(f"{name} was told to go on after its stop at a {cause}")
             elif why and why != stop.get("told"):
-                line = f"{name} stopped at a usage limit and was not continued: {why}. Look at it: hc attach {address}"
+                line = f"{name} stopped at a {cause} and was not continued: {why}. Look at it: hc attach {address}"
                 lines.append(line)
                 lead = lane and (read_state(lane_watch_path(lane)).get("lead") or lane.get("lead"))
                 if not lead or tell(lead, f"STUCK: {line}"):   # not delivered: again on the next run

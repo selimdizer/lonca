@@ -21,6 +21,8 @@ lonca account forget <name>           drop an account that can no longer sign in
   takes the first account in `list` that is signed in and not at its limit. An overload of Claude's servers is no reason to switch.
 - An account at its limit stays out until its reset time. Lonca does not go back to it by itself then: it stays where it is until that account
   reaches its limit too. A limit without a reset time, such as a spend limit, keeps the account out until you `use` it.
+- An account whose sign-in has ended is passed over. If a sign-in fails only once it is in use, Lonca moves on to the next account in the same
+  way. `list` and `lonca doctor` show "needs sign-in", and you get one urgent digest item with the command, `lonca account add claude <name>`.
 - When every account is out, you get one urgent item in the digest of a project whose session stopped. Work goes on at the earliest reset,
   within 10 minutes.
 - `lonca doctor` shows each account, its limit and the last switch; `~/.cache/ai-runs/setup/lane-watch.log` has each stop, switch and continue.

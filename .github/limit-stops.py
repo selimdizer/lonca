@@ -181,7 +181,7 @@ def recording(h):
     overload = said("assistant", "Server is temporarily limiting requests", isApiErrorMessage=True, error="rate_limit", apiErrorStatus=429)
     h.session("t2", ASKED, overload)
     h.hook("t2")   # another account does not help
-    h.hook("t1", error="authentication_failed")
+    h.hook("t1", error="server_error")
     h.hook("t1", session="session-of-a-claude-p-below-it")
     h.session("t3", ASKED, limit(), env={"CLAUDE_CONFIG_DIR": str(h.home / "elsewhere")})
     h.hook("t3")
@@ -555,7 +555,135 @@ def doctors(h):
     assert "FAIL" in out and "account_auto_switch" in out, out
 
 
-AUTOMATIC = (automatic, choosing, by_hand, all_out, forged, at_once, omarchys, doctors)
+def dead(name, **token):
+    """An invented sign-in with these fields of its login changed."""
+    one = accounts.login(name)
+    one["credentials"]["claudeAiOauth"].update(token)
+    return one
+
+
+def refused(at=None):
+    """What a session shows when its account's sign-in does not work any more."""
+    return said("assistant", "Login expired · Please run /login", at=stamp(at or time.time()), isApiErrorMessage=True, error="authentication_failed")
+
+
+def ask():
+    return said("user", "go on")
+
+
+def stored(h):
+    """The waiting logins of the accounts, by name."""
+    return {a["name"]: h.root / "claude" / a["folder"] / ".credentials.json" for a in h.state()["accounts"]}
+
+
+def expired(h):
+    """A waiting sign-in that ended or has no refresh token is passed over and told once; an expired access token is normal."""
+    shop, digest = project(h)
+    later = int(time.time() + 9e5) * 1000
+    ended, valid = accounts.login("ended"), dead("valid", expiresAt=1, refreshTokenExpiresAt=later)
+    h.add("ended", ended)
+    h.add("valid", valid)
+    change = lambda name, **token: stored(h)[name].write_text(json.dumps({**json.loads(stored(h)[name].read_text()), "claudeAiOauth": token}))
+    token = h.work["credentials"]["claudeAiOauth"]
+    change("work", **{k: v for k, v in token.items() if k != "refreshToken"})
+    change("ended", **ended["credentials"]["claudeAiOauth"], refreshTokenExpiresAt=int(time.time() - 60) * 1000)
+    h.session("t1", ASKED, limit(), cwd=str(shop))
+    h.watch()
+    assert h.person() == "person-valid" and h.typed() == [["send", "t1", TEXT]], h.person()
+    items = digest()
+    assert len(items) == 1 and items[0]["kind"] == "urgent", items
+    listed, report = h.run("list").stdout, h.python("import lonca_doctor as d\nd.accounts_check()")
+    for name in ("work", "ended"):
+        command = f"lonca account add claude {name}"
+        assert command in items[0]["text"] and f"needs sign-in: {command}" in next(l for l in listed.splitlines() if f" {name} " in l), (items, listed)
+        assert f"{name}: needs sign-in: {command}" in report, report
+    assert "valid" not in items[0]["text"] and listed.count("needs sign-in") == 2, (items, listed)
+    assert "needs sign-in" in h.run("use", "claude", "ended", ok=False).stderr and h.person() == "person-valid"
+    h.session("t1", ASKED, limit(reset=1999990000), cwd=str(shop))   # every account is out: one more message, without the commands again
+    h.watch()
+    h.watch()
+    assert len(digest()) == 2 and "add claude" not in digest()[1]["text"], digest()
+    # many names do not fit the digest's row: it says how many
+    h.python("import lonca_stops as s, json\n"
+             f"s.told = lambda names: None\nassert 'told in' in s.tell_owner([dict(at=1, terminal='t1')], False, ['a' * 32, 'b' * 32])[0]")
+    assert "2 accounts" in digest()[-1]["title"]
+    # signed in again: usable
+    h.add("ended", accounts.login("ended"))
+    h.watch()
+    assert h.person() == "person-ended" and len(digest()) == 3
+
+
+def failing(h):
+    """A sign-in that fails in use, with the login cleared as Claude does it, left there, or without its refresh token: the next account."""
+    shop, digest = project(h)
+    third = accounts.login("third")
+    h.add("third", third)
+    h.session("t1", ask(), limit(), cwd=str(shop))
+    h.watch()
+    h.agree(h.work, main=h.main, third=third)
+    # a request sent before the switch says nothing about the new account
+    h.session("t2", said("user", "x", at=stamp(time.time() - 30)), refused(), cwd=str(shop))
+    h.typed()
+    h.watch()
+    h.agree(h.work, main=h.main, third=third)
+    assert [t[:2] for t in h.typed()] == [["send", "t2"]] and digest() == []
+    credentials = json.loads((h.seat / ".credentials.json").read_text())
+    for case in ("cleared", "emptied", "left", "no profile"):
+        twin = h.twin(f"failing-{case.replace(' ', '-')}")
+        twin.stops, twin.log, twin.processes = twin.home / h.stops.relative_to(h.home), twin.home / h.log.relative_to(h.home), []
+        machine = {k: v for k, v in credentials.items() if k in accounts.MACHINE}
+        if case != "left":
+            left = {"claudeAiOauth": {"accessToken": "", "refreshToken": "", "expiresAt": 0}} if case == "emptied" else {}
+            (twin.seat / ".credentials.json").write_text(json.dumps({**machine, **left}))
+        if case == "no profile":
+            twin.config.write_text(json.dumps({k: v for k, v in json.loads(twin.config.read_text()).items() if k != "oauthAccount"}))
+        for old in (twin.home / "terms").glob("*.json"):
+            old.unlink()
+        try:
+            twin.session("t1", ask(), refused(), cwd=str(twin.home / "shop"))
+            twin.session("t2", ask(), refused(), cwd=str(twin.home / "shop"))
+            twin.hook("t1", error="authentication_failed")
+            assert twin.recorded()["session-t1"]["by"] == "hook"
+            log = twin.watch()
+            assert twin.person() == "person-third" and [t[:2] for t in twin.typed()] == [["send", "t1"], ["send", "t2"]], (case, log, twin.person())
+            twin.watch()
+            _, items = shop, [json.loads(l) for l in (twin.home / "shop/.lonca/digest.jsonl").read_text().splitlines()]
+            assert len(items) == 1 and "lonca account add claude work" in items[0]["text"], items
+            assert "needs sign-in" in next(l for l in twin.run("list").stdout.splitlines() if " work " in l)
+            # the last one fails too: one message, and nothing is tried again
+            for old in (twin.home / "terms").glob("*.json"):
+                old.unlink()
+            (twin.seat / ".credentials.json").write_text(json.dumps(machine))
+            twin.session("t1", ask(), refused(), cwd=str(twin.home / "shop"))
+            for _ in range(3):
+                twin.later()
+                twin.watch()
+            items = [json.loads(l) for l in (twin.home / "shop/.lonca/digest.jsonl").read_text().splitlines()]
+            assert twin.typed() == [] and len(items) == 2 and "add claude third" in items[1]["text"] and "main is at its usage limit" in items[1]["text"], items
+            # main is back: work goes on there
+            limits(twin, {"main": time.time() - 1})
+            twin.watch()
+            assert twin.person() == "person-main" and [t[:2] for t in twin.typed()] == [["send", "t1"]]
+        finally:
+            twin.end()
+
+
+def login_by_hand(h):
+    """`/login` in the seat puts the account back that needed a sign-in, and its stopped sessions go on."""
+    h.run("remove", "claude", "work")
+    h.add("spare", dead("spare", refreshTokenExpiresAt=1000))
+    h.session("t1", ask(), refused(at=time.time() - 2))
+    (h.seat / ".credentials.json").write_text(json.dumps(accounts.MACHINE))
+    h.watch()
+    assert "needs sign-in" in next(l for l in h.run("list").stdout.splitlines() if " main " in l)
+    assert h.typed() == []
+    h.sign_in(accounts.login("main"))
+    h.watch()
+    assert [t[:2] for t in h.typed()] == [["send", "t1"]] and "in use" in next(l for l in h.run("list").stdout.splitlines() if " main " in l)
+    assert "main" not in limits(h)
+
+
+AUTOMATIC = (automatic, choosing, by_hand, all_out, forged, at_once, omarchys, doctors, expired, failing, login_by_hand)
 
 
 def main(base):

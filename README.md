@@ -179,7 +179,7 @@ More: [the canvas](docs/excalidraw.md).
 ### Several Claude accounts
 
 Sign in to each of your Claude subscriptions once. When one reaches its usage limit, Lonca moves work to the next account and the stopped
-sessions go on. This is on by default; `account_auto_switch = false` in `~/.config/lonca/config.toml` turns it off. Linux only so far, and
+sessions go on. An account whose sign-in has ended is passed over, and you are told how to sign in again. This is on by default; `account_auto_switch = false` in `~/.config/lonca/config.toml` turns it off. Linux only so far, and
 Claude only.
 
 ```sh

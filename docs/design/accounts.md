@@ -153,7 +153,7 @@ Setting: `account_auto_switch = true` in `~/.config/lonca/config.toml`. Per user
 
 ### Detecting the stop
 
-- **Right away:** a `StopFailure` hook with matcher `rate_limit` in Lonca's plugin records the session, terminal, seat and transcript, and starts the check in the background. It covers leads and lanes.
+- **Right away:** a `StopFailure` hook with matcher `rate_limit|authentication_failed` in Lonca's plugin records the session, terminal, seat and transcript, and starts the check in the background. It covers leads and lanes.
 - **As a backstop:** `lane-watch` runs the same check every 10 minutes. It also acts when a reset time passes.
 
 Only `apiError: usage_limit_reached` with a rejected quota counts. `limit_message()` in `lonca_stuck.py` is too wide for this: it also matches overload (529) and "server is temporarily limiting requests", which another account does not solve. It keeps its job of telling the lead.
@@ -267,7 +267,7 @@ Account "work" may be pinned to project X while unpinned projects use it too. Th
 | **The same, and Claude has renewed since** | Neither copy matches. The journal's step says who was seated, and the parked copy of that login is dead and is deleted. If the crash fell exactly between writing the seat and noting it, Lonca deletes nothing, switches nothing in this seat, and asks the user to sign in to both again; the seat's login is replaced only after that, because it can be either account's only living one. `lonca account forget <name>` drops an account that cannot sign in any more, so the other one can settle it; if that one has signed in again already, it is put into use at once and the forgotten account's login in the seat is dropped. The seat is emptied before it is written then, so that a login found there after a crash can only be the new one |
 | **All accounts at their limit** | No switch; one message with the earliest reset time; continued when it passes |
 | **Refresh token rotation** | One sign-in in one place, always moved and never copied. Lonca never renews a token itself |
-| **A parked login has expired** | Claude renews it on first use. If that fails, the session reports `authentication_failed`, the account is marked "sign in again", and the next one is used |
+| **A parked login has expired** | An expired access token is normal: Claude renews it on first use. An account without a refresh token, or whose `refreshTokenExpiresAt` has passed, is not picked. If the renewal fails in use, the session reports `authentication_failed` and Claude clears the login; the account is marked "needs sign-in" and the next one is used. A request sent before the last switch does not count against the new account. The owner is told once per account. A new sign-in, with `add` or `/login`, clears the mark |
 | **The user runs `/login` in a seat** | Seen before the next move by comparing the seat's (`accountUuid`, `organizationUuid`) pair with the state. Lonca takes the new login as it is, and shows the overwritten account as signed out. In a pinned seat, an account outside the project's list is not used: the prompt hook stops the prompt (section 5) |
 | **A new Claude version stores logins differently** | An unknown layout stops the move and changes nothing. `lonca doctor` reports it. The mock test below runs against the installed version |
 
@@ -320,6 +320,12 @@ Both tools would move logins in and out of `~/.claude`, and each would undo what
    seconds `~/.cache/ai-runs/setup/lane-watch.log` gets three lines: "main is at its usage limit until ...", "switched from main to work",
    "... was told to go on". Both sessions work again, `/status` shows the new account, and `lonca doctor` shows the limit and the last switch.
    After the reset time of the first account nothing moves back.
+8. A sign-in that has ended; needs no limit. With `main` in use and `work` waiting, end the sessions of `work` on claude.ai (its account settings,
+   "log out of all devices"). Then `lonca account use claude work` and send a message in an open lead. It stops with "Login expired" or a
+   similar line; press nothing. Within about 10 seconds the log says "work needs sign-in" and "switched from work to main", and the lead goes on.
+   `lonca account list` shows "needs sign-in" for `work`, and the project's digest has one urgent item with the command. Run it,
+   `lonca account add claude work`: the mark is gone. If the lead stays stopped, send the last lines of its screen: how Claude reports this
+   in an open session was not measured.
 
 ## 9. Steps
 
@@ -332,7 +338,7 @@ Both tools would move logins in and out of `~/.claude`, and each would undo what
 | 5 | Pins for Claude: seats, sync, leads, lanes, resume, prompt hook | Projects tied to accounts |
 | 6 | Codex: homes, `use`, pins, resume at the limit | The same for Codex lanes |
 
-Live test steps 1 to 4 and 6 follow PR 3, step 5 follows PR 5, step 7 follows PR 4. Each PR updates the README.
+Live test steps 1 to 4 and 6 follow PR 3, step 5 follows PR 5, steps 7 and 8 follow PR 4. Each PR updates the README.
 
 ## Where each part comes from
 
