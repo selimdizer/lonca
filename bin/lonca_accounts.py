@@ -113,11 +113,23 @@ def login_of(folder):
     file = folder / ".credentials.json"
     part = {k: v for k, v in read(file).items() if k not in MACHINE}
     token = part.get("claudeAiOauth")
-    if not part and not file.with_name(file.name + ".sealed").exists():
+    # Claude clears a login it could not renew. What it leaves was not measured: no token entry, or one with an empty refresh token.
+    cleared = {*part} <= {"organizationUuid"} or isinstance(token, dict) and "refreshToken" in token and not token["refreshToken"]
+    if cleared and not file.with_name(file.name + ".sealed").exists():
         return {}
     if not isinstance(token, dict) or not all(isinstance(token.get(k), str) and token[k] for k in ("accessToken", "refreshToken")):
         raise ValueError(f"{file} has a layout this Lonca does not know; nothing was moved")
     return part
+
+
+def spent(folder):
+    """Whether the stored login cannot be renewed any more. An expired access token is normal for one that waits: Claude renews it."""
+    token = read(folder / ".credentials.json").get("claudeAiOauth")
+    if not isinstance(token, dict):
+        return False
+    end = token.get("refreshTokenExpiresAt")   # absent in older logins
+    # Milliseconds, like expiresAt, though not measured: a time in seconds must not make every account look ended.
+    return not token.get("refreshToken") or isinstance(end, (int, float)) and (end / 1000 if end > 4e10 else end) <= time.time()
 
 
 def profile_of(folder):
@@ -149,6 +161,11 @@ def put_profile(folder, profile):
 
 # ---- state
 
+def is_time(value):
+    """A Unix time in seconds that can be shown; transcripts and state files are not ours alone."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 4e9
+
+
 def load():
     """The state, checked: its folder names are deleted by name later, and its journal decides what happens to a login."""
     data = read(STATE)
@@ -162,7 +179,10 @@ def load():
         good = (all(isinstance(n, str) for n in names) and len({*names}) == len(names) and len({*folders}) == len(folders)
                 and all(re.fullmatch(r"[a-z0-9_]{8}", f) and not (FOLDERS / f).is_symlink() for f in folders)   # the names mkdtemp makes
                 and all(isinstance(a["who"], list) and len(a["who"]) == 2 for a in state["accounts"])
-                and state["seated"] in [None, *names]
+                and all(is_time(limit["at"]) and (limit["reset"] is None or is_time(limit["reset"])) and "window" in limit
+                        for a in state["accounts"] if (limit := a.get("limit")) is not None)
+                and is_time(state["since"]) and state["seated"] in [None, *names]
+                and ("switched" not in state or len(state["switched"]) == 3 and is_time(state["switched"][2]))
                 and (journal is None or journal["to"] in names and journal["from"] in [None, *names] and journal["step"] in range(5)
                      and {"discard", "who"} <= {*journal} and isinstance(journal["who"], list) and {*journal["unsure"]} <= {*names}))
     except (KeyError, TypeError, ValueError, AttributeError):
@@ -333,9 +353,11 @@ def adopt(state):
     if not who(profile)[0]:
         raise ValueError(f"{CONFIG} does not say which account ~/.claude is signed in to; run /login in Claude first")
     seated = find(state, state["seated"])
-    if seated and seated["who"] == who(profile):
-        return
     account = next((a for a in state["accounts"] if a["who"] == who(profile)), None)
+    if account and signed_in_since(account):
+        signed_in(account)
+    elif seated and seated is account:
+        return
     if account:
         if login_of(account.folder):
             not_in_use(account)
@@ -345,8 +367,9 @@ def adopt(state):
         return
     base = re.sub(r"[^a-z0-9]+", "-", str(profile.get("emailAddress") or "").split("@")[0].lower()).strip("-")[:24] or "account"
     name = next(n for n in ("main", base, *(f"{base}-{i}" for i in range(2, 1000))) if not find(state, n))
+    since = time.time() if state["accounts"] else 0   # the first one was there before Lonca looked: its earlier stops are its own
     state["accounts"].append(Account(name=name, folder=new_folder().name, who=who(profile)))
-    state.update(seated=name, since=time.time())
+    state.update(seated=name, since=since)
     save(state)
 
 
@@ -409,6 +432,8 @@ def finish(state, target, fresh):
     put_profile(SEAT, profile_of(target.folder))
     state["journal"]["step"] = 4
     state.update(seated=target["name"], since=time.time())
+    if state["journal"]["from"]:
+        state["switched"] = [state["journal"]["from"], target["name"], state["since"]]   # for `lonca doctor`; `use` can renew `since`
     save(state)
     fresh()
     put_login(target.folder, {})
@@ -506,6 +531,167 @@ def finish_unfinished():
         return f"could not check for a cut-off switch of the Claude account: {str(error) or type(error).__name__}"
 
 
+# ---- usage limits. A stop is {"at", "reset", "window"} from a transcript (lonca_stops); an account keeps its last one as "limit"
+
+LATE = 60   # seconds after a switch in which a request of the old account can still fail
+AUTH = "authentication_failed"   # the "window" of a stop because the sign-in does not work any more: out until the next sign-in
+
+
+def limited(account):
+    """Whether the account is out: until its reset time, or without one until `use` puts it back."""
+    limit = account.get("limit")
+    return bool(limit) and (limit["reset"] is None or limit["reset"] > time.time())
+
+
+def refused(account):
+    return limited(account) and account["limit"]["window"] == AUTH
+
+
+def needs_sign_in(account):
+    """For an account that waits; the one in use is judged by refused() only."""
+    return refused(account) or spent(account.folder) or not login_of(account.folder)
+
+
+def signed_in(account):
+    """It has a new sign-in: what was known about the old one is over. A usage limit is not."""
+    account.pop("told", None)
+    if refused(account):
+        account.pop("limit")
+
+
+def failed_login(at):
+    """The mark of the seat's login, for a failed sign-in that is seen now for the first time. None when the file was written after it: that can
+    be a new login, and if it is not, the session stops again."""
+    login = login_of(SEAT)
+    return None if login and (SEAT / ".credentials.json").stat().st_mtime > at else mark(login)
+
+
+def other_login(known):
+    """Whether the seat has another login than this one: from a `/login`, or renewed. Its file also changes with MCP logins."""
+    login = login_of(SEAT)
+    return bool(login) and mark(login) != known
+
+
+def signed_in_since(account):
+    return refused(account) and other_login(account["limit"].get("login"))
+
+
+def holds(stop):
+    """Whether what stopped the session still stops the account in use."""
+    if stop["window"] == AUTH:
+        return not other_login(stop.get("login"))
+    return stop["reset"] is None or stop["reset"] > time.time()
+
+
+def limit_text(account):
+    if refused(account):
+        return f"needs sign-in: lonca account add claude {account['name']}"
+    if not limited(account):
+        return ""
+    reset = account["limit"]["reset"]
+    return "at its usage limit " + (f"until {clock(reset)}" if reset else "without a reset time: out until you use it again")
+
+
+def clock(at):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+
+
+def in_use(state):
+    """The account in use, as in who(). Claude can clear its profile too when it clears a login that it could not renew."""
+    here = who(profile_of(SEAT))
+    if here[0] or login_of(SEAT):
+        return here
+    failed = sorted(filter(refused, state["accounts"]), key=lambda a: a["limit"]["at"])
+    known = find(state, state["seated"]) or (failed[-1] if failed else None)
+    return known["who"] if known else here
+
+
+def account_at(state, stop):
+    """The account a stop belongs to, as in who(): the one in use, or the one whose limit it repeats, for a request that was under way
+    during a switch and a stop found only after it. A failed sign-in is the old account's when its request was sent before the switch."""
+    seated = in_use(state)
+    if stop["window"] == AUTH:
+        before = find(state, state.get("switched", [None])[0])
+        return before["who"] if before and stop["asked"] < state["since"] else seated
+    if stop["reset"] and stop["at"] - state["since"] <= LATE:
+        for account in state["accounts"]:
+            limit = account.get("limit") or {}
+            if account["who"] != seated and (limit.get("window"), limit.get("reset")) == (stop["window"], stop["reset"]):
+                return account["who"]
+    return seated
+
+
+def stops_in_use(state, stops):
+    """Those that show that the account in use is out now. With nobody signed in only a failed sign-in counts: the user can have signed out."""
+    seated, known, empty = in_use(state), find(state, state["seated"]), not login_of(SEAT)
+    since = state["since"] if known and known["who"] == seated else 0   # a `/login` by hand since: no time is known
+    return [s for s in stops if since <= s["at"] and holds(s) and account_at(state, s) == seated and (s["window"] == AUTH or not empty)]
+
+
+def note_limit(account, stops):
+    """Keep the latest reset time. Returns whether the account was not known to be out."""
+    before = limited(account)
+    known = [account["limit"]] if before else []
+    if stops:
+        account["limit"] = max(known + [{k: s[k] for k in ("at", "reset", "window", "login") if k in s} for s in stops], key=lambda l: l["reset"] or float("inf"))
+    return bool(stops) and not before
+
+
+def available(account):
+    try:
+        return bool(not needs_sign_in(account) and who(profile_of(account.folder))[0]) and not users_of(account.folder)
+    except ValueError:
+        return False
+
+
+def auto_switch():
+    """The setting; on when it is absent."""
+    value = read_settings([SWITCH]).get(SWITCH, True)
+    if not isinstance(value, bool):
+        raise ValueError(f"{SWITCH} in {config_path()} is neither true nor false")
+    return value
+
+
+def switch_at_limit(stops):
+    """The automatic switch, for stops that are the last message of a live session: note why the account in use is out and seat the first
+    other account that is signed in and not limited. Returns (log lines, whether every account is out, the names of the accounts that
+    need a sign-in and of which the owner was not told)."""
+    state = load()
+    back = any(signed_in_since(a) for a in state["accounts"] if a["who"] == in_use(state))
+    if omarchy_owns() or not back and not stops_in_use(state, stops):
+        return [], False, []
+    lines = []
+    with locked() as state:
+        here, stops = in_use(state), stops_in_use(state, stops)   # before ready(): it can give the seat a later `since`
+        with ready(state) as fresh:   # it also takes a sign-in by hand
+            save(state)
+            seated = next((a for a in state["accounts"] if a["who"] == here), None)
+            if not stops or not seated or state["seated"] not in (None, seated["name"]):   # another command was faster
+                return lines, False, []
+            if note_limit(seated, stops):
+                lines.append(f"{seated['name']} {'' if refused(seated) else 'is '}{limit_text(seated)}")
+            save(state)
+            if not auto_switch():
+                return lines, False, []
+            target = next((a for a in state["accounts"] if a is not seated and not limited(a) and available(a)), None)
+            if target:
+                move(state, target, fresh)
+                state["switched"] = [seated["name"], target["name"], state["since"]]   # move() names nobody when the seat was empty
+                save(state)
+                lines.append(f"switched from {seated['name']} to {target['name']}")
+            need = [a["name"] for a in state["accounts"] if a is not target and not a.get("told") and (refused(a) if a is seated else needs_sign_in(a))]
+    return lines, not target, need
+
+
+def told(names):
+    """The owner knows that these accounts need a sign-in."""
+    with locked() as state:
+        for account in state["accounts"]:
+            if account["name"] in names:
+                account["told"] = True
+        save(state)
+
+
 # ---- settings
 
 def dialog_off():
@@ -545,7 +731,7 @@ def switch_notice():
     if value is False:
         print(f"The automatic switch at a usage limit is off ({SWITCH} = false in {file}).")
     else:
-        print(f"The automatic switch at a usage limit is on, and starts to work with a later Lonca version; until then switch with `lonca account use`. "
+        print("The automatic switch is on: when the account in use reaches its usage limit, your sessions go on with the next one. "
               f"To turn it off: {SWITCH} = false in {file}")
 
 
@@ -599,6 +785,7 @@ def added(state, name, folder, fresh):
         account = Account(name=name, who=who(profile_of(folder)))
         state["accounts"].append(account)
     account["folder"] = folder.name
+    signed_in(account)
     journal = state["journal"]
     unsettled = fresh and journal and [n for n in journal["unsure"] if n != name]
     if unsettled:
@@ -626,13 +813,22 @@ def added(state, name, folder, fresh):
 
 
 def use(name):
-    stopped("scan")   # before the move: a stop belongs to the account that is in use when it is found
+    _, stops = stopped("scan") or ({}, [])   # before the move: a stop belongs to the account that is in use when it is found
     with locked() as state:
         not_omarchy()
         account = named(state, name)
+        stops = stops_in_use(state, stops)
         with ready(state) as fresh:
             if not (already := state["seated"] == name):
+                if spent(account.folder):
+                    raise ValueError(f"{name} needs sign-in: lonca account add claude {name}")
+                if before := find(state, state["seated"]):
+                    note_limit(before, stops)
                 move(state, account, fresh)
+            for known in ("limit", "told"):   # the user's word: it is in again, and only a stop from now on says otherwise
+                account.pop(known, None)
+            state["since"] = time.time()
+            save(state)
     print(f"{name} is already in use." if already else f"{name} is in use. Running Claude sessions follow on their next message.")
     for line in stopped("continue_stopped") or ():
         print(printable(line))
@@ -725,21 +921,28 @@ def drop(state, account):
     shutil.rmtree(account.folder)
 
 
+def standing(state):
+    """(account, whether it is in use, its profile, a line about it) of each account, for `list` and `lonca doctor`."""
+    seat = {} if omarchy_owns() else profile_of(SEAT)
+    again = (state["journal"] or {}).get("unsure", [])
+    for account in state["accounts"]:
+        name = account["name"]
+        seated = bool(seat) and not again and account["who"] == who(seat) and bool(login_of(SEAT))
+        about = ("in use, ~/.claude" if seated else f"may not work any more; {SIGN_IN} {name}" if name in again
+                 else f"needs sign-in: lonca account add claude {name}" if needs_sign_in(account) else "waiting")
+        limit = "" if refused(account) and not seated else limit_text(account)
+        yield account, seated, seat if seated else profile_of(account.folder), ", ".join(filter(None, (about, limit)))
+
+
 def show():
     """Reads only: a lane may ask too."""
     state, theirs = load(), omarchy_owns()
     seat = {} if theirs else profile_of(SEAT)
-    again = (state["journal"] or {}).get("unsure", [])
     known = [a["name"] for a in state["accounts"] if a["who"] == who(seat)]
     if not state["accounts"]:
         print("No Claude accounts in Lonca. Add one: lonca account add claude <name>")
-    for account in state["accounts"]:
-        name = account["name"]
-        seated = not theirs and not again and account["who"] == who(seat) and bool(login_of(SEAT))
-        profile = seat if seated else profile_of(account.folder)
-        about = ("in use, ~/.claude" if seated else f"may not work any more; {SIGN_IN} {name}" if name in again
-                 else "waiting" if login_of(account.folder) else f"signed out; {SIGN_IN} {name}")
-        print(printable(f"{'*' if seated else ' '} {name:<12} {profile.get('emailAddress') or '-'}  {profile.get('organizationName') or '-'}  ({about})").replace("\n", " "))
+    for account, seated, profile, about in standing(state):
+        print(printable(f"{'*' if seated else ' '} {account['name']:<12} {profile.get('emailAddress') or '-'}  {profile.get('organizationName') or '-'}  ({about})").replace("\n", " "))
     if theirs:
         print(f"{OWNED}.")
     elif state["accounts"] and not known and login_of(SEAT):

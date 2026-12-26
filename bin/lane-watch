@@ -33,7 +33,8 @@ A session (outside the lanes) whose agent has background shells older than STALE
 (program names and pids, never command lines) per set of root shells, in its own input (label `lonca.keep-shells` silences it).
 With `board = "files"` a lane's tasks follow its PR on GitHub: opened -> review, merged by hand -> done, closed without a merge
 -> todo, as when the lane is closed and never had a PR; a task that waits goes on once the lane has worked for 10 min after its question (lonca_task_status).
-Any Claude session that stopped at the usage limit of another account than the one in use now is told to go on, twice at most (lonca_stops).
+When the Claude account in use is at its usage limit, the next one is put into use (account_auto_switch), and every session that stopped at a limit
+is told to go on, twice at most, also once a reset time has passed (lonca_stops). The StopFailure hook starts the same check at once; this is its backstop.
 It also delivers the messages `tell` queued for a blocked terminal, and refreshes every project's deja scope (deja-scope --refresh).
 """
 import copy, json, os, shlex, shutil, subprocess, sys, time
@@ -48,7 +49,7 @@ from lonca_plugins import forget as forget_plugins
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use, lane_paused,
                             lane_work, hc_call, hc_term, hc_terminals, stale_shells, worktree_removal_reason,
-                            lane_watch_path, legacy_lane_resources, timeout_from_env, read_worktree, RUN_ROOT, WORKTREE_ROOT)
+                            lane_watch_path, legacy_lane_resources, timeout_from_env, read_worktree, watch_log, WORKTREE_ROOT)
 
 DRY = "--dry-run" in sys.argv
 IDLE_MIN = 30
@@ -60,7 +61,6 @@ def _pause_min():
         return 15.0
 PAUSE_MIN = _pause_min()
 STALE_HOURS = float(os.environ.get("LONCA_STALE_HOURS", 24))   # the variable is for tests
-LOG = str(RUN_ROOT / "setup/lane-watch.log")
 GH_TIMEOUT = timeout_from_env("LONCA_GH_TIMEOUT", 20)
 for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.startswith(("CLAUDE_", "CODEX_COMPANION_"))]:
     del os.environ[k]                      # never start the hc core with an agent's variables
@@ -570,9 +570,7 @@ def follow_tasks(rec):
 
 
 def log(lines):
-    os.makedirs(os.path.dirname(LOG), exist_ok=True)
-    with open(LOG, "a") as f:
-        f.write("".join(time.strftime("%Y-%m-%d %H:%M ") + line + "\n" for line in lines))
+    watch_log(lines)
 
 
 def report_unwatched(rec):
@@ -851,7 +849,7 @@ if not DRY:
 if not DRY and (line := finish_unfinished()):
     log([line])
 
-# Claude sessions that stopped at a usage limit of another account than the one in use now
+# a Claude account at its usage limit: the next account, and the sessions that stopped
 if not DRY and (lines := continue_stopped()):
     log(lines)
 

@@ -1,7 +1,8 @@
-"""Claude sessions that stopped at a usage limit, and continuing them once ~/.claude is on another account (docs/design/accounts.md, section 3).
+"""Claude sessions that stopped at a usage limit: switch ~/.claude to an account that is not limited and continue them (docs/design/accounts.md,
+section 3).
 
-The StopFailure hook (bin/limit-stop) records a stop at once; `scan` finds the ones it missed and drops those that went on. A stop
-counts only while it is the last message of the session that runs in that terminal now. Nothing types into a blocked terminal,
+The StopFailure hook (bin/limit-stop) records a stop at once and starts a check; `scan` finds the ones it missed and drops those that
+went on. A stop counts only while it is the last message of the session that runs in that terminal now. Nothing types into a blocked terminal,
 except one key in two dialogs, each recognised by its exact rows. Enter is never pressed in a dialog.
 """
 import json
@@ -12,15 +13,18 @@ import sys
 import time
 from pathlib import Path
 
-from lonca_accounts import SEAT, STATE as ACCOUNTS, load, login_of, omarchy_owns, profile_of, who
-from lonca_closing import BIN, lane_of
-from lonca_registry import STATE, hc_call, hc_term, hc_terminals, lane_paused, lane_watch_path, read_state, save, state_lock
+from lonca_accounts import (AUTH, SEAT, STATE as ACCOUNTS, account_at, available, clock, failed_login, holds, in_use, is_time, limit_text,
+                            limited, load, login_of, omarchy_owns, profile_of, refused, switch_at_limit, told, who)
+from lonca_closing import BIN, detached, lane_of, outside_env
+from lonca_ledger import TITLE_LONGEST
+from lonca_registry import STATE, hc_call, hc_term, hc_terminals, lane_paused, lane_watch_path, read_state, save, state_lock, watch_log
 from lonca_stuck import _lines, _stamp, tail_entries
 
 STOPS = STATE / "limit-stops.json"   # session id -> its stop
+RUN = STATE / "limit-stops-run.json"   # its lock: one check at a time. "out": the owner knows that every account is out
 TEXT = "The usage limit stop is over. Continue what you were doing."
+TEXT_AUTH = "Claude has a working sign-in again. Continue what you were doing."
 TRIES = 2
-LATE = 60      # seconds after a switch in which a request of the old account can still fail
 SETTLE = 60    # seconds a typed message gets to show up in the transcript
 KEEP, MOST = 86400, 200   # seconds a stop stays after its reset time, and how many stay, when no scan can settle them
 WAIT = 5       # seconds for Claude to write its transcript, or to close a dialog
@@ -46,23 +50,31 @@ def environment(pid):
 
 
 def last_message(session):
-    """The last entry of the conversation; None when it cannot be told. What a local command such as a menu leaves behind is no message."""
+    """The last entry of the conversation, with "asked": when the last thing was sent to Claude. None when it cannot be told. What a local
+    command such as a menu leaves behind is no message."""
+    last = None
     for path in (SEAT / "projects").glob(f"*/{session}.jsonl"):
         for entry in reversed(tail_entries(path)):
             content = (entry.get("message") or {}).get("content")
             if (entry.get("type") in ("user", "assistant") and not entry.get("isSidechain") and not entry.get("isMeta")
                     and not (isinstance(content, str) and content.startswith(("<command-name>", "<local-command")))):
-                return entry
-    return None
+                last = last or {**entry, "asked": 0}
+                if entry["type"] == "user":
+                    return {**last, "asked": _stamp(entry) or 0}
+    return last
 
 
 def limit_stop(entry):
-    """When and until when, for a message that is a real usage-limit stop: another account does not help against an overload."""
+    """When and until when, for a message that is a real usage-limit stop or a sign-in that does not work any more: another account does not
+    help against an overload."""
     quota = entry.get("quotaLimits")
     at = _stamp(entry)
+    if at and entry.get("isApiErrorMessage") and entry.get("error") == AUTH:
+        return {"at": at, "reset": None, "window": AUTH, "asked": entry["asked"]}
     if entry.get("apiError") != "usage_limit_reached" or not isinstance(quota, dict) or quota.get("status") != "rejected" or not at:
         return None
-    return {"at": at, "reset": quota.get("resetsAt"), "window": quota.get("rateLimitType")}
+    reset = quota.get("resetsAt")
+    return {"at": at, "reset": reset if is_time(reset) else None, "window": quota.get("rateLimitType")}
 
 
 def look(address):
@@ -84,18 +96,12 @@ def look(address):
     return session, last_message(session), term
 
 
-def account_of(stop, stops):
-    """The account that was at its limit: the one in use, or for a request that was under way during a switch the one before."""
-    seated = who(profile_of(SEAT))
+def account_of(stop):
+    """The account that was at its limit; the one in use when Lonca's state cannot be read."""
     try:
-        since = load()["since"]
+        return account_at(load(), stop)
     except ValueError:
-        since = 0
-    if stop["reset"] and 0 <= stop["at"] - since <= LATE:
-        for other in stops.values():
-            if other["account"] != seated and (other["window"], other["reset"]) == (stop["window"], stop["reset"]):
-                return other["account"]
-    return seated
+        return who(profile_of(SEAT))
 
 
 def several_accounts():
@@ -114,8 +120,10 @@ def note(stops, session, stop, address, by):
     """Put a stop into `stops`. One that is there already keeps its account: it was found out when it happened."""
     old = stops.get(session, {})
     if old.get("at") != stop["at"]:
-        account = account_of(stop, stops)
+        account = account_of(stop)
         stop = {**stop, "account": account, "tries": old.get("tries", 0) if old.get("account") == account else 0}
+        if stop["window"] == AUTH:
+            stop["login"] = failed_login(stop["at"])
         stops[session] = {**stop, "terminal": address, "by": by}   # by: shows whether the hook works
     else:
         old["terminal"] = address
@@ -124,7 +132,7 @@ def note(stops, session, stop, address, by):
 def hook(event):
     """StopFailure: record the stop of this session. Claude writes its transcript a little later than it calls the hook."""
     address = os.environ.get("HC_TERMINAL_ID")
-    if event.get("error") != "rate_limit" or not address or not several_accounts():
+    if event.get("error") not in ("rate_limit", AUTH) or not address or not several_accounts():
         return
     end = time.monotonic() + WAIT
     while True:
@@ -141,13 +149,16 @@ def hook(event):
             stops = read_state(STOPS)
             note(stops, session, stop, address, "hook")
             save(STOPS, prune(stops, {session}))
+        # Outside this lane, whose end would cut a switch off, and after the hook: Claude waits for it.
+        detached([sys.executable, str(BIN / "limit-stop"), "check"], SEAT)
 
 
 def scan():
-    """Bring the record up to date with every live terminal, and return it; {} when hc does not answer."""
+    """Bring the record up to date with every live terminal. Returns it, and the stops seen just now with their terminals: only those say
+    that an account is at its limit, whatever the record holds. ({}, []) when hc does not answer."""
     terminals, known = hc_terminals()
     if not known:
-        return {}
+        return {}, []
     before, found, silent = read_state(STOPS), {}, set()
     for address in (t["address"] for t in terminals if t.get("state") == "live" and t.get("agent") == "claude-code"):
         session, entry, term = look(address)
@@ -163,7 +174,53 @@ def scan():
         stops = prune({s: stop for s, stop in stops.items() if s in found or stop["terminal"] in silent or stop != before.get(s)}, found)
         if stops != before:
             save(STOPS, stops)
-    return stops
+    # Which login a failed sign-in was about is known only from its first sight.
+    return stops, [{**stop, "terminal": address, **({"login": stops[session].get("login")} if stop["window"] == AUTH else {})}
+                   for session, (stop, address) in found.items()]
+
+
+# ---- what the owner has to know
+
+def tell_owner(stops, out, need):
+    """One urgent digest item, in the project of the latest stop: every account is out (once until one is in again; the leads are out
+    themselves), or these accounts need a sign-in (once per account). Returns log lines."""
+    out = out and not read_state(RUN).get("out")
+    if not out and not need:
+        return []
+    title = f"Claude sign-in needed: {', '.join(need)}"
+    if len(title) > TITLE_LONGEST:
+        title = f"Claude sign-in needed for {len(need)} accounts"
+    text = ""
+    if out:
+        state = load()
+        seated = in_use(state)
+        # The reset of an account that needs a sign-in or is busy helps nobody.
+        accounts = [a for a in state["accounts"] if limited(a) and not refused(a) and (a["who"] == seated or available(a))]
+        resets = [(a["limit"]["reset"], a["name"]) for a in accounts if a["limit"]["reset"]]
+        text = " ".join(f"{a['name']} is {limit_text(a)}." for a in accounts)
+        if resets:
+            title = f"No Claude account left until {clock(min(resets)[0])}"
+            text += f" Work goes on by itself on {min(resets)[1]} at most 10 minutes after its reset time."
+        else:
+            title = "No Claude account left"
+            text += " No reset time is known. Once a limit is raised: lonca account use claude <name>." if accounts else ""
+        text += " An account that is not named here needs a sign-in or is busy: lonca account list."
+    if need:
+        text += " Lonca passes over an account whose sign-in does not work any more. To use it again: " + "; ".join(f"lonca account add claude {n}" for n in need)
+    why = ""
+    for stop in sorted(stops, key=lambda s: -s["at"]):
+        term, _ = hc_term(stop["terminal"])
+        folder = (term.get("foreground") or {}).get("cwd") or term.get("cwd") or "/"
+        r = subprocess.run([sys.executable, BIN / "lonca", "digest", "add", folder, "--by", "lane-watch", "--kind", "urgent", "--title", title, "--text", text],
+                           env=outside_env(), capture_output=True, text=True)
+        if r.returncode == 0:
+            if out:
+                save(RUN, {"out": True})
+            if need:
+                told(need)
+            return [f"{title}; the owner was told in {folder}"]
+        why = " ".join(r.stderr.split())[-200:]
+    return [f"{title}; the owner was not told, next try at the next run: {why}"]
 
 
 # ---- continuing them
@@ -239,28 +296,33 @@ def go_on(session, stop):
         # After the account dialog Claude may send the message that opened it.
         if key != "esc" and until(lambda: not waits(), WAIT) or not waits():
             return False, ""
-    return (True, "") if tell(address, TEXT) else (False, "the message could not be typed")
+    return (True, "") if tell(address, TEXT if stop["window"] != AUTH else TEXT_AUTH) else (False, "the message could not be typed")
 
 
 def continue_stopped(blocking=True):
-    """Continue every session that stopped on another account than the one in use now. Returns a line for each that got the message or
-    needs somebody."""
-    lines = []
-    with state_lock(STOPS.with_name("limit-stops-run.json"), blocking=blocking) as mine:   # `use` and lane-watch at once: one message
+    """Switch the account when the one in use is at its limit, then continue every stopped session, unless the account in use is still out.
+    Returns a line for the limit, the switch, and each session that got the message or needs somebody."""
+    with state_lock(RUN, blocking=blocking) as mine:   # `use` and lane-watch at once: one message
         if not mine:
+            return []
+        stops, seen = scan()
+        lines, out, need = switch_at_limit(seen)
+        lines += tell_owner(seen, out, need)
+        if out:
             return lines
-        stops = scan()
-        seated = who(profile_of(SEAT))
-        if not seated[0] or not login_of(SEAT):
+        seated, state = who(profile_of(SEAT)), load()
+        if not seated[0] or not login_of(SEAT) or any(a["who"] == seated and limited(a) for a in state["accounts"]):
             return lines
+        RUN.unlink(missing_ok=True)
         for session, stop in stops.items():
-            if stop["account"] == seated or time.time() - stop.get("sent", 0) < SETTLE:
+            here = stop["account"] == seated and stop["at"] >= state["since"]   # before that: it was put back with `use`, or is not its stop
+            if here and holds(stop) or time.time() - stop.get("sent", 0) < SETTLE:
                 continue
             address = stop["terminal"]
             lane = lane_of(address, *hc_term(address))
             if lane and lane_paused(lane):
                 continue
-            name = lane["name"] if lane else address
+            name, cause = lane["name"] if lane else address, "failed sign-in" if stop["window"] == AUTH else "usage limit"
             if stop["tries"] >= TRIES:
                 typed, why = False, f"it stopped again after {TRIES} messages"
             else:
@@ -268,9 +330,9 @@ def continue_stopped(blocking=True):
             change = {}
             if typed:
                 change = {"tries": stop["tries"] + 1, "sent": time.time()}
-                lines.append(f"{name} was told to go on after its usage-limit stop")
+                lines.append(f"{name} was told to go on after its stop at a {cause}")
             elif why and why != stop.get("told"):
-                line = f"{name} stopped at a usage limit and was not continued: {why}. Look at it: hc attach {address}"
+                line = f"{name} stopped at a {cause} and was not continued: {why}. Look at it: hc attach {address}"
                 lines.append(line)
                 lead = lane and (read_state(lane_watch_path(lane)).get("lead") or lane.get("lead"))
                 if not lead or tell(lead, f"STUCK: {line}"):   # not delivered: again on the next run
@@ -284,15 +346,22 @@ def continue_stopped(blocking=True):
     return lines
 
 
-def watch():
-    """For lane-watch: stops the hook missed, sessions that need a second message, a switch made in Omarchy. Log lines; never raises."""
+def watch(blocking=False):
+    """For lane-watch: stops the hook missed, a reset time that passed, sessions that need a second message, a switch made in Omarchy.
+    Log lines; never raises."""
     try:
-        return continue_stopped(blocking=False) if several_accounts() else []
+        return continue_stopped(blocking) if several_accounts() else []
     except Exception as error:   # the rest of the lane-watch run goes on
-        return [f"could not continue the sessions that stopped at a usage limit: {str(error) or type(error).__name__}"]
+        return [f"could not switch the account or continue the sessions that stopped at a usage limit: {str(error) or type(error).__name__}"]
 
 
-def main():
+def main(argv):
+    """`check`: what the hook starts. It waits for a check that runs already, which can have looked before this stop."""
+    if argv == ["check"]:
+        time.sleep(WAIT)   # Claude opens its usage-limit menu after the hook: a text typed before that would land in it
+        if lines := watch(blocking=True):
+            watch_log(lines)
+        return
     try:
         event = json.load(sys.stdin)
         if isinstance(event, dict):

@@ -191,7 +191,7 @@ def switching(base):
     call = h.calls()[0]
     assert call["argv"][:2] == ["auth", "login"] and call["claude"] == ["CLAUDE_CONFIG_DIR"], call
     assert "private window" in out and call["browser"] not in (None, "", "xdg-open"), "the normal browser would reuse the account it knows"
-    assert "account_auto_switch = false" in out and DIALOG in out and "restart" in out, out
+    assert "automatic switch is on" in out and "later" not in out and "account_auto_switch = false" in out and DIALOG in out and "restart" in out, out
     assert json.loads((h.seat / "settings.json").read_text()) == {"env": {DIALOG: "1"}}
     assert h.toml.read_text() == "account_auto_switch = true\n"
 
@@ -265,7 +265,7 @@ def adding(base):
     h.run("use", "claude", "work")
     h.agree(again, fifth=byhand, other=other, team=team)
     listed = h.run("list").stdout
-    assert "fifth@example.test" in listed and "signed out" in next(l for l in listed.splitlines() if " main " in l), listed
+    assert "fifth@example.test" in listed and "needs sign-in" in next(l for l in listed.splitlines() if " main " in l), listed
     known = login("other")
     h.sign_in(known)
     h.run("use", "claude", "team")

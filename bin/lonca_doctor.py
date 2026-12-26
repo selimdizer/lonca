@@ -604,8 +604,29 @@ def lead_permissions_check():
         info(f"open sessions without the lead agent not checked: {error}")
 
 
-def old_logins_check():
+def accounts_check():
+    """The accounts by name, without their email addresses: this report gets pasted into issues."""
     print("lonca account")
+    from lonca_accounts import OWNED, STATE, SWITCH, auto_switch, clock, load, omarchy_owns, standing
+    if not STATE.exists():
+        return
+    try:
+        state = load()
+        for account, _, _, about in standing(state):
+            info(f"{account['name']}: {about}")
+    except (OSError, ValueError) as error:
+        return fail(str(error), "by hand: repair the file it names; `lonca account` changes nothing until then")
+    if switched := state.get("switched"):
+        info(f"last switch: {switched[0]} to {switched[1]}, {clock(switched[2])}")
+    if omarchy_owns():
+        info(f"{OWNED}, and never switches there by itself")
+    try:
+        info(f"automatic switch: {'on' if auto_switch() else 'off'} ({SWITCH})")
+    except (OSError, ValueError, SyntaxError) as error:
+        fail(str(error), f"by hand: set {SWITCH} to true or false; nothing is switched until then")
+
+
+def old_logins_check():
     from lonca_accounts import old_unfinished
     try:
         files, hidden = old_unfinished()
@@ -631,6 +652,7 @@ def doctor():
     force_with_lease_check()
     close_done_lanes_check()
     lead_permissions_check()
+    accounts_check()
     old_logins_check()
     checkout_check()
     plugin_check()
