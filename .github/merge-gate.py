@@ -809,9 +809,10 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
         assert re.fullmatch(r"merge-pr: waiting for the merge lock, held by fixture PR #40 for \d+ s\n", said), said
         assert waiting.poll() is None and not {"40", "42"} & set(merged()), merged()
         (home / "go").write_text("go\n")
-        for p, n in ((long, "40"), (waiting, "42")):
+        for p in (long, waiting):
             out, err = p.communicate(timeout=60)
-            assert p.returncode == 0 and merged()[-1 if n == "42" else -2] == n, out + err
+            assert p.returncode == 0, out + err
+        assert merged()[-3:] == ["41", "40", "42"], merged()
     finally:
         for p in filter(None, (long, waiting)):
             if p.poll() is None:
