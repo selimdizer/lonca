@@ -2009,7 +2009,7 @@ lonca_registry.CGROUP = fake / "cgroup"
 def scoped(line, *pids):
     (fake / "self").mkdir(exist_ok=True)
     (fake / "self" / "cgroup").write_text(line)
-    folder = lonca_registry.CGROUP / "app.slice" / line.strip().split("/")[2] if line.count("/") > 1 else fake / "none"
+    folder = lonca_registry.CGROUP / "app.slice" / line.strip().rpartition("app.slice/")[2].partition("/")[0]
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "cgroup.procs").write_text("".join("%d\\n" % p for p in pids))
     return [own_lane(fake, 35, 999), bool(agent_session(fake, 35, 999))]
