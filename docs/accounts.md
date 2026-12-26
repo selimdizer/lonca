@@ -18,6 +18,7 @@ lonca account forget <name>           drop an account that can no longer sign in
 - One person in two organisations has two accounts. One account has one name.
 - After `use`, a session that stopped at a usage limit goes on when you type "continue". If it shows a menu, press `Esc` first.
   Sessions with an API key, `CLAUDE_CODE_OAUTH_TOKEN` or their own `CLAUDE_CONFIG_DIR` keep the account they have.
+  A [headless API lane](lanes.md#headless-api-lanes) uses neither your accounts nor their logins.
 - `add` turns Claude's "This session belongs to another account" dialog off for all your projects (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`
   in `~/.claude/settings.json`). Restart open leads once for it to count.
 - With the second account, `add` also writes `account_auto_switch = true` to `~/.config/lonca/config.toml`. The automatic switch at a usage

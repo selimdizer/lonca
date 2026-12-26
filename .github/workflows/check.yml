@@ -54,6 +54,8 @@ jobs:
         run: python3 .github/excalidraw-lanes.py
       - name: Survey fixes (card slug, memory group, rmtemp, lane memory cap)
         run: python3 .github/small-fixes.py
+      - name: Headless API lanes (key file, budget and credit stops)
+        run: python3 .github/api-lane.py
       - name: Project job boundaries
         run: python3 .github/project-jobs.py
       - name: Claude plugin records of gone folders (prune, lock, backup)
@@ -299,6 +301,8 @@ jobs:
         run: |
           python3 --version
           python3 .github/per-project.py --smoke
+      - name: Headless API lanes (the no-tomllib settings fallback, key file checks)
+        run: python3 .github/api-lane.py
       - name: Test slots and small fixes
         run: |
           python3 .github/machine-load.py --smoke

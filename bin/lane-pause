@@ -18,6 +18,7 @@ handoff <name> <fix-file|-> <new-agent>: writes the handoff file for the new age
 plan <name> <agent> <slow> <smol> <tools> <effort>: the launch plan of this start, stored before anything launches (pending); `lane` reads it
 back on every resume, retry and not-ready path instead of deciding again. confirm <name>: the agent reported ready (or a read
 lane started): mark the plan confirmed. A plan that never confirms stays pending and is what the next resume starts.
+ended <name> <session> <since>: lane-api's call when a headless run ends, however it ended (its docstring, below).
  live <name>: refuses a start while an hc terminal of that name runs. resumed/abort/held: lane's own calls (clear the paused mark once the
 resumed agent runs; keep it paused; refuse a second lane on a paused lane's branch). The agent's status is looked at twice (before
 and after the mark), and only an idle agent is stopped, by the pid and terminal that second look saw (the residual is the few
@@ -253,6 +254,8 @@ def pause(name, auto, restored=None, done=False):
         sys.exit(f"lane --pause: terminal {name} is not running: nothing to pause")
     if (term.get("labels") or {}).get("lonca.run") != rec["temp"]:
         sys.exit(f"lane --pause: terminal {name} is not this lane's (its lonca.run label differs): left alone")
+    if str(rec.get("agent", "")).startswith("claude-api:"):
+        sys.exit(f"lane --pause: {name} runs headless and pauses itself when its run ends (lane --close {name} stops it for good)")
     # a mark with a live agent: a pause that stopped halfway (crash) or a lane that runs again; decided by what it does now
     shell = empty_shell(term) if not auto and not status_of(term) else None
     if restored and shell != restored:
@@ -343,6 +346,24 @@ def close_done(name):
             step = min(step * 2, 60)
         time.sleep(CLOSE_STEP if idle else step)
     sys.exit(f"lane-pause close-done: {rec['name']} left open: {why}")
+
+
+def ended(name, session, since):
+    """`lane-api`'s own call when a headless run that began at `since` ends, however it ended: the lane is paused with the run's session,
+    like an interactive one whose terminal closed, so a message or `lane --resume` continues it. Prints `closed` when the lead closed the
+    lane meanwhile (no mark), `told` when the lead has word of this run (a DONE, a QUESTION, a report), else `silent`."""
+    rec = find(name)
+    path, done = state_path(rec), finished(rec)
+    with state_lock(path):
+        cur = read_state(path)
+        if cur.get("closed"):
+            return print("closed")
+        # a run that ended before Claude saved the session has none to resume: the next one starts a new session
+        kept = session if session and lonca_stuck.session_log({**rec, "agent": "claude", "session": session}) else None
+        now = time.time()
+        save(path, {**cur, "paused": True, "paused_at": now, "run_ended": now, "session": kept, "done_closed": done})
+    reported = os.path.isfile(rec["result"]) and os.path.getmtime(rec["result"]) >= since
+    print("told" if done or reported or (cur.get("hold_at") or 0) >= since else "silent")
 
 
 def handoff_checks(name, rec, agent):
@@ -458,7 +479,11 @@ def resumed(name, sid=None, new=False, agent=None):
         if agent:
             rewrite_record(rec, lambda old: {**old, "agent": agent, "session": sid or "", "handoffs": [
                 {**h, "state": "done"} if h.get("state") == "starting" and h.get("to") == agent else h for h in old.get("handoffs", [])]})
-        for k in ("paused", "paused_at", "resuming_at", "done_closed"):
+        began = cur.pop("resuming_at", None) or time.time()
+        if (cur.pop("run_ended", None) or 0) > began:   # the headless run this resume started is over already: its own mark and session stay
+            save(path, {**cur, "resumed_at": began})
+            return
+        for k in ("paused", "paused_at", "done_closed"):
             cur.pop(k, None)
         if new:
             cur["session"], cur["session_since"] = sid, time.time()
@@ -544,6 +569,8 @@ elif len(args) == 2 and args[0] == "close-done":
     close_done(args[1])
 elif len(args) == 2 and args[0] == "pause":
     pause(args[1], False)
+elif len(args) == 4 and args[0] == "ended":
+    ended(args[1], args[2], float(args[3]))
 elif len(args) in (2, 4) and args[0] == "info" and (len(args) == 2 or args[2] == "--handoff"):
     info(args[1], args[3] if len(args) == 4 else None)
 elif len(args) == 2 and args[0] == "prepare":

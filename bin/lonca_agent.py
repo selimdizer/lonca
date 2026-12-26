@@ -13,10 +13,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-KINDS = ("claude", "codex", "omp", "opencode", "copilot", "agy", "pi", "grok")
+KINDS = ("claude", "claude-api", "codex", "omp", "opencode", "copilot", "agy", "pi", "grok")
 SAFE = re.compile(r"[A-Za-z0-9._:/@+=\[\]-]+")   # no space, quote, `$`, backtick or glob character `*?`: the spec goes into a launch command
 # The provider a harness logs into and spends its quota on. omp, opencode and pi name the provider in the spec itself.
-KIND_PROVIDER = {"claude": "anthropic", "codex": "openai", "copilot": "github-copilot", "agy": "google", "grok": "x-ai"}
+KIND_PROVIDER = {"claude": "anthropic", "claude-api": "anthropic", "codex": "openai", "copilot": "github-copilot", "agy": "google", "grok": "x-ai"}
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh")   # `claude --effort` also knows max: routing.md rules it out
 PROVIDER = re.compile(r"[A-Za-z0-9._-]+")
 
@@ -211,12 +211,13 @@ def parse(spec, repo=None, check_allowed=True):
     if not rest or not SAFE.fullmatch(rest):
         raise ValueError(f"bad agent spec '{spec}': after '{kind}:' use letters, digits and . _ : / @ + = [ ] - only")
     parts = rest.split(":")
+    claude = kind in ("claude", "claude-api")   # claude-api: the same roles, run headless on the project's API key
     # `claude:<role>::<effort>`: the empty model keeps the role's own
-    if "" in (parts[:1] + parts[2:] if kind == "claude" and len(parts) == 3 else parts):
+    if "" in (parts[:1] + parts[2:] if claude and len(parts) == 3 else parts):
         raise ValueError(f"bad agent spec '{spec}': empty part")
-    if kind == "claude":
+    if claude:
         if len(parts) > 3 or parts[0] not in roles(repo):
-            raise ValueError(f"unknown Claude role in '{spec}' (roles: {' '.join(roles(repo))}; claude:<role>[:<model>[:<effort>]])")
+            raise ValueError(f"unknown Claude role in '{spec}' (roles: {' '.join(roles(repo))}; {kind}:<role>[:<model>[:<effort>]])")
         if len(parts) == 3:
             check_effort(parts[2], f"bad agent spec '{spec}'")
     elif kind == "codex" and len(parts) > 2:

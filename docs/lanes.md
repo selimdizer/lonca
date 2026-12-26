@@ -26,6 +26,29 @@ If Claude's global trust file contains invalid JSON or project data, `lane` name
 
 A Claude lane records its effort at launch. A plain `lane --resume` reuses that choice even after the role changes. A handoff with `--agent` resolves effort again. Use only one `effort:` key per role.
 
+### Headless API lanes
+
+`claude-api:<role>[:<model>[:<effort>]]` runs `claude -p` on the project's own API key instead of a subscription, with a cost cap. Not yet tested against the live API; `lane-api-livetest` (below) is that test.
+
+1. Name the key's variable in `.lonca.toml`: `api_key_env = "SHOP_KEY"`. `api_max_usd` (default 5) and `api_max_turns` (default 200) cap each run.
+2. Put the key in `~/.config/lonca/secrets/<project>.env` (`<project>` is the marker's `name`) as one line, `SHOP_KEY=<key>`. The folder needs mode 700 and the file mode 600; a link is refused.
+3. Start it like any lane: `lane <repo> feat/x claude-api:implementer <brief> <result>`. `lane --read` takes it too (`Read`, `Grep` and `Glob` only), `lane --review` does not. A checker runs on the key with `lonca-role --api`.
+
+How it differs from a `claude:` lane:
+
+- Nobody can type to it, and its terminal shows nothing until the run ends; the stream is in `api-stream.jsonl` in the lane's temp folder.
+- Every end of a run pauses the lane with its session. A message (`tell <lane> "<text>"`) or `lane --resume` starts the next run in that session, with a new cap. A message sent during a run waits for its end. `lane --pause` refuses a running one; `lane --close` stops it for good.
+- A stop (cost cap, turn cap, no credit, a failure) reaches the lead as one message with the reason. After the cap or a top-up, `lane --resume <name>` goes on.
+
+What keeps the key and your accounts apart:
+
+- Claude gets the key only through its `apiKeyHelper` setting, which reads the file when Claude needs it. The key is in no command line and no environment variable, and it is cut out of everything Lonca writes about the run.
+- Every other Anthropic credential variable is taken away, another endpoint or provider (`ANTHROPIC_BASE_URL`, Bedrock, Vertex, Foundry) stops the start, and settings files cannot put either back. The first event of the run must say that the key came from `apiKeyHelper`; otherwise the run is killed at once.
+- The run looks for logins in an empty folder of its own (`~/.config/lonca/secrets/claude-api`), so it never renews or changes the subscription login in `~/.claude` that `lonca account` manages. MCP servers you signed in to with OAuth are signed out in it.
+- The agent runs as you, so it can read the key file. This is a guard, not a boundary: set a spending limit on the key.
+
+`~/lonca/bin/lane-api-livetest` is the test against the live API. It costs a few cents on your key, so only you run it: it starts one small lane, then searches its logs, transcript and the environments of the Bash tool and a hook for the key, and prints PASS or FAIL. Run it without a key file and it says which one to make.
+
 ### Read and review lanes
 
 `lane --read` runs an omp agent on a fresh detached copy of origin's head with `read`, `grep` and `glob` only (no shell); `lane --review` is the same copy and one-shot report with `bash`, `lsp` and `task` too, for a review that has to run git or the tests, and its prompt asks for every finding in its final message.

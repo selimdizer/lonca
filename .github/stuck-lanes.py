@@ -135,7 +135,7 @@ fake_stuck = types.SimpleNamespace(**{k: getattr(s, k) for k in dir(s) if not k.
 fake_stuck.session_log = lambda rec: LOG[0]
 import lonca_secrets, lonca_registry
 STATE_DIR = Path(tempfile.mkdtemp(prefix="stuck-state-"))
-env = dict(STATE=STATE_DIR, save=lonca_registry.save, read_state=lonca_registry.read_state, state_lock=lonca_registry.state_lock, watch_literals=lonca_secrets.declared, lru_cache=lru_cache, os=os, time=time, json=json, subprocess=fsub, lonca_stuck=fake_stuck, DRY=False, HERE="/h", GH_TIMEOUT=1, hc_term=lambda n: (TERM, True),
+env = dict(headless=lambda r: r["agent"].startswith("claude-api:"), STATE=STATE_DIR, save=lonca_registry.save, read_state=lonca_registry.read_state, state_lock=lonca_registry.state_lock, watch_literals=lonca_secrets.declared, lru_cache=lru_cache, os=os, time=time, json=json, subprocess=fsub, lonca_stuck=fake_stuck, DRY=False, HERE="/h", GH_TIMEOUT=1, hc_term=lambda n: (TERM, True),
            hc_call=lambda *a: (0, SCREEN[0], ""), lead_of=lambda r: "lead-1", log=logged.extend, git=lambda *a: types.SimpleNamespace(returncode=1, stdout=""))
 exec(body, env)
 TERM = {"state": "live", "status": "blocked", "labels": {"lonca.run": "/t"}}
@@ -166,7 +166,10 @@ try:   # the session log of a lane that merely quotes the words: quiet; one with
     assert len(sent) == 3, sent
     err = j(claude_err)[0]
     err["message"]["content"][0]["text"] += " " + literal
-    lg.write_text(json.dumps(claude_ok) + "\n" + json.dumps(err) + "\n"); env["stuck"](rec); env["stuck"](rec)
+    lg.write_text(json.dumps(claude_ok) + "\n" + json.dumps(err) + "\n")
+    env["stuck"]({**rec, "agent": "claude-api:x"})   # an API lane's stop is its own notice, and never the subscription's limit in `lonca doctor`
+    assert len(sent) == 3 and not (STATE_DIR / "provider-limits.json").exists(), sent
+    env["stuck"](rec); env["stuck"](rec)
     assert len(sent) == 4 and "provider limit or overload" in sent[-1], sent
     assert literal not in sent[-1] and "withheld" in sent[-1]
     first = rec["stuck_since"]["limit"]

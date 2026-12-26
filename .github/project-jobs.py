@@ -1373,6 +1373,15 @@ runpy.run_path(sys.argv[1], run_name="__main__")
     terms.write_text(json.dumps({"lead-cwd": str(root), LANE: working}))
     assert "STALLED: dead-read" not in run(BIN / "lane-watch")
 
+    # a read lane whose launcher already sent its failure DONE (and left `<result>.failed`) is not STALLED a second time; one without is
+    for tag, agent, failed_by_launcher in (("failed-read", "claude-api:x", True), ("failed-omp", "omp:fixture", True), ("silent-read", "omp:fixture", False)):
+        res_f = home / f".cache/ai-runs/test/{tag}/result"; res_f.parent.mkdir(parents=True)
+        tmp_f = temp / f"lane-{tag}"; tmp_f.mkdir()
+        run(BIN / "lane-record", tag, root, "lead-1", agent, "-", res_f, "", "", root, root, tmp_f)
+        if failed_by_launcher:
+            Path(str(res_f) + ".failed").write_text("1\n")
+        terms.write_text(json.dumps({"lead-cwd": str(root), tag: {"state": "finished", "address": f"t-{tag}", "cwd": str(root), "labels": {"lonca.run": str(tmp_f)}, "exit_code": 1}, LANE: working}))
+        assert (f"STALLED: {tag}" in run(BIN / "lane-watch")) == (not failed_by_launcher), tag
     reported_copy = wt_base / "read-reported-mac"
     run("git", "-C", root, "worktree", "add", "-q", "--detach", reported_copy)
     reported = home / ".cache/ai-runs/test/reported-mac/result"
@@ -2429,6 +2438,64 @@ print(json.dumps(bool(agent_session(gone, 13, 13))))
     def resuming(tag, *a):
         return subprocess.run([BIN / "lane", "--resume", f"close-{tag}", *a], cwd=home, env=env, text=True, capture_output=True)
     fix = home / "fix.md"; fix.write_text("1. fix it\n")
+    # A headless API lane: every end of its run pauses it (`lane-pause ended`, lane-api's call) with the session Claude saved, so a message or `lane --resume` goes on
+    (root / ".lonca.toml").write_text('api_key_env = "K"\n' + (toml_was := (root / ".lonca.toml").read_text()))
+    key_dir = home / ".config/lonca/secrets"; key_dir.mkdir(parents=True, mode=0o700)
+    key_name = run(BIN / "lonca-project", "--api", root).split("\t")[0]
+    Path(key_name).write_text("K=fake\n"); Path(key_name).chmod(0o600)
+    fake_claude = home / "fake-claude"; fake_claude.mkdir()
+    (fake_claude / "claude").write_text("#!/bin/sh\necho '2.1.355 (Claude Code)'\n"); (fake_claude / "claude").chmod(0o755)
+    api_env = {**env, "PATH": f"{fake_claude}{os.pathsep}{env['PATH']}", "LONCA_TELL_WAIT": "0"}
+    api_sid = "22222222-2222-4222-8222-222222222222"
+    api_log = home / f".claude/projects/api/{api_sid}.jsonl"
+    def api_run(*a):
+        return subprocess.run([str(x) for x in a], cwd=root, env=api_env, text=True, capture_output=True)
+    def ended(session=api_sid, since=None):
+        r = api_run(BIN / "lane-pause", "ended", "close-api", session, time.time() - 5 if since is None else since)
+        assert r.returncode == 0, r.stderr
+        return r.stdout.strip()
+    cwt_api, ctemp_api, res_api = paused_lane("api", agent="claude-api:implementer", result=False)
+    api_state = lambda: stat(state_of(ctemp_api))
+    live_api = {"close-api": at("api", cwt_api, ctemp_api, status=None)}
+    put(**live_api); calls.write_text("")
+    r = pausing("api")
+    assert r.returncode == 1 and "runs headless" in r.stderr and "paused" not in api_state(), r.stderr
+    old = {**os.environ, "GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z"}   # an hour of silence is a long run, not a stall
+    subprocess.run(["git", "-C", cwt_api, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "old"], env=old, check=True)
+    for f in cwt_api.rglob("*"):
+        os.utime(f, (1, 1), follow_symlinks=False)
+    assert "close-api" not in run(BIN / "lane-watch") and "paused" not in api_state()
+    # a message while it runs is queued, not typed into a run that reads nothing; its end lets the queue resume it
+    r = api_run(BIN / "tell", "close-api", "the answer")
+    assert r.returncode == 0 and "queued" in r.stdout and "send close-api" not in calls.read_text(), (r, calls.read_text())
+    assert ended() == "silent" and api_state()["paused"] and api_state()["session"] is None, api_state()   # Claude saved no session: none to resume
+    api_log.parent.mkdir(parents=True, exist_ok=True); api_log.write_text("{}\n")
+    assert ended() == "silent" and api_state()["session"] == api_sid
+    arrive("api", cwt_api, ctemp_api); calls.write_text("")
+    r = api_run(BIN / "tell", "--flush")
+    run_line = calls.read_text()[calls.read_text().index("run --bg"):]
+    assert "lane-api' run" in run_line and "-- --agent" in run_line and f"--resume '{api_sid}'" in run_line and "the answer" in run_line and "--session-id" not in run_line, (r, run_line)
+    assert "paused" not in api_state() and api_state()["resumed_at"], api_state()
+    # a resumed run that is over before `lane` looks: its own mark and session stay, and no second session is started
+    ended(); put()
+    (home / "run.py").write_text("import subprocess; subprocess.run([%r, 'ended', 'close-api', %r, '0'], check=True)" % (str(BIN / "lane-pause"), api_sid))
+    calls.write_text("")
+    r = api_run(BIN / "lane", "--resume", "close-api", fix)
+    assert r.returncode == 0 and calls.read_text().count("run --bg") == 1 and "NEW session" not in r.stderr, (r, calls.read_text())
+    assert api_state()["paused"] and api_state()["session"] == api_sid and "resuming_at" not in api_state(), api_state()
+    # what the lead knows of the run: a report written in it, a question sent in it; an older report is none
+    res_api.write_text("report")
+    assert ended() == "told" and ended(since=time.time() + 60) == "silent"
+    # without a key file nothing of a resume starts, and the lane stays paused
+    Path(key_name).rename(key_name + ".away"); calls.write_text("")
+    r = api_run(BIN / "lane", "--resume", "close-api", fix)
+    assert r.returncode and "no key file" in r.stderr and "run --bg" not in calls.read_text() and api_state()["paused"], r
+    # `lane --close`: the kill ends the run, whose own `ended` then changes nothing and says so
+    put(**live_api)
+    r = api_run(BIN / "lane", "--close", "close-api", "not needed")
+    assert r.returncode == 0 and "closed close-api" in r.stdout and ended() == "closed", r
+    assert api_state()["closed_by"] == "lead"
+    (root / ".lonca.toml").write_text(toml_was)
     calls.write_text("")
     ctemp_auto = temp / "lane-close-auto"
     cwt, ctemp = wt_base / "close-auto", ctemp_auto

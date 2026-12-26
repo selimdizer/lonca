@@ -83,7 +83,7 @@ def deliver(to, text, rec=None, request=None, refused=None, answer=False):
             if fix:
                 request.clear()   # `lane --resume` marked the round
             return OK, ""
-        if resuming(rec):
+        if resuming(rec) or str(rec.get("agent", "")).startswith("claude-api:"):   # a headless run reads no input: its next run gets the message
             return BLOCKED, ""
         update(rec, hold_at=time.time())
         r, why = send(live_address(rec)[0] or to, text)
@@ -317,7 +317,7 @@ def main():
                 move_tasks(lonca_task_status.waiting, asker, asked)
         if r == BLOCKED and who and time.monotonic() < end:   # only a known terminal is waited for: a name could be anyone's later
             time.sleep(STEP)
-            if identity(to) == who:   # only the same, identified terminal is tried again; anything else is queued for flush to judge
+            if identity(to) == who or rec and stopped(rec):   # only the same, identified terminal, or the lane its record names, is tried again; anything else is queued for flush to judge
                 continue
         break
     if r == FAIL:

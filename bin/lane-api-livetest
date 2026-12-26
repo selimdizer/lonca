@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""lane-api-livetest: one real headless API lane, then a search for the key everywhere it could have leaked. Prints PASS or FAIL.
+
+It spends money on your API account (a few cents; the run is capped at $1), so only you run it, in a normal terminal, with Lonca installed.
+Before it, make the key file (folder mode 700, file mode 600), with an editor so the key does not land in your shell history:
+
+  ~/.config/lonca/secrets/lonca-api-livetest.env      one line: LIVETEST_KEY=<your API key>
+
+It makes a throwaway repo, starts `lane … claude-api:implementer:haiku` there, and lets the lane run a script through the Bash tool, past a
+PreToolUse hook; both write down their environment. Then `grep -F -f` looks for the key in the stream log, both environments, the lane's
+folders, the terminal, Claude's transcript and, during the run, the process list. PASS: everything it made is removed again, except the key
+file (delete it yourself). FAIL: the lane and its files stay, and the message names the files. A key found in one of them: revoke it."""
+import glob, json, os, re, shutil, subprocess, sys, time
+from pathlib import Path
+
+BIN = Path(__file__).resolve().parent
+PROJECT, VAR, LIMIT = "lonca-api-livetest", "LIVETEST_KEY", float(os.environ.get("LONCA_LIVETEST_WAIT", 900))   # the variable is for tests
+KEYFILE = Path.home() / ".config/lonca/secrets" / f"{PROJECT}.env"
+MARKER = f'name = "{PROJECT}"\nboard = "none"\napi_key_env = "{VAR}"\napi_max_usd = 1\napi_max_turns = 40\n'
+HOOKS = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": 'umask 077; env > "$TMPDIR/hook-env.txt"'}]}]}}
+BRIEF = """# Live test of a headless lane
+
+1. Run exactly this with your Bash tool: `sh probe.sh`
+2. Write a report of one line, `probe ran`, to the result path you were given, and end.
+
+Change no files, make no commit and no PR. Skip `lane-done`. Never print or open an environment dump or a key file.
+"""
+
+
+def out(*cmd, **kw):
+    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, **kw)
+
+
+def fail(*why):
+    print("\n".join(["FAIL", *(f"- {w}" for w in why)]))
+    sys.exit(1)
+
+
+def holds_key(key, paths=(), text=None):
+    """The files (or `text`) that hold the key: `grep -F -f`, with the key on a file descriptor, never in an argument. An error of grep is no pass."""
+    r, w = os.pipe()
+    os.write(w, key.encode() + b"\n")
+    os.close(w)
+    try:
+        p = subprocess.run(["grep", "-r", "-l", "-a", "-F", "-f", f"/dev/fd/{r}", "--", *map(str, paths or ["-"])], input=text or "", capture_output=True,
+                           text=True, pass_fds=[r])
+    finally:
+        os.close(r)
+    if p.returncode > 1:
+        fail(f"grep could not search: {p.stderr.strip()[:300]}")
+    return p.stdout.splitlines()
+
+
+def main():
+    if os.environ.get("LONCA_LANE"):
+        sys.exit("lane-api-livetest: only the owner runs this, never a lane")
+    if (Path.home() / "lonca/bin").resolve() != BIN:
+        sys.exit("lane-api-livetest: run the installed one, ~/lonca/bin/lane-api-livetest: a lane uses the installed commands")
+    if not KEYFILE.exists():
+        sys.exit(__doc__)
+    helper = out(BIN / "lane-api", "key", KEYFILE, VAR)
+    key = helper.stdout.strip()
+    if helper.returncode or len(key) < 20:
+        sys.exit(f"lane-api-livetest: no usable key: {helper.stderr.strip() or 'it is shorter than 20 characters'}")
+    if not holds_key(key, [KEYFILE]) or holds_key(key, text="no key here\n"):   # the search itself works, both ways
+        fail("the search for the key does not work on this machine")
+
+    run = Path.home() / ".cache/ai-runs" / PROJECT / time.strftime("%Y%m%d-%H%M%S")
+    repo, result = run / "repo", run / "livetest.result.md"
+    repo.mkdir(parents=True)
+    (repo / ".claude").mkdir()
+    for name, text in ((".lonca.toml", MARKER), (".claude/settings.json", json.dumps(HOOKS, indent=2)), ("probe.sh", 'umask 077\nenv > "$TMPDIR/bash-env.txt"\n')):
+        (repo / name).write_text(text)
+    (run / "brief.md").write_text(BRIEF)
+    git = ("git", "-C", repo, "-c", "user.name=livetest", "-c", "user.email=livetest@example.invalid", "-c", "commit.gpgsign=false")
+    env = {k: v for k, v in os.environ.items() if k != "HC_TERMINAL_ID"}   # no lead: nothing is typed into this terminal
+    for cmd in (("git", "init", "-q", "-b", "main", repo), ("git", "init", "-q", "--bare", "-b", "main", run / "origin.git"),
+                (*git, "add", ".lonca.toml", ".claude/settings.json", "probe.sh"), (*git, "commit", "-q", "-m", "live test"),
+                (*git, "remote", "add", "origin", run / "origin.git"), (*git, "push", "-q", "-u", "origin", "main"),
+                (BIN / "lonca", "init", repo)):
+        if (p := out(*cmd, cwd=repo, env=env)).returncode:
+            fail(f"setup: {' '.join(map(str, cmd))}: {p.stderr.strip()[-400:]}", f"left in place: {run}")
+
+    print(f"lane-api-livetest: starting the lane (at most {LIMIT / 60:.0f} minutes)")
+    started = subprocess.Popen([str(c) for c in (BIN / "lane", repo, "livetest/probe", "claude-api:implementer:haiku", run / "brief.md", result, "main")],
+                               cwd=repo, env=env, stdin=subprocess.DEVNULL, stdout=open(run / "lane.out", "w"), stderr=subprocess.STDOUT)
+    record, seen, end, rec, state = Path(f"{result}.lane.json"), False, time.monotonic() + LIMIT, {}, None
+    while time.monotonic() < end and state != "finished" and (started.poll() in (None, 0)):
+        seen = seen or bool(holds_key(key, text=out("ps", "-axww", "-o", "args=").stdout))
+        if record.exists():
+            rec = json.loads(record.read_text())
+            got = out("hc", "get", rec["name"], "--json").stdout
+            state = json.loads(got).get("state") if got.strip() else state
+        time.sleep(0.5)
+    if started.poll() is None and state == "finished":
+        started.wait(120)   # `lane` still waits for the lane's word that it read the brief
+    close = (BIN / "lane", "--close", rec.get("name", ""), "live test over")
+    if state != "finished":
+        if rec:
+            out(*close, cwd=repo, env=env)   # it must not go on spending
+        fail(f"the lane did not finish: {(run / 'lane.out').read_text()[-600:]}", f"left in place: {run}")
+
+    temp = Path(rec["temp"])
+    stream = temp / "api-stream.jsonl"
+    events = [json.loads(l) for l in stream.read_text().splitlines() if l.startswith("{")] if stream.exists() else []
+    init = next((e for e in events if e.get("subtype") == "init"), {})
+    final = next((e for e in reversed(events) if e.get("type") == "result"), {})
+    transcripts = glob.glob(str(Path.home() / f".claude/projects/*/{init.get('session_id') or 'none'}.jsonl"))
+    (run / "terminal.txt").write_text(out("hc", "read", rec["name"], "--lines", "5000").stdout)
+    why = []
+    if init.get("apiKeySource") != "apiKeyHelper":
+        why.append(f"the run did not use the key file (apiKeySource {init.get('apiKeySource')})")
+    if final.get("subtype") != "success" or final.get("is_error"):
+        why.append(f"the run did not end well: {re.sub(re.escape(key), '[REDACTED]', str(final.get('result') or final.get('subtype')))[:300]}")
+    for name, who in (("bash-env.txt", "the Bash tool"), ("hook-env.txt", "the PreToolUse hook")):   # an empty dump would pass every search
+        if not (temp / name).exists() or "LONCA_LANE=" not in (temp / name).read_text(errors="replace"):
+            why.append(f"{who} left no environment dump: this test did not reach it")
+    if not transcripts:
+        why.append("Claude's transcript was not found, so it was not searched")
+    leaks = holds_key(key, [run, temp, rec["worktree"], *transcripts, *([KEYFILE.parent / "claude-api"] if (KEYFILE.parent / "claude-api").exists() else [])])
+    why += [f"THE KEY IS IN {f}: revoke it" for f in leaks] + (["THE KEY WAS IN THE PROCESS LIST: revoke it"] if seen else [])
+    if why:
+        fail(*why, f"left in place: {run} and {temp} (when done: lane --close {rec['name']} in {repo})")
+    cost = final.get("total_cost_usd") or 0
+    for cmd in (close, (BIN / "lonca", "remove", repo)):
+        if (p := out(*cmd, cwd=repo, env=env)).returncode:
+            print(f"lane-api-livetest: cleanup: {' '.join(map(str, cmd))}: {p.stderr.strip()[-300:]}; left in place: {run}")
+            break
+    else:
+        shutil.rmtree(run)
+    print(f"PASS: the lane ran on the API key (${cost:.2f}); the key is in no log, environment dump, transcript, terminal or process list. Delete {KEYFILE} when you no longer need it.")
+
+
+main()

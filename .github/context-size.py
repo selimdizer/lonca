@@ -69,7 +69,7 @@ def lane_prompt(home, project):
     brief = home / "run/size.brief.md"
     brief.parent.mkdir()
     brief.write_text("Task: shop#1\n")
-    setup = f"set -eu; resume=0 ro=0 lease= branch=feat/size HC_TERMINAL_ID=t1 brief='{brief}' " \
+    setup = f"set -eu; resume=0 ro=0 headless=0 lease= branch=feat/size HC_TERMINAL_ID=t1 brief='{brief}' " \
             f"result='{home}/run/size.result.md' repo='{project}' proot='{project}'\n"
     run = subprocess.run(["sh", "-c", f'{setup}{built}\n{lead}\nprintf %s "$prompt"'], capture_output=True, text=True,
                          env={"HOME": str(home), "PATH": PATH})
