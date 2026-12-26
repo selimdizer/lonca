@@ -51,7 +51,7 @@ def hook_output(home, project):
     """What the plugin's SessionStart and UserPromptSubmit hooks print in a fresh project."""
     env = {"HOME": str(home), "PATH": PATH, "CLAUDE_ENV_FILE": str(home / "env"),
            "XDG_CONFIG_HOME": str(home / ".config"), "XDG_STATE_HOME": str(home / ".local/state")}
-    event = json.dumps({"cwd": str(project), "session_id": "size", "source": "startup"})
+    event = json.dumps({"cwd": str(project), "session_id": "size", "source": "startup", "agent_type": "lonca:lead"})
     text = ""
     for groups in json.loads((SRC / "hooks/hooks.json").read_text())["hooks"].values():
         for hook in (h for group in groups for h in group["hooks"]):

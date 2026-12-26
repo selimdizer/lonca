@@ -153,6 +153,8 @@ The model is the one the role file or `LONCA_LEAD_CMD` names; a resumed Claude s
 
 It resumes the newest interactive Claude session of the project that ran as the lead, never a lane, checker, headless or plain session, in the folder that session was started in. When a lead of the project is still open it refuses, because two terminals on one session lose messages.
 
+A session started without the lead agent (a plain `claude`, or `claude --resume <id>`) says so in one line when it opens, and `lonca doctor` lists the open ones. `lonca lead --resume <id>`, which that line names, resumes it as the lead; from then on plain `lonca lead` finds it.
+
 It looks only at the active Claude account: `CLAUDE_CONFIG_DIR`, or the one Omarchy's account switcher selects.
 
 Codex records neither a role nor which sessions are open, so with `LONCA_LEAD_CMD=codex` it opens Codex's picker for the current folder; do not pick a session that is open elsewhere.

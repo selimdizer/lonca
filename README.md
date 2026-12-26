@@ -83,6 +83,7 @@ model family, a security pass and green CI, and only with your approval (or the 
 lonca lead          # resume the project's last lead session, or start one
 lonca lead --new    # always start one
 lonca lead --pick   # choose from the resume picker
+lonca lead --resume <id>  # make a session started with plain `claude` the lead
 ```
 
 By hand, a new lead is `claude --agent lonca:lead --effort medium`. A lead asks before it runs commands, as your agent's own

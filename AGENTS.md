@@ -13,6 +13,8 @@ Not on the list, because they are hard limits below: force-pushing, deleting bra
 
 Give the options and your recommendation. First search memory, past sessions (`deja search "<topic>"` or the deja MCP tool: every agent's sessions of this project, this one's earlier parts too) and the project's decision files; do the same whenever you check what was decided, is pending or was forgotten. If they answer it, apply it and say where it was decided.
 
+Before you start on the owner's request, if you see a better method than the one he named, say it in one or two lines with the reason and let him choose; do not silently do it your way.
+
 Do not ask about: reading and searching; running tests; edits in your own worktree, scratch files and your own containers; committing, pushing your own branch and opening its PR; model routing (`~/lonca-local/routing.md` if it exists, else `~/lonca/routing.md`) and implementation details inside an approved brief. Choose, and say what you chose in one line.
 
 ## Hard limits

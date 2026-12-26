@@ -592,11 +592,13 @@ def close_done_lanes_check():
 
 def lead_permissions_check():
     print("lonca lead")
-    from lonca_lead import SETTING, skip_setting
+    from lonca_lead import SETTING, claude_account, not_lead, plain_sessions, skip_setting
     try:
         info(f"{SETTING}: {'on (leads run every command without asking)' if skip_setting() else 'off (leads ask)'}")
     except (OSError, ValueError) as error:
         fail(str(error), "by hand: correct it; `lonca lead` refuses to start until then")
+    for session, folder in plain_sessions(claude_account("claude")[0]):
+        info(f"{folder}: {not_lead(session)}")
 
 
 def old_logins_check():
