@@ -8,10 +8,10 @@ description: Exact commands to start another agent CLI (Claude, Codex, omp, open
 Only dispatch when you are the lead or your brief explicitly allows it. Workers never dispatch on their own.
 
 ## Contract for every dispatch
-- Write the brief to a file first: goal, why, done-looks-like, Focus, Risks, never, quality bar, "ask if unclear". Name `~/lonca/standards/engineering.md` and `~/lonca/standards/signal.md` to read by path.
-- Name the work in the brief: with `board = "files"` in `.lonca.toml` its task (`Task: <id>`, or `Part of: <id>` when the PR does not finish it), without a `board` line its Kanzo card (`Card: <id>`); with `board = "none"` the brief itself is the record. Search that list first and add to it only when nothing fits (`orchestrate` skill, step 3b); open a GitHub issue only for work someone else must see (a teammate, the client).
+- Write the brief to a file first (template and advice: `orchestrate` skill, step 4): goal, why, done-looks-like, Focus, Risks, never, quality bar, "ask if unclear", the two standards to read by path.
+- Name the work in the brief: with `board = "files"` in `.lonca.toml` its task (`Task: <id>`, or `Part of: <id>` when the PR does not finish it), without a `board` line its Kanzo card (`Card: <id>`); with `board = "none"` the brief itself is the record.
 - One run directory per job, under its project: `RUN=~/.cache/ai-runs/<project>/<YYYY-MM-DD>-<slug>` (e.g. `shop/<date>-cart-fix`); each lane writes its final message to `$RUN/<lane>.md`. Read that file, not the logs.
-- Run your own long jobs in the background; never poll with sleep loops. Checkers (verifier, reviewer, security-auditor) follow their agent files: every command ends before their report.
+- Run your own long jobs in the background; never poll with sleep loops.
 - Writers work in their own git worktree (`$WT`). Reviewers get read-only access.
 - Pick the model from `~/lonca-local/routing.md` if it exists, else `~/lonca/routing.md`. Writer and reviewer must be different families.
 - An empty or missing result file means the run failed: retry once, then report it. Never treat it as success.

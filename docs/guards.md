@@ -8,6 +8,11 @@ Pushing to the default branch, force-pushes, branch deletes, skipped hooks, merg
 
 Still enforced: no `pkill`/`killall` (in lanes `pgrep` never lists your own shell), on Linux a note in your session when a background shell of it has run for over 24 h (label `lonca.keep-shells` silences it), no `lonca init` inside a lane and no `lonca remove/migrate` in any agent's session, lane labels on containers. An agent that deliberately calls the real binary or escapes the lane check is out of scope for a security report; [SECURITY.md](../SECURITY.md) says what is in scope.
 
+## Processes and wait loops
+
+- A `pgrep -f` pattern also matches the command line of the shell that runs it, so `until ! pgrep -f x` can wait forever. In lanes (the shims sit first in `PATH` there; lead and owner sessions have no shim) the guard's `pgrep` leaves out the shim's process, its ancestors (including your shell) and its direct children. Wait on a PID you kept (`kill -0 <pid>`) with a limit instead.
+- On Linux, `lane-watch` tells a session once when its background shells have run for over 24 h (nothing on macOS). For a server you started on purpose: `hc label $HC_TERMINAL_ID lonca.keep-shells=1` (a lane asks its lead to do it).
+
 ## Guards, not boundaries
 
 Lanes run as your user without a sandbox (owner decision, lonca#1736), so every guard below stops a mistake or an ordinary agent error, not a lane that sets out to get around it. Each line: what it stops, how it is bypassed.
@@ -80,7 +85,7 @@ Each shell call an agent makes may be a fresh shell, so an `export` from an earl
 
 ## Secrets in lane reports and diffs
 
-Agents must not print secret files or secret-looking env values (`AGENTS.md`, the agent files and the lane prompt say so): whatever a command prints lands in the agent's transcript. `lane-done` also scans the result file and the lane's new commits (added lines only) with a stdlib scanner in the style of gitleaks: private keys, AWS/GCP/GitHub/GitLab/npm/SendGrid/Slack/Stripe/OpenAI/Anthropic-style keys, JWTs, URIs with a password inline, and `*key/secret/token/password` assignments of a quoted literal (or an uppercase `NAME=value` line) that looks random; calls, lookups, identifiers and placeholders are not hits.
+Agents must not print secret files or secret-looking env values (`AGENTS.md` and the lane prompt say so): whatever a command prints lands in the agent's transcript. `lane-done` also scans the result file and the lane's new commits (added lines only) with a stdlib scanner in the style of gitleaks: private keys, AWS/GCP/GitHub/GitLab/npm/SendGrid/Slack/Stripe/OpenAI/Anthropic-style keys, JWTs, URIs with a password inline, and `*key/secret/token/password` assignments of a quoted literal (or an uppercase `NAME=value` line) that looks random; calls, lookups, identifiers and placeholders are not hits.
 
 A hit makes the DONE check say `FAIL: secret scan: … file:line rule`, never the value; `lonca:allow-secret` on a line skips it.
 

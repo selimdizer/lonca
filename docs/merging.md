@@ -57,4 +57,4 @@ Git config, per repo:
 
 `gh-wait-comments <repo> <number> [--user LOGIN] [--since TIME] [--timeout SECONDS]` waits for new comments on a pull request or issue: it sends `If-None-Match`, and a 304 does not count against the 5000/h limit; on a PR `gh event listen` wakes it the moment a review is submitted, reads walk further pages when one is full and warn if they hit the comment page cap, the state (per GitHub host) survives a re-arm, and the default timeout is 30 minutes.
 
-CI is waited for with `gh pr checks <n> --watch` or `gh run watch --exit-status` (rule in `AGENTS.md` and every lane prompt), never a `gh api` sleep loop, and `lonca status` shows the current core and graphql budget.
+CI is waited for with `gh pr checks <n> --watch` or `gh run watch --exit-status` (rule in `AGENTS.md`), never a `gh api` sleep loop, and `lonca status` shows the current core and graphql budget.
