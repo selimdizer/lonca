@@ -159,7 +159,8 @@ def signing_in(h):
     assert len(h.seats()) == 1
     h.pin("main,work", both, login("work"))
     h.pin("work,main", folder=other)
-    assert {*h.seats()} == {("work", "main")}, h.seats()
+    assert {*h.seats()} == {("work",), ("work", "main")}, h.seats()   # the first one is kept: ~/.claude's accounts have work too
+    h.run("unpin", "claude", "--forget", h.seats()["work",].parent.name)
     # the order of the last pin counts, and `list` tells which project uses what
     listed = h.run("list").stdout
     assert "Pinned to work, main:" in listed and str(h.shop) in listed and str(other) in listed and listed.count("(in use)") == 1, listed
@@ -192,9 +193,26 @@ def moving(h):
     h.run("use", "claude", "work")
     shop2 = h.project("shop2")
     h.pin("main,work", login("main"), None, folder=shop2, ok=False)   # the second sign-in is given up: nothing is pinned
-    assert str(shop2) not in h.pins.read_text() and h.tokens() == sorted([rt(h.main), rt(h.work), rt(again)])
+    [half] = [seat for names, seat in h.seats().items() if names != ("work",)]
+    assert str(shop2) not in h.pins.read_text() and len(h.tokens()) == 4, "the finished sign-in is kept"
+    h.run("unpin", "claude", "--forget", half.parent.name)
+    assert h.tokens() == sorted([rt(h.main), rt(h.work), rt(again)])
+    # work has a sign-in in ~/.claude too: whether that one works is not guessed, this one is kept until the owner says otherwise
+    key = h.own().parent.name
+    assert "pinned to these accounts" in h.run("unpin", "claude", "--forget", key, ok=False).stderr
+    out = h.at(h.shop, "unpin", "claude").stdout
+    assert "work: ~/.claude is signed in to work itself" in out and f"unpin claude --forget {key}" in out and "lonca account pin claude work" in out, out
+    for told in (h.run("list").stdout, h.python("import lonca_doctor as d\nd.accounts_check()")):
+        assert f"--forget {key}" in told and "is signed in to work itself" in told, told
+    assert h.python("import lonca_accounts as a; print(a.finish_unfinished())") == "None\n", "lane-watch would say it every 10 minutes"
+    assert f"--forget {key}" in h.run("remove", "claude", "work", ok=False).stderr
+    h.pin("work")   # without a sign-in
+    assert token(h.own()) == rt(h.work)
     h.at(h.shop, "unpin", "claude")
-    assert h.seats() == {} and h.tokens() == sorted([rt(h.main), rt(again)])   # work has a sign-in that works in ~/.claude: this one is dropped
+    assert "ask your lead" in h.run("unpin", "claude", "--forget", key, LONCA_LANE="x", ok=False).stderr
+    h.run("unpin", "claude", "--forget", key)
+    assert h.seats() == {} and h.tokens() == sorted([rt(h.main), rt(again)])
+    assert "no sign-ins are kept" in h.run("unpin", "claude", "--forget", key, ok=False).stderr
     h.pin("work", how="--move")
     assert h.person() == "person-main" and token(h.own()) == rt(again) and h.tokens() == sorted([rt(h.main), rt(again)])
     assert "no other account is signed in" in h.pin("main", how="--move", ok=False).stderr and h.person() == "person-main"
@@ -202,7 +220,7 @@ def moving(h):
     process = subprocess.Popen(["sleep", "60"], env={**h.env, "CLAUDE_CONFIG_DIR": str(h.own())})
     h.at(h.shop, "unpin", "claude")
     assert json.loads(h.pins.read_text())["claude"]["pins"] == {} and token(h.own()) == rt(again)
-    assert "still run" in h.run("remove", "claude", "work", ok=False).stderr
+    assert "sessions still run" in h.run("list").stdout and "sessions still run" in h.run("unpin", "claude", "--forget", h.own().parent.name, ok=False).stderr
     tidy = lambda: h.python("import lonca_accounts as a; print(a.finish_unfinished())")
     assert tidy() == "None\n" and h.seats()
     process.kill()
@@ -223,7 +241,8 @@ def keeping(h):
     assert "its own: rules" in h.run("list").stdout and "its own: rules" in h.python("import lonca_doctor as d\nd.accounts_check()")
     h.pin("work")
     assert (seat / "rules/mine.md").exists()
-    assert f"{seat} stays" in h.at(h.shop, "unpin", "claude").stdout
+    h.at(h.shop, "unpin", "claude")
+    assert f"{seat} stays" in h.run("unpin", "claude", "--forget", seat.parent.name).stdout
     assert (seat / "rules/mine.md").read_text() == "x" and h.tokens() == sorted([rt(h.main), rt(h.work)]) and h.seats() == {}
 
 
@@ -280,22 +299,123 @@ def last_one(h):
     assert every(h, lambda twin, **kw: twin.pin("work", how="--move", **kw), moved) > 10
 
 
-def unsure(h):
-    """A seat whose switch is unsure keeps its logins at `unpin`, and says why, until each account has a sign-in that works elsewhere."""
+def never_dropped(h):
+    """No path deletes a login of a pinned seat that was not moved, whatever is unknown: the seat stays, says why and names the command that
+    deletes it. Each case starts with `work` in the seat and in use in ~/.claude, and changes the states before `unpin`."""
     h.pin("work,main", login("work"), login("main"))
-    file, tokens = h.own().parent / "state.json", h.tokens()
-    data = json.loads(file.read_text())
-    accounts = data["claude"]["accounts"]
-    data["claude"]["journal"] = {"from": "main", "to": "work", "who": [a["who"] for a in accounts], "step": 1, "discard": None, "unsure": ["main", "work"]}
-    file.write_text(json.dumps(data))
     h.run("use", "claude", "work")
-    failed(h, "a.MAIN")
-    out = h.at(h.shop, "unpin", "claude").stdout
-    assert "nothing was deleted" in out and "works for: work (" in out and "lonca account pin claude work,main" in out, out
-    assert h.tokens() == tokens and h.seats()
-    h.add("work", login("work"))
-    h.python("import lonca_accounts as a; a.finish_unfinished()")
-    assert h.seats() == {} and len(h.tokens()) == 2
+    AUTH = {"at": time.time(), "reset": None, "window": "authentication_failed"}
+    read, write = lambda f: json.loads(f.read_text()), lambda f, data: f.write_text(json.dumps(data))
+    account = lambda state, name="work": next(a for a in state["accounts"] if a["name"] == name)
+    parked = lambda t, state, name: (t.own().parent if state.seat else t.root) / "claude" / account(state, name)["folder"]
+
+    class State(dict):
+        """A state file as a case changes it."""
+        def __init__(self, twin, seat):
+            self.twin, self.seat, self.file = twin, seat, (twin.own().parent if seat else twin.root) / "state.json"
+            super().__init__(read(self.file)["claude"])
+
+    def journal(step, unsure):
+        def change(t, main, pin):
+            pin["journal"] = {"from": "main", "to": "work", "who": [a["who"] for a in pin["accounts"]], "step": step, "discard": None, "unsure": unsure}
+        return change
+
+    def signed_in_as(person, organization=None):
+        def change(t, main, pin):
+            new = login("x", person=person, organization=organization)
+            write(t.own() / ".claude.json", {"oauthAccount": new["profile"]})
+            write(t.own() / ".credentials.json", new["credentials"])
+        return change
+
+    def two_of_one(t, main, pin):
+        write(parked(t, pin, "work") / ".credentials.json", login("work")["credentials"])
+
+    def nameless(t, main, pin):
+        write(t.own() / ".claude.json", {})
+
+    def main_nameless(t, main, pin):
+        data = read(t.config)
+        del data["oauthAccount"]
+        write(t.config, data)
+
+    def by_hand(t, main, pin):   # `/login` in ~/.claude, which Lonca has not seen
+        main["seated"] = "main"
+
+    def unrecorded(t, main, pin):
+        main["accounts"] = [a for a in main["accounts"] if a["name"] != "work"]
+        main["seated"] = None
+
+    def garbled(t, main, pin):
+        (t.own() / ".credentials.json").write_text((t.own() / ".credentials.json").read_text() + "}")
+
+    main_failed = lambda **limit: lambda t, main, pin: account(main).update(limit={**AUTH, **limit})
+    both = lambda *changes: lambda t, main, pin: [change(t, main, pin) for change in changes]
+    cases = {
+        "~/.claude's works": (lambda t, main, pin: None, "not known to have ended"),
+        "it failed, which login is not known": (main_failed(login=None), "not known to have ended"),
+        "it failed, the mark is missing": (main_failed(), "not known to have ended"),
+        "it failed, another login is there now": (main_failed(login="0" * 64), "not known to have ended"),
+        "both failed": (both(main_failed(login=None), lambda t, main, pin: account(pin).update(limit=dict(AUTH, login=None))), "not known to have ended"),
+        "~/.claude does not say who it is": (main_nameless, "which account ~/.claude is signed in to"),
+        "~/.claude signed in by hand": (by_hand, "not known to have ended"),
+        "~/.claude's is not recorded": (unrecorded, "not known to have ended"),
+        "unsure switch": (journal(1, ["main", "work"]), "was cut off"),
+        "unsure switch, one signed in": (journal(1, ["main"]), "was cut off"),
+        "cut-off switch": (journal(1, []), "was cut off"),
+        "the seat does not say who it is": (nameless, "which account it belongs to"),
+        "two logins of one account": (two_of_one, "not known to have ended"),
+        "third account by hand, unsure": (both(signed_in_as("job"), journal(1, ["main", "work"])), "was cut off"),
+        "unreadable login": (garbled, "it cannot be read"),
+        "no state": (None, "record of the seat"),
+    }
+
+    def one(case):
+        n, (what, (change, why)) = case
+        t = h.twin(f"never-{n}")
+        seat = t.own().parent
+        main, pin = State(t, False), State(t, True)
+        if change:
+            change(t, main, pin)
+            for state in (main, pin):
+                write(state.file, {"claude": state})
+        else:
+            pin.file.unlink()
+        kept = lambda: {f: f.read_bytes() for f in seat.rglob(".credentials.json")}
+        before, normal = kept(), (t.seat / ".credentials.json").read_bytes()
+        assert len(before) >= 2, what
+        out = t.at(t.shop, "unpin", "claude").stdout
+        t.python("import lonca_accounts as a; a.finish_unfinished()")
+        if what == "cut-off switch":   # lane-watch finished it: moved inside the seat, never lost
+            assert len(t.tokens()) == 4 and seat.exists(), what
+        else:
+            assert kept() == before and (t.seat / ".credentials.json").read_bytes() == normal, what
+        assert why in out, (what, out)
+        reads = [] if what == "unreadable login" else [t.run("list").stdout, t.python("import lonca_doctor as d\nd.accounts_check()")]   # they name the file
+        for told in (out, *reads):
+            assert f"lonca account unpin claude --forget {seat.name}" in told and "@example" not in out, (what, told)
+        t.run("unpin", "claude", "--forget", seat.name)
+        assert not seat.exists() and (t.seat / ".credentials.json").read_bytes() == normal, what
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(one, enumerate(cases.items())))
+
+    # moved with what is known about it: a failed one waits as failed, a third account gets a name
+    t = h.twin("never-moved")
+    t.run("use", "claude", "main")
+    main, pin = State(t, False), State(t, True)
+    shutil.rmtree(parked(t, main, "work"))
+    main["accounts"] = [a for a in main["accounts"] if a["name"] != "work"]
+    account(pin)["limit"] = dict(AUTH, login=None)
+    for state in (main, pin):
+        write(state.file, {"claude": state})
+    tokens = t.tokens()
+    assert "work: the sign-in is back" in t.at(t.shop, "unpin", "claude").stdout and t.tokens() == tokens
+    assert "needs sign-in" in next(line for line in t.run("list").stdout.splitlines() if " work " in line)
+    # nobody is signed in to ~/.claude: the one that comes back is put into use
+    t = h.twin("never-empty")
+    (t.seat / ".credentials.json").unlink()
+    t.at(t.shop, "unpin", "claude")
+    assert t.person() == "person-work" and token(t.seat) not in {rt(h.work), rt(h.main)}
 
 
 def forgotten(h):
@@ -315,6 +435,12 @@ def forgotten(h):
         h.pin("work", *([second := login("work")] if old else []))
         assert token(seat) == rt(second) and h.prompt(h.shop, CLAUDE_CONFIG_DIR=str(seat)) is None
         assert "outside" not in file.read_text() and h.tokens() == sorted([rt(h.main), rt(h.work), rt(second)])
+    # the login that waits in a seat is known again too
+    h.pin("work,main", login("work"), login("main"))
+    both, tokens = h.seats()["work", "main"], h.tokens()
+    (both.parent / "state.json").unlink()
+    h.pin("work,main")
+    assert h.tokens() == tokens and h.seats()["work", "main"] == both
 
 
 def killed(h):
@@ -338,7 +464,7 @@ def killed(h):
         assert {*whole} <= {*twin.tokens()}
         if not done:
             twin.python("import lonca_accounts as a; a.finish_unfinished()")
-            assert str(twin.shop) in twin.pins.read_text() if twin.pins.exists() else twin.tokens() == whole, "a sign-in nobody uses is left"
+            assert {*whole} <= {*twin.tokens()}
             twin.pin("work", second)
         assert len(twin.tokens()) == 3 and person(twin.own()) == "person-work"
     steps += every(h, lambda twin, **kw: twin.pin("work", second, **kw), signed_in)
@@ -576,8 +702,7 @@ def starting(h):
     resume()
     assert given() == [f"CLAUDE_CONFIG_DIR={seat}"] and record()["seat"] == seat
     h.pin("main", login("main"))
-    [other] = h.seats().values()
-    assert str(other) != seat
+    other = h.seats()["main",]
     resume()
     assert given() == [f"CLAUDE_CONFIG_DIR={other}"] and record()["seat"] == str(other)
     h.at(h.shop, "unpin", "claude")
@@ -585,6 +710,7 @@ def starting(h):
     assert given() == [] and "seat" not in record() and trusted(h.home)
 
     # pinned on another machine: no lead or lane on the wrong account
+    h.run("unpin", "claude", "--forget", Path(seat).parent.name)
     h.pins.write_text(json.dumps({"claude": {"pins": {str(h.shop): ["work"]}}}))
     (h.home / "terminal.json").unlink()
     for command in (("lead", "--new"), ("account", "run", "claude")):
@@ -622,11 +748,11 @@ def omarchy(h):
     assert person(seat) == "person-third" and h.typed() == [["send", "t1", TEXT]] and mine() == before
     h.end()   # its last session
     out = h.at(h.shop, "unpin", "claude").stdout
-    assert "work, third: the sign-in is back" in out, out
+    assert "third, work: the sign-in is back" in out, out
     assert h.seats() == {} and mine() == before and {rt(third), rt(h.work)} <= {*h.tokens()}
 
 
-TESTS = (signing_in, moving, keeping, last_one, unsure, forgotten, killed, syncing, switching, single, prompts, starting, reopening, omarchy)
+TESTS = (signing_in, moving, keeping, last_one, never_dropped, forgotten, killed, syncing, switching, single, prompts, starting, reopening, omarchy)
 
 
 def main(base):

@@ -13,6 +13,7 @@ lonca account remove claude <name>    forget the login on this machine, without 
 lonca account forget <name>           drop an account that can no longer sign in, and its waiting login
 lonca account pin claude <name>       this folder's project always runs on this account; <name>,<name>: it may use only these
 lonca account unpin claude            the project uses the accounts of ~/.claude again
+lonca account unpin claude --forget <seat>   delete a sign-in that was kept from an earlier pin; `list` shows them
 lonca account run claude [arguments]  start Claude by hand on the account of this folder's project
 ```
 
@@ -70,9 +71,11 @@ their own; everything else stays in `~/.claude`. Two sign-ins of one account do 
   `lonca account list` names it. MCP servers that need a sign-in ask for it once more, and `unpin` drops that sign-in.
 - Changing a pin does not touch running sessions: `pin` and `unpin` list them, and their next prompt is stopped. Lanes take the new
   account at their next pause and resume.
-- `unpin` gives a sign-in back to `~/.claude` if the account has none that works there, and else drops it. It waits until the leads and lanes
-  that run in the pinned folder have ended; `lane-watch` then does it within 10 minutes. The last sign-in that works is never dropped: when it
-  cannot go back, the folder stays, and `unpin` says why. An account cannot be removed while a project is pinned to it.
+- `unpin` moves a sign-in back to `~/.claude`'s accounts if they have none for that account, or one that is known to have ended. It waits until
+  the leads and lanes that run in the pinned folder have ended; `lane-watch` then does it within 10 minutes.
+- Lonca never deletes a pinned sign-in by itself. After "sign in once more" both places have one, so `unpin` keeps the pinned one and says so;
+  `lonca account list` and `lonca doctor` show it too, with the reason. The same `pin` uses it again without a sign-in.
+  `lonca account unpin claude --forget <seat>` deletes it; the message has the whole command. Until then the account cannot be removed.
 - `lonca account list` and `lonca doctor` show each pin, its projects and what is missing. A pinned account that needs a new sign-in gets it
   with the same `pin` command.
 - Pins are in `~/.config/lonca/accounts.json`, by project folder and never in the repo; sign-ins are in

@@ -236,7 +236,9 @@ Account "work" may be pinned to project X while unpinned projects use it too. Th
 1. **Sign in to "work" once more**, for this seat. It must end in the same pair, or it is refused. Two sign-ins of one account are independent, like a laptop and a desktop. Limits are kept per account, so a stop in one seat counts in both.
 2. **Move the sign-in here.** Unpinned projects then no longer use "work".
 
-`--sign-in` and `--move` answer the question beforehand. The pin is written only after every sign-in has worked. `pin` again signs in to an account of the list whose sign-in has ended. A seat no project is pinned to any more is dissolved, by `unpin`, `pin` or `lane-watch`, once no session runs in it: a sign-in goes back to `~/.claude`'s accounts if there is no working one, else it is dropped. If the account is in use in `~/.claude` with a failed sign-in, the working one replaces it there. A seat stays, with the reason, when that is not possible (Omarchy's `~/.claude`) or when its switch is unsure (section 6) and an account has no other sign-in that works.
+`--sign-in` and `--move` answer the question beforehand. The pin is written only after every sign-in has worked. `pin` again signs in to an account of the list whose sign-in has ended. A seat no project is pinned to any more is emptied, by `unpin`, `pin` or `lane-watch`, once no session runs in it, and removed when no login is left in it.
+
+**A login leaves a pinned seat only by being moved.** It moves to `~/.claude`'s accounts, under the locks and the journal, if they have no login for that account, or one that is known to have ended: the very login that failed (its hash was noted), or one past its end date. Whether another login "works" is a guess, so it decides nothing. In every other case the seat stays: the account has a sign-in in both places (normal after "sign in once more"), the failed login was not noted, a switch is unsure (section 6), the seat's state is lost, or Omarchy manages the login. `unpin`, `list` and `lonca doctor` say why. The same `pin` uses the seat again; `unpin --forget <seat>` is the user's own word to delete what cannot move.
 
 ### Each case
 
@@ -323,7 +325,9 @@ Both tools would move logins in and out of `~/.claude`, and each would undo what
    2. `lonca account list` shows the project under "Pinned to <name>". `lonca lead --new` there: `/status` shows the account. Start a lane too.
    3. Plain `claude` in that folder: the first prompt is stopped and names the command. In another project nothing changes.
    4. The next day neither one asks for a new sign-in. Then `lonca account unpin claude`. It lists the lead and the lane that are still open; the
-      pinned folder stays until they have ended, and `lane-watch` clears it within 10 minutes after that.
+      pinned folder stays until they have ended.
+   5. After that `lonca account list` says that the pinned sign-in is kept, because `~/.claude` has one too, and names the command that deletes it:
+      `lonca account unpin claude --forget <seat>`. Run it. `~/.claude` stays signed in.
 6. The hook. After updating `~/lonca`, run `/reload-plugins` in the open sessions; `/hooks` must list `StopFailure` with `limit-stop`. At a real limit, before `lonca account use`, `~/.local/state/lonca/limit-stops.json` must hold the session with `"by": "hook"` within seconds (`"scan"` means that only `lane-watch` found it). Then `use` another account: the session goes on by itself.
 7. Leave `account_auto_switch` at its default (on), keep a lead and a lane at work, and wait for a real limit; press nothing. Within about 10
    seconds `~/.cache/ai-runs/setup/lane-watch.log` gets three lines: "main is at its usage limit until ...", "switched from main to work",

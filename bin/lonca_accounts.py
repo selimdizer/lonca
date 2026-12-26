@@ -333,8 +333,20 @@ def locked(seat=MAIN, blocking=True):
             yield None
             return
         state = load(seat)
+        if seat.key and not seat.file.exists():
+            recorded_again(state)
         clean_up(state)
         yield state
+
+
+def recorded_again(state):
+    """A pinned seat has a state from its first moment on: without one it was lost, and the logins that wait in it are known by their profiles."""
+    for folder in sorted(state.seat.folders.iterdir()):
+        if re.fullmatch(r"[a-z0-9_]{8}", folder.name) and not folder.is_symlink() and login_of(folder):
+            person = who(profile_of(folder))
+            name = name_for(state, profile_of(folder))
+            outside = {} if name in state.seat.names else {"outside": True}
+            state["accounts"].append(Account({"name": name, "folder": folder.name, "who": person, **outside}, state.seat))
 
 
 def clean_up(state):
@@ -627,7 +639,7 @@ def finish_unfinished():
             lines.append(f"could not check for a cut-off switch of the Claude account{seat.note}: {str(error) or type(error).__name__}")
     if PINS.is_dir():
         from lonca_pins import tidy
-        lines += tidy()
+        lines += tidy(kept=False)   # `list` and `lonca doctor` show these; here they would come back every 10 minutes
     return "; ".join(lines) or None
 
 
@@ -645,6 +657,12 @@ def limited(account):
 
 def refused(account):
     return limited(account) and account["limit"]["window"] == AUTH
+
+
+def ended(account, folder):
+    """Whether the login in this folder is known to work no more: it is the very one that failed, or its time is over. For what deletes a
+    login: a failed sign-in of which the login was not noted proves nothing about the one that is there now."""
+    return refused(account) and account["limit"].get("login") == mark(login_of(folder)) or spent(folder)
 
 
 def needs_sign_in(account):
@@ -1149,7 +1167,10 @@ def main(argv):
     how = command.add_mutually_exclusive_group()
     how.add_argument("--sign-in", dest="how", action="store_const", const="sign-in", help="sign in once more to an account other projects use too, without asking")
     how.add_argument("--move", dest="how", action="store_const", const="move", help="move its sign-in here instead: the other projects no longer use it")
-    commands.add_parser("unpin", help="let the project of this folder use the accounts of ~/.claude again").add_argument("cli", choices=("claude", "codex"))
+    command = commands.add_parser("unpin", help="let the project of this folder use the accounts of ~/.claude again")
+    command.add_argument("cli", choices=("claude", "codex"))
+    command.add_argument("--forget", metavar="seat", help="delete the sign-ins that were kept from an earlier pin, by the name `lonca account list` "
+                         "shows; what can go back to ~/.claude's accounts does so first")
     commands.add_parser("run", help="start the agent by hand on the account of this folder's project: run claude [arguments]")
     command = commands.add_parser("forget", help="drop an account that cannot sign in any more, and its waiting login. If the switch is unsure "
                                   "and the other account has signed in again, that one is put into use and the forgotten account's login in ~/.claude is dropped too")
@@ -1174,7 +1195,7 @@ def main(argv):
     if args.command == "pin":
         return lonca_pins.pin(args.names.split(","), args.how)
     if args.command == "unpin":
-        return lonca_pins.unpin()
+        return lonca_pins.forget_seat(args.forget) if args.forget else lonca_pins.unpin()
     if args.command == "use":
         return use(args.name, lonca_pins.own_seat() if args.project else MAIN)
     {"add": add, "remove": remove}[args.command](args.name)

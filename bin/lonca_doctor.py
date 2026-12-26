@@ -608,7 +608,7 @@ def accounts_check():
     """The accounts by name, without their email addresses: this report gets pasted into issues."""
     print("lonca account")
     from lonca_accounts import MAIN, OWNED, STATE, SWITCH, auto_switch, clock, load, omarchy_owns, pin_seat, pin_seats, standing
-    from lonca_pins import FILE, notes, read_pins, unsigned
+    from lonca_pins import FILE, left_over, notes, read_pins, strays, unsigned
     try:
         pins = read_pins()
         for root in unsigned(pins):
@@ -627,7 +627,7 @@ def accounts_check():
             state = load(seat)
             if seat.key:
                 info(f"pinned to {', '.join(seat.names)}: {', '.join(r for r, names in pins.items() if pin_seat(names).key == seat.key) or 'no project any more'}")
-                for line in notes(seat):
+                for line in notes(seat) + left_over(seat):
                     info(line)
             for account, _, _, about in standing(state):
                 info(f"{account['name']}: {about}{state.seat.note}")
@@ -636,6 +636,11 @@ def accounts_check():
             continue
         if switched := state.get("switched"):
             info(f"last switch: {switched[0]} to {switched[1]}, {clock(switched[2])}{state.seat.note}")
+    try:
+        for line in strays():
+            info(line)
+    except (OSError, ValueError):   # the pins file: told above
+        pass
     if omarchy_owns():
         info(f"{OWNED}, and never switches there by itself")
     try:
