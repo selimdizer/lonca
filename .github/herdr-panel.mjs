@@ -77,6 +77,14 @@ assert.deepEqual(all.groups[0].leads, [{ address: "box/t1", label: "t1", state: 
 assert.deepEqual(all.groups[0].lanes[0].open, { terminal: "box/t9" });
 assert.deepEqual(all.boards.map(b => [b.name, b.tasks.map(t => t.id), b.counts]), [["shop", ["shop#1", "shop#2"], "1 waiting · 1 doing · 3 to do"]]);
 
+// Projects with a live lane or an open question come first.
+{
+  const at = (name, fields) => project({ name, root: `/w/${name}`, ...fields });
+  const { groups } = overview([{ machine: null, data: data([
+    at("led", { leads: shop.leads }), at("asks", { leads: shop.leads, questions: shop.questions }), at("empty"), at("runs", { lanes: [lane()] })]) }], [], en);
+  assert.deepEqual(groups.map(g => [g.name, g.lanes.length]), [["asks", 0], ["runs", 1], ["led", 0]]);
+}
+
 // A lane without a terminal opens its report; without either, nothing pretends to be a link.
 const rows = overview([{ machine: null, data: data([project({ lanes: [
   lane({ name: "a", state: "report", address: null, report: "/r/a.md" }), lane({ name: "b", state: "gone", address: null })] })]) }], [], en).groups[0].lanes;

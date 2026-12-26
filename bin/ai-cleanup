@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Remove idle temporary directories, backed-up linked worktrees of registered projects and old recorded runs,
-and trims Go's build cache (`go env GOCACHE`) to `go_cache_max_gb`.
+the records of lanes that are over (see prune_records), and trims Go's build cache (`go env GOCACHE`) to `go_cache_max_gb`.
 Use --go-cache-only to check and trim only the cache, --dry-run to preview, or --tmp-age-hours N
 to change the default 48-hour temp age.
 --merged-only [--project ROOT] (`lonca cleanup-merged`): only the linked worktrees whose PR is merged, now (no activity-age
 wait), with every other check. Of the lanes it removes it also clears containers, lane branch, temp folder and check copies;
 nothing of lanes it keeps, and no network, temp, run or Go cache sweep.
 """
-import fcntl, json, os, re, shutil, stat, subprocess, sys, time
+import fcntl, functools, json, os, re, shutil, stat, subprocess, sys, time
 from collections import deque
 from contextlib import closing
 from pathlib import Path
@@ -17,10 +17,13 @@ from lonca_walk import tree_entries
 from lonca_disk import btrfs_warning
 from lonca_legacy import Legacy
 from lonca_plugins import forget as forget_plugins
-from lonca_registry import DEFAULT_TMPDIR, RUN_ROOT, STATE, registered, records, resources, identity, names, forget_resource
+from lonca_task_status import began, tasks_of
+from lonca_lane_archive import archive
+from lonca_ledger import DIGEST, digest_rows, read
+from lonca_registry import DEFAULT_TMPDIR, RUN_ROOT, STATE, registered, records, resources, identity, names, forget_resource, remember
 from lonca_registry import read_state, save, state_lock, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
 from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp, stop_lane_canvas
-from lonca_registry import remove_check_copies, path_busy, legacy_lane_resources, stale_networks, lane_id, read_worktree
+from lonca_registry import remove_check_copies, path_busy, legacy_lane_resources, stale_networks, lane_id, read_worktree, lane_watch_path
 
 DRY = "--dry-run" in sys.argv
 CACHE_ONLY = "--go-cache-only" in sys.argv
@@ -243,14 +246,36 @@ def remote_branches(repo):
 
 
 def prs_for_repo(repo):
+    """The repo's own PRs: the newest 3000 and every open one; None when gh cannot say."""
     if not shutil.which("gh"):
-        return []
-    result = run("gh", "pr", "list", "--state", "all", "--limit", "3000",
-                 "--json", "headRefName,headRefOid,baseRefName,number,state,isCrossRepository,url", cwd=repo)
+        return None
+    found = []
+    for state, limit in (("all", 3000), ("open", 1000)):
+        result = run("gh", "pr", "list", "--state", state, "--limit", str(limit),
+                     "--json", "headRefName,headRefOid,baseRefName,number,state,isCrossRepository,url,closedAt", cwd=repo)
+        try:
+            listed = json.loads(result.stdout) if result.returncode == 0 else None
+            if listed is None or state == "open" and len(listed) >= limit:   # at the limit an open one may be missing
+                return None
+            found += [p for p in listed if p.get("isCrossRepository") is False and p not in found]
+        except (ValueError, TypeError, AttributeError):
+            return None
+    return found
+
+
+@functools.lru_cache(maxsize=None)
+def unshown_authors(root):
+    """Who wrote the digest items the owner has not seen; None when the digest cannot be read. An author is shown as a lane only while
+    the lane has a record."""
     try:
-        return [p for p in json.loads(result.stdout) if p.get("isCrossRepository") is False] if result.returncode == 0 else []
-    except (ValueError, TypeError, AttributeError):
-        return []
+        return {item["by"] for _, item in digest_rows(read(Path(root) / DIGEST)) if item and not item.get("shown")}
+    except (OSError, ValueError):
+        return None
+
+
+def author_unshown(rec):
+    authors = unshown_authors(rec["project"])
+    return authors is None or rec["name"] in authors
 
 
 def ancestor(repo, head, tip):
@@ -401,7 +426,7 @@ for repo, entries in inventories.items():
                 reason = "a live terminal uses it"
         if reason is None:
             if prs is None:
-                prs = prs_for_repo(repo) if any("branch" in e for e in entries[1:]) else []
+                prs = prs_for_repo(repo) or [] if any("branch" in e for e in entries[1:]) else []
             if remotes is None:
                 remotes = list(remote_branches(repo))
             backup, merged = backed_up(repo, entry, lane, prs, remotes)
@@ -462,14 +487,19 @@ for repo, entries in inventories.items():
 # A run's containers go once its worktree is gone (or would be removed in this dry run).
 closed = [rec for _, rec in lanes if (rec["temp"] in removed_now if MERGED_ONLY else
                                       rec["temp"] in ended or rec.get("base") != "-" and not Path(rec["worktree"]).exists())]
-for msg in remove_lane_containers(closed, DRY) + ([] if MERGED_ONLY else legacy_lane_resources({rec["name"] for rec in closed})):
+container_lines = remove_lane_containers(closed, DRY)
+for msg in container_lines + ([] if MERGED_ONLY else legacy_lane_resources({rec["name"] for rec in closed})):
     say(msg)
 for msg in [] if MERGED_ONLY else stale_networks({i for _, rec in lanes if rec["temp"] not in ended and (i := lane_id(rec))}, AGE_H):
     say(msg)
 # Checker receipts still refer to their parent by project and name. Keep them if that name has a current worktree.
 live = {(rec["name"], rec["project"]) for _, rec in lanes if rec["temp"] not in ended and Path(rec["worktree"]).exists()}
+copies = {}
+for _, rec in lanes:
+    if rec.get("check_of"):
+        copies.setdefault((rec["check_of"], rec["project"]), []).append(rec)
 for lane, project in sorted({(rec["name"], rec["project"]) for rec in closed} - live):
-    for msg in remove_check_copies(lane, project, DRY):
+    for msg in remove_check_copies(lane, project, DRY, copies.get((lane, project), [])):
         say(msg)
 
 if MERGED_ONLY:
@@ -540,17 +570,107 @@ if not reason:
     except OSError as error:
         say(f"could not scan {tmpdir}: {error}")
 
+RECORD_REST = 86400   # seconds a lane must be over: lane-watch, merge-pr and kanzo-sync read its record in the minutes after its end
+
+
+def prune_records():
+    """Remove the records of lanes that are over: nothing of the lane is left on this machine, its lead knows, and its PR merged or was
+    closed, or it never had one. A lane that can still be resumed stays (an open PR; paused without a PR of its own that ended), and so
+    does one whose task, containers or unshown digest item still need the record. A checker's copy goes with its lane. What cannot be
+    answered keeps the record. The record goes to the project's archive first (lonca_lane_archive.py). The report stays: its run folder
+    ends in the sweep below."""
+    terminals, known = hc_terminals()
+    if not known:
+        say("lane records kept: hc is missing or did not answer")
+        return
+    running = {t.get("name") for t in terminals}
+    limit = now - RECORD_REST
+    prs = {}
+
+    def is_copy(rec):   # `base` is pinned, `check_of` is only what the record says
+        return rec["base"] == "-" and bool(rec.get("check_of"))
+
+    def over(rec, state):
+        report = os.stat(rec["result"]) if os.path.exists(rec["result"]) else None
+        times = [rec.get("started", 0), *(state.get(k) or 0 for k in ("closed_at", "resumed_at", "resuming_at", "round_at", "restored_at")), report.st_mtime if report else 0]
+        if (rec["name"] in running or max(times) > limit or os.path.lexists(rec["temp"])
+                or rec["worktree"] != rec["repo"] and os.path.lexists(rec["worktree"]) or author_unshown(rec)):
+            return False
+        if is_copy(rec):
+            return True
+        if not (state.get("closed") or report and report.st_size or state.get("notified_causes") or state.get("notified")):
+            return False   # it stopped without a report and lane-watch has not told a lead yet
+        if rec["base"] == "-":
+            return True
+        if any(rec["name"] in line for line in container_lines if not line.startswith("removed ")):
+            return False
+        repo = rec["repo"]
+        if repo not in prs:
+            prs[repo] = prs_for_repo(repo) if run("git", "remote", cwd=repo).stdout.strip() else []
+        if prs[repo] is None:
+            return False
+        own = [p for p in prs[repo] if p.get("headRefName") == rec["branch"] and (p.get("state") == "OPEN" or (p.get("closedAt") or "") >= began(rec))]
+        if any(p["state"] == "OPEN" or p["closedAt"] > time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(limit)) for p in own):
+            return False
+        if state.get("paused") and not state.get("closed") and not own:
+            return False
+        return state.get("task_settled") is True or not tasks_of(rec)
+
+    rows = [(file, rec, read_state(lane_watch_path(rec))) for file, rec in records(projects)]
+    ended = {file for file, rec, state in rows if over(rec, state)}
+    checked = {(rec["project"], rec["check_of"]) for file, rec, _ in rows if rec.get("check_of") and file not in ended}
+    ended -= {file for file, rec, _ in rows if (rec["project"], rec["name"]) in checked}   # its checker's copy is removed through this record
+    stay = {(rec["project"], rec["name"]) for file, rec, _ in rows if not is_copy(rec) and file not in ended}
+    ended -= {file for file, rec, _ in rows if (rec["project"], rec.get("check_of")) in stay}
+    for file, rec, state in rows:
+        if file not in ended:
+            continue
+        if DRY:
+            say(f"would remove lane record {file}")
+            continue
+        watch = lane_watch_path(rec)
+        try:
+            with state_lock(watch):
+                if read_state(watch) != state:
+                    continue   # resumed or closed meanwhile: look again next run
+                archive(rec["project"], file, rec)
+                if rec.get("run_id") == identity(file.parent):   # not a folder made again at that path: the sweep leaves it alone
+                    remember(rec["project"], "run", file.parent)
+                file.unlink()
+                forget_resource(rec["project"], "lane", file)
+                forget_resource(rec["project"], "watch", rec["temp"])
+        except (OSError, ValueError) as error:
+            say(f"lane record {file} kept, it could not be archived and removed: {error}")
+            continue
+        say(f"removed lane record {file} (archived)")
+
+
+prune_records()
 slugs = {str(root): names([root]) for root in projects}
+for root in projects:   # run folders that no record names any more
+    for folder in resources(root, "run"):
+        if (folder not in runs and folder.parent.name in slugs[str(root)] and folder.parent.parent == RUN_ROOT and folder.parent.name != "setup"
+                and not any(folder.glob("*.lane.json")) and safe_to_sweep(folder, 30 * 24)
+                and remove(folder, "recorded run unused for 30 days") and not DRY):
+            forget_resource(root, "run", folder)
 for folder, members in runs.items():
     if (any(folder.parent.name not in slugs[rec["project"]] for rec in members) or folder.parent.parent != RUN_ROOT or folder.parent.name == "setup"
             or any(rec.get("run_id") != identity(folder) or rec.get("base") != "-" and Path(rec["worktree"]).exists() for rec in members)
             or set(folder.glob("*.lane.json")) != {Path(rec["result"] + ".lane.json") for rec in members}):
         continue
-    if safe_to_sweep(folder, 30 * 24):
+    if safe_to_sweep(folder, 30 * 24) and not any(author_unshown(rec) for rec in members):
+        if not DRY:
+            try:
+                for rec in members:
+                    archive(rec["project"], Path(rec["result"] + ".lane.json"), rec)
+            except (OSError, ValueError) as error:
+                say(f"run folder {folder} kept, its lane records could not be archived: {error}")
+                continue
         if remove(folder, "recorded run unused for 30 days") and not DRY:
             for rec in members:
                 forget_resource(rec["project"], "lane", rec["result"] + ".lane.json")
                 forget_resource(rec["project"], "watch", rec["temp"])
+                forget_resource(rec["project"], "run", folder)
 
 
 log(go_cache_trim(say, DRY))

@@ -84,7 +84,7 @@ def merged():
 
 def head(lane):
     """The commit the lane's worktree is on; None while it works (its commit is about to change) and without a worktree."""
-    if lane["state"] == "working" or not (lane["open"] or lane["ready_head"]) or not os.path.isdir(lane["worktree"] or ""):
+    if lane["state"] == "working" or not (lane["live"] or lane["ready_head"]) or not os.path.isdir(lane["worktree"] or ""):
         return None
     return run("git", "-C", lane["worktree"], "rev-parse", "HEAD").stdout.strip() or None
 
@@ -250,9 +250,9 @@ def status_json(only=None):
                 "title": next((titles[c] for c in (lane["card"] or lane["part_of"] or "").split() if c in titles), None),
                 "report": report, **gates(lane, heads[id(lane)], report)}
 
-    for root in [*projects, *({folder(lane) for lane in lanes if lane["open"]} - set(projects))]:
+    for root in [*projects, *({folder(lane) for lane in lanes if lane["live"]} - set(projects))]:
         name, on_files = known.get(root, (root.name, None))
-        own = [lane for lane in lanes if folder(lane) == root and (lane["open"] or lane["ready_head"])]
+        own = [lane for lane in lanes if folder(lane) == root and (lane["live"] or lane["ready_head"])]
         allowed = attempt(f"{name}: lanes: ", [], run_dirs, root, name)
         numbers = {id(lane): attempt(f"{name}: lane {flat(lane['name'])}: ", None, ready, lane, heads[id(lane)], done) for lane in own}
         reports = {id(lane): attempt(f"{name}: lane {flat(lane['name'])}: ", None, report_path, lane["result"] or "", allowed)
@@ -270,7 +270,7 @@ def status_json(only=None):
             "questions": attempt(f"{name}: questions: ", [], questions, root),
             "ready": [{"pr": numbers[id(lane)], "lane": flat(lane["name"]), "report": reports[id(lane)]} for lane in own if numbers[id(lane)]],
             **led([lead for lead in leads if lead["root"] == str(root)]),
-            "lanes": [row(lane, titles) for lane in own if lane["open"]],
+            "lanes": [row(lane, titles) for lane in own if lane["live"]],
             "digest": attempt(f"{name}: digest: ", [], digest, root),
             "tasks": [t for t in tasks if t["status"] != "todo"], "todo": sum(t["status"] == "todo" for t in tasks)})
     outside = [lead for lead in leads if lead["root"] not in {p["root"] for p in result}] if only is None else []
