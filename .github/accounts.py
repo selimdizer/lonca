@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """`lonca account` for Claude: sign-ins move into ~/.claude and back, a killed move recovers, Omarchy's accounts are left alone.
-Throwaway HOME, invented logins made at run time, a fake `claude`. No real login is read."""
+Throwaway HOME, invented logins made at run time, a fake `claude`. No real login is read. With --macos: the same on a fake Keychain
+(fake_mac.py), and what only macOS has."""
 import copy
+import hashlib
 import json
 import os
 import shutil
@@ -12,6 +14,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from fake_mac import MACOS, check_argv, code_path, credentials, install, rekey
 from fixture_home import temporary_home
 from lead_shell import lead_shell
 
@@ -33,7 +36,9 @@ login = queue.pop(0)
 if login is None:
     sys.exit(1)
 seat = Path(os.environ["CLAUDE_CONFIG_DIR"])
-(seat / ".credentials.json").write_text(json.dumps(login["credentials"]))
+sys.path.append({str(SRC / ".github")!r})
+from fake_mac import credentials
+credentials(seat).write_text(json.dumps(login["credentials"]))
 (seat / ".claude.json").write_text(json.dumps(dict(oauthAccount=login["profile"], firstStart=1)))
 """
 
@@ -50,8 +55,10 @@ def counted(real):
     return call
 for name in ("replace", "unlink", "mkdir", "rmdir", "rename"):
     setattr(os, name, counted(getattr(os, name)))
-if os.environ.get("PLATFORM"):
-    sys.platform = os.environ["PLATFORM"]
+import subprocess
+start = subprocess.Popen.__init__
+keychain = counted(start)
+subprocess.Popen.__init__ = lambda self, args, *a, **k: (keychain if args[0] == "/usr/bin/security" and args[1] != "find-generic-password" else start)(self, args, *a, **k)
 sys.argv = sys.argv[1:]
 sys.path.insert(0, os.path.dirname(sys.argv[0]))
 runpy.run_path(sys.argv[0], run_name="__main__")
@@ -76,9 +83,10 @@ class Home:
         (self.home / "stubs").mkdir()
         (self.home / "stubs/claude").write_text(CLAUDE)
         (self.home / "stubs/claude").chmod(0o755)
+        install(self.home)
         keep = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC", "LONCA", "HERDR", "XDG_", "OMARCHY", "GIT_"))}
-        self.env = dict(keep, HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config"), GIT_CONFIG_GLOBAL=str(self.home / ".gitconfig"),
-                        GIT_CONFIG_NOSYSTEM="1", LONCA_PLUGIN_LOCK_WAIT="1", PATH=f"{self.home}/stubs:{os.path.dirname(sys.executable)}:/usr/local/bin:/usr/bin:/bin")
+        self.env = dict(keep, HOME=str(self.home), USER="tester", XDG_CONFIG_HOME=str(self.home / ".config"), GIT_CONFIG_GLOBAL=str(self.home / ".gitconfig"),
+                        GIT_CONFIG_NOSYSTEM="1", **({"PYTHONPATH": code_path(self.home)} if MACOS else {}), LONCA_PLUGIN_LOCK_WAIT="1", PATH=f"{self.home}/stubs:{os.path.dirname(sys.executable)}:/usr/local/bin:/usr/bin:/bin")
 
     def twin(self, name):
         """A copy of this home, to kill the next command in."""
@@ -88,6 +96,7 @@ class Home:
         for key in ("seat", "config", "root", "toml"):
             setattr(other, key, other.home / getattr(self, key).relative_to(self.home))
         other.env = {k: v.replace(str(self.home), str(other.home)) for k, v in self.env.items()}
+        rekey(self.home, other.home)
         return other
 
     def expire_locks(self):
@@ -101,8 +110,18 @@ class Home:
         now = self.seated()
         if "claudeAiOauth" not in now:   # signed out: nothing to renew
             return None
-        (self.seat / ".credentials.json").write_text(json.dumps(renewed(now)))
+        self.login.write_text(json.dumps(renewed(now)))
         return now["claudeAiOauth"]["refreshToken"]
+
+    @property
+    def login(self):
+        """What is stored for ~/.claude: a file."""
+        return credentials(self.seat)
+
+    def waiting(self):
+        """{folder: what is stored for it} of the accounts that wait."""
+        folders = [f for f in (self.root / "claude").glob("*/") if f.is_dir()]
+        return {f: credentials(f) for f in folders if credentials(f).exists()}
 
     def state(self):
         return json.loads((self.root / "state.json").read_text())["claude"]
@@ -111,11 +130,11 @@ class Home:
         """What `/login` in ~/.claude writes."""
         old = json.loads(self.config.read_text()) if self.config.exists() else {"projects": {"/repo": {"hasTrustDialogAccepted": True}}, "note": "\ud83d"}
         self.config.write_text(json.dumps({**old, "oauthAccount": one["profile"]}))
-        (self.seat / ".credentials.json").write_text(json.dumps({**one["credentials"], **MACHINE}))
-        (self.seat / ".credentials.json").chmod(0o600)
+        self.login.write_text(json.dumps({**one["credentials"], **MACHINE}))
+        self.login.chmod(0o600)
 
     def run(self, *args, ok=True, killed=None, answer=None, **env):
-        command = [sys.executable, "-c", KILLED] if killed is not None or "PLATFORM" in env else [sys.executable]
+        command = [sys.executable, "-c", KILLED] if killed is not None else [sys.executable]
         r = subprocess.run([*command, SRC / "bin/lonca", "account", *args], cwd=self.home, input=answer, capture_output=True, text=True, timeout=60,
                            env={**self.env, "KILL_AT": str(killed or 0), **env})
         assert "Traceback" not in r.stderr, r.stderr
@@ -123,6 +142,11 @@ class Home:
         if killed is None:
             assert (r.returncode == 0) == ok, (args, r.returncode, r.stdout, r.stderr)
         return r
+
+    def python(self, code):
+        r = subprocess.run([sys.executable, "-c", code], cwd=self.home, env={**self.env, "PYTHONPATH": code_path(self.home, SRC / "bin")}, capture_output=True, text=True, timeout=90)
+        assert r.returncode == 0, r.stderr
+        return r.stdout
 
     def add(self, name, *logins, **kw):
         (self.home / "logins.json").write_text(json.dumps(list(logins)))
@@ -133,19 +157,18 @@ class Home:
         return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
 
     def seated(self):
-        file = self.seat / ".credentials.json"
-        return json.loads(file.read_text()) if file.exists() else {}
+        return json.loads(self.login.read_text()) if self.login.exists() else {}
 
     def parked(self):
         """The refresh tokens that wait outside the seat."""
-        return sorted(json.loads(f.read_text())["claudeAiOauth"]["refreshToken"] for f in (self.root / "claude").glob("*/.credentials.json"))
+        return sorted(json.loads(f.read_text())["claudeAiOauth"]["refreshToken"] for f in self.waiting().values())
 
     def person(self):
         return json.loads(self.config.read_text())["oauthAccount"]["accountUuid"]
 
     def snapshot(self):
         return {str(p.relative_to(self.home)): (p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns)
-                for p in self.home.rglob("*") if p.is_file() and "stubs" not in p.parts}
+                for p in self.home.rglob("*") if p.is_file() and "stubs" not in p.parts and p.name not in ("security.calls", "slept")}
 
     def agree(self, who, **parked):
         """The seat holds this login and its profile, every other login is parked once, and the machine's own keys never moved."""
@@ -160,6 +183,7 @@ class Home:
 
     def private(self):
         """No login readable by others, none in a leftover file, none in the state, no lock left."""
+        check_argv(self.home)
         for path in [*self.root.rglob("*"), *self.home.glob(".claude*"), *self.seat.iterdir()]:
             if path.is_symlink():   # a pinned seat's link to what it shares with ~/.claude
                 continue
@@ -167,7 +191,7 @@ class Home:
             if path.is_dir():
                 assert self.root not in path.parents or path.stat().st_mode & 0o777 == 0o700, path
             elif "rt-" in path.read_text():
-                assert path.name == ".credentials.json" and path.stat().st_mode & 0o777 == 0o600, f"{path} holds a login"
+                assert not MACOS and path.name == ".credentials.json" and path.stat().st_mode & 0o777 == 0o600, f"{path} holds a login"
 
 
 def rt(one):
@@ -214,7 +238,7 @@ def switching(base):
     assert "nobody" in h.run("use", "claude", "nobody", ok=False).stderr
     h.agree(main, work=fresh)
     # a session that runs in the parked folder keeps its login
-    folder = next((h.root / "claude").glob("*/.credentials.json")).parent
+    folder = next(iter(h.waiting()))
     process = subprocess.Popen(["sleep", "60"], env={**h.env, "CLAUDE_CONFIG_DIR": str(folder)})
     try:
         time.sleep(0.2)
@@ -321,7 +345,7 @@ def refusing(base):
     h.config.write_bytes(good[:-1])
     refused(".claude.json")
     h.config.write_bytes(good)
-    login_file = h.seat / ".credentials.json"
+    login_file = h.login
     good = login_file.read_bytes()
     for layout in ({"claudeAiOauth": {"sealed": "x"}}, {"claudeAiOauth2": {"accessToken": "x"}, **MACHINE}, []):
         login_file.write_text(json.dumps(layout))
@@ -334,10 +358,8 @@ def refusing(base):
     h.agree(main, work=work)
 
     before = h.snapshot()
-    for command in (("list",), ("add", "claude", "x"), ("use", "claude", "work"), ("remove", "claude", "work")):
-        assert "macOS" in h.run(*command, ok=False, PLATFORM="darwin").stderr
-        if len(command) > 1:
-            assert "not supported yet" in h.run(command[0], "codex", command[2], ok=False).stderr
+    for command in (("add", "claude", "x"), ("use", "claude", "work"), ("remove", "claude", "work")):
+        assert "not supported yet" in h.run(command[0], "codex", command[2], ok=False).stderr
     assert h.snapshot() == before
 
 
@@ -528,7 +550,7 @@ def damaged(base):
     (outside / "keep").write_text("x")
     (h.root / "claude/linked00").symlink_to(outside)
     watch = lambda: subprocess.run([sys.executable, "-c", "import lonca_accounts; print(lonca_accounts.finish_unfinished())"], cwd=h.home,
-                                   env={**h.env, "PYTHONPATH": str(SRC / "bin")}, capture_output=True, text=True)
+                                   env={**h.env, "PYTHONPATH": code_path(h.home, SRC / "bin")}, capture_output=True, text=True)
 
     def changed(change):
         data = json.loads(good)
@@ -556,7 +578,7 @@ def damaged(base):
 
     # an error without a text has a name in the log
     r = subprocess.run([sys.executable, "-c", "import lonca_accounts as a\ndef load(*_): raise AssertionError\na.load = load\nprint(a.finish_unfinished())"],
-                       cwd=h.home, env={**h.env, "PYTHONPATH": str(SRC / "bin")}, capture_output=True, text=True)
+                       cwd=h.home, env={**h.env, "PYTHONPATH": code_path(h.home, SRC / "bin")}, capture_output=True, text=True)
     assert "AssertionError" in r.stdout, r.stdout
 
     # an unfinished file of a killed command goes; a person's own copy beside it stays, whatever date it ends in
@@ -581,7 +603,8 @@ def damaged(base):
     shutil.rmtree(full)
 
     # an account folder deleted by hand: that account signs in again, the others go on
-    gone = next((h.root / "claude").glob("*/.credentials.json")).parent
+    [(gone, stored)] = h.waiting().items()
+    stored.unlink()
     shutil.rmtree(gone)
     assert "not signed in" in h.run("use", "claude", "work", ok=False).stderr
     again = login("work")
@@ -632,7 +655,7 @@ def killed(base):
                 now = h.seated()
                 one = work if rt(work) == now["claudeAiOauth"]["refreshToken"] else main
                 one["credentials"] = renewed(one["credentials"])
-                (h.seat / ".credentials.json").write_text(json.dumps({**now, **one["credentials"]}))
+                h.login.write_text(json.dumps({**now, **one["credentials"]}))
                 now_token = rt(one)
             if how == "renewed, then add":   # the command that settles it can also be the first one after the crash
                 before = h.seated()
@@ -675,7 +698,7 @@ def killed(base):
         if rt(work) == h.seated()["claudeAiOauth"]["refreshToken"]:
             break
     h.expire_locks()
-    subprocess.run([sys.executable, "-c", "import lonca_accounts; print(lonca_accounts.finish_unfinished())"], env={**h.env, "PYTHONPATH": str(SRC / "bin")}, check=True, capture_output=True)
+    subprocess.run([sys.executable, "-c", "import lonca_accounts; print(lonca_accounts.finish_unfinished())"], env={**h.env, "PYTHONPATH": code_path(h.home, SRC / "bin")}, check=True, capture_output=True)
     h.agree(work, main=main)
 
     # a killed `add` leaves no login behind once another command ran
@@ -700,7 +723,7 @@ def omarchy(base):
     registry = h.home / ".local/state/omarchy/agents/accounts/claude.json"
     registry.parent.mkdir(parents=True)
     registry.write_text(json.dumps({"accounts": [{"id": "main", "primary": True}, {"id": "side"}]}))
-    mine = lambda: (h.seat / ".credentials.json").read_bytes() + h.config.read_bytes() + registry.read_bytes()
+    mine = lambda: h.login.read_bytes() + h.config.read_bytes() + registry.read_bytes()
     before = mine()
     out = h.add("work", work).stdout
     assert "Omarchy" in out and "only for pinned projects" in out and "account_auto_switch = false" in out and "account use" not in out and mine() == before and h.parked() == [rt(work)], out
@@ -736,17 +759,105 @@ def omarchy(base):
     assert mine() == before
 
 
+def keychain(base):
+    """What only macOS has: the item's names, the file Claude leaves, a locked Keychain, the length of a line, a move between seats that was cut off."""
+    first, main, work, _ = two(base, "keychain")
+    items = lambda h: {p.name for p in (h.home / "keychain").iterdir()}
+    file = first.seat / ".credentials.json"
+    folder = next(iter(first.waiting()))
+    assert items(first) == {"Claude Code-credentials", f"Claude Code-credentials-{hashlib.sha256(str(folder).encode()).hexdigest()[:8]}"}
+    assert not [*first.home.rglob(".credentials.json")]
+    storage = lambda h: h.run("list").stdout + h.python("import lonca_doctor as d\nd.accounts_check()\nprint(d.problems)")
+
+    # the file Claude left beside the item: its login goes at the next switch, its machine keys stay
+    h, old = first.twin("keychain-leftover"), login("main")
+    file = h.seat / ".credentials.json"
+    file.write_text(json.dumps({**old["credentials"], "mcpOAuth": {"file": "own"}}))
+    assert storage(h).count("still holds an old sign-in beside") == 2
+    h.run("use", "claude", "work")
+    h.agree(work, main=main)
+    assert json.loads(file.read_text()) == {"mcpOAuth": {"file": "own"}} and "old sign-in" not in storage(h)
+    # only the file: Claude uses it, so that login is the one that moves, and the new item gets the machine's keys
+    h = first.twin("keychain-file")
+    file = h.seat / ".credentials.json"
+    h.login.rename(file)
+    assert storage(h).count("not in the Keychain: it was locked") == 2
+    h.run("use", "claude", "work")
+    h.agree(work, main=main)
+    assert json.loads(file.read_text()) == MACHINE
+    # signed out there: the old login in the file does not come back into use
+    h = first.twin("keychain-out")
+    file = h.seat / ".credentials.json"
+    file.write_text(json.dumps(old["credentials"]))
+    h.python("import lonca_logins as l\nl.STORE.put(l.SEAT, {})")
+    assert h.seated() == MACHINE and not file.exists()
+
+    # locked: told with the way out, nothing changes, nothing goes to a file; list and doctor still answer
+    h = first.twin("keychain-locked")
+    (h.home / "keychain.locked").touch()
+    before = h.snapshot()
+    for command in (("use", "claude", "work"), ("remove", "claude", "work"), ("add", "claude", "third")):
+        assert "security unlock-keychain" in h.run(*command, ok=False).stderr
+    told = storage(h)
+    assert h.snapshot() == before and told.count("security unlock-keychain") == 3 and told.endswith("\n1\n") and "main@example.test" in told, told
+    assert "not checked, the Keychain is locked" in told and "is missing" not in told, told
+    (h.home / "keychain.locked").unlink()
+    (h.home / "keychain.asks").touch()   # a window asks for the password and nobody is there
+    started = time.monotonic()
+    assert "security unlock-keychain" in h.run("use", "claude", "work", ok=False).stderr and time.monotonic() - started < 20
+    # it was locked while Claude signed in: the login Claude put into a file is dropped with its folder
+    h = Home(base, "keychain-signing-in")
+    (h.home / "keychain.locked").touch()
+    (h.home / "stubs/claude").write_text(CLAUDE.replace("credentials(seat).write_text", '(seat / ".credentials.json").write_text'))
+    assert "security unlock-keychain" in h.add("only", login("only"), ok=False).stderr
+    assert not [*h.home.rglob(".credentials.json")] and items(h) == set()
+    (h.home / "keychain.locked").unlink()   # open again by the time Lonca looks: into the Keychain
+    h.add("only", only := login("only"))
+    assert h.seated() == only["credentials"] and not [*h.home.rglob(".credentials.json")]
+    # an item somebody deleted
+    h = first.twin("keychain-missing")
+    [(_, waiting)] = h.waiting().items()
+    waiting.unlink()
+    assert storage(h).count(f'work: the Keychain item "{waiting.name}" is missing') == 2
+
+    # a line `security -i` would cut is refused before anything moves; one that just fits arrives whole
+    h = first.twin("keychain-large")
+    seat = lambda size: h.login.write_text(json.dumps({**main["credentials"], **MACHINE, "mcpOAuth": {"it's": "\\ \"é" + "x" * size}}))
+    fits = 4095 - int(h.python(f"""import lonca_logins as l, json
+print(len(l.STORE.line(l.SEAT, {{**{work['credentials']!r}, **{MACHINE!r}, "mcpOAuth": {{"it's": '\\\\ "é'}}}})))"""))
+    seat(fits + 1)
+    before = h.snapshot()
+    assert "too large" in (said := h.run("use", "claude", "work", ok=False).stderr) and "4096 bytes, and only 4095" in said and h.snapshot() == before, said
+    seat(fits)
+    h.run("use", "claude", "work")
+    seated = h.seated()
+    assert fits > 3000 and seated["mcpOAuth"] == {"it's": "\\ \"é" + "x" * fits} and {k: v for k, v in seated.items() if k not in MACHINE} == work["credentials"]
+    check_argv(h.home)
+
+    # processes: by the exact text of CLAUDE_CONFIG_DIR, and one whose environment is hidden is in no seat
+    look = lambda env: h.python(f"import lonca_stops as s\nseat = s.seat_of({env!r})\nprint(seat and seat.label)").strip()
+    seats = [look(e) for e in ({"HOME": "x"}, {"CLAUDE_CONFIG_DIR": str(h.seat)}, {"CLAUDE_SECURESTORAGE_CONFIG_DIR": ""})]
+    assert seats == ["~/.claude", "None", "None"], seats
+    process = subprocess.Popen(["sleep", "60"], env={**h.env, "CLAUDE_CONFIG_DIR": "/a b/c", "Z": "1"})
+    try:
+        time.sleep(0.2)
+        seen = f"import lonca_logins as l\nprint(l.STORE.environment({process.pid})['CLAUDE_CONFIG_DIR'])"
+        assert h.python(seen) == "/a b/c\n"
+        (h.home / "ps.hides").touch()
+        r = subprocess.run([sys.executable, "-c", seen], env={**h.env, "PYTHONPATH": code_path(h.home, SRC / "bin")}, capture_output=True, text=True)
+        assert "OSError" in r.stderr and "is not shown" in r.stderr, r
+    finally:
+        process.kill()
+        process.wait()
+
+
 def main(base):
-    only = [globals()[name] for name in sys.argv[1:]]
+    only = [globals()[name] for name in sys.argv[1:] if name != "--macos"]
     if sys.platform == "darwin":
-        h = Home(base, "macos")
-        h.sign_in(login("main"))
-        before = h.snapshot()
-        for command in (("list",), ("add", "claude", "x"), ("use", "claude", "x"), ("remove", "claude", "x")):
-            assert "not supported yet" in h.run(*command, ok=False).stderr
-        assert h.snapshot() == before
-        return print("accounts: not supported yet on macOS, nothing changed")
+        return print("accounts: runs on Linux only, also for macOS: no test comes near a real Keychain")
     tests = only or (switching, adding, removing, refusing, releasing, damaged, together, killed, repairing, strangers, forgetting, omarchy)
+    if MACOS and not only:
+        tests += (keychain,)
     with ThreadPoolExecutor(4) as pool:   # each has its own homes, and waits for commands most of the time
         for test, done in [(test, pool.submit(test, base)) for test in tests]:
             done.result()

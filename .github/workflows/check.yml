@@ -60,12 +60,12 @@ jobs:
         run: python3 .github/plugin-records.py
       - name: Folder trust in the lane's account (Claude's lock, concurrent writers, stale temporary files)
         run: python3 .github/lane-trust.py
-      - name: lonca account (moves of invented logins, locks, a kill before every disk change, Omarchy's accounts)
-        run: python3 .github/accounts.py
+      - name: lonca account (moves of invented logins, locks, a kill before every disk change, Omarchy's accounts; again on a fake macOS Keychain)
+        run: python3 .github/accounts.py && python3 .github/accounts.py --macos
       - name: Sessions that stopped at a usage limit (StopFailure hook, the automatic switch, going on after it, the two dialogs; fake hc)
-        run: python3 .github/limit-stops.py
+        run: python3 .github/limit-stops.py && python3 .github/limit-stops.py --macos
       - name: Projects pinned to accounts (a second sign-in, a kill before every disk change, sync, the switch inside a pin, prompt hook, leads and lanes)
-        run: python3 .github/pins.py
+        run: python3 .github/pins.py && python3 .github/pins.py --macos
       - name: Lane DONE check (lane-done, fix rounds, ack)
         run: python3 .github/lane-done.py
       - name: Stuck lanes (blocked status, session-log limit errors per harness, PR state, repeated NEEDS_WORK)
@@ -310,6 +310,7 @@ jobs:
           python3 .github/plugin-records.py
           python3 .github/lane-trust.py
           python3 .github/accounts.py
+          python3 .github/accounts.py --macos keychain switching
           python3 .github/limit-stops.py
           python3 .github/pins.py
           python3 .github/lead-start.py

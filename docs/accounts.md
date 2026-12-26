@@ -3,7 +3,7 @@
 [← README](../README.md) · `lonca account`: sign in once per subscription; at a usage limit work moves to the next one.
 
 Sign in to each of your Claude subscriptions once. When the account in use reaches its usage limit, Lonca puts the next one into use and
-the stopped sessions go on; open sessions follow on their next message, without a restart. Linux only so far, and Claude only.
+the stopped sessions go on; open sessions follow on their next message, without a restart. Claude only so far, on Linux and [macOS](#on-macos).
 
 ```text
 lonca account add claude <name>       sign in once more; the login already in ~/.claude becomes "main"
@@ -40,7 +40,7 @@ lonca account run claude [arguments]  start Claude by hand on the account of thi
 - `add` turns Claude's "This session belongs to another account" dialog off for all your projects (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`
   in `~/.claude/settings.json`). Restart open leads once for it to count; lanes get it at every start.
 - With the second account, `add` also writes `account_auto_switch = true` to `~/.config/lonca/config.toml`, so you find the setting there.
-- Waiting logins are in `~/.local/state/lonca/accounts/`, readable only by you. A login is moved, never copied, because Claude's refresh
+- Waiting logins are in `~/.local/state/lonca/accounts/`, readable only by you, on macOS in the Keychain. A login is moved, never copied, because Claude's refresh
   tokens work once. MCP and plugin sign-ins stay where they are. A switch that a crash cut off is finished by the next command or by
   `lane-watch`; if it cannot tell whose login is left, it deletes nothing, switches nothing and asks you to sign in again to both accounts.
 - `forget` is for that case when one of the two can no longer sign in: the other one then settles it. It asks first; `--yes`
@@ -50,6 +50,23 @@ lonca account run claude [arguments]  start Claude by hand on the account of thi
 - When Omarchy manages more than one Claude account, `~/.claude` is Omarchy's: `add` keeps the new login in a folder of its own, `use` is refused,
   and nothing is switched automatically, except in pinned projects.
 - Using several subscriptions of your own to get past a limit is a grey area in Anthropic's terms. That decision is yours.
+
+## On macOS
+
+- Every login is an item in your login Keychain, one per config folder: `Claude Code-credentials` for `~/.claude`, the same name with `-` and
+  eight letters or digits for each other one. Lonca never writes a login to a file, and reads and writes the items with `/usr/bin/security`, as Claude does,
+  so no permission window appears.
+- **A locked Keychain** stops the command, and nothing goes to a file instead. Over SSH it is usually locked: `security unlock-keychain` asks for
+  your Mac password, then run the command again.
+- Open sessions follow after up to 35 seconds, because Claude keeps what it read from the Keychain for a while. Lonca waits that long before it
+  continues a stopped session.
+- Claude saves its login in `~/.claude/.credentials.json` when the Keychain is locked, and that file can stay. The next switch removes the old
+  login from it and keeps the MCP sign-ins in it.
+- MCP sign-ins are in the same item as the login. If they make it larger than about 4000 bytes, the switch is refused before anything
+  moves: `security` takes more only on its command line, where other users of the Mac could read it. Update Claude Code and start it once, as
+  newer versions keep large ones elsewhere, or sign out of MCP servers you do not need with `/mcp`.
+- `lonca account list` and `lonca doctor` tell when the Keychain is locked, an item is missing or too large, or an old login is left in the file.
+- A `CLAUDE_CONFIG_DIR` you set yourself has a login of its own, also when it names `~/.claude`: such a session does not follow a switch.
 
 ## A project pinned to an account
 
@@ -79,6 +96,6 @@ their own; everything else stays in `~/.claude`. Two sign-ins of one account do 
 - `lonca account list` and `lonca doctor` show each pin, its projects and what is missing. A pinned account that needs a new sign-in gets it
   with the same `pin` command.
 - Pins are in `~/.config/lonca/accounts.json`, by project folder and never in the repo; sign-ins are in
-  `~/.local/state/lonca/accounts/pins/`.
+  `~/.local/state/lonca/accounts/pins/`, on macOS in the Keychain.
 - When Omarchy manages your accounts, `~/.claude` stays Omarchy's and Lonca does not know the accounts in it. Run
   `lonca account add claude <name>` first, also for an account Omarchy has: that is the one more sign-in. `pin` then takes it without a question.

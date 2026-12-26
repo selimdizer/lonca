@@ -607,7 +607,8 @@ def lead_permissions_check():
 def accounts_check():
     """The accounts by name, without their email addresses: this report gets pasted into issues."""
     print("lonca account")
-    from lonca_accounts import MAIN, OWNED, STATE, SWITCH, auto_switch, clock, load, omarchy_owns, pin_seat, pin_seats, standing
+    from lonca_accounts import MAIN, OWNED, STATE, SWITCH, auto_switch, clock, load, omarchy_owns, pin_seat, pin_seats, standing, storage
+    from lonca_logins import Locked
     from lonca_pins import FILE, left_over, notes, read_pins, strays, unsigned
     try:
         pins = read_pins()
@@ -622,6 +623,7 @@ def accounts_check():
         pins = {}
     if not STATE.exists():
         return
+    locked = False
     for seat in (MAIN, *pin_seats()):
         try:
             state = load(seat)
@@ -631,6 +633,13 @@ def accounts_check():
                     info(line)
             for account, _, _, about in standing(state):
                 info(f"{account['name']}: {about}{state.seat.note}")
+            try:
+                for line in storage(state):
+                    info(f"{line}{state.seat.note}")
+            except Locked as error:
+                if not locked:
+                    fail(str(error), "security unlock-keychain")
+                locked = True
         except (OSError, ValueError) as error:
             fail(str(error), "by hand: repair the file it names; `lonca account` changes nothing until then")
             continue

@@ -13,10 +13,11 @@ import sys
 import time
 from pathlib import Path
 
-from lonca_accounts import (AUTH, MAIN, SEAT, STATE as ACCOUNTS, account_at, available, clock, failed_login, holds, in_use, is_time, limit_text,
+from lonca_accounts import (AUTH, MAIN, STATE as ACCOUNTS, account_at, available, clock, failed_login, holds, in_use, is_time, limit_text,
                             limited, load, login_of, omarchy_owns, pin_seats, profile_of, refused, switch_at_limit, told, who)
 from lonca_closing import BIN, detached, lane_of, outside_env
 from lonca_ledger import TITLE_LONGEST
+from lonca_logins import SEAT, STORE
 from lonca_registry import STATE, hc_call, hc_term, hc_terminals, lane_paused, lane_watch_path, read_state, save, state_lock, watch_log
 from lonca_stuck import _lines, _stamp, tail_entries
 
@@ -41,13 +42,7 @@ def seat_of(env):
     """The seat whose login a Claude with this environment uses, None when it is not one of Lonca's."""
     if any(env.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")):
         return None
-    home = Path(env.get("CLAUDE_CONFIG_DIR") or SEAT).resolve()
-    return next((seat for seat in (MAIN, *pin_seats()) if seat.home.resolve() == home), None)
-
-
-def environment(pid):
-    entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-    return dict(os.fsdecode(e).split("=", 1) for e in entries if b"=" in e)
+    return next((seat for seat in (MAIN, *pin_seats()) if STORE.uses(env, seat.home)), None)
 
 
 def last_message(session):
@@ -91,7 +86,7 @@ def look(address):
     # shares it with ~/.claude, like the transcripts.
     session = read_state(SEAT / f"sessions/{pid}.json").get("sessionId")
     try:
-        if not re.fullmatch(r"[A-Za-z0-9-]+", str(session or "")) or not (seat := seat_of(environment(pid))):
+        if not re.fullmatch(r"[A-Za-z0-9-]+", str(session or "")) or not (seat := seat_of(STORE.environment(pid))):
             return None, None, term, None
     except OSError:
         return None, None, term, None
@@ -112,9 +107,7 @@ def several_accounts():
 
 def watched():
     """The seats whose stops count. ~/.claude: without a second account there is nothing to continue on, and nothing is recorded. A pinned
-    project is told when its only account is out, and goes on after the reset. macOS: `lonca account` is not there yet."""
-    if sys.platform != "linux":
-        return []
+    project is told when its only account is out, and goes on after the reset."""
     return [*([MAIN] if several_accounts() else []), *pin_seats()]
 
 
@@ -361,6 +354,8 @@ def settle(seat, stops, seen):
         if stop["tries"] >= TRIES:
             typed, why = False, f"it stopped again after {TRIES} messages"
         else:
+            if (wait := min(STORE.follow, state["since"] + STORE.follow - time.time())) > 0:   # before that it would run on the old login
+                time.sleep(wait)
             typed, why = go_on(session, stop)
         change = {}
         if typed:
