@@ -800,11 +800,11 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     while not (home / "checking").exists():
         assert long.poll() is None and time.monotonic() < end, long.communicate()
         time.sleep(0.1)
-    other = start(41, other_repo)
-    waiting = start(42, other_repo)
+    waiting = None
     try:
-        out, err = other.communicate(timeout=60)
-        assert other.returncode == 0 and merged()[-1] == "41" and "waiting" not in err, out + err
+        r = merge(41, at=other_repo)
+        assert r.returncode == 0 and merged()[-1] == "41" and "waiting" not in r.stderr, r.stdout + r.stderr
+        waiting = start(42, other_repo)
         said = waiting.stderr.readline()
         assert re.fullmatch(r"merge-pr: waiting for the merge lock, held by fixture PR #40 for \d+ s\n", said), said
         assert waiting.poll() is None and not {"40", "42"} & set(merged()), merged()
@@ -813,7 +813,7 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
             out, err = p.communicate(timeout=60)
             assert p.returncode == 0 and merged()[-1 if n == "42" else -2] == n, out + err
     finally:
-        for p in (long, other, waiting):
+        for p in filter(None, (long, waiting)):
             if p.poll() is None:
                 p.kill()
     base_config('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\nrequired_checks = true\n')
