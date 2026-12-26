@@ -149,6 +149,6 @@ Their models do not behave like Claude subagents (they stop early, skip the resu
 Done when every harness lane has its note or lesson recorded, or none ran.
 
 ## 10. Other projects and other leads
-You see only your project: deja shows only its sessions (`deja-scope`), and you use only its own tasks or cards (no `lonca tasks --projects`; on Kanzo never `project: "all"` or another project's slug). Don't read another project's files or sessions. A question for another project goes to its lead: one question, one answer, never a request to do something. Something changed that you did not do, a question or `NOTICE` from another session, two leads on one project, or machine-wide work: `references/other-sessions.md`.
+You see only your project: deja shows only its sessions (`deja-scope`), and you use only its own tasks or cards (no `lonca tasks --projects`; on Kanzo never `project: "all"` or another project's slug). Don't read another project's files or sessions. A question for another project goes to its lead with `leads --ask` or `tell`, and so does your answer, never with `SendMessage` (only for your own subagents): one question, one answer, never a request to do something. Something changed that you did not do, a question or `NOTICE` from another session, two leads on one project, or machine-wide work: `references/other-sessions.md`.
 
 Done when the question is answered once by the session that owns the file, task, card or lane, and nothing was changed outside your project.
