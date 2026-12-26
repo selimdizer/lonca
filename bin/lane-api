@@ -56,7 +56,7 @@ def lane_pause(*args):
 
 
 def lane_budget(lane, session, lane_usd):
-    """(what the lane may still spend, what this session has cost so far)."""
+    """(what the lane may still spend, the total Claude last gave for this session)."""
     spent, before = map(float, lane_pause("spent", lane, session))
     if lane_usd - spent < 0.01:
         die(f"lane {lane} has spent ${spent:.2f} of its ${lane_usd:.2f} (api_max_usd_lane): raise it in .lonca.toml")
@@ -122,13 +122,14 @@ def run(directory, argv):
     lane, lead, args, key, began = opts["--lane"], opts["--lead"], argv[1:], None, time.time()
     session = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--session-id", "--resume")), "")
     clean = lambda t: str(t).replace(key, "[REDACTED]") if key else str(t)
-    total = before = 0   # the session's cost, which Claude reports for all its runs together: now (None: not known), and before this run
+    # what this run cost ("-": not known), and Claude's own total for the session, all its runs together ("-": it gave none)
+    cost, total, before = 0, "-", 0   # before: that total at the end of the run before
 
     def pause():
         """What `lane-pause ended` says the lead knows; a lane that could not be paused is told about, never silent."""
         if not lane:
             return ""
-        return subprocess.run([os.path.join(BIN, "lane-pause"), "ended", lane, session, str(began), "-" if total is None else str(total)],
+        return subprocess.run([os.path.join(BIN, "lane-pause"), "ended", lane, session, str(began), str(cost), str(total)],
                               stdout=subprocess.PIPE, text=True).stdout.strip() or "silent"
 
     def tell(why):
@@ -207,13 +208,15 @@ def run(directory, argv):
     if not inited:
         return no_auth("the stream ended without an init event")
     r = result or {}
-    total = r.get("total_cost_usd")
-    cost = max((total or 0) - before, 0)
+    total = "-" if r.get("total_cost_usd") is None else r["total_cost_usd"]
+    # a total below the last one: Claude did not restore the session's cost, so all of it is this run's
+    cost = "-" if total == "-" else total - before if total >= before else total
+    said = "an unknown amount" if cost == "-" else f"${cost:.2f}"
     text = clean(r["result"]) if isinstance(r.get("result"), str) else ""
     if r.get("is_error") and (r.get("api_error_status") == 402 or billing):
-        return stop(4, f"the provider reports no API credit (billing error); top up the account, then lane --resume. Spent ${cost:.2f}.")
+        return stop(4, f"the provider reports no API credit (billing error); top up the account, then lane --resume. Spent {said}.")
     if r.get("subtype") == "error_max_budget_usd":
-        return stop(3, f"cost ${cost:.2f} reached the cap ${usd:.2f} ({capped_by}); raise it, then lane --resume.")
+        return stop(3, f"cost {said} reached the cap ${usd:.2f} ({capped_by}); raise it, then lane --resume.")
     if r.get("subtype") == "error_max_turns":
         return stop(3, f"hit --max-turns {turns} (api_max_turns); raise it, then lane --resume.")
     if rc or not result or r.get("is_error"):
@@ -224,7 +227,7 @@ def run(directory, argv):
             f.write(text + "\n")
     else:
         print(text)   # a checker's report goes to stdout
-    print(f"lane-api: done, cost ${cost:.2f} of ${usd:.2f}" + (" (over the cap)" if cost >= usd else ""), file=sys.stderr)
+    print(f"lane-api: done, cost {said} of ${usd:.2f}" + (" (over the cap)" if cost != "-" and cost >= usd else ""), file=sys.stderr)
     if pause() == "silent":
         tell(f"ended its turn without a report or a question; its last words are in {opts['--log'] or 'its terminal'}. lane --resume continues it.")
     return 0

@@ -348,13 +348,13 @@ def close_done(name):
     sys.exit(f"lane-pause close-done: {rec['name']} left open: {why}")
 
 
-# `api_usd` in a lane's state is what its headless runs cost: {session: the session's total, as Claude reports it at the end of each run}, and
-# {"run <start>": the run's cap} for a run whose cost is not known: one that is under way, was killed or gave no result.
+# A lane's state has `api_usd`, {start of a headless run: its cost, or its cap while that is not known (under way, killed, no result)}, and
+# `api_totals`, {session: the total Claude last gave for it}: only for telling the next run's cost from it, never for what was spent.
 
 def spent(name, session):
-    """What the lane's headless runs cost so far, and how much of it this session did."""
-    usd = read_state(state_path(find(name))).get("api_usd", {})
-    print(sum(usd.values()), usd.get(session, 0))
+    """What the lane's headless runs cost so far, and the total Claude last gave for this session."""
+    st = read_state(state_path(find(name)))
+    print(sum(st.get("api_usd", {}).values()), st.get("api_totals", {}).get(session, 0))
 
 
 def began(name, since, cap):
@@ -363,14 +363,14 @@ def began(name, since, cap):
     path = state_path(find(name))
     with state_lock(path):
         cur = read_state(path)
-        save(path, {**cur, "api_usd": {**cur.get("api_usd", {}), f"run {since}": float(cap)},
+        save(path, {**cur, "api_usd": {**cur.get("api_usd", {}), since: float(cap)},
                     "claude_home": os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")})
 
 
-def ended(name, session, since, total):
+def ended(name, session, since, cost, total):
     """`lane-api`'s own call when a headless run that began at `since` ends, however it ended: the lane is paused with the run's session,
-    like an interactive one whose terminal closed, so a message or `lane --resume` continues it. `total`: the session's cost, `-` when the run
-    did not say. Prints `closed` when the lead closed the lane meanwhile (no mark), `told` when the lead has word of this run (a DONE, a
+    like an interactive one whose terminal closed, so a message or `lane --resume` continues it. `cost`: the run's, `total`: the session's
+    as Claude gave it; `-` when not known. Prints `closed` when the lead closed the lane meanwhile (no mark), `told` when the lead has word of this run (a DONE, a
     QUESTION, a report), else `silent`."""
     rec = find(name)
     path, done = state_path(rec), finished(rec)
@@ -378,14 +378,15 @@ def ended(name, session, since, total):
         cur = read_state(path)
         if cur.get("closed"):
             return print("closed")
-        usd = dict(cur.get("api_usd", {}))
+        usd, totals = dict(cur.get("api_usd", {})), dict(cur.get("api_totals", {}))
+        if cost != "-":
+            usd[since] = float(cost)
         if total != "-":
-            usd.pop(f"run {since}", None)
-            usd[session] = max(usd.get(session, 0), float(total))
+            totals[session] = float(total)
         # a run that ended before Claude saved the session has none to resume: the next one starts a new session
         kept = session if session and lonca_stuck.session_log({**rec, "claude_home": cur.get("claude_home"), "agent": "claude", "session": session}) else None
         now = time.time()
-        save(path, {**cur, "paused": True, "paused_at": now, "run_ended": now, "session": kept, "done_closed": done, "api_usd": usd})
+        save(path, {**cur, "paused": True, "paused_at": now, "run_ended": now, "session": kept, "done_closed": done, "api_usd": usd, "api_totals": totals})
     since = float(since)
     reported = os.path.isfile(rec["result"]) and os.path.getmtime(rec["result"]) >= since
     print("told" if done or reported or (cur.get("hold_at") or 0) >= since else "silent")
@@ -600,8 +601,8 @@ elif len(args) == 3 and args[0] == "spent":
     spent(args[1], args[2])
 elif len(args) == 4 and args[0] == "began":
     began(args[1], args[2], args[3])
-elif len(args) == 5 and args[0] == "ended":
-    ended(args[1], args[2], args[3], args[4])
+elif len(args) == 6 and args[0] == "ended":
+    ended(*args[1:])
 elif len(args) in (2, 4) and args[0] == "info" and (len(args) == 2 or args[2] == "--handoff"):
     info(args[1], args[3] if len(args) == 4 else None)
 elif len(args) == 2 and args[0] == "prepare":

@@ -83,7 +83,7 @@ def main():
         (stubs / "claude").chmod(0o755)
         (bin_ / "tell").write_text('#!/bin/sh\nprintf "%s|%s\\n" "$1" "$2" >> "$STUB_DIR/tell"\n')
         (bin_ / "tell").chmod(0o755)
-        # the real one is tested in project-jobs.py. `spent` says what the file holds: all runs, this session
+        # the real one is tested in project-jobs.py. `spent` says what the file holds: all runs, this session's last total
         (bin_ / "lane-pause").write_text('#!/bin/sh\ncase $1 in spent) exec cat "$STUB_DIR/spent" ;; esac\nprintf "%s\\n" "$*" >> "$STUB_DIR/marks"\n[ "$1" = began ] || cat "$STUB_DIR/known"\n')
         (bin_ / "lane-pause").chmod(0o755)
         (stubs / "spent").write_text("0 0\n")
@@ -98,9 +98,9 @@ def main():
         known = lambda k: (stubs / "known").write_text(k + "\n")   # what `lane-pause ended` answers
         known("told")
 
-        def paused(session, total=None):   # the lane was paused exactly once, with this session, the start of the run and the session's cost
-            name, lane, sid, since, usd = (stubs / "marks").read_text().rstrip("\n").split("\n")[-1].split(" ")
-            return ((name, lane, sid) == ("ended", "demo-x", session) and time.time() - 120 < float(since) <= time.time() and (total is None or usd == total)
+        def paused(session, *cost):   # the lane was paused exactly once, with this session, the start of the run, its cost and the session's total
+            name, lane, sid, since, *usd = (stubs / "marks").read_text().rstrip("\n").split("\n")[-1].split(" ")
+            return ((name, lane, sid) == ("ended", "demo-x", session) and time.time() - 120 < float(since) <= time.time() and (not cost or usd == [*cost])
                     and (stubs / "marks").read_text().count("ended ") == 1)
 
         def register(root):   # what `lonca init` leaves behind
@@ -282,12 +282,15 @@ def main():
             (stubs / "spent").write_text(spent + "\n")
             return api("run", proj, "--lead", "t7h", "--lane", "demo-x", "--", "p")
         mode("credit")   # its result: a session total of 0.1
-        r = budget("9 0.04")
+        r = budget("9 0.05")
         seen, sent = json.loads((stubs / "seen").read_text())["argv"], (stubs / "tell").read_text()
-        assert seen[seen.index("--max-budget-usd") + 1] == "1.0" and "Spent $0.06" in sent and paused("sid-of-the-run", "0.1"), (seen, sent)
+        assert seen[seen.index("--max-budget-usd") + 1] == "1.0" and "Spent $0.05" in sent and paused("sid-of-the-run", "0.05", "0.1"), (seen, sent)
+        # a total below the last one: Claude did not restore the session's cost, so all of it is this run's
+        budget("9 3")
+        assert "Spent $0.10" in (stubs / "tell").read_text() and paused("sid-of-the-run", "0.1", "0.1"), (stubs / "marks").read_text()
         assert re.search(r"^began demo-x [\d.]+ 1\.0$", (stubs / "marks").read_text(), re.M)
         mode("crash")
-        assert budget("0 0").returncode == 1 and paused("sid-of-the-run", "-")
+        assert budget("0 0").returncode == 1 and paused("sid-of-the-run", "-", "-")
         r = budget("10 3")
         sent = (stubs / "tell").read_text().splitlines()
         assert r.returncode == 1 and len(sent) == 1 and "spent $10.00 of its $10.00 (api_max_usd_lane)" in sent[0] and not (stubs / "seen").exists(), (r, sent)
