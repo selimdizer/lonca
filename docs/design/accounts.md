@@ -1,6 +1,6 @@
 # Several accounts per agent CLI: switching, and pinning projects
 
-**Status: decided. Steps 1, 3 and 4 of [the steps](#9-steps) are built, for Linux; the key for the account dialog waits for the live test.** Card: lonca#1954. The answered questions are in [Decisions (25 Dec)](#decisions-25-dec).
+**Status: decided. Steps 1, 3, 4 and 5 of [the steps](#9-steps) are built, for Linux and Claude; the key for the account dialog waits for the live test.** Card: lonca#1954. The answered questions are in [Decisions (25 Dec)](#decisions-25-dec).
 
 A user with several Claude or Codex subscriptions signs in to each one once. When the account in use hits its usage limit, Lonca moves to the next account and the stopped leads and lanes go on. This is on by default and works as soon as a second account is added. A user can also tie a project to an account.
 
@@ -72,9 +72,10 @@ When Omarchy owns `~/.claude` (section 7), `add` only does the new sign-in, into
 | What | Where | Why there |
 |---|---|---|
 | Automatic switch on (default) or off | `~/.config/lonca/config.toml`: `account_auto_switch` | The user's settings file; read by `lonca-config` |
-| Pins, account order | `~/.config/lonca/accounts.json` | A user setting, written by the command. JSON, because the TOML reader on Python 3.9 (macOS) reads only simple keys |
-| Accounts, who is seated, limits, unfinished moves | `~/.local/state/lonca/accounts/state.json` | State. Holds names, each account's two ids and times, never a token |
-| Parked logins, seats of pinned projects | `~/.local/state/lonca/accounts/claude/` | Folders 0700, files 0600 |
+| Pins | `~/.config/lonca/accounts.json` | A user setting, written by the command. JSON, because the TOML reader on Python 3.9 (macOS) reads only simple keys |
+| Accounts and their order, who is seated, limits, unfinished moves | `~/.local/state/lonca/accounts/state.json` | State. Holds names, each account's two ids and times, never a token |
+| Parked logins | `~/.local/state/lonca/accounts/claude/` | Folders 0700, files 0600 |
+| Seat of a pin list: config folder, parked logins, state | `~/.local/state/lonca/accounts/pins/<hash of the names>/`: `home/`, `claude/`, `state.json` | As above. A state of its own, so a crash or an unsure move in one seat never stops another |
 | Codex account homes | `~/.local/state/lonca/accounts/codex/<id>/` | As above |
 
 Pins use the project's root path as key, the same one Lonca's project registry uses. Nothing is written into the repo.
@@ -234,6 +235,8 @@ Account "work" may be pinned to project X while unpinned projects use it too. Th
 
 1. **Sign in to "work" once more**, for this seat. It must end in the same pair, or it is refused. Two sign-ins of one account are independent, like a laptop and a desktop. Limits are kept per account, so a stop in one seat counts in both.
 2. **Move the sign-in here.** Unpinned projects then no longer use "work".
+
+`--sign-in` and `--move` answer the question beforehand. The pin is written only after every sign-in has worked. `pin` again signs in to an account of the list whose sign-in has ended. A seat no project is pinned to any more is dissolved, by `unpin`, `pin` or `lane-watch`, once no session runs in it: a sign-in goes back to `~/.claude`'s accounts if there is no working one, else it is dropped.
 
 ### Each case
 

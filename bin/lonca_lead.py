@@ -114,9 +114,18 @@ def named_session(session, root, home):
     return folder
 
 
+def pinned_account(folder):
+    """As claude_account(), for a project that is pinned to Claude accounts; None for any other."""
+    from lonca_pins import pinned, start
+    if not (seat := pinned(folder)):
+        return None
+    home = start(seat)
+    return home, {"CLAUDE_CONFIG_DIR": str(home)}
+
+
 def claude_account(program):
     """(config folder, environment that keeps `program` on it): the account whose sessions the launched Claude will see.
-    The one place that decides this; Lonca follows the account that is active and never selects one."""
+    The one place that decides this for a project without a pin; Lonca follows the account that is active and never selects one."""
     home = os.environ.get("CLAUDE_CONFIG_DIR")
     if home:
         return Path(home), {"CLAUDE_CONFIG_DIR": home}
@@ -232,7 +241,16 @@ def lead(args):
     custom = os.environ.get("LONCA_LEAD_CMD", "").split()
     kind = os.path.basename(custom[0]) if custom else "claude"
     permissions = permission_flags(kind, args, custom)
-    resume, env = [], {}
+    resume, env, pin, foreign = [], {}, None, []
+    if kind != "codex":
+        from lonca_pins import in_a_seat
+        try:
+            pin = pinned_account(root)
+        except (OSError, ValueError) as error:
+            sys.exit(f"lonca lead: {error}")
+        if not pin and in_a_seat():   # started from a session of a pinned project
+            del os.environ["CLAUDE_CONFIG_DIR"]
+            foreign = ["-u", "CLAUDE_CONFIG_DIR"]
     if args.resume and kind != "claude":
         sys.exit(f"lonca lead: --resume takes a Claude session, and LONCA_LEAD_CMD starts {custom[0]}")
     if kind == "codex":
@@ -245,7 +263,7 @@ def lead(args):
             resume = ["--resume"]
         elif args.start != "new":
             try:
-                home, account = claude_account(custom[0] if custom else "claude")
+                home, account = pin or claude_account(custom[0] if custom else "claude")
             except ValueError as error:
                 sys.exit(f"lonca lead: {error}; set CLAUDE_CONFIG_DIR or use lonca lead --new")
             last = (args.resume, named_session(args.resume, root, home)) if args.resume else last_lead(root, home)
@@ -263,6 +281,8 @@ def lead(args):
     elif args.start != "new":
         sys.exit(f"lonca lead: LONCA_LEAD_CMD starts {custom[0]}, and only claude and codex sessions can be resumed; use lonca lead --new")
 
+    if pin:
+        env.update(pin[1])
     env["DEJA_POLICY_FILE"] = tool("deja-scope", folder)
     if kind == "codex":
         command = custom
@@ -285,7 +305,7 @@ def lead(args):
     command = [command[0], *resume, *permissions, *command[1:]]
 
     if args.print:
-        line = shlex.join(["env", *(f"{k}={v}" for k, v in env.items()), *command])
+        line = shlex.join(["env", *foreign, *(f"{k}={v}" for k, v in env.items()), *command])
         print(line if args.start == "new" else f"cd {shlex.quote(folder)} && {line}")
         return
     if not shutil.which(command[0]):

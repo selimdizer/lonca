@@ -84,7 +84,7 @@ class Home:
         """A copy of this home, to kill the next command in."""
         other = copy.copy(self)
         other.home = self.home.with_name(name)
-        shutil.copytree(self.home, other.home, copy_function=shutil.copy2)
+        shutil.copytree(self.home, other.home, copy_function=shutil.copy2, symlinks=True)
         for key in ("seat", "config", "root", "toml"):
             setattr(other, key, other.home / getattr(self, key).relative_to(self.home))
         other.env = {k: v.replace(str(self.home), str(other.home)) for k, v in self.env.items()}
@@ -161,6 +161,8 @@ class Home:
     def private(self):
         """No login readable by others, none in a leftover file, none in the state, no lock left."""
         for path in [*self.root.rglob("*"), *self.home.glob(".claude*"), *self.seat.iterdir()]:
+            if path.is_symlink():   # a pinned seat's link to what it shares with ~/.claude
+                continue
             assert not path.name.endswith(".lock") or path.is_file() or path.name == "settings.json.lock", f"lock left: {path}"   # that one: stale, taken over by its next user
             if path.is_dir():
                 assert self.root not in path.parents or path.stat().st_mode & 0o777 == 0o700, path
@@ -553,7 +555,7 @@ def damaged(base):
     (h.root / "claude/linked00").unlink()
 
     # an error without a text has a name in the log
-    r = subprocess.run([sys.executable, "-c", "import lonca_accounts as a\ndef load(): raise AssertionError\na.load = load\nprint(a.finish_unfinished())"],
+    r = subprocess.run([sys.executable, "-c", "import lonca_accounts as a\ndef load(*_): raise AssertionError\na.load = load\nprint(a.finish_unfinished())"],
                        cwd=h.home, env={**h.env, "PYTHONPATH": str(SRC / "bin")}, capture_output=True, text=True)
     assert "AssertionError" in r.stdout, r.stdout
 

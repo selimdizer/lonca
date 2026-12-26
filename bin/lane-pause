@@ -15,7 +15,7 @@ info [--handoff <agent>]: the lane's record as shell assignments for `lane --res
 paused: an idle live agent is paused first, a working one is refused, a gone one is marked paused; no session is handed on.
 prepare <name>: `lane --resume --agent`'s one stop (an idle live agent is paused, a gone one is marked paused; refused while the old one still runs anything).
 handoff <name> <fix-file|-> <new-agent>: writes the handoff file for the new agent (commits, diff stat, redacted transcript tail) and prints its path.
-plan <name> <agent> <slow> <smol> <tools> <effort>: the launch plan of this start, stored before anything launches (pending); `lane` reads it
+plan <name> <agent> <slow> <smol> <tools> <effort> [<seat>]: the launch plan of this start, stored before anything launches (pending); `lane` reads it
 back on every resume, retry and not-ready path instead of deciding again. confirm <name>: the agent reported ready (or a read
 lane started): mark the plan confirmed. A plan that never confirms stays pending and is what the next resume starts.
  live <name>: refuses a start while an hc terminal of that name runs. resumed/abort/held: lane's own calls (clear the paused mark once the
@@ -465,14 +465,15 @@ def resumed(name, sid=None, new=False, agent=None):
         save(path, {**cur, "resumed_at": time.time()})
 
 
-def plan(name, agent, slow, smol, tools, effort):
-    """The launch plan for this start, stored before anything launches: the agent, helper models and tools it will use, pending.
+def plan(name, agent, slow, smol, tools, effort, seat):
+    """The launch plan for this start, stored before anything launches: the agent, helper models and tools it will use, pending, and the seat.
     The record's own `agent`/`slow`/`smol` stay what last confirmed, so a start that never gets ready does not rewrite the lane's
     identity; every relaunch or retry reads this plan instead of deciding again."""
     rec = find_any(name)
     name = rec["name"]   # a terminal address or lane id was only the way to find it
-    rewrite_record(rec, lambda old: {**old, "plan": {"agent": agent, "slow": slow, "smol": smol, "tools": tools, "effort": effort,
-                                                     "state": "pending", "at": time.time()}})
+    rewrite_record(rec, lambda old: {**{k: v for k, v in old.items() if k != "seat"}, **({"seat": seat} if seat else {}),
+                                     "plan": {"agent": agent, "slow": slow, "smol": smol, "tools": tools, "effort": effort,
+                                              "state": "pending", "at": time.time()}})
     file = launch_file(name)
     if file.is_file():   # `lane --approve` reads the agent from here; the rest stays as the lane was started
         save(file, {**read_state(file), "agent": agent})
@@ -562,8 +563,8 @@ elif len(args) == 3 and args[0] == "held":
     held(args[1], args[2])
 elif len(args) in (2, 3, 4, 5) and args[0] == "resumed":
     resumed(args[1], (args[2] or None) if len(args) > 2 else None, len(args) > 3, args[4] if len(args) > 4 else None)
-elif len(args) == 7 and args[0] == "plan":
-    plan(*args[1:])
+elif len(args) in (7, 8) and args[0] == "plan":
+    plan(*args[1:7], args[7] if len(args) > 7 else "")
 elif len(args) == 2 and args[0] == "rehomed":
     rehomed(args[1])
 elif len(args) == 2 and args[0] == "confirm":

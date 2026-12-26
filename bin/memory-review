@@ -103,7 +103,7 @@ if DRY:
     sys.exit(0)
 
 prompt = open(PROMPT).read() + f"\n\nInput file: {inp}\n"
-r = subprocess.run(["claude", "-p", "--model", "sonnet", "--permission-mode", "acceptEdits",
+r = subprocess.run([Path(__file__).resolve().parent / "lonca", "account", "run", "claude", "-p", "--model", "sonnet", "--permission-mode", "acceptEdits",
                     "--allowedTools", "Read,Grep,Glob,Write,Edit,Bash(ls:*),Bash(grep:*)"],
                    input=prompt, capture_output=True, text=True, cwd=f"{HOME}/ai-memory", timeout=1800)
 with open(LOG, "a") as lg:

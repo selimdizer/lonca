@@ -605,7 +605,7 @@ def expired(h):
     assert len(digest()) == 2 and "add claude" not in digest()[1]["text"], digest()
     # many names do not fit the digest's row: it says how many
     h.python("import lonca_stops as s, json\n"
-             f"s.told = lambda names: None\nassert 'told in' in s.tell_owner([dict(at=1, terminal='t1')], False, ['a' * 32, 'b' * 32])[0]")
+             f"s.told = lambda *a: None\nassert 'told in' in s.tell_owner([dict(at=1, terminal='t1')], False, ['a' * 32, 'b' * 32])[0]")
     assert "2 accounts" in digest()[-1]["title"]
     # signed in again: usable
     h.add("ended", accounts.login("ended"))

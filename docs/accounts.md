@@ -11,6 +11,9 @@ lonca account list                    the accounts, which one is in use, and whi
 lonca account use claude <name>       switch by hand
 lonca account remove claude <name>    forget the login on this machine, without logging out; one in use is switched away from first
 lonca account forget <name>           drop an account that can no longer sign in, and its waiting login
+lonca account pin claude <name>       this folder's project always runs on this account; <name>,<name>: it may use only these
+lonca account unpin claude            the project uses the accounts of ~/.claude again
+lonca account run claude [arguments]  start Claude by hand on the account of this folder's project
 ```
 
 - `add` prints a sign-in address. Open it in a private window, because your normal browser would reuse the account it is signed in to.
@@ -44,5 +47,32 @@ lonca account forget <name>           drop an account that can no longer sign in
   forgetting `<name>` puts the other account into use and drops `<name>`'s login in `~/.claude`, which can be its last working one.
 - A `/login` by hand in Claude is fine. Its login is kept and gets a name at the next switch: "main" if that is free, else one from its email.
 - When Omarchy manages more than one Claude account, `~/.claude` is Omarchy's: `add` keeps the new login in a folder of its own, `use` is refused,
-  and nothing is switched automatically.
+  and nothing is switched automatically, except in pinned projects.
 - Using several subscriptions of your own to get past a limit is a grey area in Anthropic's terms. That decision is yours.
+
+## A project pinned to an account
+
+Run `lonca account pin claude work` in the project's folder. Its leads, lanes and checkers then run on `work` only, in a config folder of
+their own; everything else stays in `~/.claude`. Two sign-ins of one account do not disturb each other, like a laptop and a desktop.
+
+- When other projects use the account too, `pin` asks: **sign in once more** (`--sign-in`), or **move the sign-in here** (`--move`), after which
+  the other projects no longer use it. Nothing is pinned until every sign-in has worked.
+- The automatic switch stays inside the pin. With `pin claude work,private` it goes to the first of the two that is not at its limit; with one
+  account it never switches. When the pin is at its limit, you get one urgent digest item, and the work goes on after the reset.
+  `lonca account use claude private --project` switches by hand, only within the pin. A usage limit counts for the account everywhere.
+- Projects pinned to the same accounts share the config folder and its sign-ins. The order of the last `pin` counts.
+- Start a lead with `lonca lead` or from Herdr, and plain Claude with `lonca account run claude`. A prompt in a pinned project on another
+  account, after a `/login` to another account, or with an API key set, is stopped with the command that continues the conversation in the
+  right place. Other projects are never stopped. Claude started by an editor extension or the desktop app uses `~/.claude`, so its prompts
+  in a pinned project are stopped too where Lonca's hooks run.
+- History, settings, rules, skills, agents, commands, hooks and plugins are shared with `~/.claude` through links. MCP servers, folder trust and
+  MCP approvals are copied from `~/.claude.json` at each start, one way. An MCP server you add in the pinned folder stays there, and
+  `lonca account list` names it. MCP servers that need a sign-in ask for it once more, and `unpin` drops that sign-in.
+- Changing a pin does not touch running sessions: `pin` and `unpin` list them, and their next prompt is stopped. Lanes take the new
+  account at their next pause and resume.
+- `unpin` gives a sign-in back to `~/.claude` if the account has none that works there, and else drops it. While sessions still run in the pinned
+  folder, `lane-watch` does it later. An account cannot be removed while a project is pinned to it.
+- `lonca account list` and `lonca doctor` show each pin, its projects and what is missing. A pinned account that needs a new sign-in gets it
+  with the same `pin` command.
+- Pins are in `~/.config/lonca/accounts.json`, by project folder and never in the repo; sign-ins are in
+  `~/.local/state/lonca/accounts/pins/`. With Omarchy's accounts pins work the same, and `~/.claude` stays Omarchy's.

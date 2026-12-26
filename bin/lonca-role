@@ -40,4 +40,5 @@ if [ "$has_effort" = 0 ]; then
   effort=$("$(dirname "$(realpath "$0")")/lonca-project" --claude-effort "$role" "$PWD") || exit 2
   [ -z "$effort" ] || set -- --effort "$effort" "$@"
 fi
-exec claude -p --agent "$agent" "$@" "Read the brief at $(realpath "$brief") and do it. Your final answer is the report."
+# `account run`: on the account of a pinned project, else the plain `claude`
+exec "$(dirname "$(realpath "$0")")/lonca" account run claude -p --agent "$agent" "$@" "Read the brief at $(realpath "$brief") and do it. Your final answer is the report."
