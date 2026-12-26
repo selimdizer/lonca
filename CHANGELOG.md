@@ -7,6 +7,86 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 Pending changes are in `changelog.d/` (one fragment per PR); the release step folds them in.
 
+## [0.9.6] - 2026-12-26
+
+`lonca account`: several Claude accounts and switching between them (Linux); a Lonca panel in the Herdr desktop app; `lonca page`, our own HTML report pages; a clearer "While you were away" box (urgent, waiting for your decision, results; no red), the real Lonca logo and blue and teal themes; the panel shows only live lanes, and finished lane records are archived, then removed; each lane draws on its own Excalidraw canvas, several at once; on Linux a lane is recognised by its systemd scope, so a detached command can no longer sign as the lead, record the owner's answers, merge or remove Lonca; tasks step 4 (rules and merge checks for `board = "files"`); a shorter README that points into `docs/`.
+
+
+### Added
+
+- `lonca account add|use|remove claude <name>`, `lonca account list` and `lonca account forget <name>` (Linux): sign in to several Claude accounts once and switch between them. Running sessions follow on their next message. A login is moved under Claude's own locks, and a switch that a crash cut off is finished by the next command or by `lane-watch`. When Omarchy manages several Claude accounts, Lonca leaves the login in `~/.claude` alone.
+- `account_auto_switch` in `~/.config/lonca/config.toml` (default: on) for the automatic switch at a usage limit, which comes in a later version.
+- `lonca page new|list|open` turns an agent's Markdown into a report for the owner: one HTML file with its style, script and pictures inside, in `.lonca/pages/` or a lane's run folder. It loads nothing from the network, text in it cannot run anything, and `open` checks the file before it shows it. Every agent can write one; `AGENTS.md` says when.
+- `page_viewer` in `~/.config/lonca/config.toml` is a command of your own for `lonca page open`, for example to copy the page to your laptop and open it there.
+- A Lonca panel for the Herdr desktop app: what waits for you, every project's lead and lanes with their state (CI, SHIP, how long one is stuck), tasks, the unread digest, the Codex quota, the leads' inbox and the machine's health, in English or Turkish. It only shows and opens. `herdr/panel.sh install` and `remove` put it in and take it out, from merged files only. The themes `lonca-dark` and `lonca-light` come with it (README, "Panel in the Herdr app").
+- `lonca status --json` prints what the project of the current folder is doing in one read: open questions, PRs ready to merge, leads and their unread messages, lanes (with CI, review and how long one is stuck), the unread digest, tasks (Markdown or Kanzo), the machine's disk, load and memory, the next cleanup and the Codex quota. A source that fails is named in `problems`; a damaged record costs only its own entry. The view of every project (`--all`) is for the owner's Herdr panel and is refused in an agent's session. `lanes --json` adds `stuck_since` and `pr_ci`; `lane-watch` keeps both.
+- Lanes draw with Excalidraw on their own: the first `lonca excalidraw` drawing command in a lane starts a canvas for that lane only (its own port, token and data in the lane's temp folder), `save` writes into the lane's worktree, `render` needs no canvas, and the canvas stops with the lane. `lonca excalidraw open --lane <name>` shows the owner or lead the canvas of a running lane. Before, a lane needed its lead to enable the project's canvas.
+- `lonca doctor` lists files such as `~/.claude/.credentials.json.lonca-ab12cd34`, which an older `lonca account` could leave with a login in them, with their time and the command to remove each by hand; Lonca never removes them itself.
+
+### Changed
+
+- The rules, agents and skills describe both work lists: a project with `board = "files"` uses `lonca tasks` and is told not to call Kanzo, one without a `board` line keeps Kanzo. The lane prompt follows the same setting.
+- `merge-evidence` checks at tier high, in a project with `board = "files"`, that the LOW findings of a security result name as many different tasks that exist in `.lonca/tasks/`. For Kanzo cards it still checks only the form.
+- `docs/tasks.md` describes how one project switches from Kanzo to Markdown tasks and back, and says that Kanzo support will be removed.
+- `lonca tasks add` needs `board = "files"`: while a project is on Kanzo, a new task could get the number of a card.
+- The README and docs/guards.md say what the uninstall guard stops (accidents, agents attached to their session) and what it cannot (an agent that detaches and types the word itself).
+- The "While you were away" box has three sections with counts: urgent, waiting for your decision (each question with the lead's recommendation), results (five, then "+12 more results"). An item is one row and a click opens its full text; ids and the footer are gone, the lead's own items show no name, and the colors are calm: no red.
+- `lonca digest add` needs `--title` (the row the owner sees, at most 72 characters), `--kind` is `result` or `urgent`, and `--by` can be left out for the lead's own items. A decision is refused: it goes to `lonca questions add`, which now needs `--recommend` or `--recommend-text`. `--urgent` and the kinds `finding` and `change` still work until the next release; items from before show their first sentence as the title.
+- The themes `lonca-dark` and `lonca-light` take their accent from the logo, blue and teal in place of pink. The Herdr panel shows the real logo, and `lonca page` puts it on the page and in the browser tab.
+
+### Fixed
+
+- A read lane's DONE also tells result lines in other wording (`Final verdict: FIX`, `Verdict — FIX`, `- [x] VERDICT: FIX`, a line that starts with a color code), and the folded message is loud for them, for `PERF: — slow` and for results that were only counted. A long line is no longer cut inside a character.
+- A READY that may already have reached the lead (hc timed out while typing it) starts with `[repeat?]` when `lane-watch` sends it again.
+- `lane-watch` no longer repeats the merge dry run and the report check every 10 minutes while the lead has a dialog open.
+- `lonca inbox` says why notes stay unread when it runs inside a sandbox that hides the terminal's processes.
+- `lonca stats leads` never counts a tool result as a turn of its own.
+- When `.lonca` is a file, the error says "expected a folder" instead of "refusing symlink".
+- Lonca's cleanup of its own temporary files no longer deletes your backup when its name looks like one, such as `~/.claude.json.lonca-20261225`.
+- `lane-watch` logs why it could not pause or close a lane once per reason, not every 10 minutes until the PR merges (a finished Codex or omp lane on macOS).
+- The time in the title of the "While you were away" box is the longest gap between two of the owner's messages since the oldest new item was added. Two messages in quick succession after a long absence no longer hide it.
+- Agents can read, search and mention the uninstaller again. Running it, directly or with `install.sh --uninstall`, is still refused in a lane and in a Claude Code session, and now in a Codex session too, also with a cleared environment or detached: the uninstaller checks this itself instead of a deny rule on the command's text. It now needs a terminal (over ssh: `ssh -t`) and asks you to type `uninstall` there; the README has a recipe for scripts. Run `lonca init` in a project to drop the old rules.
+- `lonca excalidraw enable` warns when it moves the canvas to another port and cannot stop the old one; before, it said nothing and both kept using the same drawings.
+- Not in the 0.9.5 notes: every start of the Excalidraw canvas makes a new token. After a stop, a restart of the machine or a Lonca update an open page is signed out; run `lonca excalidraw open` for the new address.
+- `lonca tasks import-kanzo` refuses a card whose number is not a whole number, tags escalated cards `escalated`, and names each broken file that has a card's number instead of counting it as imported.
+- `lonca tasks add` takes `--priority P0`, the highest one of an imported board.
+- The nightly `.lonca` backup keeps 30 days for every project: older copies also go when the project was removed, before this version too, or its backup folder got another name, and so does what a killed run left. The newest copy of a project always stays.
+- `merge-pr` leaves the tasks of a closed lane alone when it merges a later PR on a branch of the same name.
+- `tell` and `lane-done`: a lane's question or blocked DONE sets its tasks to `waiting` only when it goes to its lead and is delivered or queued, and trouble with a task no longer makes `tell` send a message twice.
+- A lane's tasks: a PR merged while `lane-watch` reads GitHub no longer goes back to `review`, a new PR is logged once, a task stays with a lane that starts on it while another one is closed, and a lane resumed during a `lane-watch` run is followed again.
+- `lane-watch` asks GitHub once per lane and run for its PRs, also in a project with `board = "files"`.
+- `lonca page new` reads at most 2 MB of the `--body-file`: a larger text, also from a pipe, is refused before it fills the memory. The limit counts bytes, no longer characters.
+- `lonca remove` and `lonca migrate` refuse to run in a lane, a Claude Code or a Codex session by themselves, instead of by deny rules that also stopped agents from reading or mentioning them. Run `lonca init` in a project to drop those rules.
+- `lonca init`, `lonca remove`, `lonca migrate` and other commands a lane may not run work for you over ssh again; the ssh session was taken for a lane.
+- A `gocache` setting with a NUL in it no longer ends the `ai-cleanup` run: the trim reports the path and the run goes on.
+- `merge-pr` also moves the tasks of a closed lane when it merges the PR they are in review for and GitHub's list had missed it.
+- A task whose `url` is a link of yours gets its own log line for a PR of a second repository with the same number.
+- `lonca tasks import-kanzo` reads `"0"` and `"false"` in `human` and `escalated` as no, and refuses a card whose status is not one of Lonca's.
+- A digest longer than the terminal window no longer leaves its first rows behind as code, under a stray `lonca-digest` line and torn in the middle of an item: while the reply streams in, nothing of the block shows until it is whole. A block that is not drawn as the box shows without that line, too.
+- The digest is drawn as the box every time: when the session had stored the owner's message before Claude Code drew it, the whole digest stayed a code block under a `lonca-digest` line.
+- A digest block that a later turn repeats word for word is no longer drawn as the owner's box while it streams; only the block that turn's own `lonca digest show` printed is.
+- A question from a process that only calls itself `lead` shows “lead” in quotes in the digest box, not as the lead's own. The lead's questions from before this version show the quotes, too.
+- `lonca init` and `lonca migrate` no longer run `claude plugin update` when Claude Code reads the plugin from `~/lonca`, and print one line per project about it. `lonca doctor` compares that folder's version.
+- Herdr panel: closed lanes no longer fill the Lanes list. It shows only lanes and leads whose terminal runs; projects with a running lane or an open question come first, and lane names wrap instead of being cut off. `lonca status --json` lists the same lanes.
+- `ai-cleanup` removes the record of a lane that is over (its PR merged or closed, or none, and nothing of it left on the machine) and of its checkers' copies. Before, records stayed until their whole run folder had been unused for 30 days. A lane with an open PR or one that can be resumed keeps its record. Each record is archived in the project's `.lonca/lanes-archive/` first: `lanes --archived [WORDS]` finds it, `lanes --restore <name>` puts it back.
+- `ai-cleanup` no longer reads every lane record again for each closed lane; with thousands of records that took most of its time.
+- `lanes` no longer lists a lane closed without a report, or a checker's copy (`lane --check`), as open.
+- `lonca account` no longer deletes your own copy of a login or state file whose name ends like `.credentials.json.lonca-20261225`. `lonca tasks import-kanzo` reads the flags `no` and `off` as no.
+- The owner's digest box stays a box when a message arrives while it is being written; before, it could end as plain code.
+- On Linux a lane is known by its systemd scope, so a command it detached and whose environment it cleared (`(env -i … &)`, `nohup`, `setsid -f`) is still the lane's: `lonca questions add` signs with the lane's name, and `questions answer`, `digest add`, `init`, `remove`, `migrate`, uninstall, `merge-pr`, `lanes --restore` and the other lead-only commands refuse, also when the command dropped `LONCA_LANE`. docs/guards.md names what still gets around it.
+
+### Removed
+
+- The weekly and manual macOS job in CI, and the report about it in `lonca doctor`. Its checks on Python 3.9 run on Ubuntu for every pull request. Lonca still supports macOS.
+
+### Security
+
+- The Go build cache trim opens the cache folder once, reaches each subfolder and entry only through that open folder, and follows no symlink below it. Replacing the cache folder or one of its subfolders with a symlink during a trim cannot make it delete files elsewhere.
+- Folded messages: a calm look now also depends on who sent the message. READY, CHECK and paused count only from `lane-watch`, a read lane's DONE only from the lane it names, and the other calm templates only from the lane or terminal that writes them.
+- `lonca digest add --by` and `lonca questions add --by` take only a plain name (1 to 40 of `A-Z a-z 0-9 . _ -`) and refuse the Turkish words for the owner, too; in the digest box `?` stands for every other character of a name in the file. A name in look-alike letters could pass for the owner.
+- `lonca questions add` in a lane signs with that lane's name, whatever `--by` says. The digest box, `lonca digest` and the questions ledger show a name plainly only when Lonca has a record of that lane; any other name stands in quotes, as its writer gave it, so a spelling like `own3r` no longer passes for the owner.
+- On macOS, uninstall, `lonca remove`, `lonca migrate` and `lonca status --json --all` recognise Claude Code and Codex above them by name (`ps`), also when the agent cleared its environment.
+
 ## [0.9.5] - 2026-12-25
 
 A "While you were away" box at the start of the lead's reply; `lonca tasks`, a project's work list as Markdown files with automatic status, a Kanzo import and a nightly backup; a local Excalidraw canvas per project.
@@ -645,7 +725,8 @@ First public release.
 - `kanzo-sync`, `lane-watch`, `ai-cleanup` and their timers.
 - `install.sh` (with `--uninstall`) and the Herdr plugin.
 
-[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.5...HEAD
+[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.6...HEAD
+[0.9.6]: https://github.com/selimdizer/lonca/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/selimdizer/lonca/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/selimdizer/lonca/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/selimdizer/lonca/compare/v0.9.2...v0.9.3
