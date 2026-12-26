@@ -2003,6 +2003,21 @@ tree([(45, 46, b"MY_CLAUDECODE=1\\0"), (46, 1, b"A=1\\0")])   # the owner's shel
 print(json.dumps([bool(agent_session(fake, *p)) for p in ((20, 20), (25, 25), (35, 20), (45, 45), (50, 45), (90, 90), (97, 97), (85, 85))] + [lane_ancestor(fake, 20)]))
 from lonca_registry import own_lane   # (parent, session leader): attached, detached with only the leader in the lane, the lead, a leader that is gone
 print(json.dumps([own_lane(fake, *p) for p in ((50, 45), (35, 50), (35, 45), (45, 45), (35, 999))]))
+# the systemd scope: a detached process (35, no session leader left) is known by /proc/self/cgroup, by the scope's name or by a process in it
+import lonca_registry
+lonca_registry.CGROUP = fake / "cgroup"
+def scoped(line, *pids):
+    (fake / "self").mkdir(exist_ok=True)
+    (fake / "self" / "cgroup").write_text(line)
+    folder = lonca_registry.CGROUP / "app.slice" / line.strip().split("/")[2] if line.count("/") > 1 else fake / "none"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "cgroup.procs").write_text("".join("%d\\n" % p for p in pids))
+    return [own_lane(fake, 35, 999), bool(agent_session(fake, 35, 999))]
+named = "lonca-lane-0123456789abcdef0123456789abcdef-7.scope"
+print(json.dumps([scoped("0::/app.slice/run-p1-i2.scope\\n", 35, 40), scoped("1:name=systemd:/\\n0::/app.slice/%s/sub\\n" % named, 35, 40),
+                  scoped("0::/app.slice/%s\\n" % named, 35), scoped("0::/app.slice/run-p3-i4.scope\\n", 35, 45), scoped("0::/app.slice/lonca-session-40.scope\\n", 40),
+                  scoped("0::/app.slice/hc-hold-1.service\\n", 40), scoped("0::/\\n")]))
+(fake / "self" / "cgroup").unlink()
 # no /proc, as on macOS: `ps` names the programs above, by their whole path there
 import lonca_registry
 ps = fake / "ps"
@@ -2036,9 +2051,10 @@ print(json.dumps(bool(agent_session(gone, 13, 13))))
 """
     fake = home / "fakeproc"
     fake.mkdir()
-    lanes, agents, own, mac, no_ps = map(json.loads, run("python3", "-c", walk, str(BIN), str(fake)).splitlines())
+    lanes, agents, own, scope, mac, no_ps = map(json.loads, run("python3", "-c", walk, str(BIN), str(fake)).splitlines())
     assert lanes == [True, False, False, False, False, False, False, True, False], lanes
     assert agents == [True, True, True, False, True, False, True, True, False], agents
+    assert scope == [["lane-x", True], ["lane-x", True], ["", True], [None, False], [None, False], [None, False], [None, False]], scope
     assert own == ["lane-x", "lane-x", None, None, None], own
     assert mac == [True] * 5 + [False] * 6 and no_ps is False, (mac, no_ps)
     # an hc that does not answer is unknown, never "the terminal is gone"

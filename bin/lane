@@ -587,6 +587,8 @@ esac
       export LONCA_USER_BASH_ENV="${BASH_ENV:-}" BASH_ENV="$TMPDIR/bash_env" SHLVL="${SHLVL:-1}"
       # The quote closes here so the outer lane shell substitutes the project validated cap into this single-quoted script.
       c="systemd-run --user --scope --quiet --expand-environment=no -p MemoryMax='"${mmax:-16G}"' -p MemorySwapMax=4G -p OOMPolicy=continue --"; $c true 2>/dev/null || c=
+      # The name of the scope is how Lonca knows what a lane runs, however it was detached (lane_scope in lonca_registry.py)
+      [ -z "$c" ] || c="${c% --} --unit=lonca-lane-$LONCA_LANE_ID-$$ --"
       exec $c sh -c "$1"' sh "$run" >/dev/null ||   # hc passes no env: set it here
     { if [ -n "${rcopy:-}" ] && python3 -I "$HOME/lonca/bin/lonca_registry.py" "$wt"; then
         git -C "$repo" worktree remove -- "$wt" 2>/dev/null || true

@@ -603,7 +603,10 @@ def old_logins_check():
     print("lonca account")
     from lonca_accounts import old_unfinished
     try:
-        for path in old_unfinished():
+        files, hidden = old_unfinished()
+        for line in hidden:
+            info(line)
+        for path in files:
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(path.lstat().st_mtime))
             info(f"{path}, last changed {when}, can hold a login: an older Lonca's unfinished file, or your own copy. "
                  f"Lonca never removes it; if you do not need it: rm -- {q(path)}")

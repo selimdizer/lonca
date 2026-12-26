@@ -50,8 +50,7 @@ def lane_above(proc=Path("/proc"), pid=None, marked=lambda name: name == "LONCA_
     A process called one of `agents` counts by itself, as "".
     An ancestor whose environment we may not read is passed over: the owner's own `sshd-session` and `systemd --user` are such
     (not dumpable), and an agent still shows by its name or by its tool shell. Where there is no /proc (macOS) only the names count, from ps.
-    This stops mistakes, not a determined agent: a process that left its parents (setsid, nohup &, a double fork, systemd-run) and no
-    longer carries the name itself is not recognised. docs/configuration.md says so ("lonca status --json"); keep the two in line.
+    A process that left its parents (setsid, nohup &, a double fork) is not found this way; a lane's still is by its scope, see scope_lane.
     shortcut: a Mac lane that unsets LONCA_LANE is not recognised as a lane, until someone checks on a Mac that `ps -E` shows its environment."""
     pid = os.getppid() if pid is None else pid
     if not proc.is_dir():
@@ -80,6 +79,37 @@ def lane_above(proc=Path("/proc"), pid=None, marked=lambda name: name == "LONCA_
     return None
 
 
+def lane_scope(pid="self", proc=Path("/proc")):
+    """The cgroup folder of the systemd scope `lane` started process `pid` in, None outside one. Nothing that only detaches leaves it.
+    Lanes started before the scope had a name are in systemd's own run-*.scope, as is any other `systemd-run --scope`."""
+    try:
+        lines = (proc / str(pid) / "cgroup").read_text().splitlines()
+    except OSError:
+        return None
+    parts = next((line[3:].strip("/").split("/") for line in lines if line.startswith("0::")), [])
+    at = next((i for i, part in enumerate(parts) if re.fullmatch(r"(run-|lonca-lane-).*\.scope", part)), None)
+    return None if at is None else CGROUP.joinpath(*parts[:at + 1])
+
+
+def scope_lane(proc=Path("/proc")):
+    """The LONCA_LANE of the lane whose scope we run in, from the processes in it; None in no lane's scope, "" when none of them has it any more."""
+    scope = lane_scope(proc=proc)
+    if scope is None:
+        return None
+    try:
+        pids = sorted(map(int, (scope / "cgroup.procs").read_text().split()))   # the agent was there first
+    except (OSError, ValueError):
+        pids = []
+    for pid in pids:
+        try:
+            variables = (proc / str(pid) / "environ").read_bytes().split(b"\0")
+        except OSError:   # gone meanwhile, or not ours to read
+            continue
+        if name := next((v[11:] for v in variables if v.startswith(b"LONCA_LANE=")), b""):
+            return os.fsdecode(name)
+    return "" if scope.name.startswith("lonca-lane-") else None
+
+
 def named_above(pid, agents):
     """Whether `pid` or a process above it is called one of `agents`, from ps, which on macOS prints the whole path. False when ps does not run."""
     try:
@@ -102,14 +132,17 @@ def lane_ancestor(proc=Path("/proc"), pid=None, **marked):
 
 
 def in_lane():
-    return bool(os.environ.get("LONCA_LANE")) or lane_ancestor()
+    """Whether a lane runs this process, also one that detached and cleared its environment. The one test for it: use this or own_lane."""
+    return own_lane() is not None
 
 
 def agent_session(proc=Path("/proc"), pid=None, leader=None):
     """What shows that a lane, a Claude Code or a Codex session runs this process, "" when nothing does.
-    The session leader is walked too: `nohup … &` leaves the parents but not the session."""
+    The session leader is walked too: `nohup … &` leaves the parents but not the session. A lane's scope outlives both."""
     if proc == Path("/proc") and (mark := next((m for m in AGENT_MARKS if m in os.environ), None)):
         return f"{mark} is set"
+    if scope_lane(proc) is not None:
+        return "this process runs in a lane"
     starts = (os.getppid() if pid is None else pid, os.getsid(0) if leader is None else leader)
     above = any(lane_ancestor(proc, p, marked=AGENT_MARKS.__contains__, agents=AGENT_NAMES) for p in starts)
     return "a process above this one is an agent's" if above else ""
@@ -122,8 +155,8 @@ def agent_mark(name):
 
 def in_agent():
     """True inside an agent's session or a lead's terminal; also when hc cannot tell what the terminal is. For what only the owner may ask.
-    A guard against mistakes, with the limits of lane_ancestor."""
-    if any(agent_mark(name) and value for name, value in os.environ.items()) or lane_ancestor(marked=agent_mark, agents=AGENT_NAMES):
+    A guard against mistakes, with the limits of lane_above and scope_lane."""
+    if any(agent_mark(name) and value for name, value in os.environ.items()) or in_lane() or lane_ancestor(marked=agent_mark, agents=AGENT_NAMES):
         return True
     me = os.environ.get("HC_TERMINAL_ID")
     term, known = hc_term(me) if me else ({}, True)
@@ -132,10 +165,10 @@ def in_agent():
 
 def own_lane(proc=Path("/proc"), pid=None, leader=None):
     """The name of the lane we run in; None outside one, "" when it cannot be told. The processes above us go first: a command can change
-    its own variable. Then the session leader, as in agent_session."""
+    its own variable. Then the session leader and the lane's scope, which a detached command does not leave."""
     found = [lane_above(proc, os.getppid() if pid is None else pid), lane_above(proc, os.getsid(0) if leader is None else leader),
-             os.environ.get("LONCA_LANE") or None]
-    return next(filter(None, found), None if found == [None] * 3 else "")
+             scope_lane(proc), os.environ.get("LONCA_LANE") or None]
+    return next(filter(None, found), None if found == [None] * 4 else "")
 
 
 def lane_names(root):
@@ -956,14 +989,13 @@ def stop_lane_terminal(name, rec, wait_s, term=None, *, stop_scope=True):
             print(f"terminal {name} is not this lane's ({why}): left alone")
         else:
             pid = (term.get("foreground") or {}).get("pid") if stop_scope else None
-            try:   # the lane's own systemd scope (`lane` starts each lane in one) holds everything it started, detached jobs too
-                path = Path(f"/proc/{pid}/cgroup").read_text().strip().splitlines()[0].partition("::")[2]
-                if os.path.basename(path).startswith("run-") and path.endswith(".scope"):
-                    if subprocess.run(["systemctl", "--user", "stop", os.path.basename(path)], capture_output=True, timeout=HC_TIMEOUT).returncode:
-                        bad.append(f"could not stop {os.path.basename(path)}")
+            scope = lane_scope(pid)   # holds everything the lane started, detached jobs too
+            try:
+                if scope and subprocess.run(["systemctl", "--user", "stop", scope.name], capture_output=True, timeout=HC_TIMEOUT).returncode:
+                    bad.append(f"could not stop {scope.name}")
             except subprocess.TimeoutExpired:
-                bad.append(f"systemctl did not stop {os.path.basename(path)} in {HC_TIMEOUT:g}s")
-            except (OSError, IndexError):
+                bad.append(f"systemctl did not stop {scope.name} in {HC_TIMEOUT:g}s")
+            except OSError:
                 pass
             def children():   # (live terminals the lane started, known)
                 rows, ok = hc_terminals()
@@ -1389,12 +1421,10 @@ def lane_work(rec, fg_pid, shell_tools=True):
     if not run_id or not rec.get("lane_id"):
         marks.append(b"\0" + os.fsencode(f"LONCA_LANE_ENV={rec['temp']}/lane.env") + b"\0")
     pids = set()
-    try:   # the lane's scope: run-<id>.scope (a shared unit such as Herdr's own is not the lane's)
-        line = (proc / str(fg_pid) / "cgroup").read_text().strip().splitlines()[0]
-        path = line.partition("::")[2]
-        if fg_pid and os.path.basename(path).startswith("run-") and path.endswith(".scope"):
-            pids |= {int(x) for x in (CGROUP / path.lstrip("/") / "cgroup.procs").read_text().split()}
-    except (OSError, ValueError, IndexError):
+    try:   # a shared unit such as Herdr's own is not the lane's
+        if scope := lane_scope(fg_pid):
+            pids |= {int(x) for x in (scope / "cgroup.procs").read_text().split()}
+    except (OSError, ValueError):
         pass
     for p in proc.iterdir():
         try:

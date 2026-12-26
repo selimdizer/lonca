@@ -237,6 +237,15 @@ def healthy(base):
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(1.7e9))
     assert got.returncode == 0 and all(f"rm -- {path.resolve()}" in got.stdout for path in old) and got.stdout.count(when) == len(old), (got.stdout, got.stderr)
     assert not [p for p in other if p.name in got.stdout] and all(p.exists() for p in (*old, *other)), got.stdout
+    # a link that leads to itself, and a folder that cannot be read, are named; the rest of the report and of the list still comes
+    loop, closed = accounts / "claude/ab12/.credentials.json", accounts / "claude/closed"
+    loop.symlink_to(loop.name)
+    closed.mkdir(mode=0)
+    got = doctor(home, env)
+    closed.chmod(0o700)
+    assert got.returncode == 0 and "Traceback" not in got.stderr and f"{loop} is a link that leads to itself" in got.stdout, (got.stdout, got.stderr)
+    assert got.stdout.count(when) == len(old) and (os.getuid() == 0 or f"could not look in {closed}" in got.stdout), got.stdout
+    loop.unlink()
     for path in (*old, *other, home / ".claude/.credentials.json"):
         path.unlink()
     shutil.rmtree(accounts)
