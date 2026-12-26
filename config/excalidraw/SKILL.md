@@ -1,21 +1,25 @@
 ---
 name: excalidraw
-description: Draw on this project's shared Excalidraw canvas, or read what the owner drew there. Use for a design discussion, to explain a plan or architecture with a picture, when the owner asks for a diagram or says they changed one, and for diagrams under docs/diagrams.
+description: Draw on this project's shared Excalidraw canvas (a lane: on its own), or read what the owner drew there. Use for a design discussion, to explain a plan or architecture with a picture, when the owner asks for a diagram or says they changed one, and for diagrams under docs/diagrams.
 ---
 
-Run everything as `~/lonca/bin/lonca excalidraw <command>`. It finds the project's canvas from the folder you are in, lane worktrees included, and starts it when needed. Never run `mcp-excalidraw-server` or `npx` yourself: that is another, unprotected canvas.
+Run everything as `~/lonca/bin/lonca excalidraw <command>`. It finds your canvas by itself and starts it when needed: the project's, or in a lane the lane's own. Never run `mcp-excalidraw-server` or `npx` yourself: that is another, unprotected canvas.
 
 ## When to draw
 
 Draw when relations are the point: parts and what flows between them, a sequence with branches, before and after, options side by side. Use a table or a sentence for the rest, and Mermaid for a small static diagram inside a Markdown file.
 
-A lane draws only when its brief says so. A lead that wants that puts the path of this file in the brief, since a worktree has no copy.
-
 Done when you know the one question the picture answers.
+
+## In a lane
+
+A lane has a canvas of its own: nobody else draws on it, and there is nothing to enable or ask for. It ends with the lane, so `save` what should stay and commit it with your PR. `render <file>` works without a canvas. If a command says that Node.js is missing, go on without the drawing and say so in your report.
+
+When the owner should see the canvas while you work, name this command in your message or report instead of the address: `lonca excalidraw open --lane <your lane's name>` (`$LONCA_LANE`).
 
 ## Draw
 
-1. The project has one canvas for everyone. Run `describe` first. If something is on it, run `snapshot save <name>` and tell whoever drew it, then `clear --yes`.
+1. The project has one canvas for everyone outside the lanes. Run `describe` first. If something is on it, run `snapshot save <name>` and tell whoever drew it, then `clear --yes`.
 2. Plan a grid, then send shapes and arrows in one call: `add file.json`, or a JSON array on stdin. A new version of an existing file starts with `import docs/diagrams/<name>.excalidraw --replace`.
 
 ```json

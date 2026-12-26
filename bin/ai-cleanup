@@ -19,7 +19,7 @@ from lonca_legacy import Legacy
 from lonca_plugins import forget as forget_plugins
 from lonca_registry import DEFAULT_TMPDIR, RUN_ROOT, STATE, registered, records, resources, identity, names, forget_resource
 from lonca_registry import read_state, save, state_lock, read_worktree_owner, worktree_removal_reason, lane_paused, clear_paused
-from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp
+from lonca_registry import remove_lane_containers, hc_term, hc_terminals, refuse_sweep, mount_points, in_use_paths, path_in_use, release_temp, stop_lane_canvas
 from lonca_registry import remove_check_copies, path_busy, legacy_lane_resources, stale_networks, lane_id, read_worktree
 
 DRY = "--dry-run" in sys.argv
@@ -452,6 +452,9 @@ for repo, entries in inventories.items():
                     say(f"kept branch {ref}: the ref changed or Git refused removal")
                 else:
                     say(f"deleted lane branch {ref.removeprefix('refs/heads/')}")
+        if same_lane and (stopped := stop_lane_canvas(lane)):
+            say(*stopped)
+            USED = UNREAD   # the scan before it still saw the canvas in the temp folder
         if same_lane and safe_to_sweep(lane["temp"], None):
             for line in release_temp(lane):
                 say(line)
