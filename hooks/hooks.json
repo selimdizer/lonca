@@ -53,6 +53,11 @@
             "type": "command",
             "command": "\"$HOME/lonca/bin/notices-hook\"",
             "timeout": 2
+          },
+          {
+            "type": "command",
+            "command": "\"$HOME/lonca/bin/pin-check\"",
+            "timeout": 15
           }
         ]
       }

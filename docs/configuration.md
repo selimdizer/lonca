@@ -155,7 +155,7 @@ It resumes the newest interactive Claude session of the project that ran as the 
 
 A session started without the lead agent (a plain `claude`, or `claude --resume <id>`) says so in one line when it opens, and `lonca doctor` lists the open ones. `lonca lead --resume <id>`, which that line names, resumes it as the lead (never a lane's or a checker's session); from then on plain `lonca lead` finds it.
 
-It looks only at the active Claude account: `CLAUDE_CONFIG_DIR`, or the one Omarchy's account switcher selects.
+A project [pinned to an account](accounts.md#a-project-pinned-to-an-account) starts on that one. Any other looks only at the active Claude account: `CLAUDE_CONFIG_DIR`, or the one Omarchy's account switcher selects.
 
 Codex records neither a role nor which sessions are open, so with `LONCA_LEAD_CMD=codex` it opens Codex's picker for the current folder; do not pick a session that is open elsewhere.
 

@@ -607,17 +607,40 @@ def lead_permissions_check():
 def accounts_check():
     """The accounts by name, without their email addresses: this report gets pasted into issues."""
     print("lonca account")
-    from lonca_accounts import OWNED, STATE, SWITCH, auto_switch, clock, load, omarchy_owns, standing
+    from lonca_accounts import MAIN, OWNED, STATE, SWITCH, auto_switch, clock, load, omarchy_owns, pin_seat, pin_seats, standing
+    from lonca_pins import FILE, left_over, notes, read_pins, strays, unsigned
+    try:
+        pins = read_pins()
+        for root in unsigned(pins):
+            fail(f"{root} is pinned to {', '.join(pins[root])}, without a sign-in on this machine: Claude does not start there",
+                 f"in {root}: lonca account pin claude {','.join(pins[root])}")
+        for root in pins:
+            if not Path(root).is_dir():
+                info(f"{root} is pinned and does not exist any more; its entry is in {FILE}")
+    except (OSError, ValueError) as error:
+        fail(str(error), "by hand: repair the file; until then no lead or lane starts on Claude")
+        pins = {}
     if not STATE.exists():
         return
+    for seat in (MAIN, *pin_seats()):
+        try:
+            state = load(seat)
+            if seat.key:
+                info(f"pinned to {', '.join(seat.names)}: {', '.join(r for r, names in pins.items() if pin_seat(names).key == seat.key) or 'no project any more'}")
+                for line in notes(seat) + left_over(seat):
+                    info(line)
+            for account, _, _, about in standing(state):
+                info(f"{account['name']}: {about}{state.seat.note}")
+        except (OSError, ValueError) as error:
+            fail(str(error), "by hand: repair the file it names; `lonca account` changes nothing until then")
+            continue
+        if switched := state.get("switched"):
+            info(f"last switch: {switched[0]} to {switched[1]}, {clock(switched[2])}{state.seat.note}")
     try:
-        state = load()
-        for account, _, _, about in standing(state):
-            info(f"{account['name']}: {about}")
-    except (OSError, ValueError) as error:
-        return fail(str(error), "by hand: repair the file it names; `lonca account` changes nothing until then")
-    if switched := state.get("switched"):
-        info(f"last switch: {switched[0]} to {switched[1]}, {clock(switched[2])}")
+        for line in strays():
+            info(line)
+    except (OSError, ValueError):   # the pins file: told above
+        pass
     if omarchy_owns():
         info(f"{OWNED}, and never switches there by itself")
     try:

@@ -59,6 +59,8 @@ if len(extra) > 4:   # the launch plan's agent, helper models and tools: pending
         rec["plan"]["effort"] = extra[7]
 if len(extra) > 8 and extra[8]:
     rec["part_of"] = extra[8]   # tasks this lane does only a part of (`Part of:` in its brief): a merge does not close them
+if len(extra) > 9 and extra[9]:
+    rec["seat"] = extra[9]   # the CLAUDE_CONFIG_DIR it started with: a pinned project's, or one Omarchy or the user selected
 if rec["worktree"] != rec["repo"] and rec["base"] != "-":
     start = subprocess.run(["git", "-C", rec["worktree"], "rev-parse", "HEAD"], capture_output=True, text=True)
     if start.returncode == 0:

@@ -187,10 +187,14 @@ Claude only.
 lonca account add claude <name>    # sign in once more; the login you have becomes "main"
 lonca account list                 # the accounts, which one is in use, and which are at their limit
 lonca account use claude <name>    # switch by hand; leads and lanes that stopped at a usage limit go on
+lonca account pin claude <name>    # in a project's folder: it runs on this account only, or on a list: <name>,<name>
 ```
 
+A pinned project never leaves its accounts, also at a limit, and a prompt on another account is stopped. If other projects use the account
+too, `pin` asks you to sign in once more. `lonca account unpin claude` undoes it.
+
 Using several subscriptions of your own to get past a limit is a grey area in Anthropic's terms. That decision is yours.
-More, with removing an account and Omarchy: [Accounts](docs/accounts.md).
+More, with removing an account, pinned projects and Omarchy: [Accounts](docs/accounts.md).
 
 ### Questions for the owner
 
@@ -320,6 +324,7 @@ All keys, agent files, roles and project isolation: [Configuration](docs/configu
 | Merge log | `~/.local/state/lonca/merge.log` |
 | Per-project deja scope | `~/.local/state/lonca/deja/<project>.json` |
 | Settings (optional) | `~/.config/lonca/config.toml`: `tmpdir`, `language`, `page_viewer`, `auto_merge`, `account_auto_switch`, `lead_skip_permissions`, `test_slots`, `test_slot_max_wait`, `test_slot_max_load_per_core`, `test_slot_min_available_mib`, `min_free_gb`, `min_unallocated_gb`, `go_cache_max_gb`, `go_cache_floor_hours`, `go_cache_safe_floor_hours`, `gocache` (see `lonca-config --help`) |
+| Projects pinned to an account | `~/.config/lonca/accounts.json`, written by `lonca account pin` |
 
 ### Commands
 

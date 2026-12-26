@@ -1,0 +1,5 @@
+#!/bin/sh
+# UserPromptSubmit hook: in a project pinned to a Claude account, stop a prompt that would go out on another one (lonca_pins.py).
+# Without any pin nothing is started.
+[ -e "${XDG_CONFIG_HOME:-$HOME/.config}/lonca/accounts.json" ] || exit 0
+exec python3 "$(dirname "$(realpath "$0")")/lonca_pins.py" check

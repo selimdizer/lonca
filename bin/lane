@@ -70,7 +70,7 @@ for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPAN
 # Agents run with full permissions; ~/lonca/shims (docker, pkill, killall, pgrep, lonca guards) go first in PATH.
 export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"   # Lonca's guards, then your own shims
 self=$(dirname "$(realpath "$0")")
-ro=0 read=0 review=0 browser=0 from= branch_created=0 resume=0 fix= sid= slow= smol= account= dialog_off=
+ro=0 read=0 review=0 browser=0 from= branch_created=0 resume=0 fix= sid= slow= smol= account= seat= dialog_off=
 while :; do
   case ${1:-} in
     --read) read=1; ro=1; shift ;;
@@ -547,7 +547,9 @@ esac
   case $agent in
     claude:*)  # Claude keeps trust per git repo root and a worktree inherits its main checkout's: trust that once
       # and in the account it runs on: the terminal gets none of this environment, so the pin goes in with `env` below
+      # a pinned project's lane gets its seat here, looked up again at every resume
       account=$(python3 "$HOME/lonca/bin/lane-trust" "$(realpath "$repo")") || exit 1
+      case $account in CLAUDE_CONFIG_DIR=*) seat=${account#*=} ;; esac
       dialog_off=CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1   # a lane resumed after an account switch would wait at it
       ;;
     agy:*)     # Antigravity trusts exact paths only: this worktree, for this session
@@ -565,12 +567,12 @@ esac
   if [ $resume = 1 ]; then
     lane_id=$r_lane_id
     # The plan is lane state: stored before this start, so a failed launch, a retry or a later resume reads the same decision
-    python3 "$HOME/lonca/bin/lane-pause" plan "$name" "$agent" "$slow" "$smol" "$plan_tools" "$plan_effort" ||
+    python3 "$HOME/lonca/bin/lane-pause" plan "$name" "$agent" "$slow" "$smol" "$plan_tools" "$plan_effort" "$seat" ||
       { echo "lane --resume: could not store the launch plan for $name" >&2; exit 1; }
   else
     lane_id=$(python3 "$HOME/lonca/bin/lane-record" "$name" "$wt" "${HC_TERMINAL_ID:-}" "$agent" "$base" "$result" "$card" \
       "$( [ $ro = 1 ] || printf '%s' "$branch")" "$repo" "$proot" "$ltmp" "$branch_created" "$brief" "$sid" "$browser" \
-      "$slow" "$smol" "$plan_tools" "$plan_effort" "$part_of") || exit 1
+      "$slow" "$smol" "$plan_tools" "$plan_effort" "$part_of" "$seat") || exit 1
   fi
   [ $resume = 1 ] || rm -f "$result.ack"   # an earlier run's confirmation must not count
   set -- "$@" --label "lonca.run=$ltmp"
