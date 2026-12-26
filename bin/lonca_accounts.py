@@ -626,15 +626,28 @@ def added(state, name, folder, fresh):
 
 
 def use(name):
+    stopped("scan")   # before the move: a stop belongs to the account that is in use when it is found
     with locked() as state:
         not_omarchy()
         account = named(state, name)
         with ready(state) as fresh:
-            if state["seated"] == name:
-                return print(f"{name} is already in use.")
-            move(state, account, fresh)
-    print(f"{name} is in use. Running Claude sessions follow on their next message.\n"
-          "A session that stopped at a usage limit goes on when you type \"continue\"; if it shows a menu, press Esc first.")
+            if not (already := state["seated"] == name):
+                move(state, account, fresh)
+    print(f"{name} is already in use." if already else f"{name} is in use. Running Claude sessions follow on their next message.")
+    for line in stopped("continue_stopped") or ():
+        print(printable(line))
+    if not already:
+        print("Sessions in Herdr terminals that stopped at a usage limit go on by themselves. In another terminal type \"continue\"; "
+              "if it shows a menu, press Esc first.")
+
+
+def stopped(step):
+    """A step of lonca_stops. The switch counts, whatever becomes of the stopped sessions; lane-watch looks at them again."""
+    import lonca_stops
+    try:
+        return getattr(lonca_stops, step)()
+    except Exception as error:
+        print(f"lonca account: could not look at the sessions that stopped at a usage limit: {str(error) or type(error).__name__}", file=sys.stderr)
 
 
 def remove(name):

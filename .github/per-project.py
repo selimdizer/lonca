@@ -301,6 +301,29 @@ def lane_routing(home, base, repo, brief, main):
                           (":", "empty part"), ("::", "empty part"), (":opus:high:x", "claude:<role>[:<model>[:<effort>]]")):
             r = lane(repo, "feat/effort-bad", "claude:implementer" + spec, brief, run_dir / "effort-bad.result", main)
             assert r.returncode == 2 and why in r.stderr, (spec, r.returncode, r.stderr)
+        # Omarchy's switcher in front of claude: the trust goes to the account in use, and the lane is pinned to it.
+        switcher, side, path = home / ".local/state/omarchy/agent-accounts/bin", home / "side-account", os.environ["PATH"]
+        switcher.mkdir(parents=True)
+        side.mkdir()
+        (switcher / "claude").write_text("#!/bin/sh\nexit 1\n")
+        (switcher / "omarchy-agent-account-home").write_text(f"#!/bin/sh\ncat '{home}/active-account'\n")
+        for tool in switcher.iterdir():
+            tool.chmod(0o755)
+        os.environ["PATH"] = f"{switcher}{os.pathsep}{path}"
+        try:
+            for i, (active, pin, trusted) in enumerate(((str(side), f"CLAUDE_CONFIG_DIR={side}", side / ".claude.json"),
+                                                        ("", "OMARCHY_AGENT_CLAUDE_HOME=", home / ".claude.json"))):
+                (home / "active-account").write_text(active)
+                trusted.unlink(missing_ok=True)
+                run(SRC / "bin/lane", repo, f"feat/account{i}", "claude:implementer", brief, run_dir / f"account{i}.result", main)
+                launch = json.loads((home / "terminal.json").read_bytes())
+                given = launch[launch.index("env"):launch.index("sh")]
+                assert pin in given and "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1" in given, given
+                assert json.loads(trusted.read_bytes())["projects"][str(repo.resolve())]["hasTrustDialogAccepted"], trusted
+        finally:
+            os.environ["PATH"] = path
+            for tool in switcher.iterdir():
+                tool.unlink()
         # the project's own role file wins over the plugin's, as it does for `claude --agent`
         own = repo / ".claude/agents/implementer.md"
         own.parent.mkdir(parents=True)
