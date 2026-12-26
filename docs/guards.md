@@ -80,7 +80,7 @@ Each shell call an agent makes may be a fresh shell, so an `export` from an earl
 
 ## Secrets in lane reports and diffs
 
-Agents must not print secret files or secret-looking env values (`AGENTS.md`, the agent files and the lane prompt say so): whatever a command prints lands in the agent's transcript. `lane-done` also scans the result file and the lane's new commits (added lines only) with a stdlib scanner in the style of gitleaks: private keys, AWS/GCP/GitHub/GitLab/npm/SendGrid/Slack/Stripe/OpenAI/Anthropic-style keys, JWTs, URIs with a password inline, and `*key/secret/token/password` assignments of a quoted literal (or an uppercase `NAME=value` line) that looks random; calls, lookups, identifiers and placeholders are not hits.
+Agents must not print secret files or secret-looking env values (`AGENTS.md` and the lane prompt say so): whatever a command prints lands in the agent's transcript. `lane-done` also scans the result file and the lane's new commits (added lines only) with a stdlib scanner in the style of gitleaks: private keys, AWS/GCP/GitHub/GitLab/npm/SendGrid/Slack/Stripe/OpenAI/Anthropic-style keys, JWTs, URIs with a password inline, and `*key/secret/token/password` assignments of a quoted literal (or an uppercase `NAME=value` line) that looks random; calls, lookups, identifiers and placeholders are not hits.
 
 A hit makes the DONE check say `FAIL: secret scan: … file:line rule`, never the value; `lonca:allow-secret` on a line skips it.
 

@@ -1149,6 +1149,10 @@ def marker_reader(base):
             assert out.returncode == 0, (text, out.stdout, out.stderr)
 
 
+# Nothing else gives a Codex or omp lane the global rules, so its prompt orders the read with no way to skip it.
+READ_RULES = "Read ~/lonca/AGENTS.md for the project rules. Read the brief at "
+
+
 def smoke(base):
     home = base / "home"
     stubs = base / "stubs"
@@ -1198,6 +1202,7 @@ def smoke(base):
     rec = json.loads(record.read_bytes())
     wt = Path(rec["worktree"])
     argv = json.loads((home / "terminal.json").read_bytes())
+    assert READ_RULES in argv[-1], argv[-1]
     assert argv[argv.index("--cwd") + 1] == str(wt)
     assert git(wt, "branch", "--show-current", env=env) == "smoke"
     assert Path(rec["temp"]).is_dir()
@@ -1424,7 +1429,7 @@ path.write_text(json.dumps(data))
         result = home / ".cache/ai-runs/fixture/run" / (branch.split("/")[-1] + ".result")
         run(SRC / "bin/lane", *flags, repo, branch, "omp:" + model, brief, result, main)
         argv = json.loads((home / "terminal.json").read_bytes())
-        assert '--extension "$HOME/lonca/config/omp-lane"' in argv[-1]
+        assert '--extension "$HOME/lonca/config/omp-lane"' in argv[-1] and READ_RULES in argv[-1], argv[-1]
         # Copilot lanes keep their helpers on Copilot, read lanes too, and both helpers are quoted as one model word
         assert ("--smol 'github-copilot/" in argv[-1]) == model.startswith("github-copilot/")
         assert ("--slow 'github-copilot/" in argv[-1]) == model.startswith("github-copilot/")

@@ -23,6 +23,8 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
       - name: Our skills match the format (vendored skills skipped)
         run: python3 .github/skills-check.py
+      - name: What each role loads at start stays within its budget
+        run: python3 .github/context-size.py
       - name: Changelog fragments of this repo are valid
         run: python3 bin/changelog-build --check
       - name: Changelog fragments build and guard
