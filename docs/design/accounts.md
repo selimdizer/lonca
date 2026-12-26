@@ -306,10 +306,17 @@ Both tools would move logins in and out of `~/.claude`, and each would undo what
 
 1. `lonca account add claude <name>` for a second account, with the private window.
 2. With a lead and a lane open: `lonca account use claude <name>`. Send a message in both; `/status` shows the new account in both.
-3. Pause a lane, switch, resume it. The account dialog must not appear. If it does, note its exact text.
+3. Pause a lane, switch, resume it. The account dialog must not appear.
+   Then make it appear once, to record its row and key. In a Herdr terminal, in a trusted folder:
+   1. `claude --setting-sources project,local`: leaves out `~/.claude/settings.json`, and with it the setting that turns the dialog off. Nothing has to be put back afterwards. Send "hi", then `/exit`; it prints the session id.
+   2. Switch the account, then `claude --setting-sources project,local --resume <id>` and send "hello".
+   3. When the dialog is there, press nothing. From another terminal: `hc read <terminal> > ~/account-dialog.txt`.
+   4. Press the number of the row "Continue, and don't ask again", without Enter. The message has to go out as the new account (`/status`).
+   5. If it did, the row goes into `ACCOUNT_ROW` in `bin/lonca_stops.py` as a pattern with the number as group 1: for `❯ 2. Continue, and don't ask again for ...` that is `r"(?:❯ ?)?(\d)\. Continue, and don['’]t ask again.*"`. If the number did nothing, or no dialog came, it stays `None` and Lonca presses nothing.
 4. Switch back. Neither account asks for a new sign-in, also not the next day, after a renewal.
 5. Pin a test project with a second sign-in of an account that is also in `~/.claude`. Use both for a day. Neither is signed out.
-6. Leave `account_auto_switch` at its default (on) and wait for a real limit. The log shows the stop, the switch and the continue.
+6. The hook. After updating `~/lonca`, run `/reload-plugins` in the open sessions; `/hooks` must list `StopFailure` with `limit-stop`. At a real limit, before `lonca account use`, `~/.local/state/lonca/limit-stops.json` must hold the session with `"by": "hook"` within seconds (`"scan"` means that only `lane-watch` found it). Then `use` another account: the session goes on by itself.
+7. Leave `account_auto_switch` at its default (on) and wait for a real limit. The log shows the stop, the switch and the continue.
 
 ## 9. Steps
 
@@ -322,7 +329,7 @@ Both tools would move logins in and out of `~/.claude`, and each would undo what
 | 5 | Pins for Claude: seats, sync, leads, lanes, resume, prompt hook | Projects tied to accounts |
 | 6 | Codex: homes, `use`, pins, resume at the limit | The same for Codex lanes |
 
-Live test steps 1 to 4 follow PR 3, step 5 follows PR 5, step 6 follows PR 4. Each PR updates the README.
+Live test steps 1 to 4 and 6 follow PR 3, step 5 follows PR 5, step 7 follows PR 4. Each PR updates the README.
 
 ## Where each part comes from
 

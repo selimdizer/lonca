@@ -74,7 +74,7 @@ ACCOUNT = """ This session belongs to another account
 
 
 class Home(accounts.Home):
-    def __init__(self, base, name):
+    def __init__(self, base, name, second=True):
         super().__init__(base, name)
         (self.home / "stubs/hc").write_text(HC)
         (self.home / "stubs/hc").chmod(0o755)
@@ -82,7 +82,8 @@ class Home(accounts.Home):
         (self.seat / "sessions").mkdir()
         self.processes, self.main, self.work = [], accounts.login("main"), accounts.login("work")
         self.sign_in(self.main)
-        self.add("work", self.work)
+        if second:
+            self.add("work", self.work)
         self.stops = self.home / ".local/state/lonca/limit-stops.json"
 
     def session(self, address, *entries, status="idle", screen="> ", env=None, **term):
@@ -96,6 +97,11 @@ class Home(accounts.Home):
         self.put(address, status=status, screen=screen, log=str(log), state="live", agent="claude-code", created_ms=7, cwd="/",
                  foreground={"pid": pid.pid}, **term)
         return log
+
+    def switch_session(self, address):
+        """`/clear`: the Claude in this terminal has another session, without a transcript yet."""
+        pid = json.loads((self.home / f"terms/{address}.json").read_text())["foreground"]["pid"]
+        (self.seat / f"sessions/{pid}.json").write_text(json.dumps({"pid": pid, "sessionId": "session-new"}))
 
     def put(self, address, **fields):
         file = self.home / f"terms/{address}.json"
@@ -163,7 +169,7 @@ def recording(h):
     h.hook("t1")
     writer.wait()
     stop = h.recorded()["session-t1"]
-    assert (stop["account"], stop["reset"], stop["window"], stop["terminal"]) == (["person-main", "org-main"], 1999999999, "five_hour", "t1"), stop
+    assert (stop["account"], stop["reset"], stop["window"], stop["terminal"], stop["by"]) == (["person-main", "org-main"], 1999999999, "five_hour", "t1", "hook"), stop
     h.stops.unlink()
 
     overload = said("assistant", "Server is temporarily limiting requests", isApiErrorMessage=True, error="rate_limit", apiErrorStatus=429)
@@ -273,6 +279,41 @@ def again(h):
     assert h.typed() == [["send", "t1", TEXT]]
 
 
+def moved_on(h):
+    """The terminal runs another session by now, and the scan could not tell: neither a key nor a text goes there."""
+    for address, screen, status in (("t1", "> ", "idle"), ("t2", MENU, "blocked")):
+        h.session(address, ASKED, limit(), screen=screen, status=status)
+        h.hook(address)
+        h.switch_session(address)
+    h.run("use", "claude", "work")
+    assert h.typed() == [] and {*h.recorded()} == {"session-t1", "session-t2"}, h.recorded()
+
+
+def pruning(h):
+    """What no scan settles goes a day after its reset time, and the file holds 200 stops at most."""
+    now = time.time()
+    old = lambda at, reset: {"at": at, "reset": reset, "window": "five_hour", "account": ["a", "b"], "tries": 0, "terminal": "t9", "by": "hook"}
+    h.session("t1", ASKED, limit(reset=int(now) - 90000))
+    h.stops.parent.mkdir(parents=True, exist_ok=True)
+    h.stops.write_text(json.dumps({"over": old(now - 99999, now - 86500), "resets": old(now - 9, now + 9), "just": old(now - 9999, now - 60), "none": old(now - 9, None)}))
+    h.hook("t1")
+    assert {*h.recorded()} == {"resets", "just", "none", "session-t1"}, h.recorded()
+    h.stops.write_text(json.dumps({f"s{n}": old(now - n, now + 9999) for n in range(300)}))
+    h.hook("t1")
+    left = h.recorded()
+    assert len(left) == 200 and "session-t1" in left and "s0" in left and "s299" not in left, len(left)
+
+
+def one_account(h):
+    """Nothing is recorded without a second account; `use` finds the stop once there is one."""
+    h.session("t1", ASKED, limit())
+    h.hook("t1")
+    assert not h.stops.exists() and json.loads(h.watch()) == [] and not h.stops.exists()
+    h.add("work", h.work)
+    h.run("use", "claude", "work")
+    assert h.typed() == [["send", "t1", TEXT]]
+
+
 def lanes(h):
     """A paused lane gets nothing; trouble in a lane goes to its lead."""
     def run(*args, cwd=h.home):
@@ -305,8 +346,8 @@ def lanes(h):
 def main(base):
     if sys.platform != "linux":
         return print("limit-stops: `lonca account` is for Linux so far")
-    for test in (recording, continuing, dialogs, again, lanes):
-        h = Home(base, test.__name__)
+    for test in (recording, continuing, dialogs, again, moved_on, pruning, one_account, lanes):
+        h = Home(base, test.__name__, second=test is not one_account)
         try:
             test(h)
         finally:

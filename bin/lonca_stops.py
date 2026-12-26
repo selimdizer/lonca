@@ -22,6 +22,7 @@ TEXT = "The usage limit stop is over. Continue what you were doing."
 TRIES = 2
 LATE = 60      # seconds after a switch in which a request of the old account can still fail
 SETTLE = 60    # seconds a typed message gets to show up in the transcript
+KEEP, MOST = 86400, 200   # seconds a stop stays after its reset time, and how many stay, when no scan can settle them
 WAIT = 5       # seconds for Claude to write its transcript, or to close a dialog
 MENU, MENU_ROW = "What do you want to do?", "Stop and wait for limit to reset"   # measured on 2.1.355
 ACCOUNT_CHOICE = re.compile(r"Continue, and don['’]t ask again")
@@ -97,13 +98,25 @@ def account_of(stop, stops):
     return seated
 
 
-def note(stops, session, stop, address):
+def several_accounts():
+    """Without a second account there is nothing to continue on, and nothing is recorded. macOS: `lonca account` is not there yet."""
+    return sys.platform == "linux" and (omarchy_owns() or ACCOUNTS.exists() and len(load()["accounts"]) > 1)
+
+
+def prune(stops, keep):
+    """Drop what is long over; a session in `keep` was seen at its stop just now. The day after the reset is for a session that still
+    waits: found anew after a switch, its stop would count for the wrong account."""
+    fresh = {s: stop for s, stop in stops.items() if s in keep or not stop["reset"] or stop["reset"] + KEEP > time.time()}
+    return dict(sorted(fresh.items(), key=lambda item: (item[0] in keep, item[1]["at"]))[-MOST:])
+
+
+def note(stops, session, stop, address, by):
     """Put a stop into `stops`. One that is there already keeps its account: it was found out when it happened."""
     old = stops.get(session, {})
     if old.get("at") != stop["at"]:
         account = account_of(stop, stops)
         stop = {**stop, "account": account, "tries": old.get("tries", 0) if old.get("account") == account else 0}
-        stops[session] = {**stop, "terminal": address}
+        stops[session] = {**stop, "terminal": address, "by": by}   # by: shows whether the hook works
     else:
         old["terminal"] = address
 
@@ -111,7 +124,7 @@ def note(stops, session, stop, address):
 def hook(event):
     """StopFailure: record the stop of this session. Claude writes its transcript a little later than it calls the hook."""
     address = os.environ.get("HC_TERMINAL_ID")
-    if sys.platform != "linux" or event.get("error") != "rate_limit" or not address:
+    if event.get("error") != "rate_limit" or not address or not several_accounts():
         return
     end = time.monotonic() + WAIT
     while True:
@@ -126,8 +139,8 @@ def hook(event):
     if stop := limit_stop(entry):
         with state_lock(STOPS):
             stops = read_state(STOPS)
-            note(stops, session, stop, address)
-            save(STOPS, stops)
+            note(stops, session, stop, address, "hook")
+            save(STOPS, prune(stops, {session}))
 
 
 def scan():
@@ -145,9 +158,9 @@ def scan():
     with state_lock(STOPS):
         stops = read_state(STOPS)
         for session, (stop, address) in found.items():
-            note(stops, session, stop, address)
+            note(stops, session, stop, address, "scan")
         # One the hook wrote while we looked stays.
-        stops = {s: stop for s, stop in stops.items() if s in found or stop["terminal"] in silent or stop != before.get(s)}
+        stops = prune({s: stop for s, stop in stops.items() if s in found or stop["terminal"] in silent or stop != before.get(s)}, found)
         if stops != before:
             save(STOPS, stops)
     return stops
@@ -274,9 +287,7 @@ def continue_stopped(blocking=True):
 def watch():
     """For lane-watch: stops the hook missed, sessions that need a second message, a switch made in Omarchy. Log lines; never raises."""
     try:
-        if sys.platform != "linux" or not (omarchy_owns() or ACCOUNTS.exists() and len(load()["accounts"]) > 1):
-            return []
-        return continue_stopped(blocking=False)
+        return continue_stopped(blocking=False) if several_accounts() else []
     except Exception as error:   # the rest of the lane-watch run goes on
         return [f"could not continue the sessions that stopped at a usage limit: {str(error) or type(error).__name__}"]
 
