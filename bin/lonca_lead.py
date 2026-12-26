@@ -123,8 +123,7 @@ def claude_account(program):
     if os.path.dirname(shutil.which(program) or "").endswith("/omarchy/agent-accounts/bin"):
         p = subprocess.run([helper, "claude"], stdout=subprocess.PIPE, text=True)
         if p.returncode:
-            sys.exit("lonca lead: cannot tell which Claude account is active (omarchy-agent-account-home failed); "
-                     "set CLAUDE_CONFIG_DIR or use lonca lead --new")
+            raise ValueError("cannot tell which Claude account is active (omarchy-agent-account-home failed)")
         home = p.stdout.rstrip("\n")
     if home:
         return Path(home), {"CLAUDE_CONFIG_DIR": home}
@@ -241,7 +240,10 @@ def lead(args):
         if args.start == "pick":
             resume = ["--resume"]
         elif args.start != "new":
-            home, account = claude_account(custom[0] if custom else "claude")
+            try:
+                home, account = claude_account(custom[0] if custom else "claude")
+            except ValueError as error:
+                sys.exit(f"lonca lead: {error}; set CLAUDE_CONFIG_DIR or use lonca lead --new")
             last = (args.resume, named_session(args.resume, root, home)) if args.resume else last_lead(root, home)
             pid = open_lead(None if args.resume else root, home, last and last[0])   # a named session may be a second lead, as with --new
             if pid and args.resume:

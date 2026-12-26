@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""bin/lane-trust writes a repo's folder trust into ~/.claude.json while Claude processes write that file. Everything runs in a throwaway HOME."""
+"""bin/lane-trust writes a repo's folder trust into the .claude.json of the account the lane runs on, while Claude processes write that file.
+Everything runs in a throwaway HOME."""
 import json
 import os
 import subprocess
@@ -35,6 +36,7 @@ for n in range(count):
 
 def main(home):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "LONCA", "GIT_"))}
+    env.pop("OMARCHY_AGENT_CLAUDE_HOME", None)
     env.update(HOME=str(home), LONCA_PLUGIN_LOCK_WAIT="1")
     file, lock = home / ".claude.json", home / ".claude.json.lock"
     command = lambda root: [sys.executable, SRC / "bin/lane-trust", root]
@@ -47,6 +49,15 @@ def main(home):
     r = trust("/repo")
     assert r.returncode == 0 and read() == {"projects": {"/repo": trusted}}, r.stderr
     assert file.stat().st_mode & 0o777 == 0o600 and names() == [".claude.json"], names()
+
+    # another account: Claude reads the file in that folder, and the lane is pinned to it
+    side = home / "side"
+    side.mkdir()
+    r = trust("/side", CLAUDE_CONFIG_DIR=str(side))
+    assert r.returncode == 0 and r.stdout == f"CLAUDE_CONFIG_DIR={side}\n", (r.stdout, r.stderr)
+    assert json.loads((side / ".claude.json").read_text()) == {"projects": {"/side": trusted}} and "/side" not in read()["projects"]
+    (side / ".claude.json").unlink()
+    side.rmdir()
 
     # the rest of the file stays, a cut-off emoji in a prompt too, and so does its mode
     file.write_text('{"note": "\\ud83d", "projects": {"/repo": {"history": ["é"]}}}')
@@ -90,7 +101,7 @@ def main(home):
     writers = [subprocess.Popen([sys.executable, "-c", CLAUDE, file, f"c{i}", "40"]) for i in range(3)]
     lanes = []
     for batch in range(5):
-        started = [subprocess.Popen(command(f"/r{batch}-{i}"), env={**env, "LONCA_PLUGIN_LOCK_WAIT": "30"}, stderr=subprocess.PIPE, text=True) for i in range(4)]
+        started = [subprocess.Popen(command(f"/r{batch}-{i}"), env={**env, "LONCA_PLUGIN_LOCK_WAIT": "30"}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for i in range(4)]
         lanes += [(p, p.communicate(timeout=60)[1]) for p in started]
     assert not any(w.wait(timeout=60) for w in writers)
     assert not any(p.returncode for p, _ in lanes), [error for _, error in lanes]

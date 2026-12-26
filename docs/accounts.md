@@ -16,10 +16,15 @@ lonca account forget <name>           drop an account that can no longer sign in
 - `add` prints a sign-in address. Open it in a private window, because your normal browser would reuse the account it is signed in to.
   With the name of an account you have, it signs in to that account again, for example after the sign-in expired.
 - One person in two organisations has two accounts. One account has one name.
-- After `use`, a session that stopped at a usage limit goes on when you type "continue". If it shows a menu, press `Esc` first.
-  Sessions with an API key, `CLAUDE_CODE_OAUTH_TOKEN` or their own `CLAUDE_CONFIG_DIR` keep the account they have.
+- After `use`, leads and lanes in Herdr terminals that stopped at a usage limit go on by themselves: Lonca types "The usage limit stop is over.
+  Continue what you were doing." into each. It does that at most twice per stop, then tells the lane's lead; `lane-watch` looks again
+  every 10 minutes and logs what it did in `~/.cache/ai-runs/setup/lane-watch.log`. Paused lanes and sessions that wait on a permission prompt get
+  nothing. In a terminal outside Herdr type "continue" yourself; if it shows a menu, press `Esc` first.
+- Lonca presses a key in one dialog: `Esc` in the usage-limit menu, never Enter or a number. In Claude's "This session belongs to another
+  account" dialog it presses nothing yet and tells you: choose "Continue, and don't ask again" there.
+- Sessions with an API key, `CLAUDE_CODE_OAUTH_TOKEN` or their own `CLAUDE_CONFIG_DIR` keep the account they have.
 - `add` turns Claude's "This session belongs to another account" dialog off for all your projects (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`
-  in `~/.claude/settings.json`). Restart open leads once for it to count.
+  in `~/.claude/settings.json`). Restart open leads once for it to count; lanes get it at every start.
 - With the second account, `add` also writes `account_auto_switch = true` to `~/.config/lonca/config.toml`. The automatic switch at a usage
   limit that it controls is not in this version yet; `false` keeps it off when it comes.
 - Waiting logins are in `~/.local/state/lonca/accounts/`, readable only by you. A login is moved, never copied, because Claude's refresh

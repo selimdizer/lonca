@@ -58,10 +58,12 @@ jobs:
         run: python3 .github/project-jobs.py
       - name: Claude plugin records of gone folders (prune, lock, backup)
         run: python3 .github/plugin-records.py
-      - name: Folder trust in ~/.claude.json (Claude's lock, concurrent writers, stale temporary files)
+      - name: Folder trust in the lane's account (Claude's lock, concurrent writers, stale temporary files)
         run: python3 .github/lane-trust.py
       - name: lonca account (moves of invented logins, locks, a kill before every disk change, Omarchy's accounts)
         run: python3 .github/accounts.py
+      - name: Sessions that stopped at a usage limit (StopFailure hook, going on after a switch, the two dialogs; fake hc)
+        run: python3 .github/limit-stops.py
       - name: Lane DONE check (lane-done, fix rounds, ack)
         run: python3 .github/lane-done.py
       - name: Stuck lanes (blocked status, session-log limit errors per harness, PR state, repeated NEEDS_WORK)
@@ -306,6 +308,7 @@ jobs:
           python3 .github/plugin-records.py
           python3 .github/lane-trust.py
           python3 .github/accounts.py
+          python3 .github/limit-stops.py
           python3 .github/lead-start.py
           python3 .github/tasks.py
           python3 .github/pages.py

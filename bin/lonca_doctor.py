@@ -597,8 +597,11 @@ def lead_permissions_check():
         info(f"{SETTING}: {'on (leads run every command without asking)' if skip_setting() else 'off (leads ask)'}")
     except (OSError, ValueError) as error:
         fail(str(error), "by hand: correct it; `lonca lead` refuses to start until then")
-    for session, folder in plain_sessions(claude_account("claude")[0]):
-        info(f"{folder}: {not_lead(session)}")
+    try:
+        for session, folder in plain_sessions(claude_account("claude")[0]):
+            info(f"{folder}: {not_lead(session)}")
+    except (OSError, ValueError) as error:
+        info(f"open sessions without the lead agent not checked: {error}")
 
 
 def old_logins_check():
