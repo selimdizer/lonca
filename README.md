@@ -165,7 +165,8 @@ When the agents run on another computer, set `page_viewer` so that `open` shows 
 ### A drawing canvas for you and the agents
 
 A local [Excalidraw](https://excalidraw.com) canvas that agents draw on and that you edit in the browser at the same time. It is
-opt-in per project, needs Node.js 20 or newer, and nothing leaves your machine.
+opt-in per project, needs Node.js 20 or newer, and nothing leaves your machine. Lanes need no setup: each one draws on a canvas of its
+own.
 
 ```sh
 lonca excalidraw enable        # in the project folder; the lead or owner. disable turns it off and keeps the drawings

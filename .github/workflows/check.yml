@@ -48,6 +48,8 @@ jobs:
         run: python3 .github/lead-start.py
       - name: lonca excalidraw (pinned install, one canvas per project, refused origins, save, undo)
         run: python3 .github/excalidraw.py
+      - name: lonca excalidraw in lanes (own canvas each, one install, saved into the worktree, ends with the lane)
+        run: python3 .github/excalidraw-lanes.py
       - name: Survey fixes (card slug, memory group, rmtemp, lane memory cap)
         run: python3 .github/small-fixes.py
       - name: Project job boundaries
@@ -309,6 +311,7 @@ jobs:
           python3 .github/task-status.py
           python3 .github/gh-wait.py
           python3 .github/excalidraw.py
+          python3 .github/excalidraw-lanes.py
       - name: lonca doctor
         run: python3 .github/doctor.py
       - name: Shims, merge gate and terminal messaging
