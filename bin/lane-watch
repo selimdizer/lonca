@@ -49,7 +49,7 @@ from lonca_plugins import forget as forget_plugins
 from lonca_registry import (framed, STATE, key, save, read_state, state_lock, registered, records, lane_worktree, remove_lane_containers, release_temp, remove_pushed_worktree,
                             in_use_paths, path_in_use, lane_paused,
                             lane_work, hc_call, hc_term, hc_terminals, stale_shells, worktree_removal_reason,
-                            lane_watch_path, legacy_lane_resources, timeout_from_env, read_worktree, watch_log as log, WORKTREE_ROOT)
+                            lane_watch_path, legacy_lane_resources, timeout_from_env, read_worktree, watch_log, WORKTREE_ROOT)
 
 DRY = "--dry-run" in sys.argv
 IDLE_MIN = 30
@@ -567,6 +567,10 @@ def follow_tasks(rec):
         state = read_state(path)
         if all(state.get(k) == rec.get(k) for k in ("closed", "task_settled", "resuming_at", "resumed_at")):   # not resumed meanwhile
             save(path, {**state, "task_settled": settled})
+
+
+def log(lines):
+    watch_log(lines)
 
 
 def report_unwatched(rec):
