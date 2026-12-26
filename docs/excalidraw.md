@@ -1,8 +1,8 @@
 # A drawing canvas for you and the agents
 
-[← README](../README.md) · `lonca excalidraw`: a local Excalidraw canvas per project.
+[← README](../README.md) · `lonca excalidraw`: a local Excalidraw canvas per project, and one for each lane.
 
-Opt-in per project: a local [Excalidraw](https://excalidraw.com) canvas that agents draw on and check with screenshots, and that you edit in the browser at the same time. It runs [`mcp-excalidraw-server`](https://github.com/yctimlin/mcp_excalidraw) (MIT) 2.2.0, with every dependency pinned by hash in `config/excalidraw/package-lock.json`. It needs Node.js 20 or newer.
+Opt-in per project, ready by itself in every [lane](#in-a-lane): a local [Excalidraw](https://excalidraw.com) canvas that agents draw on and check with screenshots, and that you edit in the browser at the same time. It runs [`mcp-excalidraw-server`](https://github.com/yctimlin/mcp_excalidraw) (MIT) 2.2.0, with every dependency pinned by hash in `config/excalidraw/package-lock.json`. It needs Node.js 20 or newer.
 
 ```sh
 lonca excalidraw enable        # in the project folder; the lead or owner. disable turns it off and keeps the drawings
@@ -10,6 +10,28 @@ lonca excalidraw open          # starts the canvas and prints its address, with 
 lonca excalidraw save flow     # docs/diagrams/flow.excalidraw to edit later, flow.svg for GitHub
 lonca excalidraw help          # the drawing commands agents use
 ```
+
+## In a lane
+
+A lane draws without a setup step: its first drawing command (`open`, `add`, `save`, ...) installs the package if it is missing and starts a
+canvas of the lane's own, so several lanes can draw at the same time.
+
+- It has its own port, key and data folder in the lane's temp folder. The project's canvas and other lanes' canvases are not touched, and
+  the project needs no `enable`.
+- `save flow` writes `docs/diagrams/flow.excalidraw` and `.svg` into the lane's worktree, for its PR. `render` needs no canvas.
+- It stops when the lane ends, is paused, or its terminal closes after DONE. Its data goes with the temp folder; saved files stay. The drawing
+  of a paused lane is back after `lane --resume`.
+- Without Node.js 20 or newer the command says so in one line and fails; the rest of the lane does not need it.
+- You open any running lane's canvas from your own terminal. An agent's session opens those it started and those of its own project, told by
+  the terminal it runs in and not by the current folder:
+
+```sh
+lonca excalidraw open --lane shop-feat-cart   # the lane's name as `lanes` shows it
+```
+
+A lane is refused `--lane`. Like the other lane guards this stops mistakes: every lane runs as your user and could read another's files.
+
+## How it works
 
 - **Per project.** Each project has its own port and data folder (`<project root>/.lonca/excalidraw/`), and a command refuses a port that
   another project's canvas holds. `enable` adds an `excalidraw` skill for the project's Claude and Codex sessions; it adds no MCP server,

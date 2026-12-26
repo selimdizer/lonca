@@ -404,7 +404,7 @@ def forget_activity(root):
     directory = STATE / "activity" / key(root)
     if directory.resolve() != directory:
         raise ValueError(f"refusing symlink: {directory}")
-    for kind in ("lane", "temp", "watch"):   # not "backup": the nightly job removes the copies later, and only what a receipt names
+    for kind in ("lane", "temp", "watch", "run"):   # not "backup": the nightly job removes the copies later, and only what a receipt names
         subdir = directory / kind
         if not subdir.is_dir() or subdir.is_symlink():
             continue
@@ -920,12 +920,28 @@ def path_busy(path, proc=Path("/proc")):
     return busy_reason(path, proc) is not None
 
 
+def stop_lane_canvas(rec):
+    """Stop the drawing canvas of a lane that ends (`lonca excalidraw`), by the pid it signed. Returns log lines."""
+    import lonca_excalidraw as canvas   # here: this file also runs under `python3 -I`, which cannot import its neighbours
+    root = Path(rec["temp"])
+    try:
+        port = canvas.stored_port(root)
+        if not port or not canvas.holder(root, port):   # another program that took the port is not the lane's
+            return []
+    except (OSError, ValueError):
+        return []
+    problem = canvas.stop(root)
+    return [f"could not stop the canvas of lane {rec['name']}: {problem}" if problem else f"stopped the canvas of lane {rec['name']}"]
+
+
 def release_temp(rec, dry=False):
     """Remove an ended lane's own temp folder: only the recorded one (identity and owner token), never across a mount, and only when
     no process of any kind uses it (unknown counts as used). Returns log lines."""
     root, temp = Path(rec["project"]), Path(rec["temp"])
     if not temp.name.startswith("lane-") or temp not in resources(root, "temp"):
         return []
+    if not dry:
+        stop_lane_canvas(rec)   # it runs in this folder; one that stays makes the folder busy
     if reason := busy_reason(temp):
         return [f"kept temp {temp}: {reason}"]
     mounted = mount_points()
@@ -964,8 +980,8 @@ def remove_pushed_worktree(rec, dry=False):
 
 
 def stop_lane_terminal(name, rec, wait_s, term=None, *, stop_scope=True):
-    """Stop a lane's agent: its own systemd scope (holds everything it started), the hc terminals it started and its own
-    terminal; waits up to wait_s for each stop to land. Returns what could not be stopped (empty: all stopped). Shared by
+    """Stop a lane's agent: its own systemd scope (holds everything it started), the hc terminals it started, its own
+    terminal and its drawing canvas; waits up to wait_s for each stop to land. Returns what could not be stopped (empty: all stopped). Shared by
     `lane --close` and `lane --pause`."""
     def hc(*a):
         code = hc_call(*a)[0]
@@ -1019,14 +1035,16 @@ def stop_lane_terminal(name, rec, wait_s, term=None, *, stop_scope=True):
                 bad.append(f"terminal {name} or its terminals still run or hc did not answer, {wait_s:g}s after the stop")
             elif seen and hc("rm", name):
                 bad.append(f"could not remove terminal {name}")
-    return bad
+    # After the terminal: its agent could start the canvas again.
+    return bad + [line for line in stop_lane_canvas(rec) if line.startswith("could not")]
 
 
-def remove_check_copies(lane, project, dry=False):
+def remove_check_copies(lane, project, dry=False, recs=None):
     """Remove the checkers' detached worktrees (`lane --check`) of a lane that ends, each only while no process uses it
-    (unknown counts as used), of that lane of that project, with the temp folder of its record. Returns log lines."""
+    (unknown counts as used), of that lane of that project, with the temp folder of its record. Returns log lines.
+    A caller with many lanes passes the records to look at (`recs`), so that they are not all read again for each lane."""
     out = []
-    for _, rec in records(registered()):
+    for rec in (rec for _, rec in records(registered())) if recs is None else recs:
         if rec.get("check_of") != lane or rec["project"] != project:
             continue
         wt = read_worktree(rec)
@@ -1409,6 +1427,7 @@ def lane_work(rec, fg_pid, shell_tools=True):
     that are not shells; work comes from the shell it runs tool commands in (shell_tools, e.g. Claude's bash), so
     a shell child of the agent is not work by itself, whatever its descendants run. An agent that runs tool commands as direct
     children (omp) cannot be told apart that way: there, direct children that started with the agent are helpers.
+    Nor is the lane's drawing canvas (`lonca excalidraw`): it waits for the next command and stops with the lane.
     Hc terminals the lane started are the caller's to add (they need hc).
     shortcut: `systemd-run --user` units (with or without --scope) live outside the lane's scope and carry no marker, so they
     are not seen, and neither is a job a tool shell exec'd into directly (`bash -c 'one command'`); when a lane relies on
@@ -1420,7 +1439,8 @@ def lane_work(rec, fg_pid, shell_tools=True):
     marks = [b"\0" + os.fsencode(f"LONCA_LANE_ID={run_id}") + b"\0"] if run_id else []
     if not run_id or not rec.get("lane_id"):
         marks.append(b"\0" + os.fsencode(f"LONCA_LANE_ENV={rec['temp']}/lane.env") + b"\0")
-    pids = set()
+    canvas_mark = b"\0" + os.fsencode(f"LONCA_CANVAS_KEY_FILE={rec['temp']}/")
+    pids, canvas = set(), set()
     try:   # a shared unit such as Herdr's own is not the lane's
         if scope := lane_scope(fg_pid):
             pids |= {int(x) for x in (scope / "cgroup.procs").read_text().split()}
@@ -1432,10 +1452,12 @@ def lane_work(rec, fg_pid, shell_tools=True):
                 environ = b"\0" + (p / "environ").read_bytes() + b"\0"
                 if any(mark in environ for mark in marks):
                     pids.add(int(p.name))
+                if canvas_mark in environ:
+                    canvas.add(int(p.name))
         except OSError:
             pass   # gone meanwhile, or not ours to read
     info, brokers = {}, set()   # pid -> (ppid, start tick, program name); omp's broker daemons
-    for pid in pids - {fg_pid}:
+    for pid in pids - canvas - {fg_pid}:
         try:
             rest = (proc / str(pid) / "stat").read_text(errors="replace").rpartition(")")[2].split()
             argv = (proc / str(pid) / "cmdline").read_bytes().split(b"\0")

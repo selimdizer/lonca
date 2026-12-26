@@ -1,10 +1,13 @@
-"""`lonca excalidraw`: a drawing canvas for one project, shared by its agents and the owner.
+"""`lonca excalidraw`: a drawing canvas for one project, shared by its agents and the owner, and one for each lane.
 
-It runs the pinned mcp-excalidraw-server (config/excalidraw) with one port and one data folder per project. `enable` and
-`disable` are in bin/lonca, which owns the project's files; everything here runs in the project's own state."""
+It runs the pinned mcp-excalidraw-server (config/excalidraw) with one port and one data folder per canvas. `enable` and
+`disable` are in bin/lonca, which owns the project's files; everything here runs in the canvas's own state, below its `root`:
+the project's folder, or the lane's temp folder. A lane's canvas starts by itself and ends with the lane (stop_lane_canvas in lonca_registry)."""
+import fcntl
 import hashlib
 import hmac
 import http.client
+import json
 import os
 import re
 import secrets
@@ -29,6 +32,9 @@ USAGE = """usage: lonca excalidraw <command>
   open               start the canvas if needed and print its address, also for a browser on another computer
   save <name>        write docs/diagrams/<name>.excalidraw and .svg (a name with a / is a path of your own)
   stop               stop the canvas; the drawing stays and is back at the next start
+  open --lane <name> print the address of a running lane's canvas (lead or owner)
+
+In a lane every command works on the lane's own canvas, which starts by itself and ends with the lane: no enable.
 
 Every other command goes to the pinned tool: add, apply, get, query, update, delete, selection, describe, screenshot,
 render, export, import, mermaid, snapshot, arrange, clear, status, help [command]. `share` (an upload) is off."""
@@ -41,6 +47,14 @@ def installed():
 
 
 def install():
+    """Install the pinned package once: another process that needs it at the same time waits for this one."""
+    from lonca_registry import STATE as LOCKS, state_lock
+    if not installed().is_dir():
+        with state_lock(LOCKS / "excalidraw-install"):
+            install_locked()
+
+
+def install_locked():
     dest = installed()
     if dest.is_dir():
         return
@@ -53,11 +67,7 @@ def install():
             shutil.copyfile(CONFIG / name, work / name)
         print("installing the pinned canvas (about 70 MB, shared by the projects that enable it) ...", file=sys.stderr)
         subprocess.run(["npm", "ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"], cwd=work, check=True, stdout=sys.stderr)
-        try:
-            work.rename(dest)
-        except OSError:
-            if not dest.is_dir():   # else another enable finished first
-                raise
+        work.rename(dest)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for old in dest.parent.iterdir():   # other versions and broken-off installs; a canvas still running from one restarts at its next command
@@ -150,8 +160,15 @@ def free(port):
     return True
 
 
+def taken_ports(root):
+    """The ports of every project's and lane's canvas but the one at `root`, also of those that are stopped."""
+    from lonca_registry import registered, resources
+    projects = registered([])
+    return stored_ports(r for r in [*projects, *(temp for p in projects for temp in resources(p, "temp"))] if r != root)
+
+
 def choose_port(root, taken):
-    """Keep the project's port unless another program holds it or it is in `taken`, the ports of the other projects.
+    """Keep the canvas's port unless another program holds it or it is in `taken`, the ports of the other canvases.
     A new one is below the ports systems hand out by themselves. The caller holds the registry lock until it is stored."""
     port = stored_port(root)
     if port and port not in taken and holder(root, port) != ():
@@ -172,6 +189,7 @@ def project_root():
 
 
 def canvas_env(root, port):
+    from lonca_registry import in_lane
     env = dict(os.environ)
     env.update(
         EXPRESS_SERVER_URL=f"http://127.0.0.1:{port}",   # the server it starts binds this address
@@ -183,6 +201,8 @@ def canvas_env(root, port):
         NODE_OPTIONS=f"--import={(CONFIG / 'guard.mjs').as_uri()}")
     for name in ("EXCALIDRAW_NO_AUTOSTART", "ENABLE_CANVAS_SYNC"):
         env.pop(name, None)
+    if in_lane():   # only start_in_lane may start a server: the tool's own start would hand it this environment and folder
+        env["EXCALIDRAW_NO_AUTOSTART"] = "1"
     return env
 
 
@@ -200,10 +220,10 @@ def foreign(port):
     return f"another program{pid} holds port {port} and is not this project's canvas"
 
 
-def run(root, port, *args, **options):
+def run(root, port, *args, env=None, **options):
     """The pinned tool. Its guard ends it with REFUSED before it sends anything to a program that is not the canvas."""
     tool = installed() / "node_modules/mcp-excalidraw-server/dist/bin.js"
-    code = subprocess.run(["node", tool, *args], env=canvas_env(root, port), **options).returncode
+    code = subprocess.run(["node", tool, *args], env=env or canvas_env(root, port), **options).returncode
     if code == REFUSED:
         refuse(port)
     if code:
@@ -211,7 +231,9 @@ def run(root, port, *args, **options):
 
 
 def refuse(port):
-    sys.exit(f"lonca excalidraw: {foreign(port)}; nothing was sent to it. The lead or owner runs `lonca excalidraw enable` for a new port")
+    from lonca_registry import in_lane
+    sys.exit(f"lonca excalidraw: {foreign(port)}; nothing was sent to it. "
+             + ("Run the command again for a new port" if in_lane() else "The lead or owner runs `lonca excalidraw enable` for a new port"))
 
 
 def stop(root):
@@ -246,7 +268,110 @@ def forget(root):
             (folder / name).unlink(missing_ok=True)
 
 
+def lane_record():
+    """The registered record of the lane this runs in: its temp folder holds the canvas, its worktree gets the saved files."""
+    from lonca_registry import lane_above, records, registered
+    # The process above us goes first, as in own_lane(): a command can change its own variable.
+    env_file = lane_above(marked=lambda name: name == "LONCA_LANE_ENV") or os.environ.get("LONCA_LANE_ENV", "")
+    rec = next((r for _, r in records(registered([])) if r["temp"] == os.path.dirname(env_file)), None)
+    if not rec:
+        raise ValueError(f"no lane registered under {Path.home()} has the env file {env_file or '(LONCA_LANE_ENV is not set)'}, so it has no canvas; "
+                         "`lonca excalidraw render` works without one")
+    return rec
+
+
+def ready_in_lane():
+    """The package, and a Node that runs it: a lane has no `enable` that checked them."""
+    try:
+        found = subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        found = ""
+    major = re.match(r"v(\d+)", found)
+    if not major or int(major[1]) < 20:
+        sys.exit(f"lonca excalidraw: the canvas needs Node.js 20 or newer ({found or 'none'} found); go on without a drawing and say so in your report")
+    install()
+
+
+def make_key(root):
+    folder = state_folder(root)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not (folder / "key").exists():
+        store(folder / "key", secrets.token_hex(32))
+
+
+def store(path, text):
+    fd, new = tempfile.mkstemp(dir=path.parent)   # mode 600
+    with os.fdopen(fd, "w") as out:
+        out.write(text)
+    os.replace(new, path)
+
+
+def start_in_lane(root):
+    """Start the canvas of the lane with the temp folder `root` unless it runs."""
+    from lonca_registry import REGISTRY
+    port = stored_port(root)
+    found = holder(root, port) if port else None
+    if found and found[1] == version():
+        return
+    if found and (problem := stop(root)):   # started before a Lonca update
+        sys.exit(f"lonca excalidraw: {problem}")
+    fd = os.open(REGISTRY, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)   # as `enable`: nobody else chooses a port meanwhile
+        make_key(root)
+        port = choose_port(root, taken_ports(root))
+        store(state_folder(root) / "port", f"{port}\n")
+    finally:
+        os.close(fd)
+    # The server lives on after this command. It gets neither the lane's variables (they may hold secrets) nor its working folder,
+    # which would keep the worktree in use.
+    env = {k: v for k, v in canvas_env(root, port).items() if k in ("HOME", "PATH", "LANG", "LONCA_LANE", "LONCA_LANE_ID", "EXPRESS_SERVER_URL",
+           "EXCALIDRAW_DATA_DIR", "LOG_FILE_PATH", "NODE_OPTIONS") or k.startswith("LONCA_CANVAS_")}
+    env["XDG_STATE_HOME"] = str(state_folder(root))   # its pid file
+    run(root, port, "start", env=env, cwd=root, stdout=subprocess.DEVNULL)
+
+
+def leads_lane(rec):
+    """Whether the agent session this runs in started the lane or belongs to its project. Its terminal says so, not the folder of the
+    command: an agent can run one anywhere."""
+    me = os.environ.get("HC_TERMINAL_ID")
+    if not me:
+        return False
+    if me == rec.get("lead"):
+        return True
+    p = subprocess.run([SRC / "bin/leads", "--json"], stdout=subprocess.PIPE, text=True)
+    return p.returncode == 0 and any(s["address"] == me and s["root"] == rec["project"] for s in json.loads(p.stdout))
+
+
+def open_lane(argv):
+    from lonca_registry import find_lane, in_agent, in_lane
+    if in_lane():
+        sys.exit("lonca excalidraw open: --lane is for the owner or lead; a lane opens its own canvas without it")
+    if len(argv) != 3 or argv[1] != "--lane":
+        sys.exit("usage: lonca excalidraw open --lane <name>")
+    rec = find_lane(argv[2], "lonca excalidraw open")
+    if in_agent() and not leads_lane(rec):
+        sys.exit(f"lonca excalidraw open: lane {rec['name']} belongs to another project than this agent's terminal, or that cannot be told; "
+                 "its lead opens it, or the owner in a terminal of their own")
+    root = Path(rec["temp"])
+    port = stored_port(root)
+    found = holder(root, port) if port else None
+    if not found:
+        sys.exit(f"lonca excalidraw open: no canvas is running in lane {rec['name']}; the lane's next drawing command starts it")
+    show_address(root, port, found)
+
+
+def show_address(root, port, found):
+    query = "/?token=" + sign(root, f"pass:{found[2]}")
+    print(f"http://127.0.0.1:{port}{query}\n\n"
+          f"The token lets a browser in until the canvas stops (each start makes a new one) and is as good as a password: do not put this address in a file, a PR or a chat with others.\n"
+          f"From a browser on another computer, run one of these; never open the port itself:\n"
+          f"  there: ssh -N -L {port}:127.0.0.1:{port} {socket.gethostname()}      then open the address above\n"
+          f"  here:  tailscale serve --bg --https={port} http://127.0.0.1:{port}      then open the https address it prints, with {query[:8]}... from above")
+
+
 def main(argv):
+    from lonca_registry import in_lane
     action = argv[0] if argv else "help"
     if action in ("help", "--help", "-h") and len(argv) < 2:
         return print(USAGE)
@@ -255,7 +380,27 @@ def main(argv):
                  if action == "share" else "`lonca excalidraw enable` adds the project's skill"))
     if any(a == "--url" or a.startswith("--url=") for a in argv):
         sys.exit("lonca excalidraw: --url is off: a project has one canvas")
-    root = project_root()
+    if action == "open" and any(a.startswith("--lane") for a in argv):
+        return open_lane(argv)
+    lane = None
+    if in_lane():
+        if action in ("render", "help"):   # no server, so no canvas; the guard still keeps the tool from calling anything
+            ready_in_lane()
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                make_key(root)
+                return run(root, 1, *argv)
+        lane = lane_record()
+        root = Path(lane["temp"])
+        if action not in ("stop", "status"):
+            ready_in_lane()
+            start_in_lane(root)
+            if action == "start":   # the tool's `start` ignores EXCALIDRAW_NO_AUTOSTART
+                return
+        elif not stored_port(root):
+            return print("no canvas has run in this lane; the first drawing command starts it")
+    else:
+        root = project_root()
     port = stored_port(root)
     if not port:
         sys.exit(f"lonca excalidraw: not enabled for {root}; the lead or owner runs: lonca excalidraw enable")
@@ -270,23 +415,22 @@ def main(argv):
     if found and found[1] != version() and (problem := stop(root)):   # started before a Lonca update: the next line starts the new one
         sys.exit(f"lonca excalidraw: {problem}")
     if action == "open":
-        run(root, port, "start", stdout=subprocess.DEVNULL)
+        if not lane:   # a lane's runs since start_in_lane
+            run(root, port, "start", stdout=subprocess.DEVNULL)
         found = holder(root, port)
         if not found:   # the browser sends the token to whatever answers there
             refuse(port)
-        query = "/?token=" + sign(root, f"pass:{found[2]}")
-        print(f"http://127.0.0.1:{port}{query}\n\n"
-              f"The token lets a browser in until the canvas stops (each start makes a new one) and is as good as a password: do not put this address in a file, a PR or a chat with others.\n"
-              f"From a browser on another computer, run one of these; never open the port itself:\n"
-              f"  there: ssh -N -L {port}:127.0.0.1:{port} {socket.gethostname()}      then open the address above\n"
-              f"  here:  tailscale serve --bg --https={port} http://127.0.0.1:{port}      then open the https address it prints, with {query[:8]}... from above")
-        return
+        return show_address(root, port, found)
     if action == "save":
         if len(argv) != 2:
             sys.exit("usage: lonca excalidraw save <name>")
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        if lane:
+            top = lane["worktree"]
+        else:
+            git = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+            top = git.stdout.strip() if git.returncode == 0 else "."
         name = argv[1][:-len(".excalidraw")] if argv[1].endswith(".excalidraw") else argv[1]
-        base = Path(name) if "/" in name else Path(top.stdout.strip() if top.returncode == 0 else ".") / FOLDER / name
+        base = Path(name) if "/" in name else Path(top) / FOLDER / name
         base.parent.mkdir(parents=True, exist_ok=True)
         scene, image = f"{base}.excalidraw", f"{base}.svg"
         run(root, port, "export", "--out", scene, stdout=subprocess.DEVNULL)

@@ -123,7 +123,7 @@ export function overview(sources, terminals, w, now = Date.now() / 1000) {
       for (const r of p.ready) waits.push({ kind: "ready", key: `${key}:pr${r.pr}`, title: w.readyPr(r.pr), detail: `${name} · ${r.lane}`, open: report(r.report, r.lane) });
       for (const t of p.tasks) if (t.status === "waiting") waits.push({ kind: "task", key: `${key}:${t.id}`, title: t.title, detail: [t.id, t.note].filter(Boolean).join(" · "), open: lead });
       if (leads.length || p.lanes.length) groups.push({
-        key, name, machine: where, leads,
+        key, name, machine: where, leads, first: p.lanes.length > 0 || p.questions.length > 0,
         lanes: p.lanes.map(l => ({
           key: `${key}:${l.name}`, name: l.name, title: l.title, model: l.model,
           chip: chip(w, laneState(l, machine, terminals), l, p.ready.some(r => r.lane === l.name), now),
@@ -151,6 +151,7 @@ export function overview(sources, terminals, w, now = Date.now() / 1000) {
     problems.push(...data.problems);
   }
   problems.push(...sources.map(s => s.error).filter(Boolean));
+  groups.sort((a, b) => b.first - a.first);
   const order = ["question", "ready", "task"];
   waits.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
   digest.sort((a, b) => b.urgent - a.urgent || (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));

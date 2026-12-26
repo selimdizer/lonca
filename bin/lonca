@@ -558,9 +558,7 @@ class Project:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not (folder / "key").exists():
             atomic(folder / "key", os.urandom(32).hex().encode())
-        from lonca_registry import registered
-        taken = canvas.stored_ports(root for root in registered() if root != self.root)
-        port = canvas.choose_port(self.root, taken)
+        port = canvas.choose_port(self.root, canvas.taken_ports(self.root))
         # nothing would find it on its old port, and two canvases cannot share the drawings
         if port != canvas.stored_port(self.root) and (problem := canvas.stop(self.root)):
             print(f"warning: {problem}; this project's canvas moves to port {port}")
@@ -1509,7 +1507,7 @@ def excalidraw(argv):
         return canvas.main(argv)
     from lonca_registry import in_lane
     if in_lane():
-        sys.exit(f"lonca excalidraw {argv[0]}: ask your lead: it changes the project's setup")
+        sys.exit(f"lonca excalidraw {argv[0]}: ask your lead: it changes the project's setup; a lane needs no enable, its drawing commands start a canvas of its own")
     root = canvas.project_root()
     if argv == ["disable"] and (problem := canvas.stop(root)):
         print(f"warning: {problem}")
