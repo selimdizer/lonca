@@ -144,12 +144,12 @@ export default class Lonca extends View {
         .child(h_flex().flex_none().gap(4).items_center().text_size(11).text_color(t.muted)
           .children(group.leads.length ? group.leads.map(lead) : [w.noLead])
           .when(group.lanes.length > 0, el => el.child(`· ${w.laneCount(group.lanes.length)}`))))
-      .children(group.lanes.map(l => this.link(h_flex().id(`lane-${l.key}`).h(30).px(8).gap(7).items_center().rounded(7).hover(s => s.bg(t.hover)), l.open)
+      .children(group.lanes.map(l => this.link(h_flex().id(`lane-${l.key}`).min_h(30).px(8).py(4).gap(7).items_center().rounded(7).hover(s => s.bg(t.hover)), l.open)
         .tooltip([l.name, l.title, l.model, l.chip.why].filter(Boolean).join(" · "))
         .child(this.dot(t, l.chip.tone))
-        .child(h_flex().flex_1().min_w(0).gap(6).items_center()
-          .child(div().min_w(0).truncate().text_color(t.foreground).child(l.title ? `${l.name} · ${l.title}` : l.name))
-          .child(div().flex_none().text_size(11).text_color(t.muted).child(l.model)))
+        .child(v_flex().flex_1().min_w(0)
+          .child(div().text_color(t.foreground).child(l.name))
+          .child(div().text_size(11).text_color(t.muted).truncate().child([l.model, l.title].filter(Boolean).join(" · "))))
         .child(this.chip(t, l.chip))));
   }
 

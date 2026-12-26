@@ -63,6 +63,22 @@ A confirmed merged PR can also retire a local branch created by the recorded lan
 
 Git removes each deleted worktree's metadata. Cleanup preserves the records of missing checkouts and logs prunable entries once.
 
+### Lane records
+
+A lane's record (`<report>.lane.json` in its run folder, with its registration and watch state) goes in the same `ai-cleanup` run, a day after the lane ended: its PR merged or was closed, or it never had one; its worktree, temp folder and terminal are gone; and it was closed, wrote its report, or its lead was told that it stopped. A checker's copy goes with its lane.
+
+A record stays while the lane has an open PR, is paused and can be resumed, still has a task or containers to settle, or wrote a digest item you have not seen, and also when `gh`, `hc`, Docker or the digest cannot be read. Reports stay until their run folder has been unused for 30 days. `lonca cleanup-merged` removes no records.
+
+Every record is archived before it is removed, also when its whole run folder goes: one line in `<project root>/.lonca/lanes-archive/<YYYY-MM>.jsonl` with the lane's name, branch, brief, report, removal time, the record exactly as it was and its watch state. `lonca-backup` copies it with the rest of `.lonca`. When the archive cannot be written, or Git would show it, the record stays and the cleanup log says why. Nothing removes old archive files.
+
+```sh
+lanes --archived              # this project's archived lanes, newest first
+lanes --archived coupon 2026  # only those with every word
+lanes --restore coupon-focus  # put one record back; also by its id or its report's path
+```
+
+Restoring is for the lead or the owner. It brings back the record, its registration and its watch state, not the worktree, branch or report. It refuses when a lane of that name has a record now. `ai-cleanup` leaves a restored record alone for a day and then judges it again. The archive keeps its line.
+
 ### Merged PRs right away
 
 `lonca cleanup-merged [--dry-run] [dir]` runs the same checks for the worktrees of merged PRs now (merged, clean including untracked files, nothing running, no live terminal), without waiting for the idle age.

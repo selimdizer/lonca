@@ -368,7 +368,7 @@ def forget_activity(root):
     directory = STATE / "activity" / key(root)
     if directory.resolve() != directory:
         raise ValueError(f"refusing symlink: {directory}")
-    for kind in ("lane", "temp", "watch"):   # not "backup": the nightly job removes the copies later, and only what a receipt names
+    for kind in ("lane", "temp", "watch", "run"):   # not "backup": the nightly job removes the copies later, and only what a receipt names
         subdir = directory / kind
         if not subdir.is_dir() or subdir.is_symlink():
             continue
@@ -987,11 +987,12 @@ def stop_lane_terminal(name, rec, wait_s, term=None, *, stop_scope=True):
     return bad
 
 
-def remove_check_copies(lane, project, dry=False):
+def remove_check_copies(lane, project, dry=False, recs=None):
     """Remove the checkers' detached worktrees (`lane --check`) of a lane that ends, each only while no process uses it
-    (unknown counts as used), of that lane of that project, with the temp folder of its record. Returns log lines."""
+    (unknown counts as used), of that lane of that project, with the temp folder of its record. Returns log lines.
+    A caller with many lanes passes the records to look at (`recs`), so that they are not all read again for each lane."""
     out = []
-    for _, rec in records(registered()):
+    for rec in (rec for _, rec in records(registered())) if recs is None else recs:
         if rec.get("check_of") != lane or rec["project"] != project:
             continue
         wt = read_worktree(rec)
