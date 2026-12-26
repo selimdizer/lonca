@@ -25,6 +25,11 @@
             "type": "command",
             "command": "\"$HOME/lonca/bin/notices-hook\" start",
             "timeout": 2
+          },
+          {
+            "type": "command",
+            "command": "\"$HOME/lonca/bin/lead-hint\"",
+            "timeout": 5
           }
         ]
       }

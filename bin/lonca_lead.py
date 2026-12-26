@@ -60,8 +60,8 @@ def in_project(folder, root):
     return p.returncode == 0 and p.stdout.rstrip("\n").split("\t")[1] == root
 
 
-def lead_folder(transcript):
-    """The folder a transcript's session was started in, or None when it is no interactive lead session or holds no message."""
+def started(transcript):
+    """(agent, folder) a transcript's session was started with; no folder when it is headless or holds no message."""
     agent = folder = None
     with open(transcript, "rb") as lines:
         for line in lines:
@@ -77,9 +77,9 @@ def lead_folder(transcript):
                 agent = record.get("agentSetting")
             elif not folder and record.get("type") in ("user", "assistant") and isinstance(record.get("cwd"), str):
                 if str(record.get("entrypoint", "")).startswith("sdk"):   # `claude -p` and the Agent SDK
-                    return None
+                    return agent, None
                 folder = record["cwd"]
-    return folder if agent in ROLES else None
+    return agent, folder
 
 
 def last_lead(root, home):
@@ -95,10 +95,23 @@ def last_lead(root, home):
             except FileNotFoundError:
                 pass
     for _, path in sorted(found, reverse=True):
-        folder = lead_folder(path)
-        if folder and os.path.isdir(folder) and in_project(folder, root):
+        agent, folder = started(path)
+        if agent in ROLES and folder and os.path.isdir(folder) and in_project(folder, root):
             return path.stem, folder
     return None
+
+
+def named_session(session, root, home):
+    """The folder to resume `session` in: the owner named it, so it need not have run as the lead. Ends this command when it is not one of this
+    project's, or a lane's or a checker's."""
+    from lonca_registry import in_lane_worktree
+    path = next((p for p in home.glob("projects/*/*.jsonl") if p.stem == session), None)
+    agent, folder = started(path) if path else (None, None)
+    if not folder or not os.path.isdir(folder) or not in_project(folder, root):
+        sys.exit(f"lonca lead: no session {session} with a message in this project (looked in {home})")
+    if in_lane_worktree(folder) or agent not in ROLES and (BIN.parent / f"agents/{(agent or '').removeprefix('lonca:')}.md").is_file():
+        sys.exit(f"lonca lead: session {session} is a lane's or a checker's ({agent or 'no agent'} in {folder}), not one to lead with")
+    return folder
 
 
 def claude_account(program):
@@ -136,21 +149,41 @@ def runs_claude(pid, started):
         return True   # cannot tell: a false "open" costs a flag, a false "closed" costs messages
 
 
-def open_lead(root, home, session):
-    """The pid of a running Claude that has `session` open or is a lead of this project, or None. A lead without a first
-    message has no transcript to resume yet, but Claude's record of open sessions names its agent and folder."""
+def session_records(home):
+    """(pid, record, folder) of the sessions Claude has a record of as open; no folder for a headless one. A crash leaves the record: runs_claude tells."""
     for path in (home / "sessions").glob("*.json"):
         try:
             record = json.loads(path.read_bytes())
             pid, folder = int(record["pid"]), record.get("cwd")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-        lead = (record.get("agent") in ROLES and isinstance(folder, str)
-                and not str(record.get("entrypoint", "")).startswith("sdk"))
-        if session and record.get("sessionId") == session or lead and os.path.isdir(folder) and in_project(folder, root):
+        interactive = isinstance(folder, str) and os.path.isdir(folder) and not str(record.get("entrypoint", "")).startswith("sdk")
+        yield pid, record, folder if interactive else None
+
+
+def open_lead(root, home, session):
+    """The pid of a running Claude that has `session` open or, unless `root` is None, is a lead of that project; else None. A lead without a
+    first message has no transcript to resume yet, but Claude's record of open sessions names its agent and folder."""
+    for pid, record, folder in session_records(home):
+        if session and record.get("sessionId") == session or root and record.get("agent") in ROLES and folder and in_project(folder, root):
             if runs_claude(pid, record.get("startedAt")):
                 return pid
     return None
+
+
+def not_lead(session):
+    """What an open session without an agent is told, in one line (the SessionStart hook `lead-hint` and `lonca doctor`)."""
+    return f"This session is not the Lonca lead. To lead this project with it, close it and run: lonca lead --resume {session}"
+
+
+def plain_sessions(home):
+    """(session id, folder) of the open interactive sessions in a Lonca project that no agent was named for, lanes left out."""
+    from lonca_registry import in_lane_worktree, lane_ancestor
+    for pid, record, folder in session_records(home):
+        if folder and not in_lane_worktree(folder) and not record.get("agent") and record.get("sessionId") and runs_claude(pid, record.get("startedAt")):
+            project = subprocess.run([BIN / "lonca-project", folder], capture_output=True)
+            if not project.returncode and not lane_ancestor(pid=pid, marked="LONCA_LANE".__eq__):
+                yield record["sessionId"], folder
 
 
 def bypass(arg):
@@ -178,6 +211,7 @@ def add_arguments(parser):
     which.add_argument("--new", dest="start", action="store_const", const="new", help="start a new session")
     which.add_argument("--pick", dest="start", action="store_const", const="pick", help="choose the session in the agent's own resume picker (Codex: always, since Lonca cannot tell which "
                        "of its sessions was the lead or is still open; do not pick one that is open elsewhere)")
+    which.add_argument("--resume", metavar="SESSION", help="resume this Claude session as the lead, also one that was started without the lead agent")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--skip-permissions", dest="permissions", action="store_const", const="skip",
                       help="run every command without asking (Codex: also without its sandbox), whatever the setting says")
@@ -199,6 +233,8 @@ def lead(args):
     kind = os.path.basename(custom[0]) if custom else "claude"
     permissions = permission_flags(kind, args, custom)
     resume, env = [], {}
+    if args.resume and kind != "claude":
+        sys.exit(f"lonca lead: --resume takes a Claude session, and LONCA_LEAD_CMD starts {custom[0]}")
     if kind == "codex":
         if args.start != "new":
             resume = ["resume"]
@@ -212,8 +248,10 @@ def lead(args):
                 home, account = claude_account(custom[0] if custom else "claude")
             except ValueError as error:
                 sys.exit(f"lonca lead: {error}; set CLAUDE_CONFIG_DIR or use lonca lead --new")
-            last = last_lead(root, home)
-            pid = open_lead(root, home, last and last[0])
+            last = (args.resume, named_session(args.resume, root, home)) if args.resume else last_lead(root, home)
+            pid = open_lead(None if args.resume else root, home, last and last[0])   # a named session may be a second lead, as with --new
+            if pid and args.resume:
+                sys.exit(f"lonca lead: session {args.resume} is still open (process {pid}): close it first, two terminals on one session lose messages")
             if pid:
                 sys.exit(f"lonca lead: this project's lead is already open (process {pid}): go to its terminal, "
                          "or use lonca lead --new or --pick")

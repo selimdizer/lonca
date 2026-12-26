@@ -2013,9 +2013,15 @@ def scoped(line, *pids):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "cgroup.procs").write_text("".join("%d\\n" % p for p in pids))
     return [own_lane(fake, 35, 999), bool(agent_session(fake, 35, 999))]
-named = "lonca-lane-0123456789abcdef0123456789abcdef-7.scope"
+named = "lonca-lane-0123456789abcdef0123456789abcdef-7.scope"   # its registered record names the lane, whatever a process in it says
+unknown = "lonca-lane-ffffffffffffffffffffffffffffffff-7.scope"
+lonca_registry.STATE = fake / "state"
+lonca_registry.lane_state = lambda: lonca_registry.STATE
+record = fake / "result.lane.json"
+record.write_text(json.dumps({"name": "lane-y", "lane_id": named[11:43]}))
+lonca_registry.remember(fake, "lane", record)
 print(json.dumps([scoped("0::/app.slice/run-p1-i2.scope\\n", 35, 40), scoped("1:name=systemd:/\\n0::/app.slice/%s/sub\\n" % named, 35, 40),
-                  scoped("0::/app.slice/%s\\n" % named, 35), scoped("0::/app.slice/run-p3-i4.scope\\n", 35, 45), scoped("0::/app.slice/lonca-session-40.scope\\n", 40),
+                  scoped("0::/app.slice/%s\\n" % named, 35), scoped("0::/app.slice/%s\\n" % unknown, 35, 40), scoped("0::/app.slice/run-p3-i4.scope\\n", 35, 45), scoped("0::/app.slice/lonca-session-40.scope\\n", 40),
                   scoped("0::/app.slice/hc-hold-1.service\\n", 40), scoped("0::/\\n")]))
 (fake / "self" / "cgroup").unlink()
 # no /proc, as on macOS: `ps` names the programs above, by their whole path there
@@ -2054,7 +2060,7 @@ print(json.dumps(bool(agent_session(gone, 13, 13))))
     lanes, agents, own, scope, mac, no_ps = map(json.loads, run("python3", "-c", walk, str(BIN), str(fake)).splitlines())
     assert lanes == [True, False, False, False, False, False, False, True, False], lanes
     assert agents == [True, True, True, False, True, False, True, True, False], agents
-    assert scope == [["lane-x", True], ["lane-x", True], ["", True], [None, False], [None, False], [None, False], [None, False]], scope
+    assert scope == [["lane-x", True], ["lane-y", True], ["lane-y", True], ["", True], [None, False], [None, False], [None, False], [None, False]], scope
     assert own == ["lane-x", "lane-x", None, None, None], own
     assert mac == [True] * 5 + [False] * 6 and no_ps is False, (mac, no_ps)
     # an hc that does not answer is unknown, never "the terminal is gone"

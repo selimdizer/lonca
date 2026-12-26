@@ -3,6 +3,8 @@
 import json, os, secrets, select, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
+from lead_shell import lead_shell
+
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC / "bin"))
 
@@ -958,6 +960,7 @@ def probe_safety(home):
 
 
 if __name__ == "__main__":
+    lead_shell()   # in a lane's scope the shims would take that lane's id, not the fixtures'
     tests = (test_slot_pressure, named_slots, test_slot, slot_classes, queue_entries, probe_safety, merge_pr_unknown, merge_checks_events, lane_env_fallback, resource_setup)
     if sys.argv[1:] == ["--smoke"]:
         print("SKIP lane_containers (requires the Ubuntu Docker/Compose fixture)")

@@ -1,6 +1,8 @@
 #!/bin/sh
 # Invoked by shims/check.sh with the resolved directory.
 S=$1; fail=0
+# In a lane's scope every case would be that lane's own, whatever name it sets: run them in another scope.
+! grep -q '/lonca-lane-' /proc/self/cgroup 2>/dev/null || exec systemd-run --user --scope --quiet --collect --unit="lonca-test-$$" sh "$0" "$@"
 exec </dev/null   # a case that reads stdin gets a file of its own
 # A regression should fail the test without forwarding a mutating test case to a real CLI.
 stubs=$(mktemp -d) repo=$(mktemp -d)

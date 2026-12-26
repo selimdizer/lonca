@@ -55,6 +55,7 @@ def lane_env(home, base, repo, brief, main):
     # each `bash` below is a fresh shell, like an agent's tool calls; the profile must not win over the lane's value
     agent = """#!/bin/sh
 echo "start=$DATABASE_URL" >> "$HOME/seen"
+echo "tmux=$TMUX_TMPDIR ${TMUX-none}" >> "$HOME/seen"
 bash -c 'echo "export MINE=kept" >> "$LONCA_LANE_ENV"'
 bash -lc 'echo "later=$MINE $DATABASE_URL" >> "$HOME/seen"'
 bash -c 'DATABASE_URL=inline bash -c "echo nested=\\$DATABASE_URL" >> "$HOME/seen"'
@@ -87,18 +88,19 @@ printf '%s\\n' "${PI_SHELL_PREFIX:-}" > "$HOME/prefix"
                 (home / "seen").unlink(missing_ok=True)
                 env = {k: v for k, v in os.environ.items() if k not in ("SHLVL", "BASH_ENV", "PI_SHELL_PREFIX")}
                 env["PATH"] = f"{link.parent}{os.pathsep}{env['PATH']}"
+                env.update(TMUX="/tmp/tmux-1/default,1,0", TMUX_TMPDIR="/tmp")   # the owner's tmux: never the lane's
                 env["BASH_ENV"] = str(mine)   # the user's own, kept, even with shell characters in its name
                 (fake / name_of[kind]).write_text(agent.replace("#!/bin/sh", f"#!{link}"))
                 a, b = socket.socketpair()
                 with a, b:
                     run(*command, env=env, stdin=a)
                 seen = (home / "seen").read_text().splitlines()
-                assert [x for x in seen if x != "mine"] == ["start=" + want, "later=kept " + want, "nested=inline"], (kind, shell, seen)
+                assert [x for x in seen if x != "mine"] == ["start=" + want, f"tmux={json.loads(Path(str(result) + '.lane.json').read_bytes())['temp']} none", "later=kept " + want, "nested=inline"], (kind, shell, seen)
                 assert "mine" in seen, (kind, shell, seen)
             assert "$LONCA_LANE_ENV" in command[-1], "the lane is told how to keep a variable"
             assert ("LONCA_LANE_ENV" in (home / "prefix").read_text()) == (kind == "omp")
             if kind == "codex":
-                assert "shell_environment_policy.set.BASH_ENV" in command[-1]
+                assert all(f"shell_environment_policy.set.{v}" in command[-1] for v in ("BASH_ENV", "TMUX_TMPDIR"))
             if kind == "claude":
                 words = shlex.split(command[-1].split("exec ", 1)[1])
                 start = json.loads(words[words.index("--settings") + 1])["hooks"]["SessionStart"][0]

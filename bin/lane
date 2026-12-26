@@ -508,7 +508,7 @@ case $agent in
             ask="$(sq "$HOME/lonca/bin/permission-record") $(sq "$ltmp/permissions.jsonl")"   # what `lane --approve` reads
             settings=$(python3 -I -c 'import json,shlex,sys; print(shlex.quote(json.dumps({"env":{"TMPDIR":sys.argv[1]},"attribution":{"commit":"","pr":""},"includeCoAuthoredBy":False,"hooks":{"SessionStart":[{"matcher":"startup|resume|clear|compact","hooks":[{"type":"command","command":sys.argv[2]}]}],"PermissionRequest":[{"matcher":"*","hooks":[{"type":"command","command":sys.argv[3]}]}]}})))' "$ltmp" "$hook" "$ask")
             cmd="$cmd --settings $settings" ;;
-  codex:*)  for v in "TMPDIR=$ltmp" "LONCA_LANE_ENV=$lenv" "BASH_ENV=$benv"; do
+  codex:*)  for v in "TMPDIR=$ltmp" "TMUX_TMPDIR=$ltmp" "LONCA_LANE_ENV=$lenv" "BASH_ENV=$benv"; do
               cmd="$cmd -c $(override "shell_environment_policy.set.${v%%=*}" "${v#*=}")"
             done ;;
 esac
@@ -578,10 +578,11 @@ esac
   # Expand the child shell's PATH and positional argument inside hc.
   # The lane runs in its own memory-capped scope when one can be made where it runs: when memory runs out,
   # only this lane is killed, not every terminal in Herdr's unit (lonca#336). $c splits into its words on purpose.
+  # TMUX_TMPDIR: a tmux server the lane starts lives in the lane's scope, so it must never be the one your own `tmux` finds.
   # shellcheck disable=SC2016
   hc run --bg --outlive-parent --name "$name" --cwd "$wt" "$@" \
-    -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" "LONCA_LANE_ID=$lane_id" "LONCA_PROJECT=${project%%	*}" ${cw:+"CLAUDE_CODE_AUTO_COMPACT_WINDOW=$cw"} ${account:+"$account"} ${dialog_off:+"$dialog_off"} \
-       "TMPDIR=$ltmp" "DEJA_POLICY_FILE=$DEJA_POLICY_FILE" "LONCA_LANE_ENV=$lenv" ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} sh -c 'export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"
+    -- env -u TMUX -u TMUX_PANE ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" "LONCA_LANE_ID=$lane_id" "LONCA_PROJECT=${project%%	*}" ${cw:+"CLAUDE_CODE_AUTO_COMPACT_WINDOW=$cw"} ${account:+"$account"} ${dialog_off:+"$dialog_off"} \
+       "TMPDIR=$ltmp" "TMUX_TMPDIR=$ltmp" "DEJA_POLICY_FILE=$DEJA_POLICY_FILE" "LONCA_LANE_ENV=$lenv" ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} sh -c 'export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"
       [ ! -d "$TMPDIR/resource-shims" ] || export PATH="$TMPDIR/resource-shims:$PATH"
       . "$LONCA_LANE_ENV"
       # SHLVL: unset (dash sets none), a `bash -c` with a socket stdin takes itself for a remote shell and skips BASH_ENV
