@@ -76,20 +76,24 @@ def sent_done(rec, to, text):
 
 
 def done_delivered(request):
-    """The lead has the lane's DONE: remember it and start the closer, which waits for the agent to go idle. The closer runs in a
-    scope and session of its own: it must outlive the lane it stops (and lane-watch's service, whose flush delivers a queued DONE)."""
+    """The lead has the lane's DONE: remember it and start the closer, which waits for the agent to go idle. The closer is detached:
+    it must outlive the lane it stops (and lane-watch's service, whose flush delivers a queued DONE)."""
     rec = next((r for _, r in records(registered()) if r["result"] == request["result"] and r["temp"] == request["temp"]), None)
     if rec is None or rec.get("base") == "-":
         return
     update(rec, done_at=request["done_at"])
     if not finished(rec):
         return
+    detached([sys.executable, str(BIN / "lane-pause"), "close-done", lane_id(rec) or rec["name"]], rec["repo"])
+
+
+def detached(cmd, cwd):
+    """Start a command that outlives this lane or service: in a scope and session of its own, without the lane's variables."""
     env = outside_env()
-    cmd = [sys.executable, str(BIN / "lane-pause"), "close-done", lane_id(rec) or rec["name"]]
     scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"]
     if shutil.which("systemd-run") and subprocess.run([*scope, "true"], env=env, capture_output=True).returncode == 0:
         cmd = scope + cmd
-    subprocess.Popen(cmd, env=env, cwd=rec["repo"], start_new_session=True,
+    subprocess.Popen(cmd, env=env, cwd=cwd, start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

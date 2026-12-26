@@ -62,7 +62,7 @@ jobs:
         run: python3 .github/lane-trust.py
       - name: lonca account (moves of invented logins, locks, a kill before every disk change, Omarchy's accounts)
         run: python3 .github/accounts.py
-      - name: Sessions that stopped at a usage limit (StopFailure hook, going on after a switch, the two dialogs; fake hc)
+      - name: Sessions that stopped at a usage limit (StopFailure hook, the automatic switch, going on after it, the two dialogs; fake hc)
         run: python3 .github/limit-stops.py
       - name: Lane DONE check (lane-done, fix rounds, ack)
         run: python3 .github/lane-done.py

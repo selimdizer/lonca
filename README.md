@@ -178,13 +178,14 @@ More: [the canvas](docs/excalidraw.md).
 
 ### Several Claude accounts
 
-Sign in to each of your Claude subscriptions once and switch between them; open sessions follow on their next message. Linux only so
-far, and Claude only.
+Sign in to each of your Claude subscriptions once. When one reaches its usage limit, Lonca moves work to the next account and the stopped
+sessions go on. This is on by default; `account_auto_switch = false` in `~/.config/lonca/config.toml` turns it off. Linux only so far, and
+Claude only.
 
 ```sh
 lonca account add claude <name>    # sign in once more; the login you have becomes "main"
-lonca account list                 # the accounts and which one is in use
-lonca account use claude <name>    # switch; leads and lanes that stopped at a usage limit go on
+lonca account list                 # the accounts, which one is in use, and which are at their limit
+lonca account use claude <name>    # switch by hand; leads and lanes that stopped at a usage limit go on
 ```
 
 Using several subscriptions of your own to get past a limit is a grey area in Anthropic's terms. That decision is yours.

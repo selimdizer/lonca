@@ -355,6 +355,14 @@ def read_state(path):
     return state if isinstance(state, dict) else {}
 
 
+def watch_log(lines):
+    """Lines for lane-watch's log, also from the check a usage-limit stop starts between its runs."""
+    log = RUN_ROOT / "setup/lane-watch.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a") as f:
+        f.write("".join(time.strftime("%Y-%m-%d %H:%M ") + line + "\n" for line in lines))
+
+
 @contextlib.contextmanager
 def state_lock(path, *, blocking=True):
     """Held by every read-modify-write of a lane's watch state (lane-watch and `lane --close`), so neither loses the

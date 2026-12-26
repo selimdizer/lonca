@@ -1,6 +1,6 @@
 # Several accounts per agent CLI: switching, and pinning projects
 
-**Status: decided. Steps 1 and 3 of [the steps](#9-steps) are built, for Linux; the key for the account dialog waits for the live test.** Card: lonca#1954. The answered questions are in [Decisions (25 Dec)](#decisions-25-dec).
+**Status: decided. Steps 1, 3 and 4 of [the steps](#9-steps) are built, for Linux; the key for the account dialog waits for the live test.** Card: lonca#1954. The answered questions are in [Decisions (25 Dec)](#decisions-25-dec).
 
 A user with several Claude or Codex subscriptions signs in to each one once. When the account in use hits its usage limit, Lonca moves to the next account and the stopped leads and lanes go on. This is on by default and works as soon as a second account is added. A user can also tie a project to an account.
 
@@ -171,7 +171,7 @@ check(seat)
   if the seated account is not limited         -> only continue the stopped sessions
   next = first account in the user's order, in this seat's list, signed in and not limited
   if there is one                              -> move(seat, next), then continue the stopped sessions
-  else                                         -> no switch; tell the leads once, with the earliest reset time
+  else                                         -> no switch; one urgent digest item for the owner, with the earliest reset time
 ```
 
 **It cannot go back and forth.** Every switch needs a new limit stop on the seated account, and that account is then out until its reset time. When the old account resets, nothing happens: Lonca stays where it is until this one stops too. With N accounts there are at most N-1 switches before all are out.
@@ -316,7 +316,10 @@ Both tools would move logins in and out of `~/.claude`, and each would undo what
 4. Switch back. Neither account asks for a new sign-in, also not the next day, after a renewal.
 5. Pin a test project with a second sign-in of an account that is also in `~/.claude`. Use both for a day. Neither is signed out.
 6. The hook. After updating `~/lonca`, run `/reload-plugins` in the open sessions; `/hooks` must list `StopFailure` with `limit-stop`. At a real limit, before `lonca account use`, `~/.local/state/lonca/limit-stops.json` must hold the session with `"by": "hook"` within seconds (`"scan"` means that only `lane-watch` found it). Then `use` another account: the session goes on by itself.
-7. Leave `account_auto_switch` at its default (on) and wait for a real limit. The log shows the stop, the switch and the continue.
+7. Leave `account_auto_switch` at its default (on), keep a lead and a lane at work, and wait for a real limit; press nothing. Within about 10
+   seconds `~/.cache/ai-runs/setup/lane-watch.log` gets three lines: "main is at its usage limit until ...", "switched from main to work",
+   "... was told to go on". Both sessions work again, `/status` shows the new account, and `lonca doctor` shows the limit and the last switch.
+   After the reset time of the first account nothing moves back.
 
 ## 9. Steps
 
