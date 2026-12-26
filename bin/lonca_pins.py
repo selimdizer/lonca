@@ -102,7 +102,7 @@ def pinned_by(name):
         if account and not account.get("outside"):
             roots = [root for root, names in read_pins().items() if pin_seat(names).key == seat.key]
             return (f"{', '.join(roots)} {'is' if len(roots) == 1 else 'are'} pinned to it. In that folder: lonca account unpin claude" if roots
-                    else "sessions of a project that was pinned to it still run; end them first")
+                    else "a project was pinned to it, and its sessions still run or its sign-in could not go back yet; `lonca account list` shows it")
     return None
 
 
@@ -261,7 +261,7 @@ def obtain(seat, name, how):
     """A working sign-in to this account in the seat: the one it has, a new one, or the one the other projects use."""
     with locked(seat) as state, ready_to_settle(state, name):
         unsettled = state["journal"]   # whose login the seat holds is settled only by signing in
-        if not unsettled and (mine := find(state, name)) and works(state, mine):
+        if not unsettled and (mine := find(state, name)) and not mine.get("outside") and works(state, mine):
             return
         main = load()
         other = find(main, name)
@@ -301,6 +301,7 @@ def adopt_account(state, account, name):
     if not mine:
         mine = new_account(state, name, account["who"])
         mine["folder"] = new_folder(state.seat).name
+    mine.pop("outside", None)
     return mine
 
 
@@ -318,7 +319,8 @@ def take(seat, name):
             put_profile(mine.folder, profile_of(account.folder))
             save(state)
             carry(account.folder, mine)
-            save(state)
+            if state["seated"] != name:   # else the move below notes it: until then the disk says that the one in use has failed (settle)
+                save(state)
             main["accounts"].remove(account)
             save(main)
             shutil.rmtree(account.folder)
@@ -387,15 +389,18 @@ def retire(seat):
         except BlockingIOError:   # `lonca account pin` is at work in it
             return []
         else:
-            main = load()
-            if (in_a_pin(seat) or main["journal"]   # its folders decide how that move ends
-                    or any(users_of(f) for f in (seat.home, *(a.folder for a in state["accounts"])))):   # after the last session ends
+            if in_a_pin(seat) or any(users_of(f) for f in (seat.home, *(a.folder for a in state["accounts"]))):   # after the last session ends
                 return []
-            if state["journal"] and state["journal"]["unsure"]:   # nobody can tell whose login it is, and nobody needs it here any more
-                back = []
-            else:
-                with ready(state):
-                    back = [a["name"] for a in state["accounts"] if give_back(state, a, main)]
+            main = load()
+            if main["journal"]:
+                not_omarchy()
+            with contextlib.nullcontext() if omarchy_owns() else ready(main) as fresh:
+                if state["journal"] and state["journal"]["unsure"]:
+                    keep_unsure(state, main)
+                    back = []   # each has a sign-in that works in ~/.claude's accounts
+                else:
+                    with ready(state):
+                        back = [a["name"] for a in state["accounts"] if give_back(state, a, main, fresh)]
             lost = [a["name"] for a in state["accounts"] if not any(b["who"] == a["who"] for b in main["accounts"])]
             own = own_files(seat)   # somebody's files, not Lonca's
             shutil.rmtree(seat.folders)
@@ -406,18 +411,40 @@ def retire(seat):
                 shutil.rmtree(seat.root)
         finally:
             os.close(fd)
-    return ([f"{', '.join(back)}: the sign-in waits for your projects without a pin again"] if back else []) + (
+    return ([f"{', '.join(back)}: the sign-in is back with your projects without a pin"] if back else []) + (
         [f"{name} has no working sign-in left; to use it again: lonca account add claude {name}" for name in lost]) + (
         [f"{seat.home} stays: it has {', '.join(own)} of its own"] if own else [])
 
 
-def give_back(state, account, main):
-    """Whether the account's sign-in went back to ~/.claude's accounts. It is dropped when they have one that works."""
+def works_in_main(main, account):
+    """Whether ~/.claude's accounts have a sign-in to this account that works."""
+    known = next((a for a in main["accounts"] if a["who"] == account["who"]), None)
+    # What Omarchy put into ~/.claude since can be another account's.
+    return bool(known) and works(main, known) and (main["seated"] != known["name"] or who(profile_of(SEAT)) == known["who"])
+
+
+def keep_unsure(state, main):
+    """Nobody can tell whose login an unsure seat holds: it can be the last one of either account."""
+    need = [a["name"] for a in state["accounts"] if (a["name"] in state["journal"]["unsure"] or login_of(a.folder)) and not works_in_main(main, a)]
+    here = profile_of(state.seat.home)   # somebody can have signed in to a third account since
+    if login_of(state.seat.home) and who(here) not in [a["who"] for a in state["accounts"]] and not works_in_main(main, {"who": who(here)}):
+        need.append(here.get("emailAddress") or "the account signed in there")
+    if need:
+        raise ValueError("a switch in it was cut off and nobody can tell whose login it holds, so nothing was deleted. It goes away once your projects without "
+                         f"a pin have a sign-in that works for: {', '.join(need)} (lonca account add claude <name>). To use it again: "
+                         f"lonca account pin claude {','.join(state.seat.names)}")
+
+
+def give_back(state, account, main, fresh):
+    """Whether the account's sign-in went back to ~/.claude's accounts. It is dropped when they have one that works. `fresh` is None when
+    ~/.claude is Omarchy's."""
+    if not works(state, account) or works_in_main(main, account):
+        return False
     seated = state["seated"] == account["name"]
     folder = state.seat.home if seated else account.folder
     known = next((a for a in main["accounts"] if a["who"] == account["who"]), None)
-    if not works(state, account) or known and (works(main, known) or main["seated"] == known["name"]):
-        return False
+    if known and main["seated"] == known["name"] and not fresh:
+        raise ValueError(f"the sign-in of {account['name']} in ~/.claude does not work, and Omarchy manages it. Sign in to it there first")
     profile = profile_of(folder)
     name = account["name"] if not find(main, account["name"]) else name_for(main, profile)
     mine = adopt_account(main, account, name)
@@ -427,7 +454,10 @@ def give_back(state, account, main):
     if seated:
         private(folder / ".credentials.json", login_of(folder))   # without the seat's MCP sign-ins
     carry(folder, mine)
-    save(main)
+    if fresh and main["seated"] in (None, mine["name"]):   # nobody is signed in there, or its sign-in has failed
+        move(main, mine, fresh, "older" if main["seated"] else None)
+    else:
+        save(main)
     return True
 
 
@@ -478,6 +508,9 @@ def wrong_account(event):
         return f"this project is pinned to the Claude account {names}, and Lonca cannot tell which one is in use: {error}"
     if who(profile) in allowed:
         return None
+    if not seat.file.exists():
+        return (f"this project is pinned to the Claude account {names}, and Lonca's record of its sign-ins is gone from this machine. "
+                f"In the project's folder: lonca account pin claude {','.join(seat.names)}")
     return (f"this project is pinned to the Claude account {names}, and somebody signed in to {profile.get('emailAddress') or 'another one'} here. "
             f"Run /login and sign in to {names}, or in the project's folder: lonca account pin claude {','.join(seat.names)}")
 

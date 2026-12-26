@@ -207,7 +207,7 @@ def moving(h):
     assert tidy() == "None\n" and h.seats()
     process.kill()
     process.wait()
-    assert "work: the sign-in waits" in tidy() and h.seats() == {} and not [*(h.root / "pins").iterdir()]
+    assert "work: the sign-in is back" in tidy() and h.seats() == {} and not [*(h.root / "pins").iterdir()]
     assert h.tokens() == sorted([rt(h.main), rt(again)]) and {a["name"] for a in h.state()["accounts"]} == {"main", "work"}
     h.run("use", "claude", "work")
     h.agree(again, main=h.main)
@@ -227,25 +227,101 @@ def keeping(h):
     assert (seat / "rules/mine.md").read_text() == "x" and h.tokens() == sorted([rt(h.main), rt(h.work)]) and h.seats() == {}
 
 
+def every(start, command, check):
+    """Run the command in copies of the home, killed before each change to the disk, and check each. Returns about how many there are."""
+    def one(step):
+        twin = start.twin(f"{start.home.name}-{step}")
+        r = command(twin, killed=step)
+        twin.expire_locks()
+        check(twin, r.returncode == 0)
+        shutil.rmtree(twin.home)
+        return r.returncode == 0
+    for first in range(1, 400, 8):
+        with ThreadPoolExecutor(8) as pool:
+            if any(pool.map(one, range(first, first + 8))):
+                return first
+    raise AssertionError("the command never ended")
+
+
+def failed(h, seat):
+    """The sign-in in use in this seat does not work any more, as a session's stop records it."""
+    h.python(f"""import time, lonca_accounts as a
+state = a.load({seat})
+a.find(state, state["seated"])["limit"] = dict(at=time.time(), reset=None, window=a.AUTH, login=a.mark(a.login_of(state.seat.home)))
+a.save(state)""")
+
+
+def last_one(h):
+    """A sign-in that works is never dropped for one that has failed, wherever `unpin` or `pin --move` is cut off."""
+    second = login("work")
+    h.pin("work", second)
+    h.run("use", "claude", "work")
+    failed(h, "a.MAIN")
+    assert "needs sign-in" in h.run("list").stdout
+
+    def back(twin, done):
+        assert rt(second) in twin.tokens(), (done, twin.tokens())
+        if not done:
+            twin.at(twin.shop, "unpin", "claude")
+            twin.python("import lonca_accounts as a; a.finish_unfinished()")
+        assert twin.seats() == {} and token(twin.seat) == rt(second) and twin.person() == "person-work"
+        assert twin.tokens() == sorted([rt(h.main), rt(second)]) and "needs sign-in" not in twin.run("list").stdout
+    assert every(h, lambda twin, **kw: twin.at(twin.shop, "unpin", "claude", **kw), back) > 10
+
+    # the other way: the pinned one has failed, and the one of the other projects moves here
+    h.run("use", "claude", "main")
+    h.add("work", third := login("work"))
+    failed(h, "a.pin_seat(['work'])")
+
+    def moved(twin, done):
+        assert rt(third) in twin.tokens(), (done, twin.tokens())
+        twin.pin("work", *([] if done or rt(third) not in twin.parked() else [login("work")]), how="--move" if rt(third) in twin.parked() else None)
+        assert token(twin.own()) == rt(third) and twin.tokens() == sorted([rt(h.main), rt(third)]), (done, twin.tokens())
+    assert every(h, lambda twin, **kw: twin.pin("work", how="--move", **kw), moved) > 10
+
+
+def unsure(h):
+    """A seat whose switch is unsure keeps its logins at `unpin`, and says why, until each account has a sign-in that works elsewhere."""
+    h.pin("work,main", login("work"), login("main"))
+    file, tokens = h.own().parent / "state.json", h.tokens()
+    data = json.loads(file.read_text())
+    accounts = data["claude"]["accounts"]
+    data["claude"]["journal"] = {"from": "main", "to": "work", "who": [a["who"] for a in accounts], "step": 1, "discard": None, "unsure": ["main", "work"]}
+    file.write_text(json.dumps(data))
+    h.run("use", "claude", "work")
+    failed(h, "a.MAIN")
+    out = h.at(h.shop, "unpin", "claude").stdout
+    assert "nothing was deleted" in out and "works for: work (" in out and "lonca account pin claude work,main" in out, out
+    assert h.tokens() == tokens and h.seats()
+    h.add("work", login("work"))
+    h.python("import lonca_accounts as a; a.finish_unfinished()")
+    assert h.seats() == {} and len(h.tokens()) == 2
+
+
+def forgotten(h):
+    """The seat's state.json is gone: the pinned account is not taken for a stranger, and `pin` repairs the seat without a sign-in."""
+    h.pin("work", second := login("work"))
+    seat = h.own()
+    for old in (None, "outside"):   # the file is gone; it has the pinned account as a stranger, as a version before this one wrote it
+        file = seat.parent / "state.json"
+        data = json.loads(file.read_text())
+        file.unlink()
+        if old:
+            data["claude"]["accounts"][0]["outside"] = True
+            file.write_text(json.dumps(data))
+        else:
+            why = h.prompt(h.shop, CLAUDE_CONFIG_DIR=str(seat))
+            assert "record of its sign-ins is gone" in why and "somebody" not in why, why
+        h.pin("work", *([second := login("work")] if old else []))
+        assert token(seat) == rt(second) and h.prompt(h.shop, CLAUDE_CONFIG_DIR=str(seat)) is None
+        assert "outside" not in file.read_text() and h.tokens() == sorted([rt(h.main), rt(h.work), rt(second)])
+
+
 def killed(h):
     """A kill before every change to the disk: no sign-in is lost or in two places, and the command finishes when it is run again."""
     second = login("work")
     whole = sorted([rt(h.main), rt(h.work)])
     h.run("use", "claude", "work")   # so that a move out of ~/.claude is in it as well
-
-    def every(start, command, check):
-        def one(step):
-            twin = start.twin(f"{start.home.name}-{step}")
-            r = command(twin, killed=step)
-            twin.expire_locks()
-            check(twin, r.returncode == 0)
-            shutil.rmtree(twin.home)
-            return r.returncode == 0
-        for first in range(1, 400, 8):
-            with ThreadPoolExecutor(8) as pool:
-                if any(pool.map(one, range(first, first + 8))):
-                    return first
-        raise AssertionError("the command never ended")
 
     def moved(twin, done):
         assert {*twin.tokens()} == {*whole}, (done, twin.tokens())   # in the middle of a switch one is in two places, and its journal says so
@@ -546,11 +622,11 @@ def omarchy(h):
     assert person(seat) == "person-third" and h.typed() == [["send", "t1", TEXT]] and mine() == before
     h.end()   # its last session
     out = h.at(h.shop, "unpin", "claude").stdout
-    assert "work, third: the sign-in waits" in out, out
+    assert "work, third: the sign-in is back" in out, out
     assert h.seats() == {} and mine() == before and {rt(third), rt(h.work)} <= {*h.tokens()}
 
 
-TESTS = (signing_in, moving, keeping, killed, syncing, switching, single, prompts, starting, reopening, omarchy)
+TESTS = (signing_in, moving, keeping, last_one, unsure, forgotten, killed, syncing, switching, single, prompts, starting, reopening, omarchy)
 
 
 def main(base):

@@ -236,7 +236,7 @@ Account "work" may be pinned to project X while unpinned projects use it too. Th
 1. **Sign in to "work" once more**, for this seat. It must end in the same pair, or it is refused. Two sign-ins of one account are independent, like a laptop and a desktop. Limits are kept per account, so a stop in one seat counts in both.
 2. **Move the sign-in here.** Unpinned projects then no longer use "work".
 
-`--sign-in` and `--move` answer the question beforehand. The pin is written only after every sign-in has worked. `pin` again signs in to an account of the list whose sign-in has ended. A seat no project is pinned to any more is dissolved, by `unpin`, `pin` or `lane-watch`, once no session runs in it: a sign-in goes back to `~/.claude`'s accounts if there is no working one, else it is dropped.
+`--sign-in` and `--move` answer the question beforehand. The pin is written only after every sign-in has worked. `pin` again signs in to an account of the list whose sign-in has ended. A seat no project is pinned to any more is dissolved, by `unpin`, `pin` or `lane-watch`, once no session runs in it: a sign-in goes back to `~/.claude`'s accounts if there is no working one, else it is dropped. If the account is in use in `~/.claude` with a failed sign-in, the working one replaces it there. A seat stays, with the reason, when that is not possible (Omarchy's `~/.claude`) or when its switch is unsure (section 6) and an account has no other sign-in that works.
 
 ### Each case
 
@@ -318,6 +318,12 @@ Both tools would move logins in and out of `~/.claude`, and each would undo what
    5. If it did, the row goes into `ACCOUNT_ROW` in `bin/lonca_stops.py` as a pattern with the number as group 1: for `❯ 2. Continue, and don't ask again for ...` that is `r"(?:❯ ?)?(\d)\. Continue, and don['’]t ask again.*"`. If the number did nothing, or no dialog came, it stays `None` and Lonca presses nothing.
 4. Switch back. Neither account asks for a new sign-in, also not the next day, after a renewal.
 5. Pin a test project with a second sign-in of an account that is also in `~/.claude`. Use both for a day. Neither is signed out.
+   1. In the project's folder: `lonca account pin claude <name>`. Answer 1, open the address in a private window and sign in to that same account.
+      When Omarchy manages the accounts there is no question: run `lonca account add claude <name>` first, sign in there, then `pin`.
+   2. `lonca account list` shows the project under "Pinned to <name>". `lonca lead --new` there: `/status` shows the account. Start a lane too.
+   3. Plain `claude` in that folder: the first prompt is stopped and names the command. In another project nothing changes.
+   4. The next day neither one asks for a new sign-in. Then `lonca account unpin claude`. It lists the lead and the lane that are still open; the
+      pinned folder stays until they have ended, and `lane-watch` clears it within 10 minutes after that.
 6. The hook. After updating `~/lonca`, run `/reload-plugins` in the open sessions; `/hooks` must list `StopFailure` with `limit-stop`. At a real limit, before `lonca account use`, `~/.local/state/lonca/limit-stops.json` must hold the session with `"by": "hook"` within seconds (`"scan"` means that only `lane-watch` found it). Then `use` another account: the session goes on by itself.
 7. Leave `account_auto_switch` at its default (on), keep a lead and a lane at work, and wait for a real limit; press nothing. Within about 10
    seconds `~/.cache/ai-runs/setup/lane-watch.log` gets three lines: "main is at its usage limit until ...", "switched from main to work",

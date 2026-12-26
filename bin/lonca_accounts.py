@@ -448,10 +448,20 @@ def adopt(state):
         return
     name = name_for(state, profile)
     since = time.time() if state["accounts"] else 0   # the first one was there before Lonca looked: its earlier stops are its own
-    outside = {"outside": True} if seat.key else {}   # `lonca account pin` names the accounts of its seat itself
+    outside = {"outside": True} if seat.key and name not in seat.names else {}
     state["accounts"].append(Account({"name": name, "folder": new_folder(seat).name, "who": who(profile), **outside}, seat))
     state.update(seated=name, since=since)
     save(state)
+
+
+def settle(state, fresh):
+    """Know whose login the seat holds. When that one has failed and the account has another waiting, a sign-in that came from another seat
+    was cut off before it was put into use: that is done now."""
+    adopt(state)
+    seated = find(state, state["seated"])
+    if seated and not works(state, seated) and login_of(seated.folder):
+        signed_in(seated)
+        move(state, seated, fresh, "older")
 
 
 def move(state, target, fresh, discard=None):
@@ -575,7 +585,7 @@ def ready(state):
     unsure(state)
     with seat_locks(state.seat, *(a.folder for a in state["accounts"])) as fresh:
         recover(state, fresh)
-        adopt(state)
+        settle(state, fresh)
         yield fresh
 
 
@@ -595,7 +605,7 @@ def ready_to_settle(state, name):
             if not (in_journal() and state["journal"]["unsure"]):
                 raise
         else:
-            adopt(state)
+            settle(state, fresh)
         yield fresh
 
 

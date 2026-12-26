@@ -70,9 +70,12 @@ their own; everything else stays in `~/.claude`. Two sign-ins of one account do 
   `lonca account list` names it. MCP servers that need a sign-in ask for it once more, and `unpin` drops that sign-in.
 - Changing a pin does not touch running sessions: `pin` and `unpin` list them, and their next prompt is stopped. Lanes take the new
   account at their next pause and resume.
-- `unpin` gives a sign-in back to `~/.claude` if the account has none that works there, and else drops it. While sessions still run in the pinned
-  folder, `lane-watch` does it later. An account cannot be removed while a project is pinned to it.
+- `unpin` gives a sign-in back to `~/.claude` if the account has none that works there, and else drops it. It waits until the leads and lanes
+  that run in the pinned folder have ended; `lane-watch` then does it within 10 minutes. The last sign-in that works is never dropped: when it
+  cannot go back, the folder stays, and `unpin` says why. An account cannot be removed while a project is pinned to it.
 - `lonca account list` and `lonca doctor` show each pin, its projects and what is missing. A pinned account that needs a new sign-in gets it
   with the same `pin` command.
 - Pins are in `~/.config/lonca/accounts.json`, by project folder and never in the repo; sign-ins are in
-  `~/.local/state/lonca/accounts/pins/`. With Omarchy's accounts pins work the same, and `~/.claude` stays Omarchy's.
+  `~/.local/state/lonca/accounts/pins/`.
+- When Omarchy manages your accounts, `~/.claude` stays Omarchy's and Lonca does not know the accounts in it. Run
+  `lonca account add claude <name>` first, also for an account Omarchy has: that is the one more sign-in. `pin` then takes it without a question.
