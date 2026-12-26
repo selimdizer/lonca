@@ -13,7 +13,7 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC / ".github"))
-from lane_scope import DETACH, detached, scopes_work  # noqa: E402
+from lane_scope import DETACH, detached, scopes_work, with_lanes_of  # noqa: E402
 from lead_shell import lead_shell  # noqa: E402
 
 lead_shell()   # the owner's commands are refused in a lane
@@ -195,7 +195,8 @@ def scenario(tmp, stub):
             if scopes_work():
                 os.environ["LONCA_LANE_ENV"] = str(two.temp / "lane.env")   # the agent in the scope has it
                 try:
-                    said = detached(home, f"lonca-lane-{two.id}-1", "two", DETACH[0], "env", "-C", shop, f"PATH={env['PATH']}", sys.executable, SRC / "bin/lonca", "excalidraw", "describe")
+                    said = detached(home, f"lonca-lane-{two.id}-1", "two", DETACH[0], "env", "-C", shop, f"PATH={env['PATH']}", sys.executable,
+                                    with_lanes_of(home, home / "lonca-copy") / "bin/lonca", "excalidraw", "describe")
                 finally:
                     del os.environ["LONCA_LANE_ENV"]
                 assert said.startswith("0:") and "Blue" in said, said

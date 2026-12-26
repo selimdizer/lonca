@@ -4,7 +4,7 @@ refuses, a PR that passes merges without any approval code (approval is a writte
 holder does not block, the base's settings are fetched (fail closed), only a worktree at the merged head is removed,
 and the tier reads every page of the PR's files and rates a short list high. required_checks and pre_merge_check come
 from the base's .lonca.toml."""
-import hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
 from lane_scope import DETACH, detached, scopes_work
@@ -786,6 +786,20 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     base_config('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\nrequired_checks = ["ci / migrations"]\n')
     r = merge(17)
     assert r.returncode == 0 and merged()[-1] == "17", r.stdout + r.stderr
+    # what a check leaves running does not keep the lock
+    base_config('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\npre_merge_check = "/bin/sleep 90 >/dev/null 2>&1 & echo $! > $HOME/left"\n')
+    left = []
+    try:
+        for n in (43, 44):
+            pr(n)
+            git("push", "-q", "origin", f"lane-{n}", cwd=repo)
+            r = merge(n)
+            left.append(int((home / "left").read_text()))
+            os.kill(left[-1], 0)   # it still runs
+            assert r.returncode == 0 and merged()[-1] == str(n) and "waiting" not in r.stderr, r.stdout + r.stderr
+    finally:
+        for pid in left:
+            os.kill(pid, signal.SIGKILL)
     # One merge at a time per GitHub repository, from any checkout; another repository's merge does not wait for a long pre_merge_check.
     base_config('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\npre_merge_check = "[ $LONCA_PR != 40 ] || { : > $HOME/checking; read go < $HOME/go; }"\n')
     os.mkfifo(home / "go")

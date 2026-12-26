@@ -17,7 +17,7 @@ LONCA = BIN / "lonca"
 WHY = ("--recommend-text", "why")
 sys.path.insert(0, str(BIN))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lane_scope import DETACH, SCOPE, detached, scopes_work  # noqa: E402
+from lane_scope import DETACH, SCOPE, detached, scopes_work, with_lanes_of  # noqa: E402
 from lead_shell import lead_shell  # noqa: E402
 
 lead_shell()   # a lead's process tree, also when a lane runs this
@@ -33,7 +33,16 @@ def count(listing):
     return sum(line.startswith("## Q-") for line in listing.splitlines())
 
 
-def as_other(h, root, name, ids, ask):
+def register(home, root, lane, id_):
+    """A registered lane in the state of `home`."""
+    record = home / f"runs/{lane}.lane.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"name": lane, "lane_id": id_, "temp": str(home / lane), "project": str(root)}))
+    subprocess.run([sys.executable, "-c", "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from lonca_registry import remember\n"
+                    "remember(sys.argv[2], 'lane', Path(sys.argv[3]))", BIN, root, record], env={**os.environ, "HOME": str(home)}, check=True)
+
+
+def as_other(h, root, name, ids, ask, copy):
     """What a lane's command says it is does not count, in its own variables or its agent's, also while the other lane runs."""
     stubs = h / "stubs"
     stubs.mkdir()
@@ -41,20 +50,25 @@ def as_other(h, root, name, ids, ask):
     (stubs / "docker").write_text('#!/bin/sh\necho "$@"\n')
     for stub in stubs.iterdir():
         stub.chmod(0o755)
+    # a registry of the lane's own, in which its id is the other lane
+    fake = h / "fake-home"
+    register(fake, root, "other", ids["shop-fix-page"])
+    said = detached(h, name, "shop-fix-page", DETACH[0], "env", f"HOME={fake}", sys.executable, "-I", BIN / "lonca_registry.py", "--own-lane")
+    assert "other" not in said and said.split()[:2] == ["0:lane", ids["shop-fix-page"]], said   # the installed Lonca: no record of this id in the user's home
     unit = f"lonca-lane-{ids['other']}-{os.getpid()}"
     running = subprocess.Popen([*SCOPE, f"--unit={unit}", "sleep", "600"], env={**os.environ, "LONCA_LANE": "other", "LONCA_LANE_ID": ids["other"]})
     try:
-        forged = ("env", "LONCA_LANE=other", f"LONCA_LANE_ID={ids['other']}", f"PATH={stubs}:/usr/local/bin:/usr/bin:/bin")
+        forged = ("env", "LONCA_LANE=other", f"LONCA_LANE_ID={ids['other']}", f"HOME={fake}", f"PATH={stubs}:/usr/local/bin:/usr/bin:/bin")
         for agent in ("shop-fix-page", "other"):
             for way in DETACH:
                 said = detached(h, name, agent, way, *forged, *ask)
                 assert said.startswith("0:Q-") and " by “shop-fix-page” · " in q(root).split("Away")[-1], (agent, way, said, q(root))
-            said = detached(h, name, agent, DETACH[0], *forged, sys.executable, "-I", BIN / "lonca_registry.py", "--own-lane")
+            said = detached(h, name, agent, DETACH[0], *forged, sys.executable, "-I", copy / "bin/lonca_registry.py", "--own-lane")
             assert said.split()[:3] == ["0:lane", "shop-fix-page", ids["shop-fix-page"]], said
-            said = detached(h, name, agent, DETACH[0], *forged, BIN.parent / "shims/docker", "run", "x")
+            said = detached(h, name, agent, DETACH[0], *forged, copy / "shims/docker", "run", "x")
             assert f"lonca.lane.id={ids['shop-fix-page']} " in said, said
-            said = detached(h, name, agent, DETACH[0], *forged, BIN / "tell", "t1", "hello")
-            assert said.startswith("0:") and (h / "typed").read_text().splitlines()[-1].startswith("[LONCA lane shop-fix-page via tell: "), said
+            said = detached(h, name, agent, DETACH[0], *forged, copy / "bin/tell", "t1", "hello")
+            assert said.startswith("0:") and (fake / "typed").read_text().splitlines()[-1].startswith("[LONCA lane shop-fix-page via tell: "), said
     finally:
         running.terminate()
         running.wait()
@@ -69,21 +83,18 @@ def scopes(h):
     (root / ".lonca.toml").write_text("")
     ids = {lane: os.urandom(16).hex() for lane in ("shop-fix-page", "other")}
     for lane, id_ in ids.items():
-        record = h / f"runs/{lane}.lane.json"
-        record.parent.mkdir(exist_ok=True)
-        record.write_text(json.dumps({"name": lane, "lane_id": id_, "temp": str(h / lane), "project": str(root)}))
-        subprocess.run([sys.executable, "-c", "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from lonca_registry import remember\n"
-                        "remember(sys.argv[2], 'lane', Path(sys.argv[3]))", BIN, root, record], env={**os.environ, "HOME": str(h)}, check=True)
+        register(h, root, lane, id_)
+    copy = with_lanes_of(h, h / "lonca-copy")
     name = f"lonca-lane-{ids['shop-fix-page']}-{os.getpid()}"
     unknown = f"lonca-lane-{os.urandom(16).hex()}-{os.getpid()}"
-    ask = (LONCA, "questions", "add", root, "--by", "lead", "--title", "Away", *WHY)
+    ask = (copy / "bin/lonca", "questions", "add", root, "--by", "lead", "--title", "Away", *WHY)
     for unit in (None, name):   # a lane started before its scope had a name; one with
         for way in DETACH:
             said = detached(h, unit, "shop-fix-page", way, *ask)
             assert said.startswith("0:Q-") and " by “shop-fix-page” · " in q(root).split("Away")[-1], (unit, way, said, q(root))
     said = detached(h, unknown, "other", DETACH[0], "env", "LONCA_LANE=other", *ask)   # no registered lane has the id: a lane, but whose is not known
     assert not said.startswith("0:") and "cannot tell which lane asks" in said, said
-    as_other(h, root, name, ids, ask)
+    as_other(h, root, name, ids, ask, copy)
     asked = q("add", root, "--by", "lead", "--title", "Open", *WHY)
     for way in DETACH:
         for command, why in ((("questions", "answer", root, asked, "yes"), "only the lead"), (("digest", "add", root, "--title", "x", "--text", "y"), "only the lead"),

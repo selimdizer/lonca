@@ -102,11 +102,15 @@ def last_lead(root, home):
 
 
 def named_session(session, root, home):
-    """The folder to resume `session` in, whatever agent it ran as: the owner named it. Ends this command when it is not one of this project's."""
+    """The folder to resume `session` in: the owner named it, so it need not have run as the lead. Ends this command when it is not one of this
+    project's, or a lane's or a checker's."""
+    from lonca_registry import in_lane_worktree
     path = next((p for p in home.glob("projects/*/*.jsonl") if p.stem == session), None)
-    folder = started(path)[1] if path else None
+    agent, folder = started(path) if path else (None, None)
     if not folder or not os.path.isdir(folder) or not in_project(folder, root):
         sys.exit(f"lonca lead: no session {session} with a message in this project (looked in {home})")
+    if in_lane_worktree(folder) or agent not in ROLES and (BIN.parent / f"agents/{(agent or '').removeprefix('lonca:')}.md").is_file():
+        sys.exit(f"lonca lead: session {session} is a lane's or a checker's ({agent or 'no agent'} in {folder}), not one to lead with")
     return folder
 
 
@@ -174,9 +178,9 @@ def not_lead(session):
 
 def plain_sessions(home):
     """(session id, folder) of the open interactive sessions in a Lonca project that no agent was named for, lanes left out."""
-    from lonca_registry import lane_ancestor
+    from lonca_registry import in_lane_worktree, lane_ancestor
     for pid, record, folder in session_records(home):
-        if folder and not record.get("agent") and record.get("sessionId") and runs_claude(pid, record.get("startedAt")):
+        if folder and not in_lane_worktree(folder) and not record.get("agent") and record.get("sessionId") and runs_claude(pid, record.get("startedAt")):
             project = subprocess.run([BIN / "lonca-project", folder], capture_output=True)
             if not project.returncode and not lane_ancestor(pid=pid, marked="LONCA_LANE".__eq__):
                 yield record["sessionId"], folder

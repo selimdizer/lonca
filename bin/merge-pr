@@ -232,7 +232,7 @@ if [ -n "$pre_merge" ]; then   # right before the merge, under the merge lock; t
   if [ "$pmc" = 0 ]; then echo "$(timestamp) pre_merge_check passed $repo #$pr" >> "$LOG"
   else echo "$(timestamp) pre_merge_check failed $repo #$pr" >> "$LOG"; tail -n 20 "$pmlog" >&2
     no "pre_merge_check failed for #$pr on $base (output above, all of it in $pmlog)"; fi
-fi
+fi 8>&- 9>&-   # this shell keeps the locks; what the check or Git leaves running must not
 method=$(git -C "$repo" config lonca.mergeMethod || true)
 [ -n "$method" ] || method=$(cd "$repo" && "$GH" repo view --json mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed \
   -q 'if .mergeCommitAllowed then "merge" elif .squashMergeAllowed then "squash" else "rebase" end' 2>/dev/null) || method=merge

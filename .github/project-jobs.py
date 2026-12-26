@@ -2016,6 +2016,7 @@ def scoped(line, *pids):
 named = "lonca-lane-0123456789abcdef0123456789abcdef-7.scope"   # its registered record names the lane, whatever a process in it says
 unknown = "lonca-lane-ffffffffffffffffffffffffffffffff-7.scope"
 lonca_registry.STATE = fake / "state"
+lonca_registry.lane_state = lambda: lonca_registry.STATE
 record = fake / "result.lane.json"
 record.write_text(json.dumps({"name": "lane-y", "lane_id": named[11:43]}))
 lonca_registry.remember(fake, "lane", record)

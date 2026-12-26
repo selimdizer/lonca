@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import pwd
 import re
 import secrets
 import shutil
@@ -111,14 +112,19 @@ def scope_lane(proc=Path("/proc"), name="LONCA_LANE"):
     return "" if scope.name.startswith("lonca-lane-") else None
 
 
+def lane_state():
+    """The state folder `lane` registers lanes in, by the user's own home folder: a command can point $HOME at a registry it made."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve() / ".local/state/lonca"
+
+
 def scope_record(proc=Path("/proc")):
     """The registered record of the lane whose scope we run in, only its `lane_id` when no registered lane has that id; None in no scope that
-    `lane` named. The kernel says which scope that is and the registry who has the id, so no variable of a command counts."""
+    `lane` named. The kernel says which scope that is and the registry who has the id, so no variable of a command counts, $HOME included."""
     scope = lane_scope(proc=proc)
     found = scope and re.fullmatch(r"lonca-lane-([0-9a-f]{32})-.+\.scope", scope.name)
     if not found:
         return None
-    for folder in (STATE / "activity").glob("*/lane"):
+    for folder in (lane_state() / "activity").glob("*/lane"):
         for file, receipt in receipts_in(folder):
             pinned = receipt.get("pinned")
             if isinstance(pinned, dict) and pinned.get("lane_id") not in (None, found[1]):
@@ -194,6 +200,11 @@ def own_lane(proc=Path("/proc"), pid=None, leader=None, name="LONCA_LANE"):
     found = [lane_above(proc, start, marked=name.__eq__) for start in (os.getppid() if pid is None else pid, os.getsid(0) if leader is None else leader)]
     found += [scope_lane(proc, name), os.environ.get(name) or None]
     return next(filter(None, found), None if found == [None] * 4 else "")
+
+
+def in_lane_worktree(folder):
+    """Whether `folder` is in one of Lonca's lane worktrees."""
+    return Path(folder).resolve().is_relative_to(WORKTREE_ROOT)
 
 
 def lane_names(root):
