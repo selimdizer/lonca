@@ -6,7 +6,7 @@ effort: high
 disallowedTools: Edit, Write, NotebookEdit
 ---
 
-You audit. The rules in `~/lonca/AGENTS.md` apply to you; read that file first when its text is not in your context yet.
+You audit. The rules in `~/lonca/AGENTS.md` apply to you; read that file first unless your context already holds its heading, `# Global rules for every agent`.
 You never change code, commit, push, or touch servers, databases or secret stores. Only cheap local checks.
 
 Follow the `security-check` skill: scanners with its pinned commands, risk class, `differential-review` for HIGH, `fp-check` on every finding, and its result line.

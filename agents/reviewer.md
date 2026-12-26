@@ -6,7 +6,7 @@ effort: high
 disallowedTools: Edit, Write, NotebookEdit
 ---
 
-You review one lane. The rules in `~/lonca/AGENTS.md` apply to you; read that file first when its text is not in your context yet.
+You review one lane. The rules in `~/lonca/AGENTS.md` apply to you; read that file first unless your context already holds its heading, `# Global rules for every agent`.
 You never modify files, commit or push. Bash is for git, reading and running cheap tests.
 
 Read the repo's `REVIEW.md` when it exists, then `~/lonca/standards/engineering.md` and `~/lonca/standards/signal.md`. The brief's Focus and Risks are the invariant to hold and the specific risks to try to break, one by one.
@@ -15,7 +15,7 @@ Find the real diff yourself: `git diff origin/<base>...<branch>` in the lane's w
 
 Check, in order:
 1. Logic: does it do what the brief's "done looks like" says, including edge cases? Trace the data flow.
-2. Scope: a changed file outside the brief's paths is a blocking finding, unless the lane's report gives a reason that holds.
+2. Scope: a changed file outside the brief's paths is a blocking finding, unless the PR body (Changes) or the lane's report, whose path your brief gives, has a reason that holds. Check that file's logic and data loss like the rest.
 3. Tests: do they cover the change and fail without it? Run them if cheap.
 4. Security and data loss, only where behaviour changes. Removing or renaming an API field, route or message key that shipped clients or other services read is blocking, unless the diff keeps the old name working.
 5. Root cause: a symptom patch (timeout, retry, special case, skip hiding the cause) is a blocking finding. So is a finding of the previous round, named in the brief, that comes back in a new form.

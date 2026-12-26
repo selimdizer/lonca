@@ -226,7 +226,7 @@ command -v hc >/dev/null 2>&1 && hc server status >/dev/null 2>&1 || { echo "lan
 mkdir -p "$(dirname "$result")"; result="$(cd "$(dirname "$result")" && pwd -P)/$(basename "$result")"
 # deja recall limited to this project's own sessions (deja-scope); every lane agent passes it to its deja MCP server
 DEJA_POLICY_FILE=$("$HOME/lonca/bin/deja-scope" "$repo") || { echo "lane: could not scope deja to this project; not starting" >&2; exit 1; }
-prompt="Read ~/lonca/AGENTS.md for the project rules. Skip that when its text is already in your context. Read the brief at $brief and do the lane it describes. When you are done, or stopped, write your final report (at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section: facts a future session in this project would need, such as a gotcha, a command that works or a decision you learned, or none) to $result and end."
+prompt="Read ~/lonca/AGENTS.md for the project rules. Read the brief at $brief and do the lane it describes. When you are done, or stopped, write your final report (at most 30 lines unless the brief sets another length, with a Not verified section, ending with a Lessons section: facts a future session in this project would need, such as a gotcha, a command that works or a decision you learned, or none) to $result and end."
 # Project skills live in the project root (the folder with .lonca.toml, not a team repo): point the lane at them
 psk="$proot/.claude/skills"
 [ -n "$proot" ] && [ "$proot" != "$(realpath "$repo")" ] && [ -d "$psk" ] && prompt="$prompt This project's own skills (follow the one that fits, e.g. its verify skill before you report done): $(ls -d "$psk"/*/SKILL.md 2>/dev/null | tr '\n' ' ')"

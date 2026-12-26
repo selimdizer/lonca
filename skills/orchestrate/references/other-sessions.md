@@ -1,7 +1,7 @@
 # Other projects, other leads and the whole machine
 
 ## Machine-wide work
-Work that reaches other projects or the whole machine is stopping or removing containers you did not start, cleanup runs, killing processes, removing packages or users, freeing disk. Deleting or stopping what is not yours needs the owner's yes first (AGENTS.md, "Ask first"). Then:
+Work that reaches other projects or the whole machine is stopping or removing containers you did not start, cleanup runs, killing processes, removing packages or users, freeing disk. Before and after it:
 1. Label your session: `hc label $HC_TERMINAL_ID lonca.role=machine lonca.does="<what>"`.
 2. Tell every session `leads` lists what you will do, and wait for objections: `~/lonca/bin/tell <address> "NOTICE from <you>: …"`.
 3. Do it, then tell them what you did: `~/lonca/bin/tell <address> "NOTICE from <you> (no answer needed): …"`.

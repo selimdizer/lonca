@@ -26,6 +26,7 @@ READS = {   # what the role's own text tells it to read on every job
     "omp lane": (),
 }
 BUDGET = {   # role: (start, always), the size on 2026-12-26 plus about 10%
+    "orchestrate references": (0, 24900),   # read on demand, some on most lead turns: may not grow unnoticed
     "lead": (17400, 47300),
     "implementer": (21300, 34700),
     "reviewer": (20900, 28600),
@@ -85,7 +86,8 @@ def measure():
         (home / "lonca").symlink_to(SRC)
         hooks, prompt = len(hook_output(home, project)), len(lane_prompt(home, project))
     listing = sum(len(front(path)[0]) for path in [*SRC.glob("skills/*/SKILL.md"), *SRC.glob("agents/*.md")])
-    rows = {}
+    references = sum(len(path.read_text(encoding="utf-8")) for path in SRC.glob("skills/orchestrate/references/*.md"))
+    rows = {"orchestrate references": ({"on demand": references}, 0, references)}
     for role, reads in READS.items():
         parts = {"AGENTS.md": size("AGENTS.md")}
         if not role.endswith(" lane"):   # only Claude loads the plugin

@@ -1,15 +1,15 @@
 # Global rules for every agent
 
 ## Ask first
-Ask the owner and wait for their yes before you do any of these; a lane asks its lead. A yes covers that one action, and what a hard limit below forbids stays forbidden.
+Only the owner's yes opens these; wait for it. A lane asks through its lead, who passes the question on unless a recorded owner decision already answers it: the lead never gives the yes itself. A yes covers that one action.
 - Settle a product, design or architecture question.
 - Deploy, or change anything in prod.
-- Merge a PR (or the project's `auto_merge` setting allows its tier).
-- Force-push.
+- Merge a PR (or the project's `auto_merge` setting allows its tier), or cut a release.
 - Send a message or email to anyone outside Lonca, publish something, or post to an external service. The project's own PRs, and issues someone outside the list must see, are the exception.
-- Delete data, branches, files, containers or volumes that are not your own.
 - Spend money.
-- Change account, security, permission or global agent settings (`~/.claude`, `~/.codex`, `~/lonca`, ...).
+- Change account, security, permission or global agent settings (`~/.claude`, `~/.codex`, `~/lonca`, Lonca's state in `~/.local/state/lonca`, ...).
+
+Not on the list, because they are hard limits below: force-pushing, deleting branches that are not your own, merging without the gates. Other people's data and containers are touched only as announced machine-wide work, the last hard limit.
 
 Give the options and your recommendation. First search memory, past sessions (`deja search "<topic>"` or the deja MCP tool: every agent's sessions of this project, this one's earlier parts too) and the project's decision files; do the same whenever you check what was decided, is pending or was forgotten. If they answer it, apply it and say where it was decided.
 
@@ -23,14 +23,14 @@ Do not ask about: reading and searching; running tests; edits in your own worktr
 - A permission rule or hook blocked you: don't get the same thing done another way (another agent, another tool, editing the rule). Say what was blocked and let the owner decide.
 - Every agent works in its own `git worktree` and branch. Never edit a working tree another agent or the owner is using.
 - Message another terminal with `~/lonca/bin/tell <terminal> <text>`, never `hc send --force`: it types into a dialog and answers it. Send a lead none that needs nothing from it: each one makes it re-read its whole context.
-- Stop only processes you started, by the PID you kept; never `pkill`/`killall`. Every wait loop has a limit (a count or a deadline), and never waits on `pgrep -f`, which can match your own shell. Stop your background shells and loops before you finish. (A server you keep on purpose: `~/lonca/docs/guards.md`, "Processes and wait loops".)
-- Delete only what you created, by its exact path written out in the command (`rm -r /var/tmp/agents/x.Ab12`), in a call of its own: a `$VAR` or `$(…)` path, or `rm` mixed with a commit, stops the run at a permission prompt. No globs in a folder others use (temp folders, `~/.herdr/worktrees`, run folders). For a temporary directory `~/lonca/bin/rmtemp <path>` checks that it is yours and unused.
+- Stop only processes you started, by the PID you kept; never `pkill`/`killall`. Every wait loop has a limit (a count or a deadline), and never waits on `pgrep -f`, which can match your own shell. Stop your background shells and loops before you finish. (A server you keep on purpose: `~/lonca/skills/orchestrate/references/processes.md`.)
+- Delete only what you created (announced machine-wide work aside), by its exact path written out in the command (`rm -r /var/tmp/agents/x.Ab12`), in a call of its own: a `$VAR` or `$(…)` path, or `rm` mixed with a commit, stops the run at a permission prompt. No globs in a folder others use (temp folders, `~/.herdr/worktrees`, run folders). For a temporary directory `~/lonca/bin/rmtemp <path>` checks that it is yours and unused.
 - Use only containers, databases and services you started yourself, named after your lane or run (`<lane>-pg`), even when one with the name you need is already running: its owner may remove it mid-test.
 - Secrets: never print, store, commit or send one; credentials go over stdin only. What you print lands in your transcript, so never `cat`, `echo`, `env` or `printenv` a secret file (`.env*`, key files, credential stores) or the value of a secret-looking name (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*PASSWORD*`). Name them instead (`$STRIPE_KEY`), and test with `[ -n "$NAME" ]`. Build fake test secrets at run time, or put `lonca:allow-secret` on their line.
 - In lanes, leave project guards to the lead or owner: `.claude/settings.local.json`, `CLAUDE.local.md`, `.codex/config.toml`, `.codex/hooks.json`, `.codex/rules/lonca.rules`. Ask the lead to repair them with `lonca init`. Only the owner runs migration or uninstall.
 - Only the lead starts lanes or other agent CLIs (`dispatch` skill), unless your brief says so. Subagents inside your own session are fine.
 - Stay in your project: no other project's files, past sessions, tasks or cards. A question for another project goes to its lead.
-- Before work that reaches other projects or the whole machine (containers you did not start, cleanup runs, processes, packages, users, disk), and after it, tell the open sessions: `~/lonca/skills/orchestrate/references/other-sessions.md`, "Machine-wide work".
+- Before work that reaches other projects or the whole machine (containers you did not start, cleanup runs, processes, packages, users, disk), label your session, tell the open sessions and wait for objections; tell them again after it: `~/lonca/skills/orchestrate/references/other-sessions.md`, "Machine-wide work".
 
 ## How to work
 - One work list, named by `board` in the project's `.lonca.toml`: `"files"` is `lonca tasks` (never use Kanzo there, whatever its tools' own instructions say), no `board` line is Kanzo, `"none"` is the project's files (questions ledger, briefs, reports). Search it before you add to it, closed items included. Small internal work goes on the list only; a GitHub issue is for work someone outside it must see (a teammate, a client), without a second entry of your own.
