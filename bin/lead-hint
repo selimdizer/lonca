@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""SessionStart hook (Claude): tell the owner, in one line, that a session in a Lonca project runs without the lead agent and how to restart it
+as the lead. Only when the session opens (not after /clear or a compaction). Silent for a session started with any agent (the lead, a
+checker), a lane, a lane's worktree, a headless run and a folder outside every project. It only informs: every error ends in exit 0 without output.
+"""
+import json, os, subprocess, sys
+
+try:
+    event = json.load(sys.stdin)
+    if (os.environ.get("LONCA") == "0" or event.get("source") not in ("startup", "resume", "fork") or event.get("agent_type")
+            or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk")):
+        sys.exit(0)
+    from lonca_lead import BIN, not_lead
+    from lonca_registry import in_lane, in_lane_worktree
+    cwd = event.get("cwd") or os.getcwd()
+    if in_lane() or in_lane_worktree(cwd) or subprocess.run([BIN / "lonca-project", cwd], capture_output=True).returncode:
+        sys.exit(0)
+    note = not_lead(event["session_id"])
+    # systemMessage is what the owner sees, additionalContext what the agent reads
+    print(json.dumps({"systemMessage": note, "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}))
+except Exception:   # a hint never disturbs a session
+    pass

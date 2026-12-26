@@ -4,7 +4,7 @@ refuses, a PR that passes merges without any approval code (approval is a writte
 holder does not block, the base's settings are fetched (fail closed), only a worktree at the merged head is removed,
 and the tier reads every page of the PR's files and rates a short list high. required_checks and pre_merge_check come
 from the base's .lonca.toml."""
-import json, os, re, shutil, subprocess, sys, tempfile, time
+import hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
 from lane_scope import DETACH, detached, scopes_work
@@ -283,8 +283,9 @@ def main(home):
     assert r.returncode == 1 and "missing x7.review.md" in r.stderr and "7" not in merged(), r.stderr
 
     # B3: a crashed lock holder does not block: the lock goes with its process
+    lock_file = home / ".local/state/lonca/merge-locks" / (hashlib.sha256(b"https://github.com/owner/repo").hexdigest() + ".flock")
     holder = subprocess.Popen([sys.executable, "-c", f"""import fcntl, time
-f = open({str(home / '.local/state/lonca/merge.flock')!r}, "a"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(30)"""],
+f = open({str(lock_file)!r}, "a"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(30)"""],
                               stdout=subprocess.PIPE, text=True)
     assert holder.stdout.readline().strip() == "held"
     waiting = subprocess.Popen([SRC / "bin/merge-pr", repo, "1", run, "x1"], env=env,
@@ -785,6 +786,51 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     base_config('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\nrequired_checks = ["ci / migrations"]\n')
     r = merge(17)
     assert r.returncode == 0 and merged()[-1] == "17", r.stdout + r.stderr
+    # what a check leaves running does not keep the lock
+    base_config('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\npre_merge_check = "/bin/sleep 90 >/dev/null 2>&1 & echo $! > $HOME/left"\n')
+    left = []
+    try:
+        for n in (43, 44):
+            pr(n)
+            git("push", "-q", "origin", f"lane-{n}", cwd=repo)
+            r = merge(n)
+            left.append(int((home / "left").read_text()))
+            os.kill(left[-1], 0)   # it still runs
+            assert r.returncode == 0 and merged()[-1] == str(n) and "waiting" not in r.stderr, r.stdout + r.stderr
+    finally:
+        for pid in left:
+            os.kill(pid, signal.SIGKILL)
+    # One merge at a time per GitHub repository, from any checkout; another repository's merge does not wait for a long pre_merge_check.
+    base_config('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\npre_merge_check = "[ $LONCA_PR != 40 ] || { : > $HOME/checking; read go < $HOME/go; }"\n')
+    os.mkfifo(home / "go")
+    for n in (40, 41, 42):
+        pr(n)
+        git("push", "-q", "origin", f"lane-{n}", cwd=repo)
+    update(41, url="https://github.com/owner/other/pull/41")
+    update(42, url="https://github.com/Owner/Repo/pull/42")
+    start = lambda n, at: subprocess.Popen([SRC / "bin/merge-pr", at, str(n), run, f"x{n}"], env=env, cwd=home, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    long = start(40, repo)
+    end = time.monotonic() + 60
+    while not (home / "checking").exists():
+        assert long.poll() is None and time.monotonic() < end, long.communicate()
+        time.sleep(0.1)
+    waiting = None
+    try:
+        r = merge(41, at=other_repo)
+        assert r.returncode == 0 and merged()[-1] == "41" and "waiting" not in r.stderr, r.stdout + r.stderr
+        waiting = start(42, other_repo)
+        said = waiting.stderr.readline()
+        assert re.fullmatch(r"merge-pr: waiting for the merge lock, held by fixture PR #40 for \d+ s\n", said), said
+        assert waiting.poll() is None and not {"40", "42"} & set(merged()), merged()
+        (home / "go").write_text("go\n")
+        for p in (long, waiting):
+            out, err = p.communicate(timeout=60)
+            assert p.returncode == 0, out + err
+        assert merged()[-3:] == ["41", "40", "42"], merged()
+    finally:
+        for p in filter(None, (long, waiting)):
+            if p.poll() is None:
+                p.kill()
     base_config('name = "fixture"\nauto_merge = "all"\nwait_for_ci = false\nrequired_checks = true\n')
     pr(18, worktree=False)
     update(18, statusCheckRollup=[build, migrations])

@@ -13,6 +13,8 @@ Not on the list, because they are hard limits below: force-pushing, deleting bra
 
 Give the options and your recommendation. First search memory, past sessions (`deja search "<topic>"` or the deja MCP tool: every agent's sessions of this project, this one's earlier parts too) and the project's decision files; do the same whenever you check what was decided, is pending or was forgotten. If they answer it, apply it and say where it was decided.
 
+Before you start on the owner's request, if you see a better method than the one he named, say it in one or two lines with the reason and let him choose; do not silently do it your way.
+
 Do not ask about: reading and searching; running tests; edits in your own worktree, scratch files and your own containers; committing, pushing your own branch and opening its PR; model routing (`~/lonca-local/routing.md` if it exists, else `~/lonca/routing.md`) and implementation details inside an approved brief. Choose, and say what you chose in one line.
 
 ## Hard limits
@@ -22,7 +24,7 @@ Do not ask about: reading and searching; running tests; edits in your own worktr
 - No AI traces in a PR, issue, comment or commit message: no AI tool or model names as authors or reviewers, no "Generated with", no co-author lines. Describe checks without naming the tools ("independent review: approved").
 - A permission rule or hook blocked you: don't get the same thing done another way (another agent, another tool, editing the rule). Say what was blocked and let the owner decide.
 - Every agent works in its own `git worktree` and branch. Never edit a working tree another agent or the owner is using.
-- Message another terminal with `~/lonca/bin/tell <terminal> <text>`, never `hc send --force`: it types into a dialog and answers it. Send a lead none that needs nothing from it: each one makes it re-read its whole context.
+- Message another terminal with `~/lonca/bin/tell <terminal> <text>`, never `hc send --force`: it types into a dialog and answers it. Reach another session only that way or with `leads --ask`, also to answer one, never with Claude Code's `SendMessage`: it can wait for the owner's approval (to your own subagents it is fine). Send a lead none that needs nothing from it: each one makes it re-read its whole context.
 - Stop only processes you started, by the PID you kept; never `pkill`/`killall`. Every wait loop has a limit (a count or a deadline), and never waits on `pgrep -f`, which can match your own shell. Stop your background shells and loops before you finish. (A server you keep on purpose: `~/lonca/skills/orchestrate/references/processes.md`.)
 - Delete only what you created (announced machine-wide work aside), by its exact path written out in the command (`rm -r /var/tmp/agents/x.Ab12`), in a call of its own: a `$VAR` or `$(…)` path, or `rm` mixed with a commit, stops the run at a permission prompt. No globs in a folder others use (temp folders, `~/.herdr/worktrees`, run folders). For a temporary directory `~/lonca/bin/rmtemp <path>` checks that it is yours and unused.
 - Use only containers, databases and services you started yourself, named after your lane or run (`<lane>-pg`), even when one with the name you need is already running: its owner may remove it mid-test.

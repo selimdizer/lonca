@@ -177,6 +177,76 @@ def already_open(f):
     record.unlink()
 
 
+def without_lead(f):
+    """A session started without the lead agent: one line when it opens, `lonca doctor` lists it, `lonca lead --resume` makes it the lead."""
+    def hint(cwd=f.repo, env={}, **event):
+        event = {"hook_event_name": "SessionStart", "source": "resume", "session_id": "plain", "cwd": str(cwd), **event}
+        r = subprocess.run([SRC / "bin/lead-hint"], cwd=f.home, env={**f.env, "CLAUDE_CODE_ENTRYPOINT": "cli", **env}, input=json.dumps(event),
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0 and not r.stderr, r
+        return r.stdout
+    commands = [h["command"] for g in json.loads((SRC / "hooks/hooks.json").read_bytes())["hooks"]["SessionStart"] for h in g["hooks"]]
+    assert '"$HOME/lonca/bin/lead-hint"' in commands, commands
+    for source in ("resume", "startup"):
+        said = json.loads(hint(source=source))
+        note = said["systemMessage"]
+        assert note.endswith("lonca lead --resume plain") and "\n" not in note and said["hookSpecificOutput"]["additionalContext"] == note, said
+        assert set(said) == {"systemMessage", "hookSpecificOutput"}, said   # nothing that could stop the session
+    for silent in (dict(agent_type="lonca:lead"), dict(agent_type="lead"), dict(agent_type="lonca:implementer"), dict(agent_type="lonca:verifier"),
+                   dict(source="clear"), dict(source="compact"), dict(cwd=f.home), dict(cwd=f.home / "gone"), dict(session_id=None, source=None),
+                   dict(env={"LONCA_LANE": "shop-x"}), dict(env={"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}), dict(env={"LONCA": "0"})):
+        assert hint(**silent) == "", silent
+    # a lane's worktree is the project's too, but no place to lead from
+    tree = f.home / ".herdr/worktrees/shop-api/fix-x"
+    subprocess.run(["git", "-C", f.repo, "worktree", "add", "-q", tree], env=f.env, check=True)
+    assert hint(cwd=tree) == ""
+    r = subprocess.run([SRC / "bin/lead-hint"], env=f.env, input="not json", capture_output=True, text=True)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), r
+
+    got = f.lead("--resume", "plain", cwd=f.repo)   # the command of the line, typed in another folder of the project
+    assert got["argv"] == ["--resume", "plain", *LEAD] and got["cwd"] == str(f.root), got
+    for other in ("other-2", "headless", "gone", "no-such", "../plain"):
+        r = f.lonca("lead", "--resume", other, ok=False)
+        assert other in r.stderr and not r.stdout, r
+    f.session("in-tree", tree, None)
+    f.session("in-tree-lane", tree, "lonca:implementer")
+    f.session("own-checker", f.root, "reviewer")
+    for other in ("in-tree", "in-tree-lane", "lane", "checker", "own-checker"):
+        r = f.lonca("lead", "--resume", other, ok=False)
+        assert other in r.stderr and "a lane's or a checker's" in r.stderr and not r.stdout, r
+    f.session("own-agent", f.root, "designer")   # an agent Lonca does not know is the owner's own
+    assert f.lead("--resume", "own-agent")["argv"][:2] == ["--resume", "own-agent"]
+    f.lonca("lead", "--resume", "plain", "--new", ok=False)
+    assert "Claude session" in f.lonca("lead", "--resume", "plain", ok=False, LONCA_LEAD_CMD="codex").stderr
+
+    record = f.home / ".claude/sessions/1.json"
+    listed = lambda: [line for line in subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import lonca_doctor as d; d.lead_permissions_check()", SRC / "bin"],
+                                                      env=f.env, capture_output=True, text=True, check=True).stdout.splitlines() if "lonca lead --resume" in line]
+    args = [sys.executable, "-c", "import time; time.sleep(120)", "claude"]
+    running, lane = subprocess.Popen(args, env=f.env), subprocess.Popen(args, env={**f.env, "LONCA_LANE": "shop-x"})
+    try:
+        def write(**fields):
+            record.write_text(json.dumps({"pid": running.pid, "startedAt": int(time.time() * 1000), "entrypoint": "cli", "sessionId": "plain", "cwd": str(f.root), **fields}))
+        write()
+        assert len(listed()) == 1 and str(f.root) in listed()[0] and listed()[0].endswith("--resume plain"), listed()
+        r = f.lonca("lead", "--resume", "plain", ok=False)
+        assert "still open" in r.stderr and str(running.pid) in r.stderr and not r.stdout, r
+        for other in (dict(agent="lonca:lead"), dict(agent="lonca:verifier"), dict(entrypoint="sdk-cli"), dict(cwd=str(f.home)), dict(cwd=str(tree)), dict(pid=os.getpid())):
+            write(**other)
+            assert not listed(), other
+        if sys.platform == "linux":   # macOS shows no other process's environment; its lanes name an agent anyway
+            write(pid=lane.pid)
+            assert not listed()
+        # another lead of the project is open: naming a session is the owner's choice, as --new is
+        write(sessionId="fresh", agent="lonca:lead")
+        assert f.lead("--resume", "plain")["argv"][:2] == ["--resume", "plain"]
+    finally:
+        for p in (running, lane):
+            p.kill()
+            p.wait()
+        record.unlink()
+
+
 def accounts(f):
     """An account switcher in front of claude (Omarchy's) sets CLAUDE_CONFIG_DIR only when claude starts."""
     second, state = f.base / "second", f.base / "active"
@@ -364,7 +434,7 @@ if __name__ == "__main__":
     lead_shell()
     with tempfile.TemporaryDirectory() as folder:
         fixture = Fixture(Path(folder).resolve())
-        for check in (sessions, already_open, accounts, old_python, permissions, codex, refusals, printed, herdr):
+        for check in (sessions, already_open, without_lead, accounts, old_python, permissions, codex, refusals, printed, herdr):
             check(fixture)
             print(f"{check.__name__}: ok")
     print("lonca lead passed")

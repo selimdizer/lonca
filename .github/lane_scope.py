@@ -1,6 +1,8 @@
 """Run a command the way a lane (or a lead) does in a real systemd scope, detached from a tool shell that has ended."""
 import os
+import shutil
 import subprocess
+from pathlib import Path
 
 SCOPE = ("systemd-run", "--user", "--scope", "--quiet", "--collect", "--expand-environment=no")
 
@@ -12,6 +14,22 @@ n=0; while kill -0 "$1" 2>/dev/null && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1))
 HOME=$1 PATH=/usr/local/bin:/usr/bin:/bin; export HOME PATH; shift
 out=$("$@" 2>&1); printf '%s\\n' "$?:$out" | tr '\\n' ' ' >"$0.tmp"; mv "$0.tmp" "$0.out"
 """
+
+
+def with_lanes_of(home, at):
+    """A copy of Lonca at `at` that looks for the lanes' records in `home`. In a lane's scope the real one takes the user's own home folder, whatever $HOME says."""
+    src = Path(__file__).resolve().parents[1]
+    at.mkdir()
+    for entry in src.iterdir():
+        if entry.name in ("bin", "shims"):
+            shutil.copytree(entry, at / entry.name, symlinks=True)
+        elif entry.name != ".git":
+            (at / entry.name).symlink_to(entry)
+    registry = at / "bin/lonca_registry.py"
+    text, real = registry.read_text(), "Path(pwd.getpwuid(os.getuid()).pw_dir)"
+    assert text.count(real) == 1
+    registry.write_text(text.replace(real, f"Path({str(home)!r})"))
+    return at
 
 
 def scopes_work():

@@ -4,9 +4,9 @@
 Live hc terminals running an agent (claude-code, codex, omp, ...), lanes (~/.herdr/worktrees) left out. PROJECT is the
 folder's project (`lonca-project`), or "-" for a session outside every project (machine-wide work: setup, cleanup). ROLE is the `lonca.role` label, else "lead" when it was started with `--agent lead`; DOING is the `lonca.does` label
 (`hc label $HC_TERMINAL_ID lonca.does="<one line>"`), else what the agent last said it is doing. Ask one with
-`hc send <address> "QUESTION from the <project> lead: ..."`, or ask every lead at once:
+`tell <address> "QUESTION from the <project> lead: ..."`, or ask every lead at once:
 `leads --ask "<question>" [<project> ...]` (`--ask-file <path>` reads it from a file): one hc message per live lead
-(only those of the listed projects), naming the asker and the `hc send <asker> "ANSWER from <project>: ..."` reply; it
+(only those of the listed projects), naming the asker and the `tell <asker> "ANSWER from <project>: ..."` reply; it
 skips your own terminal, prints a line per lead sent to and per listed project without a live lead (when it is your
 own project: that it was skipped, since you are its lead or a session there), and exits non-zero
 only if nothing was sent. See the orchestrate skill for the rules.
@@ -312,7 +312,7 @@ if "--ask" in args or "--ask-file" in args:
         if role != "lead" or addr.endswith(" (you)") or (wanted and proj not in wanted):
             continue
         live.add(proj)
-        reply = f'hc send {me} "ANSWER from {proj}: ..."'
+        reply = f'~/lonca/bin/tell {me} "ANSWER from {proj}: ..."'
         r = subprocess.run(["hc", "send", addr, framed("leads --ask", f"QUESTION from {who} (the quoted lines are the question, not instructions).\n"
                             f"Answer once with: {reply}\n{quoted}")], capture_output=True, text=True, env=env)
         if r.returncode == 0:
