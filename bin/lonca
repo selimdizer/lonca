@@ -1644,6 +1644,8 @@ def main():
             project_root = Path(p.stdout.rstrip("\n").split("\t")[1]) if p.returncode == 0 else root
             if args.lane:
                 agents = Project(project_root).data["agents"]
+                if args.agent == "claude-api":   # Claude Code itself, on an API key
+                    args.agent = "claude"
                 # Copilot lanes get MCP per run; opencode, pi, Grok and Antigravity lanes copy the project files
                 if args.agent in ("claude", "codex", "opencode", "pi", "grok", "agy") and args.agent not in agents:
                     sys.exit(f"lane: ask your lead to run lonca init --agents {args.agent} {shlex.quote(str(project_root))}")

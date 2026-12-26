@@ -96,6 +96,7 @@ You talk to the lead, and the lead starts the lanes. Each one is a [Herdr](https
 - A lane reports with `DONE: <outcome>` or asks with `QUESTION: …`. `lane-watch` tells the lead when one goes quiet or gets stuck.
 - After its DONE a lane closes its terminal by itself. The worktree and branch stay until the PR is merged, and a message brings the lane back.
 - An idle lane is paused to save memory, and resumed where it was. When its provider hits a limit, another agent can take over the same branch.
+- A Claude lane can also run headless on an API key of the project, with a cost cap: [Headless API lanes](docs/lanes.md#headless-api-lanes).
 
 ```sh
 lanes                            # every open lane: agent, state, card, report

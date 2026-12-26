@@ -166,7 +166,10 @@ try:   # the session log of a lane that merely quotes the words: quiet; one with
     assert len(sent) == 3, sent
     err = j(claude_err)[0]
     err["message"]["content"][0]["text"] += " " + literal
-    lg.write_text(json.dumps(claude_ok) + "\n" + json.dumps(err) + "\n"); env["stuck"](rec); env["stuck"](rec)
+    lg.write_text(json.dumps(claude_ok) + "\n" + json.dumps(err) + "\n")
+    env["stuck"]({**rec, "agent": "claude-api:x"})   # an API lane's stop is its own notice, and never the subscription's limit in `lonca doctor`
+    assert len(sent) == 3 and not (STATE_DIR / "provider-limits.json").exists(), sent
+    env["stuck"](rec); env["stuck"](rec)
     assert len(sent) == 4 and "provider limit or overload" in sent[-1], sent
     assert literal not in sent[-1] and "withheld" in sent[-1]
     first = rec["stuck_since"]["limit"]

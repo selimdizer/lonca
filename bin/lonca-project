@@ -4,10 +4,14 @@
 Like mise/EditorConfig/direnv: a lane worktree counts as its main repo; from there walk up to / and the closest
 `.lonca.toml` (or `lonca.toml`) marks the project root, so one marker in a parent folder groups several repos.
 Its `name = "..."` names the project (memory group, Kanzo slug); default: the folder's name in lower case.
-No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a bad project name: a message on stderr, exit 2. LONCA_PROJECT overrides the name.
+No marker: exit 3 (--lane-env: nothing, exit 0). A marker it can't read, or a bad project name: a message on stderr, exit 2. LONCA_PROJECT overrides the name (not for --api).
 
   lonca-project --lane-env <dir>   the marker's [lane.env] table as shell `export` lines (`lane` gives them to every
                                    lane); exits with an error rather than skip an entry it cannot apply.
+  lonca-project --api <dir>        the marker's API-lane settings for `claude-api:` lanes, tab separated: key file, name of the
+                                   variable inside it (`api_key_env`), `api_max_usd` (default 5), `api_max_turns` (default 200),
+                                   `api_max_usd_lane` (default 4 x api_max_usd). Refused (exit 2) unless the project is registered
+                                   and no other registered project has its name: the name picks the key file.
   lonca-project --resources <dir>  the names of the marker's `[resources.<name>]` tables, one per line (test-slot resources).
   lonca-project --memory-max <dir> the marker's `lane_memory_max` (e.g. "8G"); exit 0 with no output without a marker
                                    or a configured cap. `lane` uses it
@@ -132,6 +136,43 @@ def task_prefix(path):
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", value):
         fail(f"lonca-project: {value!r} cannot start a task id like shop#44; set task_prefix in {path} (a letter, then letters, digits, _ . -)")
     return value
+
+
+def api_config(path, name):
+    def number(key, default, kind):
+        try:
+            import tomllib  # noqa: F401  (3.11+: marker_value reads any TOML value)
+            v = marker_value(path, key)
+        except ImportError:   # Python < 3.11: marker_value reads only quoted strings and fails on a number
+            v = None
+        if v is None:
+            m = re.search(r"^\s*" + key + r"\s*=\s*([^\s#]+)\s*(?:#.*)?$", open(path).read(), re.M)
+            v = m.group(1) if m else default
+        try:
+            v = 0 if isinstance(v, bool) else kind(v)
+        except (TypeError, ValueError):
+            v = 0
+        if not v > 0 or v == float("inf"):   # also NaN
+            fail(f"lonca-project: {key} in {path} must be a positive number")
+        return v
+    var = marker_value(path, "api_key_env")
+    if not isinstance(var, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", var):
+        fail(f"lonca-project: claude-api lanes need api_key_env = \"NAME\" in {path}: the variable in ~/.config/lonca/secrets/{name}.env that holds the key")
+    # The name picks the key file, and a repo's committed marker can claim any name: it counts only for a project the owner set up, alone with it.
+    from lonca_registry import names, registered
+    root = Path(os.path.dirname(path)).resolve()
+    try:
+        projects = registered()
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        fail(f"lonca-project: cannot read the registered projects ({e}): no API key is used")
+    if root not in projects:
+        fail(f"lonca-project: {root} is not set up as a Lonca project (lonca init {root}): no API key is used")
+    same = [str(r) for r in projects if r != root and name.casefold() in {n.casefold() for n in names([r])}]
+    if same:
+        fail(f"lonca-project: {root} and {', '.join(same)} are both named {name}, so it is unclear whose API key {name}.env is: give each its own `name`")
+    keyfile = os.path.join(os.path.expanduser("~"), ".config/lonca/secrets", name + ".env")
+    usd = number("api_max_usd", 5, float)
+    return f"{keyfile}\t{var}\t{usd}\t{number('api_max_turns', 200, int)}\t{number('api_max_usd_lane', 4 * usd, float)}"
 
 
 def resource_names(path):
@@ -280,13 +321,14 @@ want_close = args[:1] == ["--close-done-lanes"]
 want_res = args[:1] == ["--resources"]
 want_prefix = args[:1] == ["--task-prefix"]
 want_board = args[:1] == ["--board"]
+want_api = args[:1] == ["--api"]
 want_marker = args[:1] == ["--marker"]
 shims = None
 if args[:1] == ["--resource-shims"]:
     if len(args) != 3:
         sys.exit("usage: lonca-project --resource-shims <folder> <dir>")
     shims, args = Path(args[1]), args[2:]
-if want_env or want_mem or want_ctx or want_lang or want_lease or want_close or want_res or want_marker or want_prefix or want_board:
+if want_env or want_mem or want_ctx or want_lang or want_lease or want_close or want_res or want_marker or want_prefix or want_board or want_api:
     args = args[1:]
 want_effort = args[:1] == ["--claude-effort"]
 if args[:1] in (["--claude-agent"], ["--claude-effort"]) and len(args) >= 2:
@@ -314,7 +356,7 @@ while True:
             fail(f"lonca-project: {os.path.join(d, n)}: {e.strerror}")
         if not os.path.isfile(os.path.join(d, n)):   # a dangling symlink, a folder, a FIFO: a marker we can't read
             fail(f"lonca-project: {os.path.join(d, n)} is not a readable regular file")
-        name = os.environ.get("LONCA_PROJECT") or marker_name(os.path.join(d, n)) or os.path.basename(d).lower()
+        name = (not want_api and os.environ.get("LONCA_PROJECT")) or marker_name(os.path.join(d, n)) or os.path.basename(d).lower()
         if not isinstance(name, str) or not name or name in (".", "..") or os.path.basename(name) != name or not name.isprintable():
             fail("invalid Lonca project name")
         if want_marker:
@@ -332,6 +374,9 @@ while True:
             sys.exit(0)
         if want_res:
             print("\n".join(resource_names(os.path.join(d, n))))
+            sys.exit(0)
+        if want_api:
+            print(api_config(os.path.join(d, n), name))
             sys.exit(0)
         if want_mem:
             value = lane_memory_max(os.path.join(d, n))

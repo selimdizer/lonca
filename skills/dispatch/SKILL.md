@@ -27,6 +27,7 @@ Done when each worker has its own checkout or folder, its brief, and a result fi
 
 Lane agents:
 - `claude:<role>[:<model>[:<effort>]]` — Claude Code with a role from `agents/` (implementer, reviewer, verifier, security-auditor). The role's own model runs unless you add one, e.g. `claude:implementer:sonnet` (`claude --model`: for this lane only, your settings stay as they are). Effort is `low`, `medium`, `high` or `xhigh` (`claude --effort`), e.g. `claude:implementer:opus:high`; `claude:verifier::low` keeps the role's model and sets only the effort. Without one, `lane` passes the role file's `effort:` (Claude does not apply it to an `--agent` session itself).
+- `claude-api:<role>[:<model>[:<effort>]]` — the same roles as headless `claude -p` on the project's API key (`docs/lanes.md`, "Headless API lanes"). Answer it with `tell`, never by typing: its next run gets the message. After a stop at the cost cap or for lack of credit, `lane --resume <name>` goes on.
 - A branch that exists only on origin (a Dependabot or teammate PR head) is checked out as it is; `lane --read <repo> <name> omp:<model> <brief> <result> [branch-or-sha]` reads a fresh detached copy of origin's head (default branch unless named), never your checkout.
 - `codex:<model>[:<effort>]` — Codex, interactive so the app shows its status; effort default xhigh.
 - `omp:<provider/model>` — oh-my-pi, any provider it knows; `omp:github-copilot/<model>` keeps its helper models on Copilot too.

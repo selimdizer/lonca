@@ -69,9 +69,9 @@ def about(root):
 def model(agent, effort):
     """`claude:implementer:opus:high` as "opus high", `omp:provider/model` as "model"; a Claude lane on its role's model shows the role."""
     kind, _, rest = (agent or "").partition(":")
-    parts = rest.split(":")
-    name = (parts[1:2] or [""])[0] or parts[0] if kind == "claude" else parts[0].rpartition("/")[2]
-    return " ".join(filter(None, [name or kind, effort or ("" if kind == "claude" else (parts[1:2] or [""])[0])]))
+    parts, claude = rest.split(":"), kind in ("claude", "claude-api")
+    name = (parts[1:2] or [""])[0] or parts[0] if claude else parts[0].rpartition("/")[2]
+    return " ".join(filter(None, [name or kind, effort or ("" if claude else (parts[1:2] or [""])[0])]))
 
 
 def merged():

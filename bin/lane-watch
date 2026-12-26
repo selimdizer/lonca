@@ -402,7 +402,7 @@ def close_if_empty(rec):
 def repair_paused(rec):
     """A paused mark with a live agent: a pause that stopped halfway (crash) or an agent that runs again. `lane-pause pause` decides
     again (finishes the stop of an idle one, takes the mark back from a working one). A lane being resumed is left alone for 5 min."""
-    if time.time() - rec.get("resuming_at", 0) < 300:
+    if time.time() - rec.get("resuming_at", 0) < 300 or lonca_stuck.headless(rec):   # a headless run marks itself as it ends: nothing to stop or take back
         return
     term, known = hc_term(rec["name"])
     if not (known and term and term.get("state") == "live" and (term.get("labels") or {}).get("lonca.run") == rec["temp"]):
@@ -489,7 +489,9 @@ def stuck(rec):
                 problems.append(("blocked", episode, text))
         else:
             told.pop("blocked", None)
-        log_file = lonca_stuck.session_log(rec)   # the agent's own session log: structured quota/credit/limit errors
+        # the agent's own session log: structured quota/credit/limit errors. Not an API lane's: `lane-api` tells its lead, and the notice kept
+        # per provider below is about the subscription
+        log_file = None if lonca_stuck.headless(rec) else lonca_stuck.session_log(rec)
         message = lonca_stuck.limit_message(lonca_stuck.harness_of(rec.get("agent")), lonca_stuck.tail_entries(log_file)) if log_file else None
         message = lonca_stuck.safe(message, lits) if message else None
         if message:
@@ -738,7 +740,7 @@ for _, rec in lanes:
             why = f"its terminal {'is gone' if not term else 'finished' + (f' ({how})' if how else '')} and there is no report"
             if running:
                 why += f"; still running ({len(running)}): {', '.join(running[:5])}"
-        elif status != "working" and lane_worktree(rec) and running is not None and not running:   # waiting on its own background command is not stalled; None (no /proc) cannot tell: never idle
+        elif status != "working" and not lonca_stuck.headless(rec) and lane_worktree(rec) and running is not None and not running:   # waiting on its own background command is not stalled; None (no /proc) cannot tell: never idle
             idle = (now - newest_change(rec["worktree"])) / 60
             if idle >= IDLE_MIN and (now - rec.get("started", now)) / 60 >= IDLE_MIN:
                 cause = "idle"
@@ -755,6 +757,9 @@ for _, rec in lanes:
             rec.update(current)   # a mark written while we looked (`lane --close`) wins over ours, closed_at and all
             cause = None
         notified = notified_causes(current)
+        if cause and cause not in notified and rec.get("base") == "-" and os.path.exists(rec["result"] + ".failed"):
+            notified.add(cause)   # the read lane's launcher has told the lead that it failed: no second message for the same stop
+            rec["notified_causes"] = sorted(notified)
         lead = lead_of(rec) if cause and cause not in notified else None
         delivery = None
         if lead:
@@ -777,7 +782,7 @@ for _, rec in lanes:
         if delivery:
             log([delivery])
         if (not DRY and cause in ("terminal-gone", "terminal-finished") and cause in notified_causes(previous)
-                and rec.get("base") == "-" and str(rec.get("agent", "")).startswith(("omp:", "codex:"))
+                and rec.get("base") == "-" and str(rec.get("agent", "")).startswith(("omp:", "codex:", "claude-api:"))
                 and running == [] and close_dead_read(rec)):
             closed = {"closed": True, "closed_by": "lane-watch", "closed_at": time.time()}
             rec.update(closed)

@@ -349,6 +349,40 @@ def lane_routing(home, base, repo, brief, main):
                 assert r.returncode == 2 and f"{own}: duplicate effort key" in r.stderr, r.stderr
         finally:
             shutil.rmtree(own.parent)
+        # claude-api:<role>...: the same roles and spec, started through lane-api; without a usable key file nothing is created
+        marker.write_bytes(b'api_key_env = "K"\n' + original)
+        fake_claude = base / "fake-claude"
+        fake_claude.mkdir()
+        (fake_claude / "claude").write_text("#!/bin/sh\necho '2.1.355 (Claude Code)'\n")
+        (fake_claude / "claude").chmod(0o755)
+        api_env = dict(os.environ, PATH=f"{fake_claude}{os.pathsep}{os.environ['PATH']}", HC_TERMINAL_ID="lead-fixture")
+        records = home / ".local/state/lonca/projects"   # the key goes only to a registered project
+        records.mkdir(parents=True, exist_ok=True)
+        record = records / (hashlib.sha256(os.fsencode(repo.resolve())).hexdigest() + ".json")
+        registered = record.exists()
+        if not registered:
+            record.write_text(json.dumps({"root": str(repo.resolve()), "repos": {}}))
+        r = subprocess.run([SRC / "bin/lane", repo, "feat/api", "claude-api:implementer:haiku:low", brief, run_dir / "api.result", main], capture_output=True, text=True, env=api_env)
+        assert r.returncode == 1 and "no key folder" in r.stderr and not git(repo, "branch", "--list", "feat/api"), r.stderr
+        secret, keyfile = "fake-" + "k" * 20, home / ".config/lonca/secrets/fixture.env"
+        keyfile.parent.mkdir(mode=0o700, parents=True)
+        keyfile.write_text(f"K={secret}\n")
+        keyfile.chmod(0o600)
+        out = run(SRC / "bin/lane", repo, "feat/api", "claude-api:implementer:haiku:low", brief, run_dir / "api.result", main, env=api_env)
+        argv = json.loads((home / "terminal.json").read_bytes())
+        launch = argv[-1]
+        assert "lane-api' run " in launch and "--lead 'lead-fixture' -- --agent lonca:implementer --model 'haiku' --effort 'low' --permission-mode bypassPermissions --session-id " in launch, launch
+        assert "You run headless" in launch and not re.search(r"(^|[ ;])claude --agent", launch) and secret not in " ".join(argv), launch
+        assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000" in argv, argv
+        run(SRC / "bin/lane", repo, "feat/no-api", "claude:implementer", brief, run_dir / "no-api.result", main, env=api_env)
+        launch = json.loads((home / "terminal.json").read_bytes())[-1]
+        assert "lane-api" not in launch and "You run headless" not in launch, launch
+        r = subprocess.run([SRC / "bin/lane", "--review", repo, "api-review", "claude-api:reviewer", brief, run_dir / "api-review.result"], capture_output=True, text=True, env=api_env)
+        assert r.returncode == 2 and "takes --read" in r.stderr, r.stderr
+        keyfile.unlink()
+        if not registered:
+            record.unlink()
+        marker.write_bytes(original)
         # `[routing]`: one list per lane role; a spec must start a lane, a role must be a lane role
         marker.write_bytes(original + b'\n[routing]\nimplementer = ["claude:implementer:sonnet", "omp:github-copilot/claude-opus-5.5"]\n')
         out = probe("print(lonca_agent.routing(sys.argv[2]))", repo)
@@ -1880,8 +1914,10 @@ path.write_text(json.dumps(data))
         if code:
             assert sent.startswith("lead-fixture -- DONE: [read lane fixture-read3] read lane failed (exit 3)") and not result.exists(), sent
             assert Path(str(result) + ".part").read_text() == "answer-3\n"
+            assert Path(str(result) + ".failed").read_text() == "3\n"   # lane-watch reads it: no second message for the same stop
         else:
             assert sent == f"lead-fixture -- DONE: [read lane fixture-read0] answer-0 — {result}" and result.read_text() == "answer-0\n", sent
+            assert not Path(str(result) + ".failed").exists()
     # A read lane on a temp copy outside Git: its own marker is the project.
     copy = base / "read-copy"
     copy.mkdir()
