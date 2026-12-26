@@ -182,6 +182,14 @@ lane_compose_run() {
   echo "lonca guard: could not list docker for compose project $project; it is not tracked" >&2
 }
 
+# A lane's command that dropped its variables is still the lane's (own_lane in lonca_registry.py; without an answer the variable alone counts).
+case $name in hc|docker|lane)
+  if [ -z "${LONCA_LANE:-}" ] && own=$(python3 -I "$L/bin/lonca_registry.py" --own-lane 2>/dev/null) && [ "$own" != none ]; then
+    LONCA_LANE=$(printf '%s\n' "$own" | sed -n 2p) LONCA_LANE_ID=$(printf '%s\n' "$own" | sed -n 3p) HC_TERMINAL_ID=$(printf '%s\n' "$own" | sed -n 4p)
+    LONCA_LANE=${LONCA_LANE:-1}   # a lane whose name is not known
+  fi ;;
+esac
+
 case $name in
   pkill|killall) deny "stop only processes you started, by PID" ;;
   hc)   # --force types into a blocked program and answers its dialog; `lonca/bin/tell` waits and queues instead

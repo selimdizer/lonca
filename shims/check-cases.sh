@@ -23,6 +23,10 @@ echo "${COMPOSE_PROJECT_NAME:--}" "$@"
 STUB
 chmod +x "$stubs/docker"
 t() { want=$1; shift; PATH="$S:$stubs:$PATH" "$@" >/dev/null 2>&1; rc=$?; got=ok; [ $rc -eq 126 ] && got=blocked; [ "$got" = "$want" ] || { echo "FAIL: $* -> $got (want $want)"; fail=1; }; }
+# What a lead may do can only be tried outside a lane: a lane's command stays the lane's, also without LONCA_LANE.
+lead() { [ "$own" = none ] || return 0; "$@"; }
+own=$(python3 -I "${S%/*}/bin/lonca_registry.py" --own-lane | sed -n 1p)
+[ "$own" = none ] || echo "in a lane: the cases of a lead's shell are skipped" >&2
 t blocked env LONCA_LANE=ml-x lane --approve other
 t ok env LONCA_LANE=ml-x lane --help
 t blocked lonca migrate
@@ -50,7 +54,7 @@ t blocked env LONCA_LANE=ml-x hc --session=s send --force t1 hi
 t ok env LONCA_LANE=ml-x hc --session s send t1 hi
 t ok env LONCA_LANE=ml-x hc send t1 hi
 t ok env LONCA_LANE=ml-x hc ls --force
-t ok env -u LONCA_LANE hc send --force t1 hi
+lead t ok env -u LONCA_LANE hc send --force t1 hi
 # a lane never types into its own terminal
 t blocked env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc keys t9 1
 t blocked env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc keys ml-x enter
@@ -59,13 +63,22 @@ t blocked env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc send t9 hi
 t blocked env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc send --if idle ml-x hi
 t ok env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc keys t8 1
 t ok env LONCA_LANE=ml-x HC_TERMINAL_ID=t9 hc send t8 ml-x
-t ok env -u LONCA_LANE HC_TERMINAL_ID=t9 hc keys t9 1
+lead t ok env -u LONCA_LANE HC_TERMINAL_ID=t9 hc keys t9 1
 t blocked env LONCA_LANE=ml-x hc connect
 t blocked env LONCA_LANE=ml-x hc label t9 a=b
 t blocked env LONCA_LANE=ml-x hc --json label ml-x lonca.run=x
 t blocked env LONCA_LANE=ml-x hc --session s connect
 t ok env LONCA_LANE=ml-x hc send t8 label
-t ok env -u LONCA_LANE hc label t9 a=b
+lead t ok env -u LONCA_LANE hc label t9 a=b
+# a command of the lane that dropped the variable
+in_lane() { want=$1; shift; PATH="$S:$stubs:$PATH" LONCA_LANE=ml-x HC_TERMINAL_ID=t9 sh -c 'env -u LONCA_LANE -u HC_TERMINAL_ID "$@"; exit $?' sh "$@" >/dev/null 2>&1; rc=$?; got=ok; [ $rc -eq 126 ] && got=blocked; [ "$got" = "$want" ] || { echo "FAIL: dropped LONCA_LANE: $* -> $got (want $want)"; fail=1; }; }
+if [ -d /proc/self ]; then
+  in_lane blocked hc send --force t1 hi
+  in_lane blocked hc keys t9 1
+  in_lane blocked hc label t9 a=b
+  in_lane blocked lane --approve other
+  in_lane ok hc send t1 hi
+fi
 # docker in a lane: run/create get the lane's label, compose gets the lane as its project; outside lanes nothing changes
 unset LONCA_LANE_ID COMPOSE_PROJECT_NAME
 d() { want=$1; shift; got=$(PATH="$S:$stubs:$PATH" "$@" 2>&1); [ "$got" = "$want" ] || { echo "FAIL: $* -> '$got' (want '$want')"; fail=1; }; }
@@ -136,8 +149,8 @@ p "- run --label lonca.lane.id=$ID busybox" "" docker run busybox
 d "- run --label lonca.lane=ml-x busybox" env LONCA_LANE=ml-x docker run busybox
 d "lonca-lane-ml-x compose up -d" env LONCA_LANE=ml-x docker compose up -d
 d "- run busybox" env LONCA_LANE=1 docker run busybox
-d "- run busybox" env -u LONCA_LANE docker run busybox
-d "- compose up" env -u LONCA_LANE docker compose up
+lead d "- run busybox" env -u LONCA_LANE docker run busybox
+lead d "- compose up" env -u LONCA_LANE docker compose up
 # pgrep -f never lists the shell that runs it (its command line holds the pattern), finds other processes, and otherwise
 # behaves like the real one: exit codes, -c, -d, -n, -o, and a flag-looking word inside the pattern
 sh -c 'sleep 30; : zzm-other' & o1=$!

@@ -4,7 +4,10 @@ import json
 import re, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
+from lead_shell import lead_shell
+
 BIN = Path(__file__).resolve().parent.parent / "bin"
+lead_shell()   # --round is the lead's
 
 
 def main():

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fixture_home import cache_env, refuse_real_cache
+from lane_scope import DETACH, detached, scopes_work
 from lead_shell import lead_shell
 
 lead_shell()
@@ -206,6 +207,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Restored, it is the lane it was for every reader; ai-cleanup leaves it alone for a day.
     assert "only the lead or the owner" in lanes("--restore", "rejected", code=1, LONCA_LANE="x")
+    if scopes_work():
+        for way in DETACH:
+            said = detached(h, "lonca-lane-0123456789abcdef0123456789abcdef-1", "x", way, "env", "-C", shop, BIN / "lanes", "--restore", "rejected")
+            assert said.startswith("1:") and "only the lead or the owner" in said and not records["rejected"].exists(), (way, said)
     assert "no archived lane" in lanes("--restore", "running", code=1)
     lanes("--restore", "rejected")
     assert records["rejected"].read_text() == texts["rejected"]

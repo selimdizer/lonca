@@ -13,6 +13,7 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC / ".github"))
+from lane_scope import DETACH, detached, scopes_work  # noqa: E402
 from lead_shell import lead_shell  # noqa: E402
 
 lead_shell()   # the owner's commands are refused in a lane
@@ -190,6 +191,14 @@ def scenario(tmp, stub):
             stripped = run("sh", "-c", 'env -u LONCA_LANE "$@"; exit $?', "sh", sys.executable, SRC / "bin/lonca", "excalidraw", "open", "--lane", "one",
                            cwd=two.tree, ok=False, LONCA_LANE="two")
             assert "for the owner" in stripped, stripped
+            # a detached command without its variables is still the lane's, and finds the lane's canvas
+            if scopes_work():
+                os.environ["LONCA_LANE_ENV"] = str(two.temp / "lane.env")   # the agent in the scope has it
+                try:
+                    said = detached(home, f"lonca-lane-{two.id}-1", "two", DETACH[0], "env", "-C", shop, f"PATH={env['PATH']}", sys.executable, SRC / "bin/lonca", "excalidraw", "describe")
+                finally:
+                    del os.environ["LONCA_LANE_ENV"]
+                assert said.startswith("0:") and "Blue" in said, said
             # it draws on its own canvas whatever folder a single command names
             assert "Blue" in two.draw("describe", cwd=one.tree)
         assert "no canvas is running" in owner("open", "--lane", "three", ok=False) and not three.state.exists()

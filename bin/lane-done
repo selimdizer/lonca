@@ -14,7 +14,7 @@ from pathlib import Path
 import subprocess
 import lonca_task_status
 from lonca_done import fix_items, line, update_state, _git
-from lonca_registry import key, records, registered
+from lonca_registry import in_lane, key, records, registered
 
 
 def load(result):
@@ -40,7 +40,7 @@ def main(argv):
         Path(argv[1] + ".ack").touch()
         return
     if argv[:1] == ["--round"] and len(argv) == 3:
-        if os.environ.get("LONCA_LANE"):
+        if in_lane():
             sys.exit("lane-done --round: for the lead, not for a lane (a lane's DONE says whether its round got a new commit)")
         rec = load(argv[1])
         head = _git(rec["worktree"], "rev-parse", "HEAD")

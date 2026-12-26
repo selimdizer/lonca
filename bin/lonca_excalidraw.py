@@ -270,9 +270,8 @@ def forget(root):
 
 def lane_record():
     """The registered record of the lane this runs in: its temp folder holds the canvas, its worktree gets the saved files."""
-    from lonca_registry import lane_above, records, registered
-    # The process above us goes first, as in own_lane(): a command can change its own variable.
-    env_file = lane_above(marked=lambda name: name == "LONCA_LANE_ENV") or os.environ.get("LONCA_LANE_ENV", "")
+    from lonca_registry import own_lane, records, registered
+    env_file = own_lane(name="LONCA_LANE_ENV") or ""
     rec = next((r for _, r in records(registered([])) if r["temp"] == os.path.dirname(env_file)), None)
     if not rec:
         raise ValueError(f"no lane registered under {Path.home()} has the env file {env_file or '(LONCA_LANE_ENV is not set)'}, so it has no canvas; "

@@ -91,8 +91,9 @@ def lane_scope(pid="self", proc=Path("/proc")):
     return None if at is None else CGROUP.joinpath(*parts[:at + 1])
 
 
-def scope_lane(proc=Path("/proc")):
-    """The LONCA_LANE of the lane whose scope we run in, from the processes in it; None in no lane's scope, "" when none of them has it any more."""
+def scope_lane(proc=Path("/proc"), name="LONCA_LANE"):
+    """LONCA_LANE (or another variable of the lane) from the processes in the lane's scope we run in; None in no lane's scope, "" when none of
+    them has it any more."""
     scope = lane_scope(proc=proc)
     if scope is None:
         return None
@@ -105,8 +106,8 @@ def scope_lane(proc=Path("/proc")):
             variables = (proc / str(pid) / "environ").read_bytes().split(b"\0")
         except OSError:   # gone meanwhile, or not ours to read
             continue
-        if name := next((v[11:] for v in variables if v.startswith(b"LONCA_LANE=")), b""):
-            return os.fsdecode(name)
+        if value := next((v.partition(b"=")[2] for v in variables if v.startswith(os.fsencode(name) + b"=")), b""):
+            return os.fsdecode(value)
     return "" if scope.name.startswith("lonca-lane-") else None
 
 
@@ -163,11 +164,11 @@ def in_agent():
     return not known or (term.get("labels") or {}).get("lonca.role") == "lead"
 
 
-def own_lane(proc=Path("/proc"), pid=None, leader=None):
-    """The name of the lane we run in; None outside one, "" when it cannot be told. The processes above us go first: a command can change
+def own_lane(proc=Path("/proc"), pid=None, leader=None, name="LONCA_LANE"):
+    """The name of the lane we run in, or another variable the lane was started with; None outside one, "" when it cannot be told. The processes above us go first: a command can change
     its own variable. Then the session leader and the lane's scope, which a detached command does not leave."""
-    found = [lane_above(proc, os.getppid() if pid is None else pid), lane_above(proc, os.getsid(0) if leader is None else leader),
-             scope_lane(proc), os.environ.get("LONCA_LANE") or None]
+    found = [lane_above(proc, start, marked=name.__eq__) for start in (os.getppid() if pid is None else pid, os.getsid(0) if leader is None else leader)]
+    found += [scope_lane(proc, name), os.environ.get(name) or None]
     return next(filter(None, found), None if found == [None] * 4 else "")
 
 
@@ -1580,7 +1581,11 @@ if __name__ == "__main__":
     parser.add_argument("--scratch", action="store_true")
     parser.add_argument("--path", dest="kind", choices=("worktrees", "tmpdir"))
     parser.add_argument("--branch-path", action="store_true", help="print the checkout path for --branch-path -- REPO BRANCH")
+    parser.add_argument("--own-lane", action="store_true", help="for shell scripts: `none`, or `lane` and its name, id and terminal, a line each")
     args = parser.parse_args()
+    if args.own_lane:
+        print("\n".join(["lane", *((own_lane(name=n) or "").partition("\n")[0] for n in ("LONCA_LANE", "LONCA_LANE_ID", "HC_TERMINAL_ID"))]) if in_lane() else "none")
+        sys.exit(0)
     if args.kind:
         if args.branch is not None or (args.path is not None and args.kind != "worktrees"):
             parser.error("--path worktrees accepts only an optional repository")
