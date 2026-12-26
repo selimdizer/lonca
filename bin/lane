@@ -66,11 +66,11 @@ set -eu
 [ "${1:-}" = --pause ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-pause" pause "$@"; }
 # Drop the calling agent's session variables: a lane is its own session (else Claude skips its transcript),
 # and an hc core started from here must not carry them (they include the caller's messaging token).
-for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*)$'); do unset "$v"; done
+for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*|OMARCHY_AGENT_CLAUDE_HOME)$'); do unset "$v"; done
 # Agents run with full permissions; ~/lonca/shims (docker, pkill, killall, pgrep, lonca guards) go first in PATH.
 export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"   # Lonca's guards, then your own shims
 self=$(dirname "$(realpath "$0")")
-ro=0 read=0 review=0 browser=0 from= branch_created=0 resume=0 fix= sid= slow= smol=
+ro=0 read=0 review=0 browser=0 from= branch_created=0 resume=0 fix= sid= slow= smol= account= dialog_off=
 while :; do
   case ${1:-} in
     --read) read=1; ro=1; shift ;;
@@ -546,7 +546,9 @@ esac
   # Folder trust, each CLI's documented way, so no lane waits at a trust prompt:
   case $agent in
     claude:*)  # Claude keeps trust per git repo root and a worktree inherits its main checkout's: trust that once
-      python3 "$HOME/lonca/bin/lane-trust" "$(realpath "$repo")" || exit 1
+      # and in the account it runs on: the terminal gets none of this environment, so the pin goes in with `env` below
+      account=$(python3 "$HOME/lonca/bin/lane-trust" "$(realpath "$repo")") || exit 1
+      dialog_off=CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1   # a lane resumed after an account switch would wait at it
       ;;
     agy:*)     # Antigravity trusts exact paths only: this worktree, for this session
       cmd="${cmd% -i} --settings '{\"trustedWorkspaces\":[\"$wt\"]}' -i"; run="exec $cmd '$quoted'" ;;
@@ -578,7 +580,7 @@ esac
   # only this lane is killed, not every terminal in Herdr's unit (lonca#336). $c splits into its words on purpose.
   # shellcheck disable=SC2016
   hc run --bg --outlive-parent --name "$name" --cwd "$wt" "$@" \
-    -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" "LONCA_LANE_ID=$lane_id" "LONCA_PROJECT=${project%%	*}" ${cw:+"CLAUDE_CODE_AUTO_COMPACT_WINDOW=$cw"} \
+    -- env ${OPENCODE_CONFIG_DIR:+"OPENCODE_CONFIG_DIR=$OPENCODE_CONFIG_DIR"} "LONCA_LANE=$name" "LONCA_LANE_ID=$lane_id" "LONCA_PROJECT=${project%%	*}" ${cw:+"CLAUDE_CODE_AUTO_COMPACT_WINDOW=$cw"} ${account:+"$account"} ${dialog_off:+"$dialog_off"} \
        "TMPDIR=$ltmp" "DEJA_POLICY_FILE=$DEJA_POLICY_FILE" "LONCA_LANE_ENV=$lenv" ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} sh -c 'export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"
       [ ! -d "$TMPDIR/resource-shims" ] || export PATH="$TMPDIR/resource-shims:$PATH"
       . "$LONCA_LANE_ENV"

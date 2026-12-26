@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""lane-trust <repo root>: accept Claude's folder trust for a repo in ~/.claude.json, so a lane does not wait at the trust prompt."""
+"""lane-trust <repo root>: accept Claude's folder trust for a repo, so a lane does not wait at the trust prompt. It goes into the
+.claude.json of the account the lane will run on; prints the NAME=value that keeps the lane's Claude on that account, or nothing."""
 import json
 import sys
 from pathlib import Path
 
+from lonca_lead import claude_account
 from lonca_plugins import rewrite
 
-FILE, ROOT = Path.home() / ".claude.json", sys.argv[1]
+try:
+    PIN, ROOT = claude_account("claude")[1], sys.argv[1]
+except ValueError as error:
+    sys.exit(f"lane: {error}")
+FILE = Path(PIN.get("CLAUDE_CONFIG_DIR") or Path.home()) / ".claude.json"   # the main account's is beside ~/.claude, not in it
 
 
 def accept(old):
@@ -28,3 +34,5 @@ try:
     rewrite(FILE, accept)
 except (OSError, ValueError) as error:
     sys.exit(f"lane: cannot record the folder trust in {FILE}: {error}")
+for name, value in PIN.items():
+    print(f"{name}={value}")
