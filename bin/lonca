@@ -1232,13 +1232,13 @@ def questions(argv):
         print("\n\n".join("\n".join(lines).strip() for _, _, lines in shown) or "No open questions.")
         return
     if action == "add":
-        from lonca_registry import in_lane, lane_names, own_lane
-        lane = in_lane()
-        by = signed(own_lane() if lane else args.by or "", lane_names(root))
-        if by == "“lead”" and not lane:
+        from lonca_registry import lane_names, own_lane
+        lane = own_lane()
+        by = signed((args.by or "") if lane is None else lane, lane_names(root))
+        if by == "“lead”" and lane is None:
             by = "lead"   # plain, as Lonca saw no lane ask; a lane that calls itself lead stays in quotes
         if not by:
-            parser.error(f"cannot tell which lane asks: LONCA_LANE is {own_lane()!r}" if lane else
+            parser.error(f"cannot tell which lane asks: LONCA_LANE is {lane!r}" if lane is not None else
                          "--by names the agent or lane that asks, never the owner: 1 to 40 of A-Z a-z 0-9 . _ -")
         letters = "ABCDEFGHIJKLMNOPQRSTUVW"
         if len(args.option) > len(letters):

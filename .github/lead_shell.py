@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
-from lonca_registry import agent_mark, agent_session, lane_ancestor  # noqa: E402
+from lonca_registry import agent_mark, agent_session, lane_ancestor, lane_scope  # noqa: E402
 
 # Fork twice and exec sh. Only the detached shell holds the status pipe open.
 LAUNCH = """import os, sys
@@ -26,7 +26,13 @@ def lead_shell():
     env["LONCA_LEAD_SHELL"] = "1"   # the detached run is the one that runs the test
     with tempfile.TemporaryDirectory() as work:
         out = Path(work) / "out"
-        result = subprocess.run([sys.executable, "-c", LAUNCH, out, sys.executable, *sys.argv],
+        leave = []
+        if lane_scope():   # detaching does not leave a lane's scope: the test runs in one of its own, with a lane's memory cap
+            bus = env.get("XDG_RUNTIME_DIR")
+            env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+            leave = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "-p", "MemoryMax=16G", "-p", "MemorySwapMax=4G",
+                     f"--unit=lonca-test-{os.getpid()}", "--", *([] if bus else ["env", "-u", "XDG_RUNTIME_DIR"])]
+        result = subprocess.run([*leave, sys.executable, "-c", LAUNCH, out, sys.executable, *sys.argv],
                                 env=env, check=True, stdout=subprocess.PIPE, text=True)
         if out.exists():
             print(out.read_text(), end="")

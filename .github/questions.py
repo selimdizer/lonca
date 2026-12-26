@@ -4,6 +4,7 @@ import fcntl
 import importlib.machinery
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ LONCA = BIN / "lonca"
 WHY = ("--recommend-text", "why")
 sys.path.insert(0, str(BIN))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lane_scope import DETACH, detached, scopes_work  # noqa: E402
 from lead_shell import lead_shell  # noqa: E402
 
 lead_shell()   # a lead's process tree, also when a lane runs this
@@ -28,6 +30,44 @@ def q(*args, ok=True, cwd=None, env=None):
 
 def count(listing):
     return sum(line.startswith("## Q-") for line in listing.splitlines())
+
+
+def scopes(h):
+    """A lane is known by its systemd scope, however a command left the tool shell; the lead's and the owner's scopes are no lane."""
+    if not scopes_work():
+        return
+    root = h / "scoped"
+    root.mkdir()
+    (root / ".lonca.toml").write_text("")
+    name = f"lonca-lane-{os.urandom(16).hex()}-{os.getpid()}"
+    ask = (LONCA, "questions", "add", root, "--by", "lead", "--title", "Away", *WHY)
+    for unit in (None, name):   # a lane started before its scope had a name; one with
+        for way in DETACH:
+            said = detached(h, unit, "shop-fix-page", way, *ask)
+            assert said.startswith("0:Q-") and " by “shop-fix-page” · " in q(root).split("Away")[-1], (unit, way, said, q(root))
+    said = detached(h, name, None, DETACH[0], *ask)   # the agent has ended: a lane, but whose is not known
+    assert not said.startswith("0:") and "cannot tell which lane asks" in said, said
+    asked = q("add", root, "--by", "lead", "--title", "Open", *WHY)
+    for way in DETACH:
+        for command, why in ((("questions", "answer", root, asked, "yes"), "only the lead"), (("digest", "add", root, "--title", "x", "--text", "y"), "only the lead"),
+                             (("init", root), "ask your lead"), (("remove", root), "owner's shell"), (("migrate", root), "owner's shell")):
+            said = detached(h, name, "shop-fix-page", way, LONCA, *command)
+            assert not said.startswith("0:") and why in said, (way, command, said)
+    said = detached(h, name, "shop-fix-page", DETACH[0], sys.executable, BIN / "lonca-uninstall")
+    assert not said.startswith("0:") and "an agent's session (this process runs in a lane)" in said, said
+    # `lane` gives the scope the name the check looks for
+    start = re.search(r"sh -c '(export PATH=.*?)' sh \"\$run\"", (BIN / "lane").read_text(), re.S)[1].replace("""'"${mmax:-16G}"'""", "1G")
+    (h / "lane.env").write_text("")
+    lane_id = os.urandom(16).hex()
+    inside = subprocess.run(["sh", "-c", start, "sh", "cat /proc/self/cgroup"], capture_output=True, text=True,
+                            env={**os.environ, "TMPDIR": str(h), "LONCA_LANE": "x", "LONCA_LANE_ID": lane_id, "LONCA_LANE_ENV": str(h / "lane.env")}).stdout
+    assert re.search(rf"/lonca-lane-{lane_id}-\d+\.scope$", inside.strip()), inside
+    # a lead Lonca moved into a scope of its own, and a person's own `systemd-run --scope`
+    for unit in (f"lonca-session-{os.getpid()}", None):
+        for way in DETACH[:4]:
+            said = detached(h, unit, None, way, *ask)
+            assert said.startswith("0:Q-") and " by lead · " in q(root).split("Away")[-1], (unit, way, said, q(root))
+    assert detached(h, None, None, DETACH[0], LONCA, "questions", "answer", root, asked, "yes").startswith(f"0:{asked}")
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -148,4 +188,5 @@ with tempfile.TemporaryDirectory() as tmp:
         (odd / ".lonca").symlink_to(root) if name == "link" else (odd / ".lonca").write_text("")
         p = subprocess.run([LONCA, "questions", "add", odd, "--by", "lead", "--title", "x", *WHY], capture_output=True, text=True)
         assert p.returncode and why in p.stderr and "Traceback" not in p.stderr, p
+    scopes(h)
 print("questions: ok")

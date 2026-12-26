@@ -7,6 +7,7 @@ far a move got.
 """
 import argparse
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -69,6 +70,26 @@ def sweep(folder):
     for path in folder.iterdir():
         if re.fullmatch(r"(\.credentials|\.claude|state)\.json\.lonca-tmp-[a-z0-9_]{8}", path.name):
             path.unlink()
+
+
+def old_unfinished():
+    """Unfinished files under the name versions before `.lonca-tmp-` gave them; one can hold a login. A person's own copy can have such a
+    name too (`.credentials.json.lonca-20261225`), so nothing removes them: `lonca doctor` lists them. Returns them, and what hid others."""
+    files, hidden, places = [], [], set()
+    for folder in [SEAT, ROOT, *(sorted(FOLDERS.iterdir()) if FOLDERS.is_dir() else ())]:
+        login = folder / ".credentials.json"
+        try:
+            login.stat()
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                hidden.append(f"{login} is a link that leads to itself")
+        places |= {os.path.realpath(folder), os.path.dirname(os.path.realpath(login))}   # realpath: before Python 3.13 resolve() raises on a loop
+    for place in filter(os.path.isdir, sorted(places)):
+        try:
+            files += sorted(p for p in Path(place).iterdir() if re.fullmatch(r"(\.credentials|\.claude|state)\.json\.lonca-[a-z0-9_]{8}", p.name))
+        except OSError as error:
+            hidden.append(f"could not look in {place}: {error.strerror}")
+    return files, hidden
 
 
 def read(path):

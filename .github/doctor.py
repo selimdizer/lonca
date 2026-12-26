@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
@@ -220,6 +221,34 @@ def healthy(base):
     for folder_version, code in ((env["FAKE_PLUGIN_VERSION"], 0), ("0.0.2", 1)):
         got = doctor(home, {**env, "FAKE_PLUGIN_VERSION": "0.0.1", "FAKE_PLUGIN_FOLDER": json.dumps({"readFromFolder": str(live), "folderVersion": folder_version})})
         assert got.returncode == code and ("plugin 0.0.2 in" in got.stdout) == bool(code), (folder_version, got.stdout)
+    # login copies an older `lonca account` left: listed with their time, never removed; a running command's own file is not one
+    accounts = state / "accounts"
+    (accounts / "claude/ab12").mkdir(parents=True)
+    (home / ".claude").mkdir(exist_ok=True)
+    (home / "dotfiles").mkdir()
+    (home / ".claude/.credentials.json").symlink_to(home / "dotfiles/.credentials.json")   # its copies lie beside the target
+    old = [home / ".claude/.credentials.json.lonca-ab_12xyz", home / "dotfiles/.credentials.json.lonca-ab_12xyz",
+           accounts / "state.json.lonca-ab_12xyz", accounts / "claude/ab12/.credentials.json.lonca-ab_12xyz"]
+    other = [accounts / "state.json.lonca-tmp-ab_12xyz", home / ".claude/settings.json.lonca-ab_12xyz"]
+    for path in (*old, *other):
+        path.write_text("{}")
+        os.utime(path, (1.7e9, 1.7e9))
+    got = doctor(home, env)
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(1.7e9))
+    assert got.returncode == 0 and all(f"rm -- {path.resolve()}" in got.stdout for path in old) and got.stdout.count(when) == len(old), (got.stdout, got.stderr)
+    assert not [p for p in other if p.name in got.stdout] and all(p.exists() for p in (*old, *other)), got.stdout
+    # a link that leads to itself, and a folder that cannot be read, are named; the rest of the report and of the list still comes
+    loop, closed = accounts / "claude/ab12/.credentials.json", accounts / "claude/closed"
+    loop.symlink_to(loop.name)
+    closed.mkdir(mode=0)
+    got = doctor(home, env)
+    closed.chmod(0o700)
+    assert got.returncode == 0 and "Traceback" not in got.stderr and f"{loop} is a link that leads to itself" in got.stdout, (got.stdout, got.stderr)
+    assert got.stdout.count(when) == len(old) and (os.getuid() == 0 or f"could not look in {closed}" in got.stdout), got.stdout
+    loop.unlink()
+    for path in (*old, *other, home / ".claude/.credentials.json"):
+        path.unlink()
+    shutil.rmtree(accounts)
     config = home / ".config/lonca/config.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     kept = config.read_bytes() if config.exists() else None

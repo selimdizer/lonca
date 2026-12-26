@@ -4,7 +4,7 @@
 
 ## lonca doctor
 
-Run `lonca doctor` after an upgrade or when something looks off: it checks the required tools and versions, the command links, the hooks, the timers, the state of `~/lonca` (dirty, off `main`, ahead of or behind `origin/main`) and each project's plugin version, prints one fix line per problem and changes nothing (exit 0 when healthy).
+Run `lonca doctor` after an upgrade or when something looks off: it checks the required tools and versions, the command links, the hooks, the timers, the state of `~/lonca` (dirty, off `main`, ahead of or behind `origin/main`) and each project's plugin version, prints one fix line per problem and changes nothing (exit 0 when healthy). It also lists login files that an older `lonca account` left unfinished, with their time and the command to remove each by hand.
 
 It never fetches, so "equal to `origin/main`" compares against the last fetch; the report shows how old that fetch is (run `git fetch` to compare).
 

@@ -7,6 +7,7 @@ from the base's .lonca.toml."""
 import json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
+from lane_scope import DETACH, detached, scopes_work
 from lead_shell import lead_shell  # noqa: E402
 
 SRC = Path(__file__).resolve().parents[1]
@@ -152,6 +153,25 @@ def main(home):
     pr(1, worktree=False)
     r = merge(1, lane_env=dict(env, LONCA_LANE="fixture-x"))
     assert r.returncode == 1 and "refused in a lane" in r.stderr, r.stderr
+
+    # nor when its command dropped the variable, attached or detached, from the main checkout; changing the hold is the lead's too
+    r = subprocess.run(["sh", "-c", 'env -u LONCA_LANE "$@"; exit $?', "sh", SRC / "bin/merge-pr", repo, "1", run, "x1"], env=dict(env, LONCA_LANE="fixture-x"),
+                       cwd=home, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and (not Path("/proc").is_dir() or "refused in a lane" in r.stderr), r.stderr
+    if scopes_work():
+        pr(19, worktree=False)
+        ask = ("env", *(f"{k}={env[k]}" for k in ("PATH", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")), SRC / "bin/merge-pr")
+        for way in DETACH:
+            for args in ((repo, "19", run, "x19"), ("--hold", "stop", repo)):
+                said = detached(home, "lonca-lane-0123456789abcdef0123456789abcdef-1", "fixture-x", way, *ask, *args)
+                assert said.startswith("1:") and "refused in a lane" in said, (way, said)
+        assert not merged() and not list(home.glob(".local/state/lonca/merge-holds/*/HOLD"))
+        # the lead in the scope Lonca gave it, and the owner in one of their own, merge
+        for n, unit in ((19, "lonca-session-1"), (20, None)):
+            pr(n, worktree=False)
+            said = detached(home, unit, None, DETACH[0], *ask, repo, str(n), run, f"x{n}")
+            assert said.startswith("0:") and merged()[-1] == str(n), (unit, said)
+        (home / "merged").unlink()
 
     # A7b: when the registry cannot say where lane worktrees are, the refusal says so (not "refused in a lane")
     broken = home / "broken-home"
