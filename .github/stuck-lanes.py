@@ -135,7 +135,7 @@ fake_stuck = types.SimpleNamespace(**{k: getattr(s, k) for k in dir(s) if not k.
 fake_stuck.session_log = lambda rec: LOG[0]
 import lonca_secrets, lonca_registry
 STATE_DIR = Path(tempfile.mkdtemp(prefix="stuck-state-"))
-env = dict(headless=lambda r: r["agent"].startswith("claude-api:"), STATE=STATE_DIR, save=lonca_registry.save, read_state=lonca_registry.read_state, state_lock=lonca_registry.state_lock, watch_literals=lonca_secrets.declared, lru_cache=lru_cache, os=os, time=time, json=json, subprocess=fsub, lonca_stuck=fake_stuck, DRY=False, HERE="/h", GH_TIMEOUT=1, hc_term=lambda n: (TERM, True),
+env = dict(STATE=STATE_DIR, save=lonca_registry.save, read_state=lonca_registry.read_state, state_lock=lonca_registry.state_lock, watch_literals=lonca_secrets.declared, lru_cache=lru_cache, os=os, time=time, json=json, subprocess=fsub, lonca_stuck=fake_stuck, DRY=False, HERE="/h", GH_TIMEOUT=1, hc_term=lambda n: (TERM, True),
            hc_call=lambda *a: (0, SCREEN[0], ""), lead_of=lambda r: "lead-1", log=logged.extend, git=lambda *a: types.SimpleNamespace(returncode=1, stdout=""))
 exec(body, env)
 TERM = {"state": "live", "status": "blocked", "labels": {"lonca.run": "/t"}}

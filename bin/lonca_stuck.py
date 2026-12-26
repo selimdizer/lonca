@@ -66,6 +66,11 @@ def _newest(paths, since=0):
     return max(paths, key=os.path.getmtime, default=None)
 
 
+def headless(rec):
+    """A `claude-api:` lane: its terminal lives exactly as long as its run, and the run (lane-api) reports its own end."""
+    return str(rec.get("agent", "")).startswith("claude-api:")
+
+
 def session_log(rec):
     """The lane agent's session file (None when it cannot be told). Claude: the id `lane` set at start, else the newest file of the
     worktree's folder; Codex and omp: the newest session since the lane started whose recorded working folder is the worktree."""
