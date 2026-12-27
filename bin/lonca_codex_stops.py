@@ -11,10 +11,9 @@ import time
 
 import lonca_codex as codex
 from lonca_accounts import auto_switch, clock, limit_text, limited, note_limit
-from lonca_closing import BIN, lane_of, outside_env, resume
+from lonca_closing import BIN, outside_env, resume
 from lonca_lead import CLOCK, process
-from lonca_logins import STORE
-from lonca_registry import STATE, framed, hc_term, hc_terminals, lane_paused, lane_watch_path, read_state, save, state_lock
+from lonca_registry import STATE, framed, lane_paused, lane_watch_path, read_state, save, state_lock
 from lonca_stops import KEEP, SETTLE, TEXT, TRIES, digest, tell
 from lonca_stuck import codex_sessions, codex_stop, tail_entries
 
@@ -25,26 +24,18 @@ RECORD = STATE / "codex-stops.json"
 def scan(state, record):
     """The live Codex sessions whose last turn ended at a usage limit of the account they run on: [{"session", "terminal", "account", "folder",
     "lane", "at", "reset", "window"}]. What a session was told is dropped from the record once it goes on."""
-    terminals, _ = hc_terminals()
     found = []
-    for address in (t["address"] for t in terminals if t.get("state") == "live" and t.get("agent") == "codex"):
-        term, known = hc_term(address)
-        front = term.get("foreground") or {}
-        if not known or not front.get("pid"):
-            continue
-        try:
-            account = codex.account_at(state, STORE.environment(front["pid"]))
-        except OSError:
-            continue
-        lane = lane_of(address, term, known)
-        folder, (since, _) = lane["worktree"] if lane else front.get("cwd") or term.get("cwd"), process(front["pid"])
-        if account and folder and since:
-            found.append((address, account["name"], lane, os.path.realpath(folder), since))
+    for address, term, pid, lane in codex.sessions():
+        env = codex.environment(pid, lane)
+        account = codex.account_at(state, env) if env is not None else None
+        folder, (since, _) = lane["worktree"] if lane else term["foreground"].get("cwd") or term.get("cwd"), process(pid)
+        if folder and since:
+            found.append((address, account and account["name"], lane, os.path.realpath(folder), since))
     stops = []
     for address, account, lane, folder, since in found:
         # shortcut: Codex names no session for a process, so two terminals in one folder cannot be told apart and are left alone; when hc or
         # Codex tells which session a terminal has open
-        if [f for _, _, _, f, _ in found].count(folder) > 1:
+        if not account or [f for _, _, _, f, _ in found].count(folder) > 1:
             continue
         session, path = next(codex_sessions(folder, since), (None, None))
         stop = codex_stop(tail_entries(path)) if session else None

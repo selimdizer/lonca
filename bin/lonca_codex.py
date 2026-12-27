@@ -18,9 +18,10 @@ import time
 from pathlib import Path
 
 from lonca_accounts import ROOT, auto_switch, is_time, limit_text, limited, only_one, sweep, switch_notice
+from lonca_lead import process
 from lonca_logins import STORE, private, read
 from lonca_pins import here, is_name, link, own_files, project_of, read_pins, write_pin
-from lonca_registry import printable
+from lonca_registry import hc_term, hc_terminals, printable
 
 FIRST = Path.home() / ".codex"
 HOMES = ROOT / "codex"
@@ -28,6 +29,9 @@ FILE = HOMES / "state.json"
 # Omarchy's list. The login (auth.json) and the SQLite files stay in each home.
 SHARED = (FIRST, ("sessions", "archived_sessions", "rules", "prompts", "skills", "plugins"), ("history.jsonl", "config.toml", "hooks.json", "AGENTS.md"))
 LOGIN = "auth.json"
+NAME = "lonca-account.json"   # in each further home: {"name": its account}, so that it can come back when the state is lost
+NEW = ".new"   # ends the name of a home until its sign-in is recorded; only such a home, without a login, is ever removed unasked
+RUNNING = HOMES / "running.json"   # pid -> what `run` started Codex with, because Codex can hide its environment
 KEYS = ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN")   # Codex prefers each of them to the home's login
 
 
@@ -36,10 +40,10 @@ KEYS = ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN")   # Codex prefers each of them to
 def load():
     """The accounts in their order, checked: folders are deleted by name later. "in_use": the account of the projects without a pin (""), and of
     each list of pinned accounts."""
-    data = read(FILE)
-    if not data and not FILE.exists():
+    if not FILE.exists():
         return {"accounts": [], "in_use": {}}
     try:
+        data = read(FILE)
         accounts = data["accounts"]
         names, folders = [a["name"] for a in accounts], [a["folder"] for a in accounts]
         good = (all(map(is_name, names)) and len({*names}) == len(names) and len({*folders}) == len(folders)
@@ -50,10 +54,11 @@ def load():
                 and all(is_time(a.get("since", 0)) for a in accounts)
                 and all(name in names for name in data["in_use"].values())
                 and ("switched" not in data or len(data["switched"]) == 3 and is_time(data["switched"][2])))
-    except (KeyError, TypeError, AttributeError):
+    except (KeyError, TypeError, AttributeError, ValueError):
         good = False
     if not good:
-        raise ValueError(f"{FILE} has a layout this Lonca does not know; nothing was changed")
+        raise ValueError(f"{FILE} has a layout this Lonca does not know; nothing was changed. Every sign-in is still in its folder beside it. "
+                         "To start over, move that file away: the next Codex command takes the accounts back by their sign-ins")
     return data
 
 
@@ -63,26 +68,81 @@ def save(state):
 
 @contextlib.contextmanager
 def locked():
-    """Yields the state, under Lonca's lock. What a killed command left is removed: a sign-in nobody recorded, unfinished files."""
+    """Yields the state, under Lonca's lock, after recover(). Unfinished files of a killed command are removed."""
     with only_one(HOMES):
         state = load()
-        known = {a["folder"] for a in state["accounts"]}
-        for folder in [f for f in HOMES.iterdir() if re.fullmatch(r"[a-z0-9_]{8}", f.name) and f.is_dir() and not f.is_symlink() and f.name not in known]:
-            fd = os.open(folder, os.O_RDONLY)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                if not users_of(folder):
-                    shutil.rmtree(folder)
-            except BlockingIOError:   # a running `add`, see sign_in_folder
-                pass
-            finally:
-                os.close(fd)
+        recover(state)
         for folder in [HOMES, *(home_of(a) for a in state["accounts"])]:
             if folder.is_dir():
                 sweep(folder)
         with contextlib.suppress(ValueError):   # a login Lonca cannot read counts as signed out (working)
             adopt(state)
         yield state
+
+
+def unlisted(state):
+    """(folder, the name it can come back under, else why not) of each home the state does not name. Reads only."""
+    folders = sorted(HOMES.iterdir()) if HOMES.is_dir() else []
+    for folder in folders:
+        if (not re.fullmatch(rf"[a-z0-9_]{{8}}({re.escape(NEW)})?", folder.name) or folder.is_symlink() or not folder.is_dir()
+                or folder.name in {a["folder"] for a in state["accounts"]}):
+            continue
+        name = why = None
+        try:
+            name, who = read(folder / NAME).get("name"), person(folder)[0] if signed_in(folder) else None
+            if not who:
+                why = "it has no sign-in"
+            elif not who[0]:
+                why = "its sign-in is no ChatGPT account"
+            elif same := next((a["name"] for a in state["accounts"] if a["who"] == who), None):
+                why = f"its account is here already, as {same}"
+            elif not is_name(name):
+                why = "the name of its account is lost"
+            elif find(state, name):
+                why = f"another account is named {name} now"
+        except ValueError:
+            why = "its sign-in cannot be read"
+        yield folder, None if why else name, why
+
+
+def recover(state):
+    """Homes the state does not name: the state was lost, or an `add` was killed. One with a sign-in comes back under its name, or stays as it is
+    (kept_lines). Only what a killed `add` left before its sign-in is removed."""
+    if any(unlisted(state)):
+        with contextlib.suppress(ValueError):
+            take_first(state)
+    for folder, name, _ in unlisted(state):
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if name:
+                keep(state, name, folder, person(folder)[0])
+                save(state)
+                print(f"lonca account: the Codex account {name} was not in Lonca's list and is back, by its sign-in", file=sys.stderr)
+            elif folder.suffix == NEW and not os.path.lexists(folder / LOGIN) and not users_of(folder):
+                shutil.rmtree(folder)
+        except BlockingIOError:   # a running `add`, see sign_in_folder
+            pass
+        finally:
+            os.close(fd)
+
+
+def keep(state, name, folder, who):
+    """This home is the account's from now on."""
+    home = folder.with_suffix("")
+    if folder != home:
+        folder.rename(home)
+    state["accounts"].append({"name": name, "folder": home.name, "who": who})
+    state["in_use"].setdefault("", name)
+
+
+def kept_lines(state):
+    """What `list` and doctor say about them."""
+    for folder, name, why in unlisted(state):
+        if name:
+            yield f"{folder} has the sign-in of {name}, which is not in Lonca's list; the next Codex command takes it back"
+        elif folder.suffix != NEW or os.path.lexists(folder / LOGIN):
+            yield f"{folder} is kept, but not used: {why}. To delete it: lonca account remove codex {folder.name}"
 
 
 def adopt(state):
@@ -117,9 +177,51 @@ def account_at(state, env):
     return next((a for a in state["accounts"] if home_of(a).resolve() == home), None)
 
 
+def environment(pid, lane=None):
+    """What tells the account of a Codex process, None when nothing does. Codex can hide its environment (it did in `codex login` 0.179); then
+    it is what Lonca started it with."""
+    with contextlib.suppress(OSError):
+        return STORE.environment(pid)
+    if lane:
+        return {"CODEX_HOME": lane["seat"]} if lane.get("seat") else None
+    entry = read(RUNNING).get(str(pid))
+    return entry["env"] if entry and process(pid)[0] == entry["started"] else None
+
+
+def note_running(env):
+    """This process becomes a Codex with this environment."""
+    with only_one(HOMES):
+        known = {pid: entry for pid, entry in read(RUNNING).items() if process(pid)[0] == entry["started"]}
+        private(RUNNING, {**known, str(os.getpid()): {"started": process(os.getpid())[0], "env": env}})
+
+
+def sessions():
+    """(address, terminal, pid, lane or None) of the live Codex terminals."""
+    from lonca_closing import lane_of
+    for address in [t["address"] for t in hc_terminals()[0] if t.get("state") == "live" and t.get("agent") == "codex"]:
+        term, known = hc_term(address)
+        if known and (pid := (term.get("foreground") or {}).get("pid")):
+            yield address, term, pid, lane_of(address, term, known)
+
+
 def users_of(home):
-    """The processes that run in this home."""
-    return [pid for pid, folder in STORE.homes("CODEX_HOME") if Path(folder).resolve() == home.resolve()]
+    """The processes that run in this home, and every Codex of which nothing tells the home."""
+    pids = {str(pid) for pid, folder in STORE.homes("CODEX_HOME") if Path(folder).resolve() == home.resolve()}
+    if running := codex_pids():
+        lanes = {str(pid): lane for _, _, pid, lane in sessions()}
+        for pid in running:
+            env = environment(pid, lanes.get(pid))
+            if not env and pid not in codex_pids():   # it ended meanwhile
+                continue
+            if not env or Path(env.get("CODEX_HOME") or Path(env.get("HOME") or Path.home()) / ".codex").resolve() == home.resolve():
+                pids.add(pid)
+    return sorted(pids, key=int)
+
+
+def codex_pids():
+    """Every Codex of this user, with or without a CODEX_HOME."""
+    out = subprocess.run(["ps", "-U", str(os.getuid()), "-o", "pid=,comm="], capture_output=True, text=True, check=True).stdout
+    return [pid for pid, _, program in (line.strip().partition(" ") for line in out.splitlines()) if os.path.basename(program.strip()) == "codex"]
 
 
 # ---- logins. Codex keeps one in <home>/auth.json, on macOS too, unless its config says otherwise (refuse_keyring)
@@ -188,7 +290,7 @@ def choose(state, names):
     pool = [a for name in names if (a := find(state, name))] if names else state["accounts"]
     if not pool:
         raise ValueError(f"this project is pinned to the Codex account {', '.join(names)}, which has no sign-in on this machine; run lonca account add codex {names[0]}")
-    mine =next((a for a in pool if a["name"] == state["in_use"].get(key(names))), None)
+    mine = next((a for a in pool if a["name"] == state["in_use"].get(key(names))), None)
     if mine and (usable(mine) or len(pool) > 1 and not auto_switch()):
         return mine, usable(mine)
     account = next(filter(usable, pool), None) or mine or pool[0]
@@ -203,9 +305,11 @@ def start(folder):
     """The home for a Codex that starts for this folder, brought up to date; None when Lonca has no Codex accounts. It is given for ~/.codex
     too: Omarchy's `codex` picks an account of its own when none is given."""
     names = pin_of(folder)
-    if not FILE.exists() and not names:
+    if not names and not FILE.exists() and not any(unlisted(load())):
         return None
     with locked() as state:
+        if not names and not state["accounts"]:
+            return None
         account, _ = choose(state, names)
         if not working(account):
             raise ValueError(f"the Codex account {account['name']} needs sign-in; run lonca account add codex {account['name']}")
@@ -224,6 +328,7 @@ def run(*args):
         if pin_of(os.getcwd()) and (given := next((k for k in KEYS if os.environ.get(k)), None)):
             raise ValueError(f"this project is pinned to a Codex account, and {given} makes Codex use another one; unset it first")
         os.environ["CODEX_HOME"] = str(home)
+        note_running({"CODEX_HOME": str(home), **{k: "set" for k in KEYS if os.environ.get(k)}})
     try:
         os.execvp("codex", ["codex", *args])
     except FileNotFoundError:
@@ -243,7 +348,9 @@ def command(args):
         return unpin()
     if args.command == "use":
         return use(args.name, args.project)
-    {"add": add, "remove": remove}[args.command](args.name)
+    if args.command == "remove":
+        return remove(args.name, args.yes)
+    add(args.name)
 
 
 def take_first(state):
@@ -252,6 +359,21 @@ def take_first(state):
         state["accounts"].append({"name": "main", "folder": "", "who": person(FIRST)[0]})
         state["in_use"][""] = "main"
         save(state)
+
+
+def replaces(account):
+    """Whether a sign-in to this account replaces another one's login in its home. One that cannot be read counts."""
+    try:
+        return signed_in(home_of(account)) and not working(account)
+    except ValueError:
+        return True
+
+
+def refuse_running(account):
+    """The sessions that run on the login a sign-in replaces would lose it."""
+    if replaces(account) and (pids := users_of(home_of(account))):
+        raise ValueError(f"{home_of(account)} is signed in to another account now, and Codex may be running on it (process {', '.join(pids)}); "
+                         "quit it first. Nothing was changed")
 
 
 def sign_in(folder):
@@ -268,19 +390,21 @@ def sign_in(folder):
 
 
 @contextlib.contextmanager
-def sign_in_folder():
-    """A new home that is removed afterwards unless the state names it. It is locked while we run, so another command keeps it."""
+def sign_in_folder(name):
+    """A new home for this account, dropped afterwards unless keep() renamed it. It is locked while we run, so another command keeps it."""
     with locked():
-        folder = Path(tempfile.mkdtemp(dir=HOMES, prefix=""))
+        folder = Path(tempfile.mkdtemp(dir=HOMES, prefix="", suffix=NEW))
         fd = os.open(folder, os.O_RDONLY)
         fcntl.flock(fd, fcntl.LOCK_EX)
     try:
+        private(folder / NAME, {"name": name})
         link(folder, SHARED)
         yield folder
     finally:
+        if folder.exists():
+            (folder / LOGIN).unlink(missing_ok=True)   # first: after a kill here, a refused login must not come back
+            shutil.rmtree(folder)
         os.close(fd)
-        with locked():
-            pass
 
 
 def add(name):
@@ -292,12 +416,14 @@ def add(name):
         again = find(state, name)
         if again and not again["who"][0]:
             raise ValueError(f"{name} is ~/.codex, which is signed in without a ChatGPT account; choose another name")
+        if again:
+            refuse_running(again)
     print("Sign in to " + (f"{name} again" if again else "the account you are adding") + ". Open the address below in a private window: "
           "your normal browser would reuse the account it is signed in to." + (" If that browser opens by itself, close its page." if sys.platform == "darwin" else "")
           + "\nDo not log out of Codex for this: that ends the saved sign-in."
-          + ("\nThe login of another account that is in ~/.codex now is replaced." if again and not again["folder"] and signed_in(FIRST) and not working(again) else "") + "\n", flush=True)
+          + (f"\nThe login of another account that is in {home_of(again)} now is replaced." if again and replaces(again) else "") + "\n", flush=True)
     for last in (False, True):
-        with sign_in_folder() as folder:
+        with sign_in_folder(name) as folder:
             sign_in(folder)
             with locked() as state:
                 who = person(folder)[0]
@@ -322,13 +448,15 @@ def record(state, name, folder, who):
     """Record the finished sign-in. The new home stays the account's, unless it has one or ~/.codex is free: then the login goes there, where
     running sessions of the same account find it."""
     account = find(state, name)
-    if not account:
-        first = not any(a["folder"] == "" for a in state["accounts"])
-        account = {"name": name, "folder": "" if first else folder.name, "who": who}
-        state["accounts"].append(account)
-        state["in_use"].setdefault("", name)
-    home = home_of(account)
-    if home != folder:
+    if not account and (signed_in(FIRST) or any(a["folder"] == "" for a in state["accounts"])):
+        keep(state, name, folder, who)
+    else:
+        if not account:
+            account = {"name": name, "folder": "", "who": who}
+            state["accounts"].append(account)
+            state["in_use"].setdefault("", name)
+        refuse_running(account)   # again: the sign-in took a while
+        home = home_of(account)
         home.mkdir(mode=0o700, exist_ok=True)
         with open(home / "auth.lock", "a") as lock:   # Codex's own lock for a change of the login
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -367,7 +495,47 @@ def pinned_by(name):
     return [root for root, names in read_pins("codex").items() if name in names]
 
 
-def remove(name):
+def only_here(home):
+    """What a removal of this home deletes besides its login: everything that is no link to ~/.codex."""
+    shared = {*SHARED[1], *SHARED[2], LOGIN, "auth.lock", NAME}
+    return sorted(f.name + "/" * (f.is_dir() and not f.is_symlink()) for f in home.iterdir() if f.name not in shared)
+
+
+def confirm(question, yes):
+    if yes:
+        return
+    try:
+        answer = input(f"{question} [y/N] ")
+    except EOFError:
+        raise ValueError("nobody answered; nothing was changed. Without a question: --yes") from None
+    if answer.strip().lower() not in ("y", "yes"):
+        raise ValueError("nothing was changed")
+
+
+def remove_unlisted(folder, yes):
+    """The owner's word to delete what recover() keeps."""
+    confirm(f"{folder} can hold the only copy of a Codex sign-in{also(only_here(folder))}. Delete it?", yes)
+    with only_one(HOMES):
+        if folder not in [f for f, *_ in unlisted(load())]:
+            raise ValueError(f"{folder} is in use by now; nothing was changed")
+        if pids := users_of(folder):
+            raise ValueError(f"Codex may be running in {folder} (process {', '.join(pids)}); quit it first")
+        shutil.rmtree(folder)
+    print(f"{folder} is deleted. Its sign-in was not ended at OpenAI.")
+
+
+def also(files):
+    return f", and has these files of its own: {', '.join(files)}" if files else ""
+
+
+def remove(name, yes):
+    state = load()
+    if not find(state, name) and (folder := next((f for f, *_ in unlisted(state) if f.name == name), None)):
+        return remove_unlisted(folder, yes)
+    account = find(state, name)
+    told = only_here(home_of(account)) if account and account["folder"] and home_of(account).is_dir() else []
+    if told and not pinned_by(name):
+        confirm(f"{home_of(account)} has files that only this account uses, and they are deleted with it: {', '.join(told)}. Remove {name}?", yes)
     with locked() as state:
         account = named(state, name)
         home = home_of(account)
@@ -376,15 +544,20 @@ def remove(name):
         if not account["folder"]:
             raise ValueError(f"{name} stays: it is ~/.codex itself, which every Codex account shares its history and settings with. To use another one: lonca account use codex <name>")
         if pids := users_of(home):
-            raise ValueError(f"a session runs on {name} (process {', '.join(pids)}); quit it first")
+            raise ValueError(f"Codex runs on {name}, or does not tell on which account it runs (process {', '.join(pids)}); quit it first")
         if own := own_files(home, SHARED):
             raise ValueError(f"{home} has its own {', '.join(own)}, which would be deleted. Move what you need to ~/.codex, delete the rest there, and try again")
+        if home.is_dir() and (more := [f for f in only_here(home) if f not in told]):
+            raise ValueError(f"{home} has files that were not there before the question: {', '.join(more)}; nothing was changed. Try again")
         state["accounts"].remove(account)
         state["in_use"] = {k: n for k, n in state["in_use"].items() if n != name}
-        successor = choose(state, [])[0]["name"]
+        successor = choose(state, [])[0]["name"] if state["accounts"] else None
+        if home.is_dir():
+            (home / LOGIN).unlink(missing_ok=True)   # first: a home with a login would come back after a kill
         save(state)
-        shutil.rmtree(home)
-    print(f"{name} is forgotten on this machine; {successor} is in use. Its sign-in was not ended at OpenAI; that is done on chatgpt.com, in the settings of the account.")
+        if home.is_dir():
+            shutil.rmtree(home)
+    print(f"{name} is forgotten on this machine; {successor or 'no Codex account'} is in use. Its sign-in was not ended at OpenAI; that is done on chatgpt.com, in the settings of the account.")
 
 
 def pin(names):
@@ -441,7 +614,8 @@ def unsigned(pins, state):
 def show():
     pins = read_pins("codex")
     state = load()
-    if state["accounts"]:
+    kept = [*kept_lines(state)]
+    if state["accounts"] or kept:
         print("\nCodex")
     for account, about in standing(state):
         try:
@@ -452,6 +626,8 @@ def show():
         for line in links(account):
             print(f"  {line}")
     for line in pin_lines(pins, state):
+        print(f"  {line}")
+    for line in kept:
         print(f"  {line}")
     for root in unsigned(pins, state):
         print(f"\n{root} is pinned to the Codex account {', '.join(pins[root])}, without a sign-in on this machine: lonca account add codex {pins[root][0]}")

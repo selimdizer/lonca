@@ -322,6 +322,8 @@ def lead(args):
             if effort:
                 command = [*command[:at], "--effort", effort, *command[at:]]
     command = [command[0], *resume, *permissions, *command[1:]]
+    if env.get("CODEX_HOME") and command[0] == "codex":   # it notes which account this process gets: Codex can hide that (lonca_codex)
+        command = [str(BIN / "lonca"), "account", "run", *command]
 
     if args.print:
         line = shlex.join(["env", *foreign, *(f"{k}={v}" for k, v in env.items()), *command])

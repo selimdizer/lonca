@@ -42,6 +42,12 @@ if sys.argv[1:] == ["login"]:
     one = queue.pop(0)
     (home / "logins.json").write_text(json.dumps(queue))
     if one is None: sys.exit(1)
+    if (home / "during").exists():   # a Codex that starts while this sign-in is open
+        import subprocess
+        p = subprocess.Popen(json.loads((home / "during").read_text()), env={{k: v for k, v in os.environ.items() if k != "CODEX_HOME"}}, start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (home / "during.pid").write_text(str(p.pid))
+        time.sleep(0.7)
     (seat / "auth.json").write_text(json.dumps(one))
     sys.exit()
 if (home / "answers").exists(): sys.exit()
@@ -88,7 +94,10 @@ if a[0] == "run":
     time.sleep(0.7)   # until the agent is up
 elif a[0] == "server": pass
 elif a[0] == "ls": print(json.dumps(dict(terminals=[t for _, t in terms()])))
-elif a[0] == "get": print(json.dumps(term(a[1])[1]))
+elif a[0] == "get":   # "then": its status once Lonca wrote the paused mark there
+    t = term(a[1])[1]
+    if t.get("then") and json.loads(Path(t["then"][0]).read_text() or "{{}}").get("paused"): t["status"] = t["then"][1]
+    print(json.dumps(t))
 elif a[0] == "read": print(term(a[1])[1]["screen"])
 elif a[0] == "kill": os.kill(term(a[1])[1]["foreground"]["pid"], signal.SIGKILL)
 elif a[0] == "rm": term(a[1])[0].unlink()
@@ -192,9 +201,9 @@ class Home(accounts.Home):
         out = self.start(SRC / "bin/lane-trust", folder, "codex").stdout
         return out.strip().removeprefix("CODEX_HOME=") or None
 
-    def session(self, folder, home, *entries, **meta):
+    def session(self, folder, home, *entries, env=(), **meta):
         """A Codex the owner started in a terminal, with these last messages."""
-        p = subprocess.Popen(["sleep", "300"], env={**self.env, **({"CODEX_HOME": str(home)} if home else {})})
+        p = subprocess.Popen(["sleep", "300"], env={**self.env, **({"CODEX_HOME": str(home)} if home else {}), **dict(env)})
         self.processes.append(p)
         session = str(uuid.uuid4())
         log = self.codex / f"sessions/2026/12/27/rollout-{session}.jsonl"
@@ -223,8 +232,8 @@ class Home(accounts.Home):
         for process in self.processes:
             process.kill()
             process.wait()
-        for f in (self.home / "terms").glob("t*.json"):
-            pid = json.loads(f.read_text())["foreground"]["pid"]
+        during = self.home / "during.pid"
+        for pid in [*(json.loads(f.read_text())["foreground"]["pid"] for f in (self.home / "terms").glob("t*.json")), *([int(during.read_text())] if during.exists() else [])]:
             environ = Path(f"/proc/{pid}/environ")
             try:
                 if os.fsencode(str(self.home)) in environ.read_bytes():   # ours, not a later process with the same number
@@ -293,7 +302,7 @@ def killed(h):
         h.start(SRC / "bin/lane-trust", h.home, "codex")
         named = {a["folder"] for a in h.stored()["accounts"]} - {""} if (h.homes / "state.json").exists() else set()
         if (h.homes / "state.json").exists():
-            assert {p.name for p in h.homes.iterdir() if p.is_dir()} == named and not list(h.homes.rglob("*.lonca-tmp-*")), n
+            assert {p.name for p in h.homes.iterdir() if p.is_dir()} == named and not list(h.homes.rglob("*.lonca-tmp-*")), (n, named, sorted(map(str, h.homes.rglob("*"))))
         for folder in named:
             assert h.refresh(h.homes / folder) == h.work["tokens"]["refresh_token"], n
         if done:
@@ -341,7 +350,15 @@ def removing(h):
     assert "rules" in h.run("remove", "codex", "work", ok=False).stderr and "has its own: rules" in h.run("list").stdout
     (home / "rules").rmdir()
     h.run("use", "codex", "work")
-    out = h.run("remove", "codex", "work").stdout
+    # what only this home has is named, and stays without a yes
+    (home / "log").mkdir()
+    (home / "memories").mkdir()
+    (home / "memories/note.md").write_text("x")
+    (home / "state_5.sqlite").write_text("x")
+    for answer in (None, "\n", "n\n"):
+        r = h.run("remove", "codex", "work", ok=False, answer=answer)
+        assert "log/, memories/, state_5.sqlite" in r.stdout and (home / "memories/note.md").exists() and h.refresh(home) == h.work["tokens"]["refresh_token"], r
+    out = h.run("remove", "codex", "work", answer="y\n").stdout
     assert "main is in use" in out and not home.exists() and h.stored()["in_use"] == {"": "main"} and len(h.stored()["accounts"]) == 1
     assert {p: p.read_bytes() for p in h.codex.rglob("*") if p.is_file()} == before and [c["argv"] for c in h.called()] == [["login"]], "a logout, or a shared file is gone"
 
@@ -545,9 +562,161 @@ subprocess.Popen(["sleep", "61"]); print("job", flush=True); sys.stdin.readline(
         agent.wait()
 
 
+def at_work(h):
+    """A lane whose log ends at the limit while hc says that it works is not stopped: at the first look, nor when it began after that look."""
+    file = lane(h)
+    record = json.loads(file.read_text())
+    add_to(log_of(h, record), *limit())
+    term = term_of(h, record)
+    mark = Path(h.python(f"import json, lonca_registry as r\nprint(r.lane_watch_path(json.load(open({str(file)!r}))))").strip())
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    h.called()
+    for changed, why in (({"status": "working"}, "is working, not idle"), ({"then": [str(mark), "working"]}, "changed while pausing (working)")):
+        if not mark.exists():
+            mark.write_text("{}")
+        (h.home / f"terms/{term['address']}.json").write_text(json.dumps({**term, **changed}))
+        r = h.start(SRC / "bin/lane-pause", "pause", "--limit", record["name"], folder=record["repo"], ok=False)
+        assert why in r.stderr and not json.loads(mark.read_text()).get("paused"), (why, r.stderr)
+        assert Path(f"/proc/{term['foreground']['pid']}").exists() and h.called() == [], "a lane at work was stopped"
+
+
+def lost(base):
+    """No sign-in is deleted because Lonca's list does not name its home: it comes back by its sign-in, or stays and is reported with the
+    command that deletes it. Only what a killed `add` left before its sign-in goes."""
+    def missing(h, home):
+        (h.homes / "state.json").unlink()
+
+    def empty(h, home):
+        (h.homes / "state.json").write_text('{"accounts": [], "in_use": {}}')
+
+    def corrupt(h, home):
+        (h.homes / "state.json").write_text("")
+
+    def nameless(h, home):
+        """Its name is lost too, so nothing says which account it was."""
+        (home / "lonca-account.json").unlink(missing_ok=True)
+        empty(h, home)
+
+    def unlisted(h, home):
+        """Another sign-in of an account that is here."""
+        extra = h.homes / "abcd1234"
+        extra.mkdir()
+        (extra / "auth.json").write_text(json.dumps(login("work")))
+
+    def half(h, home, name="team"):
+        """`add` killed after the sign-in, before the list names it."""
+        for n in range(1, 200):
+            h.run("use", "codex", "main")   # clears what the last try left, so each try has the same steps
+            r = h.join(name, login(name), killed=n)
+            if json.loads((h.home / "logins.json").read_text()) == []:
+                break
+        assert r.returncode == 9 and [a["name"] for a in h.stored()["accounts"]] == ["main", "work"], "the add ended"
+
+    def again(h, home):
+        """The same for an account that is here."""
+        half(h, home, "work")
+
+    def check(lose):
+        h = Home(base, f"lost_{lose.__name__}")
+        shop, home = h.project("shop"), h.of("work")
+        h.at(shop, "pin", "codex", "work")
+        lose(h, home)
+        report = lambda: h.python("import lonca_doctor as d\nd.codex_accounts_check()")
+        logins = lambda: sorted(json.loads(f.read_text())["tokens"]["refresh_token"] for f in h.homes.glob("*/auth.json"))
+        before, name = logins(), {half: "team", nameless: "main"}.get(lose, "work")
+        shown, told = h.run("list", killed=0).stdout, report()
+        r = h.run("use", "codex", name, killed=0)
+        if lose is corrupt:   # nothing is guessed; the message says how to go on
+            assert r.returncode and logins() == before
+            (h.homes / "state.json").rename(h.home / "away")
+            shown = told = "takes it back"
+            why, r = r.stderr, h.run("use", "codex", name, killed=0)
+        assert logins() == before, "a sign-in is gone"
+        assert r.returncode == 0 and (lose is nameless or h.given(shop) == str(home)), r
+        if lose is corrupt:
+            assert "move that file away" in why, why
+        if lose in (nameless, unlisted, again):
+            kept = home if lose is nameless else next(f.parent for f in h.homes.glob("*/auth.json") if f.parent != home)
+            why = "the name of its account is lost" if lose is nameless else "its account is here already, as work"
+            line = f"{kept} is kept, but not used: {why}. To delete it: lonca account remove codex {kept.name}"
+            assert line in h.run("list").stdout and line in report()
+            assert "nobody answered" in h.run("remove", "codex", kept.name, ok=False).stderr and logins() == before
+            h.run("remove", "codex", kept.name, answer="y\n")
+            assert not kept.exists() and len(logins()) == len(before) - 1
+        else:
+            assert "takes it back" in shown and "takes it back" in told and f"{name} was not in Lonca's list and is back" in r.stderr, (shown, told, r)
+            assert h.account("main")["folder"] == "" and h.of("work") == home and h.stored()["in_use"][""] == name
+
+    failed = {}
+    for lose in (missing, empty, corrupt, nameless, unlisted, half, again):
+        try:
+            check(lose)
+        except AssertionError as error:
+            failed[lose.__name__] = str(error)[-400:]
+    assert not failed, json.dumps(failed, indent=1)
+
+
+def replacing(h):
+    """`main` is pinned and ~/.codex has another login: signing in to `main` again would take it from the Codex that runs on it."""
+    h.at(h.project("shop"), "pin", "codex", "main")
+    stranger = json.dumps(login("stranger"))
+    h.auth(h.codex).write_text(stranger)
+    (h.home / "slow").touch()
+    h.called()
+    p = subprocess.Popen(["codex", "x"], cwd=h.home, env=h.env)   # no CODEX_HOME
+    h.processes.append(p)
+    for _ in range(100):
+        if h.called():
+            break
+        time.sleep(0.1)
+    r = h.join("main", login("main"), ok=False)
+    assert str(p.pid) in r.stderr and "quit it first" in r.stderr and h.called() == [] and h.auth(h.codex).read_text() == stranger, r
+    p.kill()
+    p.wait()
+    # started while the sign-in was open
+    new = login("main")
+    (h.home / "during").write_text(json.dumps(["codex", "x"]))
+    r = h.join("main", new, ok=False)
+    late = int((h.home / "during.pid").read_text())
+    try:
+        assert str(late) in r.stderr and h.auth(h.codex).read_text() == stranger, r
+    finally:
+        os.kill(late, signal.SIGKILL)
+    (h.home / "during").unlink()
+    for _ in range(100):
+        if not Path(f"/proc/{late}").exists():
+            break
+        time.sleep(0.1)
+    assert "is replaced" in h.join("main", new).stdout and h.refresh(h.codex) == new["tokens"]["refresh_token"]
+
+
+def hidden(h):
+    """Codex can hide its environment. Then what Lonca started it with counts, and a Codex nothing is known of may be anyone's."""
+    code = """import json, os, subprocess, lonca_codex as c
+c.STORE.environment = lambda pid: (_ for _ in ()).throw(OSError())
+c.STORE.homes = lambda name: []
+state, home = c.load(), c.home_of(c.find(c.load(), "work"))
+print(json.dumps([str(PID) in c.users_of(home), str(PID) in c.users_of(c.FIRST)]))"""
+    shop = h.project("shop")
+    h.at(shop, "pin", "codex", "work")
+    (h.home / "slow").touch()
+    for command, expected in (([sys.executable, str(SRC / "bin/lonca"), "account", "run", "codex", "x"], [True, False]), (["codex", "x"], [True, True])):
+        h.called()
+        p = subprocess.Popen(command, cwd=shop, env=h.env)
+        h.processes.append(p)
+        for _ in range(100):
+            if h.called():
+                break
+            time.sleep(0.1)
+        assert json.loads(h.python(code.replace("PID", str(p.pid)))) == expected, command
+        p.kill()
+        p.wait()
+
+
 def owners(h):
     """A session the owner started is never restarted: one message with the exact command. Another home, a key and an old stop are not ours."""
-    a, b, c, d, e = (h.project(n) for n in ("a b", "b", "c", "d", "e"))
+    a, b, c, d, e, f = (h.project(n) for n in ("a b", "b", "c", "d", "e", "f"))
+    h.session(f, h.codex, *limit(), env={"CODEX_API_KEY": "x"})
     address, session, log = h.session(a, h.codex, *limit())
     h.session(b, h.home / "omarchys", *limit())
     h.session(c, None, event("task_started"))
@@ -602,7 +771,7 @@ def doctors(h):
     assert "layout" in report() and "layout" in h.run("remove", "codex", "main", ok=False).stderr
 
 
-TESTS = (signing_in, first_account, killed, switching, removing, pinning, by_hand, without, stopping, lanes, pinned_lane, busy, owners, off, doctors)
+TESTS = (signing_in, first_account, killed, switching, removing, pinning, by_hand, without, stopping, lanes, pinned_lane, busy, at_work, lost, replacing, hidden, owners, off, doctors)
 
 
 def main(base):
@@ -610,6 +779,8 @@ def main(base):
         return print("codex-accounts: runs on Linux only, also for macOS (--macos)")
 
     def one(test):
+        if test is lost:   # a home per case
+            return test(base)
         h = Home(base, test.__name__, second=test not in (signing_in, first_account, killed, without))
         try:
             test(h)

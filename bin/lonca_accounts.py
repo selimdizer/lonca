@@ -83,7 +83,7 @@ def elsewhere(seat):
 def sweep(folder):
     """Remove the unfinished files a killed command left in this folder; one can hold a login. Only under Lonca's lock."""
     for path in folder.iterdir():
-        if re.fullmatch(r"(\.credentials|\.claude|state|synced|carry|auth)\.json\.lonca-tmp-[a-z0-9_]{8}", path.name):
+        if re.fullmatch(r"(\.credentials|\.claude|state|synced|carry|auth|running)\.json\.lonca-tmp-[a-z0-9_]{8}", path.name):
             path.unlink()
 
 
@@ -1146,6 +1146,8 @@ def main(argv):
         command.add_argument("name")
         if name == "use":
             command.add_argument("--project", action="store_true", help="switch the pinned project of this folder, within its accounts")
+        if name == "remove":
+            command.add_argument("--yes", action="store_true", help="Codex: do not ask about files that only this account uses")
     command = commands.add_parser("pin", help="tie the project of this folder to one account, or to a list it may switch between. "
                                   "Again: sign in to the ones that need it")
     command.add_argument("cli", choices=("claude", "codex"))

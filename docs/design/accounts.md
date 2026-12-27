@@ -216,6 +216,8 @@ The first dialog matters most for `lane --resume`: a lane stopped on account A a
 
 - The first account stays in `~/.codex`. Each further one has its own home, chosen with `CODEX_HOME`. A login never moves.
 - The homes link `sessions`, `archived_sessions`, `history.jsonl`, `config.toml`, `hooks.json`, `AGENTS.md`, `rules`, `prompts`, `skills` and `plugins`. `auth.json` and the SQLite files stay per home (Omarchy's list).
+- **No home is deleted on a guess.** Each further home holds its account's name (`lonca-account.json`). A home the state does not name comes back under that name by its login, or is kept and reported. Lonca removes one unasked only when its folder still ends in `.new`, the mark of an unfinished `add`, and has no `auth.json`.
+- **Which home a Codex runs in** is read from its environment. Codex can hide that; then the lane's record or what `run` noted (`running.json`) counts, and a Codex nothing is known of blocks a removal or a replaced login.
 - `use codex <name>` changes which home new lanes get.
 - **At the limit**, a lane is paused and resumed with the same session in the next account's home. It has to be idle, which `lane --pause` already checks. The reset time is in the rollout file (`rate_limits.primary.resets_at`).
 - **A Codex lead is not restarted.** Lonca cannot restart a terminal the user started. It gets a message with the exact `lonca account run codex resume <id>` line.
