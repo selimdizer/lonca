@@ -658,6 +658,30 @@ def accounts_check():
         fail(str(error), f"by hand: set {SWITCH} to true or false; nothing is switched until then")
 
 
+def codex_accounts_check():
+    """As accounts_check(): no email addresses."""
+    import lonca_codex as codex
+    from lonca_accounts import clock
+    try:
+        pins = codex.read_pins("codex")
+        state = codex.load()
+        for line in codex.kept_lines(state):
+            info(f"Codex: {line}")
+        for root in codex.unsigned(pins, state):
+            fail(f"{root} is pinned to the Codex account {', '.join(pins[root])}, which has no sign-in on this machine: Codex does not start there",
+                 f"lonca account add codex {pins[root][0]}")
+        for account, about in codex.standing(state):
+            info(f"Codex {account['name']}: {about}")
+            for line in codex.links(account):
+                info(f"Codex {account['name']}: {line}")
+        for line in codex.pin_lines(pins, state):
+            info(f"Codex {line}")
+        if (switched := state.get("switched")):
+            info(f"last Codex switch: {switched[0]} to {switched[1]}, {clock(switched[2])}")
+    except (OSError, ValueError) as error:
+        fail(str(error), "by hand: repair the file it names; until then no Codex lane starts")
+
+
 def old_logins_check():
     from lonca_accounts import old_unfinished
     try:
@@ -685,6 +709,7 @@ def doctor():
     close_done_lanes_check()
     lead_permissions_check()
     accounts_check()
+    codex_accounts_check()
     old_logins_check()
     checkout_check()
     plugin_check()

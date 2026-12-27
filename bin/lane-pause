@@ -8,6 +8,8 @@ agent (a process, container or terminal of its own: stopping would kill it) and 
 --auto (lane-watch): only agents with exactly one session found (claude, codex, omp), and only where /proc shows what the lane runs.
 --done: --auto for a finished lane (lonca_closing: its DONE reached the lead and nothing came after it); without /proc (macOS) a
 Claude lane's jobs are looked up with `ps`, and another agent's lane stays open.
+--limit: --auto for a lane that stopped at its account's usage limit and goes on in another account (lonca_codex_stops); hc may call its agent
+"error" then. Without /proc its jobs are looked up with `ps` too.
 close-done <name>: started by `tell` when it delivered the DONE: waits until the agent is idle, then does `pause --done`.
 Session ids: Claude gets one at start (`claude --session-id`, in the record); Codex and omp are asked at pause time
 for the newest session whose working folder is the lane's worktree.
@@ -76,8 +78,8 @@ def discover(rec, st):
     since = st.get("session_since") or rec.get("started", 0)
     if kind == "codex":
         def codex(lines):   # first line: session_meta with the working folder
-            p = (lines[0].get("payload") or {}) if lines and lines[0].get("type") == "session_meta" else {}
-            return (p["id"], p.get("timestamp")) if p.get("id") and p.get("cwd") and os.path.realpath(p["cwd"]) == wt else None
+            p = lonca_stuck.codex_session(lines[0]) if lines else {}
+            return (p["id"], p.get("timestamp")) if p and os.path.realpath(p["cwd"]) == wt else None
         return sessions(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions", "*/*/*/rollout-*.jsonl", codex, since)
     if kind == "omp":
         def omp(lines):
@@ -228,7 +230,7 @@ def unmark(path, paused_at=None, prior=None):
             save(path, cur)
 
 
-def pause(name, auto, restored=None, done=False):
+def pause(name, auto, restored=None, done=False, limit=False):
     if in_lane():
         sys.exit("lane --pause: only the lead (or lane-watch) pauses a lane, not a lane")
     for k in [k for k in os.environ if k in ("CLAUDECODE", "LONCA_PROJECT") or k.startswith(("CLAUDE_", "CODEX_COMPANION_"))]:
@@ -257,7 +259,7 @@ def pause(name, auto, restored=None, done=False):
     shell = empty_shell(term) if not auto and not status_of(term) else None
     if restored and shell != restored:
         sys.exit(f"lane --resume: terminal {name} changed before pausing")
-    if not shell and not stoppable(rec, term, auto):
+    if not shell and not stoppable(rec, term, auto and not limit):
         if prior.get("paused"):
             unmark(path)
             sys.exit(f"lane --pause: {name} runs again ({status_of(term) or 'no status'}): paused mark taken back")
@@ -270,8 +272,8 @@ def pause(name, auto, restored=None, done=False):
     if not ok:
         sys.exit(f"lane --pause: hc did not answer about its terminals: cannot tell whether {name} started any: not pausing")
     note = ""
-    if work is None and done and kind == "claude":
-        work = ps_work(rec, fg_pid)
+    if work is None and (limit or done and kind == "claude"):
+        work = ps_work(rec, fg_pid, shell_tools=kind == "claude")
     if work is None:   # no /proc (macOS): what the lane runs cannot be seen
         if auto:
             sys.exit(f"lane --pause: cannot tell whether {name} still runs something (no /proc): never paused on its own")
@@ -293,7 +295,7 @@ def pause(name, auto, restored=None, done=False):
     if shell:
         can_stop = same_lane and not status_of(term2) and empty_shell(term2) == shell
     else:
-        can_stop = same_lane and stoppable(rec, term2, auto)
+        can_stop = same_lane and stoppable(rec, term2, auto and not limit)
     if not can_stop:
         unmark(path, paused_at, prior)
         sys.exit(f"lane --pause: {name} changed while pausing ({status_of(term2) or 'no status'}): not paused")
@@ -310,13 +312,13 @@ def pause(name, auto, restored=None, done=False):
     print(f"paused {name}: worktree {rec['worktree']} kept; {how}{note}")
 
 
-def pause_unattended(name, done):
+def pause_unattended(name, done=False, limit=False):
     """lane-watch's and the closer's pause: never while `tell` delivers to the lane, and a finished lane only while it still is one."""
     rec = find(name)
     with delivery_lock(rec):
         if done and not finished(rec):
             sys.exit(f"lane --pause: {rec['name']} is not finished any more: not pausing")
-        pause(rec["name"], True, done=done)
+        pause(rec["name"], True, done=done, limit=limit)
 
 
 def close_done(name):
@@ -539,8 +541,8 @@ def taken(name, project, repo, branch, read):
 
 
 args = sys.argv[1:]
-if len(args) == 3 and args[0] == "pause" and args[1] in ("--auto", "--done"):
-    pause_unattended(args[2], args[1] == "--done")
+if len(args) == 3 and args[0] == "pause" and args[1] in ("--auto", "--done", "--limit"):
+    pause_unattended(args[2], done=args[1] == "--done", limit=args[1] == "--limit")
 elif len(args) == 2 and args[0] == "close-done":
     close_done(args[1])
 elif len(args) == 2 and args[0] == "pause":

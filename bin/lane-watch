@@ -35,6 +35,7 @@ With `board = "files"` a lane's tasks follow its PR on GitHub: opened -> review,
 -> todo, as when the lane is closed and never had a PR; a task that waits goes on once the lane has worked for 10 min after its question (lonca_task_status).
 When the Claude account in use is at its usage limit, the next one is put into use (account_auto_switch), and every session that stopped at a limit
 is told to go on, twice at most, also once a reset time has passed (lonca_stops). The StopFailure hook starts the same check at once; this is its backstop.
+Codex has no such hook: a lane that stopped at a limit is paused and resumed in the next account's home here (lonca_codex_stops).
 It also delivers the messages `tell` queued for a blocked terminal, and refreshes every project's deja scope (deja-scope --refresh).
 """
 import copy, json, os, shlex, shutil, subprocess, sys, time
@@ -43,6 +44,7 @@ from functools import lru_cache
 from pathlib import Path
 import lonca_done, lonca_inbox, lonca_stuck, lonca_secrets, lonca_task_status
 from lonca_accounts import finish_unfinished
+from lonca_codex_stops import watch as continue_codex
 from lonca_stops import watch as continue_stopped
 from lonca_closing import RESUMING_S, finished
 from lonca_plugins import forget as forget_plugins
@@ -851,6 +853,10 @@ if not DRY and (line := finish_unfinished()):
 
 # a Claude account at its usage limit: the next account, and the sessions that stopped
 if not DRY and (lines := continue_stopped()):
+    log(lines)
+
+# a Codex account at its usage limit: the lanes that stopped go on in the next one's home
+if not DRY and (lines := continue_codex()):
     log(lines)
 
 # keep every project's deja scope current (a project that appeared since the last run is left out of the others)

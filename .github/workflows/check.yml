@@ -66,6 +66,8 @@ jobs:
         run: python3 .github/limit-stops.py
       - name: Projects pinned to accounts (a second sign-in, a kill before every disk change, sync, the switch inside a pin, prompt hook, leads and lanes)
         run: python3 .github/pins.py
+      - name: Codex accounts (a home each, a kill before every disk change, pins, lanes paused and resumed on the next account; stub codex, fake hc)
+        run: python3 .github/codex-accounts.py
       - name: Lane DONE check (lane-done, fix rounds, ack)
         run: python3 .github/lane-done.py
       - name: Stuck lanes (blocked status, session-log limit errors per harness, PR state, repeated NEEDS_WORK)
@@ -302,6 +304,7 @@ jobs:
       - run: python3 .github/accounts.py --macos
       - run: python3 .github/limit-stops.py --macos
       - run: python3 .github/pins.py --macos
+      - run: python3 .github/codex-accounts.py --macos
   python-3-9:
     # The oldest supported Python has no tomllib: this job runs the fallback readers.
     runs-on: ubuntu-24.04   # setup-python has no 3.9 build for Ubuntu 26.04
@@ -326,6 +329,7 @@ jobs:
           python3 .github/accounts.py --macos keychain switching
           python3 .github/limit-stops.py
           python3 .github/pins.py
+          python3 .github/codex-accounts.py
           python3 .github/lead-start.py
           python3 .github/tasks.py
           python3 .github/pages.py

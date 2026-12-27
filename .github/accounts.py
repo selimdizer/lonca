@@ -83,6 +83,8 @@ class Home:
         (self.home / "stubs").mkdir()
         (self.home / "stubs/claude").write_text(CLAUDE)
         (self.home / "stubs/claude").chmod(0o755)
+        (self.home / "stubs/codex").write_text("#!/bin/sh\necho 'the test has no codex' >&2\nexit 97\n")   # never the machine's own
+        (self.home / "stubs/codex").chmod(0o755)
         install(self.home)
         keep = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC", "LONCA", "HERDR", "XDG_", "OMARCHY", "GIT_"))}
         self.env = dict(keep, HOME=str(self.home), USER="tester", XDG_CONFIG_HOME=str(self.home / ".config"), GIT_CONFIG_GLOBAL=str(self.home / ".gitconfig"),
@@ -358,8 +360,8 @@ def refusing(base):
     h.agree(main, work=work)
 
     before = h.snapshot()
-    for command in (("add", "claude", "x"), ("use", "claude", "work"), ("remove", "claude", "work")):
-        assert "not supported yet" in h.run(command[0], "codex", command[2], ok=False).stderr
+    for command in ("use", "remove"):   # a Claude account is none of Codex's
+        assert "no Codex account named work" in h.run(command, "codex", "work", ok=False).stderr
     assert h.snapshot() == before
 
 

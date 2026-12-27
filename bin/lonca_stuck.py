@@ -66,6 +66,51 @@ def _newest(paths, since=0):
     return max(paths, key=os.path.getmtime, default=None)
 
 
+def codex_session(entry):
+    """The session_meta of a rollout's first line when it is a conversation of its own: not a sub-agent's thread, nor a `codex exec`
+    that ran in the same folder. Else {}."""
+    p = entry.get("payload") if isinstance(entry, dict) and entry.get("type") == "session_meta" else None
+    if not isinstance(p, dict) or not p.get("id") or not p.get("cwd"):
+        return {}
+    source = p.get("source")
+    return {} if source == "exec" or isinstance(source, dict) and {"subagent", "internal"} & {*source} else p
+
+
+def codex_sessions(folder, since, limit=100):
+    """(session id, rollout) of the Codex sessions of this folder that were written to after `since`, newest first."""
+    files = [(os.path.getmtime(f), f) for f in glob.glob(f"{os.environ.get('CODEX_HOME') or Path.home() / '.codex'}/sessions/*/*/*/rollout-*.jsonl")]
+    for _, path in sorted((f for f in files if f[0] >= since - 5), reverse=True)[:limit]:
+        try:
+            with open(path, errors="replace") as lines:
+                meta = codex_session(json.loads(lines.readline()))
+        except ValueError:
+            continue
+        if meta and os.path.realpath(meta["cwd"]) == os.path.realpath(folder):
+            yield meta["id"], path
+
+
+def codex_stop(entries):
+    """{"at", "reset", "window"} when a Codex session's last turn ended at the account's usage limit, else None. Codex writes the limits
+    first and then the failed turn. A window counts as the cause from 100 % on; without one no reset time is known (credits, a spend cap)."""
+    at, limits = None, {}
+    for e in entries:
+        p = e.get("payload")
+        if e.get("type") != "event_msg" or not isinstance(p, dict):
+            continue
+        if p.get("type") == "token_count":
+            limits = p.get("rate_limits") or limits
+        elif p.get("type") in ("task_complete", "turn_complete"):
+            at = _stamp(e) if (p.get("error") or {}).get("codex_error_info") == "usage_limit_exceeded" else None
+        elif p.get("type") in ("task_started", "turn_started", "user_message", "agent_message"):
+            at = None
+    if not at:
+        return None
+    full = [(w["resets_at"], name) for name in ("primary", "secondary") if isinstance(w := limits.get(name), dict)
+            and (w.get("used_percent") or 0) >= 100 and isinstance(w.get("resets_at"), (int, float))]
+    reset, window = max(full, default=(None, limits.get("rate_limit_reached_type")))
+    return {"at": at, "reset": reset, "window": window}
+
+
 def session_log(rec):
     """The lane agent's session file (None when it cannot be told). Claude: the id `lane` set at start, else the newest file of the
     worktree's folder; Codex and omp: the newest session since the lane started whose recorded working folder is the worktree."""
@@ -78,11 +123,10 @@ def session_log(rec):
                 return _newest(glob.glob(f"{root}/*/{glob.escape(rec['session'])}.jsonl"))
             return _newest(glob.glob(f"{root}/{re.sub('[^A-Za-z0-9]', '-', wt)}/*.jsonl"), since)
         if kind == "codex":
-            files, key = glob.glob(f"{os.environ.get('CODEX_HOME') or home / '.codex'}/sessions/*/*/*/rollout-*.jsonl"), "session_meta"
-        elif kind == "omp":
-            files, key = glob.glob(f"{os.environ.get('PI_CODING_AGENT_DIR') or home / '.omp/agent'}/sessions/*/*.jsonl"), "session"
-        else:
+            return next((path for _, path in codex_sessions(wt, since)), None)
+        if kind != "omp":
             return None
+        files = glob.glob(f"{os.environ.get('PI_CODING_AGENT_DIR') or home / '.omp/agent'}/sessions/*/*.jsonl")
         for f in sorted((f for f in files if os.path.getmtime(f) >= since - 5), key=os.path.getmtime, reverse=True)[:100]:
             with open(f, errors="replace") as fh:
                 for _ in range(3):
@@ -90,8 +134,7 @@ def session_log(rec):
                         d = json.loads(fh.readline())
                     except ValueError:
                         continue
-                    d = d.get("payload", d) if d.get("type") == key else {}
-                    if d.get("cwd") and os.path.realpath(d["cwd"]) == wt:
+                    if d.get("type") == "session" and d.get("cwd") and os.path.realpath(d["cwd"]) == wt:
                         return f
     except OSError:
         pass
