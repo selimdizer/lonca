@@ -20,16 +20,13 @@ import tempfile
 import time
 from pathlib import Path
 
+from lonca_logins import CONFIG, ROOT, SEAT, STORE, Locked, account as account_part, mark, private, read
 from lonca_plugins import LOCK_STALE, LOCK_WAIT, claude_locks, rewrite
 from lonca_registry import in_lane, printable
 from lonca_settings import config_path, read_settings
 
-SEAT, CONFIG = Path.home() / ".claude", Path.home() / ".claude.json"
-ROOT = Path.home() / ".local/state/lonca/accounts"
 STATE, PINS = ROOT / "state.json", ROOT / "pins"
 OMARCHY = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "omarchy/agents/accounts"
-# Keys of .credentials.json that belong to the machine, not to the account (list from claude-swap).
-MACHINE = {"mcpOAuth", "mcpOAuthClientConfig", "mcpXaaIdp", "mcpXaaIdpConfig", "pluginSecrets", "keychainOverflow"}
 RENEWAL_STALE = 60   # seconds; Claude holds its login locks while it talks to the server
 DIALOG = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
 SWITCH = "account_auto_switch"
@@ -83,37 +80,10 @@ def elsewhere(seat):
 
 # ---- files
 
-def private(path, data):
-    """Replace a file in one step. A linked file is replaced at its target: beside the link the old login would live on."""
-    path = path.resolve()
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".lonca-tmp-")   # mode 0600
-    try:
-        with os.fdopen(fd, "wb") as out:
-            out.write(json.dumps(data, indent=2).encode())
-            out.flush()
-            os.fsync(out.fileno())
-        if path == CONFIG.resolve() and path.exists():
-            shutil.copymode(path, tmp)
-        os.replace(tmp, path)
-        flush(path.parent)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-
-
-def flush(folder):
-    """A move deletes the old copy last: after a power cut the new one has to be there."""
-    fd = os.open(folder, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def sweep(folder):
     """Remove the unfinished files a killed command left in this folder; one can hold a login. Only under Lonca's lock."""
     for path in folder.iterdir():
-        if re.fullmatch(r"(\.credentials|\.claude|state|synced)\.json\.lonca-tmp-[a-z0-9_]{8}", path.name):
+        if re.fullmatch(r"(\.credentials|\.claude|state|synced|carry)\.json\.lonca-tmp-[a-z0-9_]{8}", path.name):
             path.unlink()
 
 
@@ -137,39 +107,26 @@ def old_unfinished():
     return files, hidden
 
 
-def read(path):
-    try:
-        data = json.loads(path.read_bytes())
-    except FileNotFoundError:
-        return {}
-    except (ValueError, RecursionError):
-        raise ValueError(f"{path} is not valid JSON; nothing was moved. Repair it first") from None
-    if not isinstance(data, dict):
-        raise ValueError(f"{path} has a layout this Lonca does not know; nothing was moved")
-    return data
-
-
 def config_of(folder):
     return CONFIG if folder == SEAT else folder / ".claude.json"
 
 
 def login_of(folder):
     """The account's part of the credentials in this folder, {} when nobody is signed in."""
-    file = folder / ".credentials.json"
-    part = {k: v for k, v in read(file).items() if k not in MACHINE}
+    part = account_part(STORE.read(folder))
     token = part.get("claudeAiOauth")
     # Claude clears a login it could not renew. What it leaves was not measured: no token entry, or one with an empty refresh token.
     cleared = {*part} <= {"organizationUuid"} or isinstance(token, dict) and "refreshToken" in token and not token["refreshToken"]
-    if cleared and not file.with_name(file.name + ".sealed").exists():
+    if cleared and not (folder / ".credentials.json.sealed").exists():
         return {}
     if not isinstance(token, dict) or not all(isinstance(token.get(k), str) and token[k] for k in ("accessToken", "refreshToken")):
-        raise ValueError(f"{file} has a layout this Lonca does not know; nothing was moved")
+        raise ValueError(f"{STORE.name(folder)} has a layout this Lonca does not know; nothing was moved")
     return part
 
 
 def spent(folder):
     """Whether the stored login cannot be renewed any more. An expired access token is normal for one that waits: Claude renews it."""
-    token = read(folder / ".credentials.json").get("claudeAiOauth")
+    token = STORE.read(folder).get("claudeAiOauth")
     if not isinstance(token, dict):
         return False
     end = token.get("refreshTokenExpiresAt")   # absent in older logins
@@ -187,15 +144,10 @@ def who(profile):
     return [str(profile.get("accountUuid") or ""), str(profile.get("organizationUuid") or "")]
 
 
-def put_login(folder, part):
-    """Write the account's part (nothing: remove it) and leave the machine's keys in this folder."""
-    file = folder / ".credentials.json"
-    kept = {k: v for k, v in read(file).items() if k in MACHINE}
-    if part or kept:
-        private(file, {**kept, **part})
-    elif file.exists():
-        file.resolve().unlink()
-        flush(file.resolve().parent)
+def remove_folder(folder):
+    """Delete an account's folder and the login that is stored for it."""
+    STORE.forget(folder)
+    shutil.rmtree(folder)
 
 
 def put_profile(folder, profile):
@@ -332,6 +284,7 @@ def locked(seat=MAIN, blocking=True):
         except BlockingIOError:
             yield None
             return
+        STORE.finish()
         state = load(seat)
         if seat.key and not seat.file.exists():
             recorded_again(state)
@@ -362,7 +315,7 @@ def clean_up(state):
             fd = os.open(folder, os.O_RDONLY)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                shutil.rmtree(folder)
+                remove_folder(folder)
             except BlockingIOError:   # a running `add`, see sign_in_folder
                 pass
             finally:
@@ -420,12 +373,11 @@ def seat_locks(seat, *folders):
 
 def users_of(folder):
     """The processes that run in this folder: its login cannot be taken from under them."""
-    wanted, found = b"CLAUDE_CONFIG_DIR=", []
-    for environ in Path("/proc").glob("[0-9]*/environ"):
+    found = []
+    for pid, home in STORE.homes():
         with contextlib.suppress(OSError):
-            for entry in environ.read_bytes().split(b"\0"):
-                if entry.startswith(wanted) and Path(os.fsdecode(entry[len(wanted):])).resolve() == folder.resolve():
-                    found.append(environ.parent.name)
+            if Path(home).resolve() == folder.resolve():
+                found.append(pid)
     return found
 
 
@@ -456,7 +408,7 @@ def adopt(state):
             not_in_use(account)
         state.update(seated=account["name"], since=time.time())
         save(state)
-        put_login(account.folder, {})   # the older sign-in of the same account
+        STORE.put(account.folder, {})   # the older sign-in of the same account
         return
     name = name_for(state, profile)
     since = time.time() if state["accounts"] else 0   # the first one was there before Lonca looked: its earlier stops are its own
@@ -487,6 +439,9 @@ def move(state, target, fresh, discard=None):
     before = find(state, state["seated"])
     if before is target:   # signed in again
         before = None
+    STORE.check(home, part)
+    if before:
+        STORE.check(before.folder, login_of(home))
     pairs = state["journal"]["who"] if discard == "unknown" else [a["who"] for a in (before, target) if a]
     journal = state["journal"] = {"from": before and before["name"], "to": target["name"], "who": pairs, "step": 0, "unsure": [],
                                   "discard": mark(login_of(home)) if discard == "older" else discard}
@@ -495,15 +450,15 @@ def move(state, target, fresh, discard=None):
         fresh()
         if discard == "unknown":
             # Emptied first: a login that is in the seat after this step can only be the target's, also when Claude has renewed it.
-            put_login(home, {})
+            STORE.put(home, {})
             put_profile(home, profile_of(target.folder))
         elif before:
             put_profile(before.folder, profile_of(home))
-            put_login(before.folder, login_of(home))
+            STORE.put(before.folder, login_of(home))
         journal["step"] = 1
         save(state)
         fresh()
-        put_login(home, part)
+        STORE.put(home, part)
         journal["step"] = 2
         save(state)
         finish(state, target, fresh)
@@ -526,11 +481,6 @@ def replace(state, target, fresh, discard):
     print(printable(f"{state.seat.label} had been signed in to {address} by hand. That login waits as {name}.").replace("\n", " "))
 
 
-def mark(login):
-    """Tells later whether a login is still the same one, without keeping it."""
-    return hashlib.sha256(json.dumps(login, sort_keys=True).encode()).hexdigest()
-
-
 def finish(state, target, fresh):
     """The seat holds the target's login: the rest of the move."""
     fresh()
@@ -541,7 +491,7 @@ def finish(state, target, fresh):
         state["switched"] = [state["journal"]["from"], target["name"], state["since"]]   # for `lonca doctor`; `use` can renew `since`
     save(state)
     fresh()
-    put_login(target.folder, {})
+    STORE.put(target.folder, {})
     clear(state)
 
 
@@ -577,7 +527,7 @@ def recover(state, fresh):
         save(state)
         unsure(state)
     elif parked:   # the seat still has it, possibly renewed: this copy is the dead one
-        put_login(before.folder, {})
+        STORE.put(before.folder, {})
     clear(state)
 
 
@@ -624,7 +574,7 @@ def ready_to_settle(state, name):
 def finish_unfinished():
     """For lane-watch: finish a cut-off move before Claude renews a login, and take back the sign-ins of a pin that is gone. Returns a log
     line or None; never raises."""
-    if sys.platform != "linux" or not STATE.exists():
+    if not STATE.exists():
         return None
     lines = []
     for seat in (MAIN, *pin_seats()):
@@ -681,7 +631,7 @@ def failed_login(seat, at):
     """The mark of the seat's login, for a failed sign-in that is seen now for the first time. None when the file was written after it: that can
     be a new login, and if it is not, the session stops again."""
     login = login_of(seat.home)
-    return None if login and (seat.home / ".credentials.json").stat().st_mtime > at else mark(login)
+    return None if login and STORE.changed(seat.home) > at else mark(login)
 
 
 def other_login(seat, known):
@@ -893,7 +843,7 @@ def sign_in(folder):
         raise ValueError("the claude command is not installed") from None
     if code or not login_of(folder) or not who(profile_of(folder))[0]:
         raise ValueError("the sign-in did not finish; nothing was added")
-    (folder / ".credentials.json").chmod(0o600)
+    STORE.signed_in(folder)
 
 
 def add(name):
@@ -961,7 +911,7 @@ def added(state, name, folder, fresh):
     else:
         save(state)
     if old:
-        shutil.rmtree(old)
+        remove_folder(old)
     print(f"\n{name} is signed in" + (" again." if old else "."))
     if state.seat.key:
         return
@@ -999,6 +949,8 @@ def use(name, seat=MAIN):
             if shared:
                 share_limit(account)
     print(f"{name} is already in use{seat.note}." if already else f"{name} is in use{seat.note}. Running Claude sessions follow on their next message.")
+    if STORE.follow:
+        print(f"Claude looks for another sign-in only every {STORE.follow} seconds on macOS, so stopped sessions are continued after that.", flush=True)
     for line in stopped("continue_stopped") or ():
         print(printable(line))
     if not already:
@@ -1090,14 +1042,14 @@ def forget(name, yes):
                 else:
                     replace(state, other, fresh, "unknown")
                     print(f"{other['name']} is in use now.")
-                shutil.rmtree(account.folder)
+                remove_folder(account.folder)
     print(f"{name} is forgotten on this machine.")
 
 
 def drop(state, account):
     state["accounts"].remove(account)
     save(state)
-    shutil.rmtree(account.folder)
+    remove_folder(account.folder)
 
 
 def standing(state):
@@ -1105,6 +1057,12 @@ def standing(state):
     home = state.seat.home
     seat = {} if theirs(state.seat) else profile_of(home)
     again = (state["journal"] or {}).get("unsure", [])
+    if not STORE.opens([home, *(a.folder for a in state["accounts"])]):
+        for account in state["accounts"]:
+            seated = bool(seat) and account["who"] == who(seat)
+            about = "not checked, the Keychain is locked"
+            yield account, seated, seat if seated else profile_of(account.folder), ", ".join(filter(None, (about, "" if refused(account) else limit_text(account))))
+        return
     for account in state["accounts"]:
         name = account["name"]
         seated = bool(seat) and not again and account["who"] == who(seat) and bool(login_of(home))
@@ -1114,6 +1072,21 @@ def standing(state):
                  else f"needs sign-in: {account.sign_in}" if needs_sign_in(account) else "waiting")
         limit = "" if refused(account) and not seated else limit_text(account)
         yield account, seated, seat if seated else profile_of(account.folder), ", ".join(filter(None, (about, limit)))
+
+
+def storage(state):
+    """What is wrong with where the logins of this seat are stored; raises Locked. Reads only."""
+    seat, seated = state.seat, state["seated"]
+    return STORE.problems(([] if theirs(seat) else [(seat.home, seat.label, bool(seated))])
+                          + [(a.folder, a["name"], a["name"] != seated) for a in state["accounts"]])
+
+
+def show_storage(state):
+    try:
+        for line in storage(state):
+            print(f"Attention: {line}.")
+    except Locked as error:
+        print(f"Attention: {error}.")
 
 
 def show():
@@ -1127,9 +1100,10 @@ def show():
     show_accounts(state)
     if theirs(MAIN):
         print(f"{OWNED}.")
-    elif state["accounts"] and not known and login_of(SEAT):
+    elif state["accounts"] and not known and STORE.opens([SEAT]) and login_of(SEAT):
         print(printable(f"~/.claude is signed in to {seat.get('emailAddress') or 'an unknown account'}, which gets a name at the next switch.").replace("\n", " "))
     cut_off(state)
+    show_storage(state)
     show_pins()
 
 
@@ -1182,8 +1156,6 @@ def main(argv):
     args = parser.parse_args(argv)
     if args.command == "run":
         parser.error("run what? lonca account run claude [arguments]")
-    if sys.platform != "linux":
-        sys.exit("lonca account: macOS is not supported yet; nothing was changed")
     if args.command == "list":
         return show()
     if args.command != "forget" and args.cli == "codex":

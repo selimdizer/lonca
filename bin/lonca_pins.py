@@ -15,10 +15,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from lonca_accounts import (CONFIG, MAIN, PINS, SEAT, Seat, available, cut_off, elsewhere, ended, enroll, find, flush, hand_over, limited, load, locked,
-                            login_of, move, name_for, named, needs_sign_in, new_account, new_folder, not_in_use, not_omarchy, omarchy_owns, pin_seat,
-                            pin_seats, private, profile_of, put_profile, read, ready, ready_to_settle, refused, save, seat_locks, show_accounts, signed_in,
-                            spent, users_of, who, works)
+from lonca_accounts import (MAIN, PINS, Seat, available, cut_off, elsewhere, ended, enroll, find, hand_over, limited, load, locked, login_of, move,
+                            name_for, named, needs_sign_in, new_account, new_folder, not_in_use, not_omarchy, omarchy_owns, pin_seat, pin_seats,
+                            profile_of, put_profile, ready, ready_to_settle, refused, remove_folder, save, seat_locks, show_accounts, show_storage,
+                            signed_in, spent, users_of, who, works)
+from lonca_logins import CONFIG, SEAT, STORE, private, read
 from lonca_plugins import rewrite
 from lonca_settings import config_path
 
@@ -288,11 +289,9 @@ def wants_move(name):
     return answer == "2"
 
 
-def carry(folder, account):
-    """Move the login file of a folder to this account in one step: it is never in two places, wherever a crash falls."""
-    os.replace(folder / ".credentials.json", account.folder / ".credentials.json")
-    flush(account.folder)
-    flush(folder)
+def carry(folder, account, part=None):
+    """Move the login of a folder, or with part only that much of it, to this account."""
+    STORE.carry(folder, account.folder, part)
     signed_in(account)
 
 
@@ -324,7 +323,7 @@ def take(seat, name):
                 save(state)
             main["accounts"].remove(account)
             save(main)
-            shutil.rmtree(account.folder)
+            remove_folder(account.folder)
 
         if omarchy_owns():
             carry_over()
@@ -353,12 +352,10 @@ def unpin():
 def still_open(root, seat):
     """Name the project's sessions that run in another seat: the folder of a session is fixed when it starts."""
     from lonca_lead import in_project, runs_claude, session_records
-    from lonca_stops import environment
     left = []
     for pid, record, folder in session_records(SEAT):
         with contextlib.suppress(OSError):   # it ended meanwhile
-            home = environment(pid).get("CLAUDE_CONFIG_DIR") or SEAT
-            if folder and Path(home).resolve() != seat.home.resolve() and runs_claude(pid, record.get("startedAt")) and in_project(folder, root):
+            if folder and not STORE.uses(STORE.environment(pid), seat.home) and runs_claude(pid, record.get("startedAt")) and in_project(folder, root):
                 left.append(f"  process {pid} in {folder}")
     if left:
         print("These open sessions keep the account they started on" + (", and their next prompt is stopped" if seat.key else "")
@@ -411,8 +408,10 @@ def retire(seat, forget=False):
                 return said_back(back)
             lost = [a["name"] for a in state["accounts"] if not any(b["who"] == a["who"] for b in main["accounts"])]
             own = own_files(seat)   # somebody's files, not Lonca's
+            for folder in (*(f for f in seat.folders.iterdir() if f.is_dir() and not f.is_symlink()), seat.home):
+                STORE.forget(folder)
             shutil.rmtree(seat.folders)
-            for path in (seat.home / ".credentials.json", seat.home / ".claude.json", seat.root / "synced.json"):
+            for path in (seat.home / ".claude.json", seat.root / "synced.json"):
                 path.unlink(missing_ok=True)
             seat.file.unlink(missing_ok=True)   # after the logins: until then the next run finds the seat and goes on here
             if not own:
@@ -502,9 +501,7 @@ def give_back(state, main, folder, name, person, fresh):
     mine.folder.mkdir(mode=0o700, exist_ok=True)
     put_profile(mine.folder, profile)
     save(main)
-    if folder == state.seat.home:
-        private(folder / ".credentials.json", login)   # without the seat's MCP sign-ins
-    carry(folder, mine)
+    carry(folder, mine, login if folder == state.seat.home else None)   # without the seat's MCP sign-ins
     if before and refused(before):   # what is known about it goes with it
         mine["limit"] = before["limit"]
     if replaces:
@@ -538,7 +535,7 @@ def left_over(seat):
 def lost_seats():
     """The seats without a state that hold a login: nothing tells which accounts they were for."""
     seats = [Seat(f, f / "home") for f in (sorted(PINS.iterdir()) if PINS.is_dir() else ()) if f.is_dir() and not (f / "state.json").exists()]
-    return [s for s in seats if any(f.exists() and f.stat().st_size for f in (s.home / ".credentials.json", *s.folders.glob("*/.credentials.json")))]
+    return [s for s in seats if any(map(STORE.holds, (s.home, *s.folders.glob("*/"))))]
 
 
 def strays():
@@ -569,6 +566,7 @@ def show():
         print(f"\nPinned to {', '.join(seat.names)}: {', '.join(roots) or 'no project any more'}")
         show_accounts(state)
         cut_off(state)
+        show_storage(state)
         for line in notes(seat) + left_over(seat):
             print(f"  {line}")
     for line in strays():
@@ -598,7 +596,7 @@ def wrong_account(event):
     names = " or ".join(seat.names)
     if key := next((k for k in KEYS if os.environ.get(k)), None):
         return f"this project is pinned to the Claude account {names}, and {key} makes Claude use another one. Unset it and start Claude again."
-    if Path(os.environ.get("CLAUDE_CONFIG_DIR") or SEAT).resolve() != seat.home.resolve():
+    if not STORE.uses(os.environ, seat.home):
         return f"this project is pinned to the Claude account {names}, and this session runs on another one. {reopen(folder, event)}"
     try:
         state = load(seat)

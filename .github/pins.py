@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Projects pinned to Claude accounts: a seat and a sign-in of their own, one shared history, a switch only inside the pin, a prompt on the
-wrong account stopped, and leads, lanes and checkers in the right seat. Throwaway HOME, invented logins, fake `claude` and `hc`."""
+wrong account stopped, and leads, lanes and checkers in the right seat. Throwaway HOME, invented logins, fake `claude` and `hc`. With --macos: the same on a fake Keychain
+(fake_mac.py)."""
 import importlib.util
 import json
 import os
@@ -99,7 +100,7 @@ class Home(stops.Home):
 
     def tokens(self):
         """Every refresh token on this machine, one entry for each place it is in."""
-        files = [self.seat / ".credentials.json", *self.root.rglob(".credentials.json")]
+        files = [self.login, *stored_in(self.root)]
         logins = [json.loads(f.read_text()).get("claudeAiOauth") for f in files if f.exists()]
         return sorted(token["refreshToken"] for token in logins if token)
 
@@ -122,17 +123,22 @@ class Home(stops.Home):
         return out["reason"]
 
 
+def stored_in(folder):
+    """The files with what is stored for the config folders in here."""
+    return [f for f in map(accounts.credentials, (p for p in folder.rglob("*/") if p.is_dir() and not p.is_symlink())) if f.exists()]
+
+
 def person(home):
     return json.loads((home / ".claude.json").read_text())["oauthAccount"]["accountUuid"]
 
 
 def token(home):
-    return json.loads((home / ".credentials.json").read_text())["claudeAiOauth"]["refreshToken"]
+    return json.loads(accounts.credentials(home).read_text())["claudeAiOauth"]["refreshToken"]
 
 
 def signing_in(h):
     """An account that is used elsewhere too gets one more sign-in, in a seat of the project's own; ~/.claude does not change."""
-    before = (h.seat / ".credentials.json").read_bytes(), h.config.read_bytes()
+    before = h.login.read_bytes(), h.config.read_bytes()
     other_org = login("else", person="work", organization="second")
     # the same person in another organisation is another account: refused twice, and nothing is pinned or left behind
     assert "not work" in h.pin("work", other_org, other_org, ok=False).stderr
@@ -144,7 +150,7 @@ def signing_in(h):
     seat = h.own()
     assert token(seat) == rt(second) and person(seat) == "person-work"
     assert h.tokens() == sorted([rt(h.main), rt(h.work), rt(second)]) and h.person() == "person-main"
-    assert (h.seat / ".credentials.json").read_bytes() == before[0] and h.config.read_bytes() == before[1]
+    assert h.login.read_bytes() == before[0] and h.config.read_bytes() == before[1]
     h.private()
     # one history and one set of settings
     (seat / "projects/-x").mkdir()
@@ -324,11 +330,11 @@ def never_dropped(h):
         def change(t, main, pin):
             new = login("x", person=person, organization=organization)
             write(t.own() / ".claude.json", {"oauthAccount": new["profile"]})
-            write(t.own() / ".credentials.json", new["credentials"])
+            write(accounts.credentials(t.own()), new["credentials"])
         return change
 
     def two_of_one(t, main, pin):
-        write(parked(t, pin, "work") / ".credentials.json", login("work")["credentials"])
+        write(accounts.credentials(parked(t, pin, "work")), login("work")["credentials"])
 
     def nameless(t, main, pin):
         write(t.own() / ".claude.json", {})
@@ -346,7 +352,7 @@ def never_dropped(h):
         main["seated"] = None
 
     def garbled(t, main, pin):
-        (t.own() / ".credentials.json").write_text((t.own() / ".credentials.json").read_text() + "}")
+        accounts.credentials(t.own()).write_text(accounts.credentials(t.own()).read_text() + "}")
 
     main_failed = lambda **limit: lambda t, main, pin: account(main).update(limit={**AUTH, **limit})
     both = lambda *changes: lambda t, main, pin: [change(t, main, pin) for change in changes]
@@ -380,21 +386,21 @@ def never_dropped(h):
                 write(state.file, {"claude": state})
         else:
             pin.file.unlink()
-        kept = lambda: {f: f.read_bytes() for f in seat.rglob(".credentials.json")}
-        before, normal = kept(), (t.seat / ".credentials.json").read_bytes()
+        kept = lambda: {f: f.read_bytes() for f in stored_in(seat)}
+        before, normal = kept(), t.login.read_bytes()
         assert len(before) >= 2, what
         out = t.at(t.shop, "unpin", "claude").stdout
         t.python("import lonca_accounts as a; a.finish_unfinished()")
         if what == "cut-off switch":   # lane-watch finished it: moved inside the seat, never lost
             assert len(t.tokens()) == 4 and seat.exists(), what
         else:
-            assert kept() == before and (t.seat / ".credentials.json").read_bytes() == normal, what
+            assert kept() == before and t.login.read_bytes() == normal, what
         assert why in out, (what, out)
         reads = [] if what == "unreadable login" else [t.run("list").stdout, t.python("import lonca_doctor as d\nd.accounts_check()")]   # they name the file
         for told in (out, *reads):
             assert f"lonca account unpin claude --forget {seat.name}" in told and "@example" not in out, (what, told)
         t.run("unpin", "claude", "--forget", seat.name)
-        assert not seat.exists() and (t.seat / ".credentials.json").read_bytes() == normal, what
+        assert not seat.exists() and t.login.read_bytes() == normal, what
 
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(one, enumerate(cases.items())))
@@ -413,7 +419,7 @@ def never_dropped(h):
     assert "needs sign-in" in next(line for line in t.run("list").stdout.splitlines() if " work " in line)
     # nobody is signed in to ~/.claude: the one that comes back is put into use
     t = h.twin("never-empty")
-    (t.seat / ".credentials.json").unlink()
+    t.login.unlink()
     t.at(t.shop, "unpin", "claude")
     assert t.person() == "person-work" and token(t.seat) not in {rt(h.work), rt(h.main)}
 
@@ -626,13 +632,13 @@ def prompts(h):
     assert "ANTHROPIC_API_KEY" in h.prompt(repo, **good, ANTHROPIC_API_KEY="x")
     # /login with an account outside the pin, also the same person in another organisation
     for stranger in (login("job"), login("x", person="work", organization="second")):
-        kept = (h.own() / ".claude.json").read_bytes(), (h.own() / ".credentials.json").read_bytes()
+        kept = (h.own() / ".claude.json").read_bytes(), accounts.credentials(h.own()).read_bytes()
         (h.own() / ".claude.json").write_text(json.dumps({"oauthAccount": stranger["profile"]}))
-        (h.own() / ".credentials.json").write_text(json.dumps(stranger["credentials"]))
+        accounts.credentials(h.own()).write_text(json.dumps(stranger["credentials"]))
         assert "/login" in h.prompt(repo, **good) and stranger["profile"]["emailAddress"] in h.prompt(repo, **good)
         if stranger["profile"]["accountUuid"] == "person-job":
-            for name, old in zip((".claude.json", ".credentials.json"), kept):
-                (h.own() / name).write_bytes(old)
+            for file, old in zip((h.own() / ".claude.json", accounts.credentials(h.own())), kept):
+                file.write_bytes(old)
     # `pin` again puts an account of the pin back, and keeps the stranger's sign-in
     h.pin("work", login("work"))
     assert h.prompt(repo, **good) is None and rt(stranger) in h.tokens() and "not in the pin" in h.run("list").stdout
@@ -724,7 +730,7 @@ def starting(h):
 def reopening(h):
     """`pin` names the project's open sessions that stay on the old account."""
     pid = subprocess.Popen(["sh", "-c", "exec -a claude sleep 300"] if os.path.basename(os.path.realpath("/bin/sh")) == "bash" else
-                           [sys.executable, "-c", "import time; time.sleep(300)", "claude"], env=h.env)
+                           [sys.executable, "-c", "import signal; signal.pause()", "claude"], env=h.env)
     h.processes.append(pid)
     (h.seat / f"sessions/{pid.pid}.json").write_text(json.dumps({"pid": pid.pid, "sessionId": "s", "cwd": str(h.shop), "startedAt": time.time() * 1000}))
     out = h.pin("work", login("work")).stdout
@@ -736,7 +742,7 @@ def omarchy(h):
     registry = h.home / ".local/state/omarchy/agents/accounts/claude.json"
     registry.parent.mkdir(parents=True)
     registry.write_text(json.dumps({"accounts": [{"id": "main", "primary": True}, {"id": "side"}]}))
-    mine = lambda: ((h.seat / ".credentials.json").read_bytes(), h.config.read_bytes(), registry.read_bytes())
+    mine = lambda: (h.login.read_bytes(), h.config.read_bytes(), registry.read_bytes())
     before, third = mine(), login("third")
     assert "lonca account pin claude" in h.add("third", third).stdout
     h.pin("work,third", how=None)
@@ -757,7 +763,7 @@ TESTS = (signing_in, moving, keeping, last_one, never_dropped, forgotten, killed
 
 def main(base):
     if sys.platform != "linux":
-        return print("pins: `lonca account` is for Linux so far")
+        return print("pins: runs on Linux only, also for macOS (--macos)")
 
     def one(test):
         h = Home(base, test.__name__)
@@ -765,7 +771,7 @@ def main(base):
             test(h)
         finally:
             h.end()
-    only = [globals()[name] for name in sys.argv[1:]]
+    only = [globals()[name] for name in sys.argv[1:] if name != "--macos"]
     with ThreadPoolExecutor(4) as pool:   # each has its own home, and waits for commands most of the time
         for test, done in [(test, pool.submit(one, test)) for test in only or TESTS]:
             done.result()

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Sessions that stopped at a usage limit go on after `lonca account use`: the StopFailure hook records them, only the two known dialogs get a
-key, Enter is never pressed, everything else is left alone. Throwaway HOME, invented logins, a fake hc; the fake Claudes are `sleep` processes."""
+key, Enter is never pressed, everything else is left alone. Throwaway HOME, invented logins, a fake hc; the fake Claudes are `sleep` processes.
+With --macos: the same on a fake Keychain (fake_mac.py)."""
 import importlib.util
 import json
 import os
@@ -124,16 +125,11 @@ class Home(accounts.Home):
         event = {"hook_event_name": "StopFailure", "error": error, "session_id": session or f"session-{address}"}
         command = [SRC / "bin/limit-stop"] if check else [sys.executable, "-c", "import lonca_stops as s\ns.detached = lambda *a: None\ns.main([])"]
         r = subprocess.run(command, input=json.dumps(event), capture_output=True, text=True, timeout=60,
-                           env={**self.env, "PYTHONPATH": str(SRC / "bin"), "HC_TERMINAL_ID": address})
+                           env={**self.env, "PYTHONPATH": accounts.code_path(self.home, SRC / "bin"), "HC_TERMINAL_ID": address})
         assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), r
 
     def recorded(self):
         return json.loads(self.stops.read_text()) if self.stops.exists() else {}
-
-    def python(self, code):
-        r = subprocess.run([sys.executable, "-c", code], cwd=self.home, env={**self.env, "PYTHONPATH": str(SRC / "bin")}, capture_output=True, text=True, timeout=90)
-        assert r.returncode == 0, r.stderr
-        return r.stdout
 
     def watch(self, before=""):
         return self.python(f"import json, lonca_stops as s\n{before}\nprint(json.dumps(s.watch()))")
@@ -203,6 +199,8 @@ def continuing(h):
     h.put("t7", state="finished")
     out = h.run("use", "claude", "work").stdout
     assert h.typed() == [["keys", "t2", "esc"], ["send", "t1", TEXT], ["send", "t2", TEXT]], out
+    if accounts.MACOS:   # Claude reads the Keychain again after 30 s; the fake sleep returns at once
+        assert "35 seconds" in out and 30 < float((h.home / "slept").read_text().split()[0]) <= 35, out
     assert "t1 was told to go on" in out and "t2 was told to go on" in out and gone.exists(), out
     h.watch()
     assert h.typed() == [] and h.recorded() == {}, "a session that went on was told again"
@@ -426,7 +424,7 @@ def choosing(h):
     h.toml.write_text("account_auto_switch = true\n")
     # work is signed out, a session runs in the folder of third
     folders = {a["name"]: h.root / "claude" / a["folder"] for a in h.state()["accounts"]}
-    (folders["work"] / ".credentials.json").unlink()
+    accounts.credentials(folders["work"]).unlink()
     h.processes.append(subprocess.Popen(["sleep", "300"], env={**h.env, "CLAUDE_CONFIG_DIR": str(folders["third"])}))
     time.sleep(0.2)
     h.watch()
@@ -573,7 +571,7 @@ def ask():
 
 def stored(h):
     """The waiting logins of the accounts, by name."""
-    return {a["name"]: h.root / "claude" / a["folder"] / ".credentials.json" for a in h.state()["accounts"]}
+    return {a["name"]: accounts.credentials(h.root / "claude" / a["folder"]) for a in h.state()["accounts"]}
 
 
 def expired(h):
@@ -627,14 +625,14 @@ def failing(h):
     h.watch()
     h.agree(h.work, main=h.main, third=third)
     assert [t[:2] for t in h.typed()] == [["send", "t2"]] and digest() == []
-    credentials = json.loads((h.seat / ".credentials.json").read_text())
+    credentials = json.loads(h.login.read_text())
     for case in ("cleared", "emptied", "left", "no profile"):
         twin = h.twin(f"failing-{case.replace(' ', '-')}")
         twin.stops, twin.log, twin.processes = twin.home / h.stops.relative_to(h.home), twin.home / h.log.relative_to(h.home), []
         machine = {k: v for k, v in credentials.items() if k in accounts.MACHINE}
         if case != "left":
             left = {"claudeAiOauth": {"accessToken": "", "refreshToken": "", "expiresAt": 0}} if case == "emptied" else {}
-            (twin.seat / ".credentials.json").write_text(json.dumps({**machine, **left}))
+            twin.login.write_text(json.dumps({**machine, **left}))
         if case == "no profile":
             twin.config.write_text(json.dumps({k: v for k, v in json.loads(twin.config.read_text()).items() if k != "oauthAccount"}))
         for old in (twin.home / "terms").glob("*.json"):
@@ -653,7 +651,7 @@ def failing(h):
             # the last one fails too: one message, and nothing is tried again
             for old in (twin.home / "terms").glob("*.json"):
                 old.unlink()
-            (twin.seat / ".credentials.json").write_text(json.dumps(machine))
+            twin.login.write_text(json.dumps(machine))
             twin.session("t1", ask(), refused(), cwd=str(twin.home / "shop"))
             for _ in range(3):
                 twin.later()
@@ -673,7 +671,7 @@ def login_by_hand(h):
     h.run("remove", "claude", "work")
     h.add("spare", dead("spare", refreshTokenExpiresAt=1000))
     h.session("t1", ask(), refused(at=time.time() - 2))
-    (h.seat / ".credentials.json").write_text(json.dumps(accounts.MACHINE))
+    h.login.write_text(json.dumps(accounts.MACHINE))
     h.watch()
     assert "needs sign-in" in next(l for l in h.run("list").stdout.splitlines() if " main " in l)
     assert h.typed() == []
@@ -686,7 +684,8 @@ def login_by_hand(h):
 def rewritten(h):
     """The file of a dead login that Claude left there also holds MCP logins: only another login of the account is a new sign-in."""
     shop, digest = project(h)
-    seat, waiting = h.seat / ".credentials.json", stored(h)["work"]
+    seat, waiting = h.login, stored(h)["work"]
+    os.utime(seat, (time.time() - 5,) * 2)   # not written in the second of the stop
     parked = json.loads(waiting.read_text())
     del parked["claudeAiOauth"]["refreshToken"]
     waiting.write_text(json.dumps(parked))
@@ -719,7 +718,7 @@ AUTOMATIC = (automatic, choosing, by_hand, all_out, forged, at_once, omarchys, d
 
 def main(base):
     if sys.platform != "linux":
-        return print("limit-stops: `lonca account` is for Linux so far")
+        return print("limit-stops: runs on Linux only, also for macOS (--macos)")
     for test in (recording, continuing, dialogs, again, moved_on, pruning, one_account, lanes, *AUTOMATIC):
         h = Home(base, test.__name__, second=test is not one_account, auto=test in AUTOMATIC)
         try:

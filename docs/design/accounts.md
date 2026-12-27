@@ -1,6 +1,6 @@
 # Several accounts per agent CLI: switching, and pinning projects
 
-**Status: decided. Steps 1, 3, 4 and 5 of [the steps](#9-steps) are built, for Linux and Claude; the key for the account dialog waits for the live test.** Card: lonca#1954. The answered questions are in [Decisions (25 Dec)](#decisions-25-dec).
+**Status: decided. Steps 1 to 5 of [the steps](#9-steps) are built, for Claude; the key for the account dialog and macOS wait for the live test.** Card: lonca#1954. The answered questions are in [Decisions (25 Dec)](#decisions-25-dec).
 
 A user with several Claude or Codex subscriptions signs in to each one once. When the account in use hits its usage limit, Lonca moves to the next account and the stopped leads and lanes go on. This is on by default and works as soon as a second account is added. A user can also tie a project to an account.
 
@@ -135,11 +135,17 @@ Claude keeps the login in the Keychain, one item per config folder.
 
 The first name was seen on a real Mac (names only). The docs confirm one item per folder. The hash rule is from claude-swap's code and is not measured here.
 
-- **Move** = read one item, write the other, delete the first, with `/usr/bin/security` (`find-generic-password -w`, `add-generic-password -U`, `delete-generic-password`). Claude uses the same tool, so no permission window appears.
-- **The secret goes in through stdin** (`security -i`), not the command line. That tool cuts a line at 4096 bytes. A larger item, such as a seat with many MCP sign-ins, can only go on the command line, where other processes can read it for a moment. Claude Code has the same limit and does the same. Parked logins are small and always use stdin.
-- **A leftover file.** When the Keychain was locked, for example over SSH, Claude writes `~/.claude/.credentials.json` instead, and it can stay there next to the Keychain item. The Mac that was checked has both. After a successful move Lonca removes the old login from that file, or it could come back later.
-- **A locked Keychain** stops the move with a message on how to unlock it. Lonca never falls back to a file.
+- **Move** = read one item, write the other, delete the first, with `/usr/bin/security` (`find-generic-password -w`, `add-generic-password -U`, `delete-generic-password`). Claude uses the same tool, so no permission window appears. A move between seats cannot be a rename here: `carry.json` holds the two folders and a hash of the login, and the next command deletes the first item once the second one has that login.
+- **The secret goes in through stdin only** (`security -i`), never on the command line (lonca#2766). That tool reads at most 4095 bytes of a line and takes the rest for another command (Apple's source, `SecurityTool/macOS/security.c`). Parked logins hold only the account's part and are small. A seat's item also holds the MCP sign-ins, which have to be written again with it. Three measures:
+  - The item is written as quoted text (`-w '...'`), not as hex as Claude does, so about 3900 bytes fit instead of 1950.
+  - A move that would write a larger item is refused before the first change, with what to do. Claude 2.1.331 and later keeps large machine keys elsewhere and leaves a pointer (`keychainOverflow`) in the item, so its items stay small (claude-swap's source; the behaviour is not measured here).
+  - Every write is read back before the old item is deleted.
+- **Not used: Apple's framework from Python.** It has no size limit, but it makes the item Python's: claude-swap measured on macOS 27.2.1 that after `SecKeychainItemModifyAttributesAndData` the next `security find-generic-password -w`, which is how Claude reads, waits on a permission window. A switch that is refused with a reason is better than running sessions that hang on a window. A larger item on the command line, as Claude does it, was ruled out: `ps` shows it to every user of the Mac.
+- **A leftover file.** When the Keychain was locked, for example over SSH, Claude writes `~/.claude/.credentials.json` instead, and it can stay there next to the Keychain item. The Mac that was checked has both. The item counts, as for Claude; without an item, the file does. A move removes the login from the file and keeps its machine keys.
+- **A locked Keychain** stops the move with a message on how to unlock it. Lonca never falls back to a file. A Keychain that does not answer in 10 seconds counts as locked: a window can be waiting for a password.
 - **Following takes longer.** Claude caches the Keychain for about 30 seconds (changelog), so Lonca waits 35 seconds before it sends "continue".
+- **Which session is in which seat** comes from `ps -E`, as macOS has no `/proc`. It shows the environment of the user's own programs, except those that macOS protects (`sysctl_procargsx` in Apple's kernel source). A session whose environment is hidden is in no seat and is left alone. The text of `CLAUDE_CONFIG_DIR` has to be the seat's own, because the text names the item.
+- **One place for the platform:** `bin/lonca_logins.py`. The tests of Linux run again with `--macos` on a fake `security` and `ps`.
 
 ### Where following is not possible
 
@@ -276,7 +282,7 @@ Account "work" may be pinned to project X while unpinned projects use it too. Th
 | **The user runs `/login` in a seat** | Seen before the next move by comparing the seat's (`accountUuid`, `organizationUuid`) pair with the state. Lonca takes the new login as it is, and shows the overwritten account as signed out. In a pinned seat, an account outside the project's list is not used: the prompt hook stops the prompt (section 5) |
 | **A new Claude version stores logins differently** | An unknown layout stops the move and changes nothing. `lonca doctor` reports it. The mock test below runs against the installed version |
 
-No command prints a token, writes one to a log, or passes one as an argument, except the large macOS item in section 2.
+No command prints a token, writes one to a log, or passes one as an argument.
 
 **Risk outside the code:** using several of one's own subscriptions to get past a limit is a grey area in Anthropic's terms. No confirmed ban for it was found. The README should say so.
 

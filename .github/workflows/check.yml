@@ -289,6 +289,19 @@ jobs:
           test ! -e "$H/.local/bin/lane" && test ! -e "$H/.local/bin/lane-done"
           test ! -e "$H/.local/share/lonca" && test ! -e "$H/.local/state/excalidraw-canvas"
           test -d "$H/.local/share/other" && test -d "$H/.local/state/other"
+  accounts-macos:
+    # Linux too: a fake `security` and `ps`, no real Keychain.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    name: Accounts as on macOS
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 .github/accounts.py --macos
+      - run: python3 .github/limit-stops.py --macos
+      - run: python3 .github/pins.py --macos
   python-3-9:
     # The oldest supported Python has no tomllib: this job runs the fallback readers.
     runs-on: ubuntu-24.04   # setup-python has no 3.9 build for Ubuntu 26.04
@@ -310,6 +323,7 @@ jobs:
           python3 .github/plugin-records.py
           python3 .github/lane-trust.py
           python3 .github/accounts.py
+          python3 .github/accounts.py --macos keychain switching
           python3 .github/limit-stops.py
           python3 .github/pins.py
           python3 .github/lead-start.py
