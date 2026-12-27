@@ -730,7 +730,7 @@ def starting(h):
 def reopening(h):
     """`pin` names the project's open sessions that stay on the old account."""
     pid = subprocess.Popen(["sh", "-c", "exec -a claude sleep 300"] if os.path.basename(os.path.realpath("/bin/sh")) == "bash" else
-                           [sys.executable, "-c", "import time; time.sleep(300)", "claude"], env=h.env)
+                           [sys.executable, "-c", "import signal; signal.pause()", "claude"], env=h.env)
     h.processes.append(pid)
     (h.seat / f"sessions/{pid.pid}.json").write_text(json.dumps({"pid": pid.pid, "sessionId": "s", "cwd": str(h.shop), "startedAt": time.time() * 1000}))
     out = h.pin("work", login("work")).stdout

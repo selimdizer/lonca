@@ -60,12 +60,12 @@ jobs:
         run: python3 .github/plugin-records.py
       - name: Folder trust in the lane's account (Claude's lock, concurrent writers, stale temporary files)
         run: python3 .github/lane-trust.py
-      - name: lonca account (moves of invented logins, locks, a kill before every disk change, Omarchy's accounts; again on a fake macOS Keychain)
-        run: python3 .github/accounts.py && python3 .github/accounts.py --macos
+      - name: lonca account (moves of invented logins, locks, a kill before every disk change, Omarchy's accounts)
+        run: python3 .github/accounts.py
       - name: Sessions that stopped at a usage limit (StopFailure hook, the automatic switch, going on after it, the two dialogs; fake hc)
-        run: python3 .github/limit-stops.py && python3 .github/limit-stops.py --macos
+        run: python3 .github/limit-stops.py
       - name: Projects pinned to accounts (a second sign-in, a kill before every disk change, sync, the switch inside a pin, prompt hook, leads and lanes)
-        run: python3 .github/pins.py && python3 .github/pins.py --macos
+        run: python3 .github/pins.py
       - name: Lane DONE check (lane-done, fix rounds, ack)
         run: python3 .github/lane-done.py
       - name: Stuck lanes (blocked status, session-log limit errors per harness, PR state, repeated NEEDS_WORK)
@@ -289,6 +289,19 @@ jobs:
           test ! -e "$H/.local/bin/lane" && test ! -e "$H/.local/bin/lane-done"
           test ! -e "$H/.local/share/lonca" && test ! -e "$H/.local/state/excalidraw-canvas"
           test -d "$H/.local/share/other" && test -d "$H/.local/state/other"
+  accounts-macos:
+    # Linux too: a fake `security` and `ps`, no real Keychain.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    name: Accounts as on macOS
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 .github/accounts.py --macos
+      - run: python3 .github/limit-stops.py --macos
+      - run: python3 .github/pins.py --macos
   python-3-9:
     # The oldest supported Python has no tomllib: this job runs the fallback readers.
     runs-on: ubuntu-24.04   # setup-python has no 3.9 build for Ubuntu 26.04
