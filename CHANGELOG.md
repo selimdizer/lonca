@@ -7,6 +7,52 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 Pending changes are in `changelog.d/` (one fragment per PR); the release step folds them in.
 
+## [0.9.7] - 2026-12-27
+
+`lonca account` is complete: several Claude accounts on Linux and macOS (Keychain), the automatic switch at a usage limit with stopped leads and lanes going on, projects pinned to accounts, and Codex accounts; a smaller auto-loaded context for leads and lanes, with a CI budget; a merge lock per repo, and a hint plus `lonca lead --resume` for sessions opened without the lead agent.
+
+### Added
+
+- `lonca account` takes Codex too: `add`, `use`, `remove`, `pin`, `unpin` and `run codex`. The first account stays in `~/.codex`; each further one has a home of its own that shares sessions and settings with it. New and resumed lanes, and leads, start on the account in use or the one their project is pinned to.
+- At a Codex usage limit, an idle lane is paused and its session resumed on the next account, within 10 minutes. A Codex you started yourself is not restarted: it gets the command to go on with. `account_auto_switch = false` turns the automatic part off.
+- `lonca account list` and `lonca doctor` show the Codex accounts, their limits, pins and broken links.
+- After `lonca account use`, leads and lanes that stopped at a usage limit go on by themselves. A `StopFailure` hook records each stop with its account and reset time, and `lane-watch` finds the ones it missed. In the usage-limit menu Lonca presses `Esc`; every other dialog is left alone and reported.
+- Lanes start with Claude's "This session belongs to another account" dialog off (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`).
+- `lonca account` works on macOS: adding, switching, the automatic switch at a usage limit, and pinned projects. Logins stay in the Keychain and never go to a file; a locked Keychain stops the command and tells how to unlock it. Stopped sessions are continued 35 seconds after a switch, because Claude keeps what it read from the Keychain that long.
+- `lonca account list` and `lonca doctor` tell when the Keychain is locked, a login's item is missing or too large, or an old login is left in `~/.claude/.credentials.json`.
+- A Claude session opened in a Lonca project without the lead agent says so in one line and names the command that makes it the lead: `lonca lead --resume <id>`, which is new. `lonca doctor` lists such open sessions. Lanes, checkers and headless runs get no line.
+- With several accounts in `lonca account`, a usage-limit stop now moves work to the next account that is not limited, and the stopped sessions go on. It is on by default; `account_auto_switch = false` in `~/.config/lonca/config.toml` turns it off. An account at its limit stays out until its reset time, and Lonca never goes back to it by itself.
+- An account whose sign-in has ended, or fails once it is in use, is passed over in the same way. It shows as "needs sign-in", and the owner gets one urgent digest item with the command that signs it in again.
+- When every account is at its limit, the owner gets one urgent digest item, and work goes on at the earliest reset.
+- `lonca account list` and `lonca doctor` show until when an account is at its usage limit; `lonca doctor` also shows the last switch.
+- `lonca account pin claude <name>` ties a project to one Claude account, or to a list (`<name>,<name>`). Its leads, lanes, resumed lanes and checkers run on it in a config folder of their own, with the history and settings of `~/.claude`. If other projects use the account too, `pin` asks for one more sign-in, or moves the one you have. `lonca account unpin claude` undoes it. It never deletes a sign-in by itself: one that cannot move back is kept, with the reason and the command that deletes it.
+- At a usage limit a pinned project switches only between its own accounts. With one account it never switches: you get one urgent digest item, and work goes on after the reset. `lonca account use claude <name> --project` switches it by hand.
+- A prompt in a pinned project on another account is stopped, with the command that continues the conversation on the right one. Other projects are never stopped.
+- `lonca account run claude` starts Claude by hand on the account of the folder's project. `lonca account list` and `lonca doctor` show the pins.
+
+### Changed
+
+- `merge-pr` and the orchestrate skill call `hc` without `env -u CLAUDECODE`, which hc 0.1.23 does not need.
+- Agents load less text at start: rules stand once in `AGENTS.md`, the role files and the lane prompt no longer repeat them, and the `orchestrate` skill keeps its detail in `references/`, read on demand. A lead reads about 29% less before it works, lanes 13-17% less at start.
+- `AGENTS.md` opens with a named list of actions that need the owner's yes, and of what an agent does not ask about.
+- Brief advice in `orchestrate` step 4 (precise numbers, the quality bar, what was dropped, an example, a better method first), and a rule is saved with the example that triggered it.
+- CI checks what each role loads at start against a budget (`.github/context-size.py`).
+- Agents name a better method than the one you asked for, with the reason, before they start, and let you choose.
+- Agents reach other sessions only through `leads --ask` and `tell`, never through Claude Code's `SendMessage`, which can hold the message for your approval. Messages to an agent's own subagents stay allowed.
+
+### Fixed
+
+- A Claude lane's folder trust goes into the `.claude.json` of the account the lane runs on, and the lane is kept on that account. With another account active in Omarchy it went to `~/.claude.json`, and the first lane in a repo waited at the trust prompt.
+- `merge-pr` holds its merge lock per GitHub repository instead of for the whole machine, so a long `pre_merge_check` in one project no longer fails a merge in another. While it waits it says who holds the lock: project, PR and for how long. A process that the check leaves running no longer keeps the lock.
+- `ai-cleanup` stops a lane's Excalidraw canvas before it archives the lane's record with a run folder unused for 30 days, and keeps the record while a process still uses the lane's temp folder.
+- A lane can no longer sign `lonca questions add` or a `tell` message as another lane by setting `LONCA_LANE` or `HOME`: in its systemd scope the name comes from the lane's registered record. The `hc`, `docker` and `lane` shims use the same name and id.
+- Lanes get a `TMUX_TMPDIR` in their own temp folder (and no `TMUX`), so a tmux server a lane starts never becomes yours, and `lane --close` never ends your tmux windows. Lanes that run while you update get it only once they are resumed.
+- `leads --ask` tells the other lead to answer with `tell`, not `hc send`.
+
+### Security
+
+- On macOS a Claude login is never on a command line, where other users of the Mac could read it: it goes to `/usr/bin/security` over stdin only. A switch whose Keychain item would be too large for that is refused before anything moves, with what to do.
+
 ## [0.9.6] - 2026-12-26
 
 `lonca account`: several Claude accounts and switching between them (Linux); a Lonca panel in the Herdr desktop app; `lonca page`, our own HTML report pages; a clearer "While you were away" box (urgent, waiting for your decision, results; no red), the real Lonca logo and blue and teal themes; the panel shows only live lanes, and finished lane records are archived, then removed; each lane draws on its own Excalidraw canvas, several at once; on Linux a lane is recognised by its systemd scope, so a detached command can no longer sign as the lead, record the owner's answers, merge or remove Lonca; tasks step 4 (rules and merge checks for `board = "files"`); a shorter README that points into `docs/`.
@@ -725,7 +771,8 @@ First public release.
 - `kanzo-sync`, `lane-watch`, `ai-cleanup` and their timers.
 - `install.sh` (with `--uninstall`) and the Herdr plugin.
 
-[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.6...HEAD
+[Unreleased]: https://github.com/selimdizer/lonca/compare/v0.9.7...HEAD
+[0.9.7]: https://github.com/selimdizer/lonca/compare/v0.9.6...v0.9.7
 [0.9.6]: https://github.com/selimdizer/lonca/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/selimdizer/lonca/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/selimdizer/lonca/compare/v0.9.3...v0.9.4
