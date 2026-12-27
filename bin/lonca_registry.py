@@ -1533,24 +1533,26 @@ def lane_work(rec, fg_pid, shell_tools=True):
     return found + lane_containers(rec)
 
 
-def ps_work(rec, fg_pid):
-    """lane_work() of an idle Claude lane from `ps`, for where there is no /proc (macOS): what runs below the agent's tool shells, and
-    the lane's containers. None when `ps` cannot tell.
+def ps_work(rec, fg_pid, shell_tools=True):
+    """lane_work() of an idle lane from `ps`, for where there is no /proc (macOS): what runs below the agent's tool shells, without
+    shell_tools what it started after its helpers, and the lane's containers. None when `ps` cannot tell.
     shortcut: a job that left the agent's process tree (`nohup … &`, setsid) is not seen: ps shows no environment to tie it to
     the lane; when a Mac lane relies on one, have it start the job with `docker` or as a background command of its agent."""
-    r = subprocess.run(["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True)
+    r = subprocess.run(["ps", "-axo", "pid=,ppid=,etime=,comm="], capture_output=True, text=True)
     rows = {}
     for line in r.stdout.splitlines():
-        pid, ppid, prog = (line.split(None, 2) + [""])[:3]
-        rows[int(pid)] = (int(ppid), os.path.basename(prog).lstrip("-"))
-    if r.returncode or not rows or not fg_pid:
+        pid, ppid, age, prog = (line.split(None, 3) + [""])[:4]
+        days, _, clock = age.rpartition("-")
+        rows[int(pid)] = (int(ppid), os.path.basename(prog).lstrip("-"),
+                          int(days or 0) * 86400 + sum(int(n) * 60 ** i for i, n in enumerate(reversed(clock.split(":")))))   # [[dd-]hh:]mm:ss
+    if r.returncode or fg_pid not in rows:
         return None
     found = set()
-    for pid, (_, prog) in rows.items():
+    for pid, (_, prog, _) in rows.items():
         child, at = None, pid   # child: the agent's direct child above this process
         while at in rows and at not in (0, 1, fg_pid):
             child, at = at, rows[at][0]
-        if at == fg_pid and child not in (None, pid) and rows[child][1] in SHELLS:
+        if at == fg_pid and child is not None and (child != pid and rows[child][1] in SHELLS if shell_tools else rows[fg_pid][2] - rows[child][2] >= HELPER_GRACE_S):
             found.add(prog)
     return sorted(found) + lane_containers(rec)
 

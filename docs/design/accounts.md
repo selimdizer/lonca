@@ -1,6 +1,6 @@
 # Several accounts per agent CLI: switching, and pinning projects
 
-**Status: decided. Steps 1 to 5 of [the steps](#9-steps) are built, for Claude; the key for the account dialog and macOS wait for the live test.** Card: lonca#1954. The answered questions are in [Decisions (25 Dec)](#decisions-25-dec).
+**Status: decided. All six [steps](#9-steps) are built; the key for the account dialog, macOS and Codex wait for the live test.** Card: lonca#1954. The answered questions are in [Decisions (25 Dec)](#decisions-25-dec).
 
 A user with several Claude or Codex subscriptions signs in to each one once. When the account in use hits its usage limit, Lonca moves to the next account and the stopped leads and lanes go on. This is on by default and works as soon as a second account is added. A user can also tie a project to an account.
 
@@ -219,6 +219,8 @@ The first dialog matters most for `lane --resume`: a lane stopped on account A a
 - `use codex <name>` changes which home new lanes get.
 - **At the limit**, a lane is paused and resumed with the same session in the next account's home. It has to be idle, which `lane --pause` already checks. The reset time is in the rollout file (`rate_limits.primary.resets_at`).
 - **A Codex lead is not restarted.** Lonca cannot restart a terminal the user started. It gets a message with the exact `lonca account run codex resume <id>` line.
+- **The stop** is a last turn that ended with `usage_limit_exceeded` (`task_complete.error.codex_error_info`), after the process started: a resumed session carries its old stop along. The reset time is the latest `resets_at` of the windows at 100 %.
+- **Read in the source of 0.179, not measured:** the login is in `auth.json` on macOS too, unless `cli_auth_credentials_store` says otherwise; then `add` refuses. `cli_resume_account_check`, off by default, refuses to resume a session under another account. Lonca does not turn it off when a later version turns it on.
 
 ## 5. Projects tied to an account
 
@@ -347,6 +349,16 @@ Both tools would move logins in and out of `~/.claude`, and each would undo what
    `lonca account list` shows "needs sign-in" for `work`, and the project's digest has one urgent item with the command. Run it,
    `lonca account add claude work`: the mark is gone. If the lead stays stopped, send the last lines of its screen: how Claude reports this
    in an open session was not measured.
+9. Codex, with a second subscription. In a test project:
+   1. `lonca account add codex work`, the address in a private window. `lonca account list` shows `main` in use and `work` waiting.
+   2. `lonca account use codex work`, start a Codex lane. `hc attach <lane>`, then `/status`: the account is `work`. A Codex that was open before still
+      shows `main`.
+   3. `lane --pause <lane>`, `lonca account use codex main`, `lane --resume <lane>`: the same conversation, and `/status` shows `main`. This is the
+      step that proves a session goes on under another account.
+   4. `lonca account pin codex work`, then `lonca account run codex`: `/status` shows `work`. `lonca account unpin codex`.
+   5. At a real limit press nothing. Within 10 minutes `~/.cache/ai-runs/setup/lane-watch.log` says "Codex account main is at its usage limit until ...",
+      "switched Codex from main to work" and "... went on in the Codex account work". A Codex lead gets the command instead; run it.
+   6. The next day neither account asks for a new sign-in.
 
 ## 9. Steps
 
@@ -359,7 +371,7 @@ Both tools would move logins in and out of `~/.claude`, and each would undo what
 | 5 | Pins for Claude: seats, sync, leads, lanes, resume, prompt hook | Projects tied to accounts |
 | 6 | Codex: homes, `use`, pins, resume at the limit | The same for Codex lanes |
 
-Live test steps 1 to 4 and 6 follow PR 3, step 5 follows PR 5, steps 7 and 8 follow PR 4. Each PR updates the README.
+Live test steps 1 to 4 and 6 follow PR 3, step 5 follows PR 5, steps 7 and 8 follow PR 4, step 9 follows PR 6. Each PR updates the README.
 
 ## Where each part comes from
 

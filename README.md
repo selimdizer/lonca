@@ -177,10 +177,10 @@ lonca excalidraw save flow     # docs/diagrams/flow.excalidraw to edit later, fl
 
 More: [the canvas](docs/excalidraw.md).
 
-### Several Claude accounts
+### Several Claude and Codex accounts
 
-Sign in to each of your Claude subscriptions once. When one reaches its usage limit, Lonca moves work to the next account and the stopped
-sessions go on. An account whose sign-in has ended is passed over, and you are told how to sign in again. This is on by default; `account_auto_switch = false` in `~/.config/lonca/config.toml` turns it off. Claude only so far, on
+Sign in to each of your subscriptions once. When one reaches its usage limit, Lonca moves work to the next account and the stopped
+sessions go on. An account whose sign-in has ended is passed over, and you are told how to sign in again. This is on by default; `account_auto_switch = false` in `~/.config/lonca/config.toml` turns it off. It works on
 Linux and macOS.
 
 ```sh
@@ -192,6 +192,9 @@ lonca account pin claude <name>    # in a project's folder: it runs on this acco
 
 A pinned project never leaves its accounts, also at a limit, and a prompt on another account is stopped. If other projects use the account
 too, `pin` asks you to sign in once more. `lonca account unpin claude` undoes it.
+
+The same commands take `codex`. A running Codex cannot change its account, so at a limit Lonca pauses the lane and resumes its session on the
+next account. A Codex you started yourself is told the command to go on with.
 
 Using several subscriptions of your own to get past a limit is a grey area in Anthropic's terms. That decision is yours.
 More, with removing an account, pinned projects and Omarchy: [Accounts](docs/accounts.md).

@@ -1,9 +1,10 @@
-# Several Claude accounts
+# Several Claude and Codex accounts
 
 [← README](../README.md) · `lonca account`: sign in once per subscription; at a usage limit work moves to the next one.
 
 Sign in to each of your Claude subscriptions once. When the account in use reaches its usage limit, Lonca puts the next one into use and
-the stopped sessions go on; open sessions follow on their next message, without a restart. Claude only so far, on Linux and [macOS](#on-macos).
+the stopped sessions go on; open sessions follow on their next message, without a restart. It works on Linux and [macOS](#on-macos).
+Codex has the same commands and works differently: [Codex](#codex). The rest of this page is about Claude.
 
 ```text
 lonca account add claude <name>       sign in once more; the login already in ~/.claude becomes "main"
@@ -50,6 +51,39 @@ lonca account run claude [arguments]  start Claude by hand on the account of thi
 - When Omarchy manages more than one Claude account, `~/.claude` is Omarchy's: `add` keeps the new login in a folder of its own, `use` is refused,
   and nothing is switched automatically, except in pinned projects.
 - Using several subscriptions of your own to get past a limit is a grey area in Anthropic's terms. That decision is yours.
+
+## Codex
+
+A running Codex keeps the account it started on. So each account has a home of its own, and a switch counts for new and resumed lanes only.
+
+```text
+lonca account add codex <name>       sign in once more; the login already in ~/.codex becomes "main"
+lonca account use codex <name>       new and resumed lanes start on this account; --project: inside this project's pin
+lonca account remove codex <name>    forget the account on this machine, without logging out
+lonca account pin codex <name>       this folder's project runs on this account; <name>,<name>: it may use only these
+lonca account unpin codex            it uses the account of the other projects again
+lonca account run codex [arguments]  start Codex by hand on the account of this folder's project
+```
+
+- The first account stays in `~/.codex` and cannot be removed. Each further one gets a folder in `~/.local/state/lonca/accounts/codex/`, readable
+  only by you. It holds the login and Codex's databases; sessions, history, settings, rules, prompts, skills and plugins are links to `~/.codex`.
+- `add` runs `codex login`. Open its address in a private window. On a Mac, Codex may open your normal browser by itself: close that page.
+- **At a usage limit** Lonca pauses the lane and resumes the same session on the next account, within 10 minutes (`lane-watch`). The lane has to be
+  idle and must not run a job of its own; otherwise its lead is told once, with the commands. `account_auto_switch = false` turns this off:
+  then `lonca account use codex <name>` moves the stopped lanes.
+- **A Codex you started yourself is never restarted**, a lead neither. It gets one message with the command to run after you close it:
+  `lonca account run codex resume <id>`. If two of them are open in one folder, Lonca cannot tell them apart and does nothing.
+- When every account is out, you get one urgent digest item. Work goes on after the reset.
+- A pin needs no second sign-in, and running lanes take it at their next pause and resume. Plain `codex` typed in a pinned project is not
+  stopped: use `lonca lead` or `lonca account run codex`. With `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` set, `run` refuses there.
+- MCP servers that need a sign-in ask for it once per account. Codex's own session list may show only the sessions of the account you are on;
+  `resume <id>` finds the others.
+- An account whose sign-in is gone is passed over, and `lonca account list` and `lonca doctor` show "needs sign-in". Unlike with Claude, a sign-in
+  that OpenAI ended is noticed only by the lane that fails on it.
+- Lonca needs Codex's default, the login in `auth.json`. With `cli_auth_credentials_store` set to anything else in `config.toml`, `add` refuses.
+- Omarchy's Codex accounts stay as they are. Once you have added an account here, Lonca's lanes and leads use Lonca's choice.
+- Codex has a check, off by default in 0.179, that refuses to resume a session under another account. If a later version turns it on, a lane that
+  moves starts a new session with its brief instead, and a session of your own has to wait for the reset.
 
 ## On macOS
 

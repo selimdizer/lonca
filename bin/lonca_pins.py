@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 from lonca_accounts import (MAIN, PINS, Seat, available, cut_off, elsewhere, ended, enroll, find, hand_over, limited, load, locked, login_of, move,
-                            name_for, named, needs_sign_in, new_account, new_folder, not_in_use, not_omarchy, omarchy_owns, pin_seat, pin_seats,
+                            name_for, named, needs_sign_in, new_account, new_folder, not_in_use, not_omarchy, omarchy_owns, only_one, pin_seat, pin_seats,
                             profile_of, put_profile, ready, ready_to_settle, refused, remove_folder, save, seat_locks, show_accounts, show_storage,
                             signed_in, spent, users_of, who, works)
 from lonca_logins import CONFIG, SEAT, STORE, private, read
@@ -28,6 +28,7 @@ FILE = Path(config_path()).with_name("accounts.json")
 # One history and one set of settings for every seat: each is a link to the one in ~/.claude (Omarchy's list and `rules`, `paste-cache`, `sessions`).
 FOLDERS = ("projects", "file-history", "paste-cache", "todos", "plans", "sessions", "rules", "skills", "agents", "commands", "plugins", "hooks", "themes", "output-styles")
 FILES = ("history.jsonl", "settings.json", "keybindings.json", "CLAUDE.md")
+SHARED = (SEAT, FOLDERS, FILES)
 # What a seat's .claude.json gets from ~/.claude.json: once, so that Claude does not ask a new user's questions; and at every start.
 FIRST = ("theme", "hasCompletedOnboarding", "lastOnboardingVersion", "editorMode")
 APPROVED = ("hasTrustDialogAccepted", "hasClaudeMdExternalIncludesApproved", "hasClaudeMdExternalIncludesWarningShown", "enabledMcpjsonServers",
@@ -37,11 +38,11 @@ KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN") 
 
 # ---- which seat a project has
 
-def read_pins():
+def read_pins(cli="claude"):
     """{project root: [account, ...]}"""
     data = read(FILE)
     try:
-        pins = data.get("claude", {}).get("pins", {})
+        pins = data.get(cli, {}).get("pins", {})
         good = all(isinstance(names, list) and names and len({*names}) == len(names) and all(map(is_name, names)) for names in pins.values())
     except (AttributeError, TypeError):
         good = False
@@ -54,16 +55,16 @@ def is_name(name):
     return isinstance(name, str) and bool(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", name))
 
 
-def write_pin(root, names):
+def write_pin(root, names, cli="claude"):
     """Pin the project at root, or with names None let it go."""
-    with locked():
-        pins = read_pins()
+    with only_one():
+        pins = read_pins(cli)
         pins.pop(root, None)
         if names:
             pins[root] = names
         data = read(FILE)
         FILE.parent.mkdir(parents=True, exist_ok=True)
-        private(FILE, {**data, "claude": {**data.get("claude", {}), "pins": pins}})
+        private(FILE, {**data, cli: {**data.get(cli, {}), "pins": pins}})
 
 
 def project_of(folder):
@@ -114,24 +115,27 @@ def start(seat):
     """Bring the seat up to date and return its folder, for CLAUDE_CONFIG_DIR."""
     if not seat.file.exists():
         raise ValueError(f"this project is pinned to {', '.join(seat.names)}, which has no sign-in for it on this machine; run {seat.sign_in(seat.names[0])}")
-    link(seat)
+    link(seat.home)
     sync(seat)
     return seat.home
 
 
-def link(seat):
-    seat.home.mkdir(mode=0o700, exist_ok=True)
-    for name in (*FOLDERS, *FILES):
-        if name in FOLDERS:
-            with contextlib.suppress(FileExistsError):   # Claude cannot make a folder behind a link that leads nowhere
-                (SEAT / name).mkdir(mode=0o700, parents=True)
-        with contextlib.suppress(FileExistsError):   # something of the seat's own is left alone; `list` names it
-            (seat.home / name).symlink_to(SEAT / name)
+def link(home, shared=SHARED):
+    """Link what this home shares with the CLI's normal one: (that one, its folders, its files)."""
+    source, folders, files = shared
+    home.mkdir(mode=0o700, exist_ok=True)
+    for name in (*folders, *files):
+        if name in folders:
+            with contextlib.suppress(FileExistsError):   # the CLI cannot make a folder behind a link that leads nowhere
+                (source / name).mkdir(mode=0o700, parents=True)
+        with contextlib.suppress(FileExistsError):   # something of the home's own is left alone; `list` names it
+            (home / name).symlink_to(source / name)
 
 
-def own_files(seat):
-    """What should be shared with ~/.claude and is not."""
-    return [name for name in (*FOLDERS, *FILES) if os.path.lexists(seat.home / name) and os.path.realpath(seat.home / name) != os.path.realpath(SEAT / name)]
+def own_files(home, shared=SHARED):
+    """What should be shared with the CLI's normal home and is not."""
+    source, folders, files = shared
+    return [name for name in (*folders, *files) if os.path.lexists(home / name) and os.path.realpath(home / name) != os.path.realpath(source / name)]
 
 
 def table(value):
@@ -191,8 +195,11 @@ def in_a_seat():
 
 
 def run(cli, *args):
+    if cli == "codex":
+        from lonca_codex import run as run_codex
+        return run_codex(*args)
     if cli != "claude":
-        raise ValueError(f"cannot start {cli}: only claude is supported so far")
+        raise ValueError(f"cannot start {cli}: only claude and codex have accounts here")
     seat = pinned(os.getcwd())
     if seat:
         os.environ["CLAUDE_CONFIG_DIR"] = str(start(seat))
@@ -407,7 +414,7 @@ def retire(seat, forget=False):
             if logins(state) and not forget:
                 return said_back(back)
             lost = [a["name"] for a in state["accounts"] if not any(b["who"] == a["who"] for b in main["accounts"])]
-            own = own_files(seat)   # somebody's files, not Lonca's
+            own = own_files(seat.home)   # somebody's files, not Lonca's
             for folder in (*(f for f in seat.folders.iterdir() if f.is_dir() and not f.is_symlink()), seat.home):
                 STORE.forget(folder)
             shutil.rmtree(seat.folders)
@@ -576,7 +583,7 @@ def show():
 
 
 def notes(seat):
-    servers, own = own_servers(seat), own_files(seat)
+    servers, own = own_servers(seat), own_files(seat.home)
     return ([f"MCP servers only here, not in ~/.claude.json: {', '.join(servers)}"] if servers else []) + (
         [f"not shared with ~/.claude, because {seat.home} has its own: {', '.join(own)}"] if own else [])
 

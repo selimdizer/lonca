@@ -144,17 +144,29 @@ def claude_account(program):
     return Path.home() / ".claude", {"OMARCHY_AGENT_CLAUDE_HOME": ""}
 
 
+CLOCK = 5   # seconds a start time can be off: ps rounds, and derives it from the boot clock
+
+
+def process(pid):
+    """(when it started, None when that cannot be told; its command line, "" when it is gone)."""
+    p = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=,args="], stdout=subprocess.PIPE, text=True,
+                       env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"})
+    words = p.stdout.split()
+    try:
+        return calendar.timegm(time.strptime(" ".join(words[:5]), "%a %b %d %H:%M:%S %Y")), " ".join(words[5:])
+    except ValueError:
+        return None, p.stdout
+
+
 def runs_claude(pid, started):
     """Whether the Claude that wrote its session record at `started` (ms) still runs as `pid`. A crash leaves the record
     behind, and a program that got the pid afterwards, another Claude too, started after the record was written."""
-    p = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=,args="], stdout=subprocess.PIPE, text=True,
-                       env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"})
-    if "claude" not in p.stdout:
+    since, args = process(pid)
+    if "claude" not in args:
         return False
     try:
-        born = calendar.timegm(time.strptime(" ".join(p.stdout.split()[:5]), "%a %b %d %H:%M:%S %Y"))
-        return born <= started / 1000 + 5   # ps rounds, and derives the time from the boot clock
-    except (TypeError, ValueError):
+        return since <= started / 1000 + CLOCK
+    except TypeError:
         return True   # cannot tell: a false "open" costs a flag, a false "closed" costs messages
 
 
@@ -251,6 +263,13 @@ def lead(args):
         if not pin and in_a_seat():   # started from a session of a pinned project
             del os.environ["CLAUDE_CONFIG_DIR"]
             foreign = ["-u", "CLAUDE_CONFIG_DIR"]
+    else:
+        from lonca_codex import start as codex_home
+        try:
+            if home := codex_home(root):
+                env["CODEX_HOME"] = str(home)
+        except (OSError, ValueError) as error:
+            sys.exit(f"lonca lead: {error}")
     if args.resume and kind != "claude":
         sys.exit(f"lonca lead: --resume takes a Claude session, and LONCA_LEAD_CMD starts {custom[0]}")
     if kind == "codex":

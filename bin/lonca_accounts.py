@@ -83,7 +83,7 @@ def elsewhere(seat):
 def sweep(folder):
     """Remove the unfinished files a killed command left in this folder; one can hold a login. Only under Lonca's lock."""
     for path in folder.iterdir():
-        if re.fullmatch(r"(\.credentials|\.claude|state|synced|carry)\.json\.lonca-tmp-[a-z0-9_]{8}", path.name):
+        if re.fullmatch(r"(\.credentials|\.claude|state|synced|carry|auth)\.json\.lonca-tmp-[a-z0-9_]{8}", path.name):
             path.unlink()
 
 
@@ -271,9 +271,9 @@ def not_omarchy(seat=MAIN):
 
 
 @contextlib.contextmanager
-def locked(seat=MAIN, blocking=True):
-    """Lonca's own lock, one for all seats; yields the seat's state, or None when the lock is taken and we do not wait."""
-    for folder in dict.fromkeys((ROOT, seat.root.parent if seat.key else ROOT, seat.root, seat.folders)):
+def only_one(*folders, blocking=True):
+    """Lonca's own lock, one for all accounts and pins, with these private folders made; yields False when it is taken and we do not wait."""
+    for folder in dict.fromkeys((ROOT, *folders)):
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o700)
     if not (ROOT / ".gitignore").exists():
@@ -282,6 +282,16 @@ def locked(seat=MAIN, blocking=True):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
+@contextlib.contextmanager
+def locked(seat=MAIN, blocking=True):
+    """only_one() for a seat: yields its state, or None when the lock is taken and we do not wait."""
+    with only_one(*([seat.root.parent] if seat.key else []), seat.root, seat.folders, blocking=blocking) as mine:
+        if not mine:
             yield None
             return
         STORE.finish()
@@ -1091,6 +1101,7 @@ def show_storage(state):
 
 def show():
     """Reads only: a lane may ask too."""
+    from lonca_codex import show as show_codex
     from lonca_pins import show as show_pins
     state = load()
     seat = {} if theirs(MAIN) else profile_of(SEAT)
@@ -1105,6 +1116,7 @@ def show():
     cut_off(state)
     show_storage(state)
     show_pins()
+    show_codex()
 
 
 def show_accounts(state):
@@ -1123,11 +1135,11 @@ def cut_off(state):
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(prog="lonca account", description="Several Claude accounts on this machine, and which one your sessions use.")
+    parser = argparse.ArgumentParser(prog="lonca account", description="Several Claude and Codex accounts on this machine, and which one your sessions use.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="the accounts and which one is in use")
-    for name, about in (("add", "sign in once more; the login already in ~/.claude becomes \"main\". An existing name: sign in to it again"),
-                        ("use", "switch now; running sessions follow on their next message"),
+    for name, about in (("add", "sign in once more; the login already in ~/.claude or ~/.codex becomes \"main\". An existing name: sign in to it again"),
+                        ("use", "switch now; running Claude sessions follow on their next message, Codex uses it for new and resumed lanes"),
                         ("remove", "forget the login on this machine, without logging out")):
         command = commands.add_parser(name, help=about)
         command.add_argument("cli", choices=("claude", "codex"))
@@ -1141,11 +1153,11 @@ def main(argv):
     how = command.add_mutually_exclusive_group()
     how.add_argument("--sign-in", dest="how", action="store_const", const="sign-in", help="sign in once more to an account other projects use too, without asking")
     how.add_argument("--move", dest="how", action="store_const", const="move", help="move its sign-in here instead: the other projects no longer use it")
-    command = commands.add_parser("unpin", help="let the project of this folder use the accounts of ~/.claude again")
+    command = commands.add_parser("unpin", help="let the project of this folder use the accounts of the other projects again")
     command.add_argument("cli", choices=("claude", "codex"))
     command.add_argument("--forget", metavar="seat", help="delete the sign-ins that were kept from an earlier pin, by the name `lonca account list` "
                          "shows; what can go back to ~/.claude's accounts does so first")
-    commands.add_parser("run", help="start the agent by hand on the account of this folder's project: run claude [arguments]")
+    commands.add_parser("run", help="start the agent by hand on the account of this folder's project: run claude|codex [arguments]")
     command = commands.add_parser("forget", help="drop an account that cannot sign in any more, and its waiting login. If the switch is unsure "
                                   "and the other account has signed in again, that one is put into use and the forgotten account's login in ~/.claude is dropped too")
     command.add_argument("name")
@@ -1155,13 +1167,14 @@ def main(argv):
         return lonca_pins.run(*argv[1:])
     args = parser.parse_args(argv)
     if args.command == "run":
-        parser.error("run what? lonca account run claude [arguments]")
+        parser.error("run what? lonca account run claude|codex [arguments]")
     if args.command == "list":
         return show()
-    if args.command != "forget" and args.cli == "codex":
-        sys.exit("lonca account: Codex is not supported yet; nothing was changed")
     if in_lane():
         sys.exit("lonca account: ask your lead: it changes the login of every session on this machine")
+    if args.command != "forget" and args.cli == "codex":
+        import lonca_codex
+        return lonca_codex.command(args)
     if args.command == "forget":
         return forget(args.name, args.yes)
     if args.command == "pin":

@@ -287,11 +287,7 @@ case $agent in
             done
             # Codex starts MCP servers with a minimal environment: hand deja its policy file explicitly
             cmd="$cmd -c $(override mcp_servers.deja.env.DEJA_POLICY_FILE "$DEJA_POLICY_FILE")"
-            # Codex asks folder trust for the worktree's main repo; trust it once (else the lane waits at a prompt)
-            main=$(realpath "$repo")
-            mkdir -p "$HOME/.codex"
-            grep -qF "[projects.\"$main\"]" ~/.codex/config.toml 2>/dev/null ||
-              printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$main" >> ~/.codex/config.toml ;;
+            ;;
   # Copilot lanes (client work limited to Copilot): helpers stay on Copilot too, so no code goes to DeepSeek/GLM
   omp:*)
             cmd="omp --model $(sq "${agent#omp:}")"
@@ -552,6 +548,9 @@ esac
       case $account in CLAUDE_CONFIG_DIR=*) seat=${account#*=} ;; esac
       dialog_off=CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1   # a lane resumed after an account switch would wait at it
       ;;
+    codex:*)   # the same for Codex: trust for the main repo, in the home of the account it runs on, looked up again at every resume
+      account=$(python3 "$HOME/lonca/bin/lane-trust" "$(realpath "$repo")" codex) || exit 1
+      case $account in CODEX_HOME=*) seat=${account#*=} ;; esac ;;
     agy:*)     # Antigravity trusts exact paths only: this worktree, for this session
       cmd="${cmd% -i} --settings '{\"trustedWorkspaces\":[\"$wt\"]}' -i"; run="exec $cmd '$quoted'" ;;
     grok:*)    # Grok keeps folder trust in ~/.grok/trusted_folders.toml, per main repo (its worktrees inherit it)

@@ -157,9 +157,9 @@ class Files:
         entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
         return dict(os.fsdecode(e).split("=", 1) for e in entries if b"=" in e)
 
-    def homes(self):
-        """(pid, its CLAUDE_CONFIG_DIR) of every process that has one."""
-        wanted = b"CLAUDE_CONFIG_DIR="
+    def homes(self, name="CLAUDE_CONFIG_DIR"):
+        """(pid, this variable) of every process that has it."""
+        wanted = os.fsencode(name) + b"="
         for environ in Path("/proc").glob("[0-9]*/environ"):
             with contextlib.suppress(OSError):
                 for entry in environ.read_bytes().split(b"\0"):
@@ -348,8 +348,8 @@ class Keychain:
             raise OSError(f"the environment of process {pid} is not shown")
         return env
 
-    def homes(self):
-        return [(pid, env["CLAUDE_CONFIG_DIR"]) for pid, env in self.ps("-x") if "CLAUDE_CONFIG_DIR" in env]
+    def homes(self, name="CLAUDE_CONFIG_DIR"):
+        return [(pid, env[name]) for pid, env in self.ps("-x") if name in env]
 
     def uses(self, env, home):
         """By the text, which names the item: another name for the same folder, ~/.claude by its path too, has another login."""

@@ -224,6 +224,18 @@ def tell_owner(stops, out, need, seat=MAIN):
             text += " An account that is not named here needs a sign-in or is busy: lonca account list."
     if need:
         text += " Lonca passes over an account whose sign-in does not work any more. To use it again: " + "; ".join(dict.fromkeys(map(seat.sign_in, need)))
+    folder, why = digest(stops, title, text)
+    if not folder:
+        return [f"{title}; the owner was not told, next try at the next run: {why}"]
+    if out:
+        save(RUN, {"out": [*told_out(), seat.key]})
+    if need:
+        told(need, seat)
+    return [f"{title}; the owner was told in {folder}"]
+
+
+def digest(stops, title, text):
+    """One urgent digest item, in the project of the latest of these stops that has one: (its folder, None), or (None, why not)."""
     why = ""
     for stop in sorted(stops, key=lambda s: -s["at"]):
         term, _ = hc_term(stop["terminal"])
@@ -231,13 +243,9 @@ def tell_owner(stops, out, need, seat=MAIN):
         r = subprocess.run([sys.executable, BIN / "lonca", "digest", "add", folder, "--by", "lane-watch", "--kind", "urgent", "--title", title, "--text", text],
                            env=outside_env(), capture_output=True, text=True)
         if r.returncode == 0:
-            if out:
-                save(RUN, {"out": [*told_out(), seat.key]})
-            if need:
-                told(need, seat)
-            return [f"{title}; the owner was told in {folder}"]
+            return folder, None
         why = " ".join(r.stderr.split())[-200:]
-    return [f"{title}; the owner was not told, next try at the next run: {why}"]
+    return None, why
 
 
 # ---- continuing them
