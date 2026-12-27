@@ -119,7 +119,7 @@ def recover(state):
                 keep(state, name, folder, person(folder)[0])
                 save(state)
                 print(f"lonca account: the Codex account {name} was not in Lonca's list and is back, by its sign-in", file=sys.stderr)
-            elif folder.suffix == NEW and not os.path.lexists(folder / LOGIN) and not users_of(folder):
+            elif folder.suffix == NEW and not os.path.lexists(folder / LOGIN):   # its `add` had this lock, so that one is gone
                 shutil.rmtree(folder)
         except BlockingIOError:   # a running `add`, see sign_in_folder
             pass
@@ -205,17 +205,19 @@ def sessions():
 
 
 def users_of(home):
-    """The processes that run in this home, and every Codex of which nothing tells the home."""
-    pids = {str(pid) for pid, folder in STORE.homes("CODEX_HOME") if Path(folder).resolve() == home.resolve()}
+    """{pid: text for a refusal} of the processes that run in this home, and of every Codex of which nothing tells the home."""
+    pids = {str(pid): f"process {pid}" for pid, folder in STORE.homes("CODEX_HOME") if Path(folder).resolve() == home.resolve()}
     if running := codex_pids():
         lanes = {str(pid): lane for _, _, pid, lane in sessions()}
         for pid in running:
             env = environment(pid, lanes.get(pid))
             if not env and pid not in codex_pids():   # it ended meanwhile
                 continue
-            if not env or Path(env.get("CODEX_HOME") or Path(env.get("HOME") or Path.home()) / ".codex").resolve() == home.resolve():
-                pids.add(pid)
-    return sorted(pids, key=int)
+            if not env:
+                pids[pid] = f"process {pid} ({printable(process(pid)[1])[:120]}), which does not show its account"
+            elif Path(env.get("CODEX_HOME") or Path(env.get("HOME") or Path.home()) / ".codex").resolve() == home.resolve():
+                pids[pid] = f"process {pid}"
+    return pids
 
 
 def codex_pids():
@@ -372,7 +374,7 @@ def replaces(account):
 def refuse_running(account):
     """The sessions that run on the login a sign-in replaces would lose it."""
     if replaces(account) and (pids := users_of(home_of(account))):
-        raise ValueError(f"{home_of(account)} is signed in to another account now, and Codex may be running on it (process {', '.join(pids)}); "
+        raise ValueError(f"{home_of(account)} is signed in to another account now, and Codex may be running on it: {'; '.join(pids.values())}; "
                          "quit it first. Nothing was changed")
 
 
@@ -519,7 +521,7 @@ def remove_unlisted(folder, yes):
         if folder not in [f for f, *_ in unlisted(load())]:
             raise ValueError(f"{folder} is in use by now; nothing was changed")
         if pids := users_of(folder):
-            raise ValueError(f"Codex may be running in {folder} (process {', '.join(pids)}); quit it first")
+            raise ValueError(f"{folder} stays: Codex may be running in it: {'; '.join(pids.values())}; quit it first")
         shutil.rmtree(folder)
     print(f"{folder} is deleted. Its sign-in was not ended at OpenAI.")
 
@@ -544,7 +546,7 @@ def remove(name, yes):
         if not account["folder"]:
             raise ValueError(f"{name} stays: it is ~/.codex itself, which every Codex account shares its history and settings with. To use another one: lonca account use codex <name>")
         if pids := users_of(home):
-            raise ValueError(f"Codex runs on {name}, or does not tell on which account it runs (process {', '.join(pids)}); quit it first")
+            raise ValueError(f"{name} stays: Codex may be running on it: {'; '.join(pids.values())}; quit it first")
         if own := own_files(home, SHARED):
             raise ValueError(f"{home} has its own {', '.join(own)}, which would be deleted. Move what you need to ~/.codex, delete the rest there, and try again")
         if home.is_dir() and (more := [f for f in only_here(home) if f not in told]):

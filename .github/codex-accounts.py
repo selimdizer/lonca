@@ -66,6 +66,29 @@ log.touch()
 signal.pause()
 """
 
+# Lonca's list of this user's processes (`ps -U`) has only those of this test: with its HOME, or named in own.pids. What else runs on the
+# machine, the other tests and the owner's Codex, changes no result. Any other question goes to the real `ps`.
+PS = f"""#!{sys.executable}
+import os, subprocess, sys
+from pathlib import Path
+home, real = Path(os.environ["HOME"]), next(p for p in ("/usr/bin/ps", "/bin/ps") if os.path.exists(p))
+if "-U" not in sys.argv: os.execv(real, ["ps", *sys.argv[1:]])
+own = (home / "own.pids").read_text().split() if (home / "own.pids").exists() else []
+def ours(pid):
+    try: return pid in own or b"HOME=" + os.fsencode(home) in Path(f"/proc/{{pid}}/environ").read_bytes().split(b"\\0")
+    except OSError: return False
+out = subprocess.run([real, *sys.argv[1:]], stdout=subprocess.PIPE, text=True, check=True).stdout
+print("\\n".join(line for line in out.splitlines() if ours(line.split()[0])))
+"""
+
+# A Codex that hides its environment the way Codex does.
+HIDDEN = f"""#!{sys.executable}
+import ctypes, signal
+assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0   # PR_SET_DUMPABLE
+print("up", flush=True)
+signal.pause()
+"""
+
 # A terminal per file of terms/. `run` starts the command; the terminal lives as long as its process.
 HC = f"""#!{sys.executable}
 import json, os, signal, subprocess, sys, time
@@ -137,7 +160,7 @@ def limit(reset=1999999999, at=None, window="primary"):
 class Home(accounts.Home):
     def __init__(self, base, name, second=True):
         super().__init__(base, name)
-        for command, text in (("codex", CODEX), ("hc", HC), ("systemd-run", "#!/bin/sh\nexit 1\n")):
+        for command, text in (("codex", CODEX), ("hc", HC), ("ps", PS), ("systemd-run", "#!/bin/sh\nexit 1\n")):
             (self.home / "stubs" / command).write_text(text)
             (self.home / "stubs" / command).chmod(0o755)
         if MACOS:   # and no /proc for Lonca
@@ -310,6 +333,42 @@ def killed(h):
         if named:
             h.run("remove", "codex", "work")
     assert done and n > 5, n
+
+
+def unknown(base):
+    """A Codex that hides its environment, beside `killed`. One of the machine changes nothing. One that Lonca sees does not keep what a
+    killed `add` left, and `remove` refuses with its number and command."""
+    h = Home(base, "unknown", second=False)
+    stub = h.home / "hidden/codex"
+    stub.parent.mkdir()
+    stub.write_text(HIDDEN)
+    stub.chmod(0o755)
+    p = subprocess.Popen([stub, "resume", "x"], env=h.env, stdout=subprocess.PIPE, text=True)
+    try:
+        assert p.stdout.readline() == "up\n"
+        try:
+            Path(f"/proc/{p.pid}/environ").read_bytes()
+            raise AssertionError("its environment can be read: the test proves nothing")
+        except PermissionError:
+            pass
+        killed(h)
+        (h.home / "own.pids").write_text(str(p.pid))
+        for n in range(1, 200):
+            r = h.join("team", login("team"), killed=n)
+            if list(h.homes.glob("*.new")) or r.returncode == 0:
+                break
+        assert r.returncode == 9 and not list(h.homes.glob("*.new/auth.json")), "no add was killed before its sign-in"
+        h.run("use", "codex", "main")
+        assert not list(h.homes.glob("*.new")), "what a killed add left stays while an unknown Codex runs"
+        work = h.of("work")
+        why = h.run("remove", "codex", "work", ok=False).stderr
+        assert f"process {p.pid} (" in why and f"{stub} resume x" in why and "quit it first" in why and h.auth(work).exists(), why
+    finally:
+        p.kill()
+        p.wait()
+        p.stdout.close()
+        h.end()
+    h.run("remove", "codex", "work")
 
 
 def switching(h):
@@ -771,7 +830,7 @@ def doctors(h):
     assert "layout" in report() and "layout" in h.run("remove", "codex", "main", ok=False).stderr
 
 
-TESTS = (signing_in, first_account, killed, switching, removing, pinning, by_hand, without, stopping, lanes, pinned_lane, busy, at_work, lost, replacing, hidden, owners, off, doctors)
+TESTS = (signing_in, first_account, killed, unknown, switching, removing, pinning, by_hand, without, stopping, lanes, pinned_lane, busy, at_work, lost, replacing, hidden, owners, off, doctors)
 
 
 def main(base):
@@ -779,7 +838,7 @@ def main(base):
         return print("codex-accounts: runs on Linux only, also for macOS (--macos)")
 
     def one(test):
-        if test is lost:   # a home per case
+        if test in (lost, unknown):   # they make their own homes
             return test(base)
         h = Home(base, test.__name__, second=test not in (signing_in, first_account, killed, without))
         try:

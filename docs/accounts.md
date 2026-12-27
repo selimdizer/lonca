@@ -70,6 +70,7 @@ lonca account run codex [arguments]  start Codex by hand on the account of this 
 - `add` runs `codex login`. Open its address in a private window. On a Mac, Codex may open your normal browser by itself: close that page.
   When the account's folder is signed in to another account and Codex may be running there, `add` refuses: quit that Codex first.
 - `remove` names the files that only this account has (logs, memories, databases) and asks before it deletes them; `--yes` skips the question.
+  It refuses while Codex may run on the account, also when a Codex does not show which account it uses, and names the process to close.
 - **Lonca never deletes a sign-in by itself.** If its list of accounts is lost, the next Codex command takes the accounts back by the sign-ins in
   their folders. A folder it cannot place stays, and `lonca account list` and `lonca doctor` show it with the command that deletes it.
 - **At a usage limit** Lonca pauses the lane and resumes the same session on the next account, within 10 minutes (`lane-watch`). The lane has to be
