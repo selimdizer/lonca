@@ -400,7 +400,8 @@ More: [Lane environment](docs/guards.md#lane-environment).
 ## Panel in the Herdr app
 
 The Herdr desktop app (0.1.21 or later) can keep a Lonca panel on its right side: what waits for you, the lanes and tasks of every
-project, new digest items, quotas and the state of the machine. It only shows and opens; it cannot answer, merge or start anything.
+project, new digest items, quotas and the state of the machine. It shows and opens; the one thing it changes is that you can drop a
+question. It cannot answer, merge or start anything.
 It shows **every** project on your machines, so think of that before you share your screen.
 
 Install it on the computer where the app runs, with the app open:
