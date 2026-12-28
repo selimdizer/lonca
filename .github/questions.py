@@ -215,6 +215,12 @@ with tempfile.TemporaryDirectory() as tmp:
     listed = q(root)
     assert count(listed) == 9 and "Q-1." not in listed and "Q-2." not in listed and "Q-20." not in listed, listed
     assert count(q(root, "--all")) == 13
+    dashed = h / "dashed"   # as the panel in the Herdr app calls it: a reason that looks like an option
+    dashed.mkdir()
+    (dashed / ".lonca.toml").write_text("")
+    q("add", dashed, "--by", "lead", "--title", "Port?", *WHY)
+    assert q("drop", dashed, "Q-1", "--", "--moot") == "Q-1"
+    assert " · --moot\n" in(dashed / ".lonca/questions.md").read_text()
     assert q("add", root, "--by", "lead", "--title", "Last", *WHY) == "Q-23"
 
     # Inside a git repository the ledger must be ignored first (lonca init adds it to info/exclude).

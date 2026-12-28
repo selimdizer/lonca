@@ -1,15 +1,17 @@
 // What the Herdr panel shows for a given `lonca status --json` and Herdr's live terminals. Run: node .github/herdr-panel.mjs
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 const source = readFileSync(new URL("../herdr/app/mods/lonca/model.js", import.meta.url), "utf8");
-const { READ, WORDS, age, day, chip, laneState, overview, readEach, stamp } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+const { MISSING, READ, WORDS, age, day, chip, laneState, overview, readEach, stamp } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
 const en = WORDS.en;
 assert.deepEqual(Object.keys(WORDS.tr).sort(), Object.keys(en).sort());
 
 const lane = fields => ({ name: "cart", address: "t9", state: "working", stuck: [], stuck_since: null, ci: null, ship: false, started: 0, model: "opus high", title: null, report: null, ...fields });
 const live = (address, status, name = "cart") => ({ address, name, status, state: "live" });
-const project = fields => ({ name: "shop", root: "/w/shop", questions: [], ready: [], leads: [], lanes: [], digest: [], tasks: [], todo: 0, inbox: { unread: 0, last: [] }, ...fields });
+const project = fields => ({ name: "shop", root: "/w/shop", questions: [], ready: [], leads: [], lanes: [], digest: [], tasks: [], todo: 0, ...fields });
 const data = (projects, fields) => ({ version: "1.0.0", at: 1000, language: "en", machine: null, cleanup: null, quotas: [], problems: [], projects, ...fields });
 
 // Herdr pushes a lane's state at once; the read of a minute ago gives the rest.
@@ -70,12 +72,29 @@ assert.deepEqual(all.waits.map(w => [w.kind, w.title, w.detail]), [
   ["question", "Which currency first?", "shop · Q-1 · asked by cart"],
   ["ready", "PR #118 is ready to merge", "shop · ready"],
   ["task", "Import orders", "shop#1 · keep them?"]]);
-assert.deepEqual(all.waits.map(w => w.open), [{ terminal: "box/t1" }, { report: "/r/ready.result.md", machine: "box", title: "ready" }, { terminal: "box/t1" }]);
+const asked = { id: "Q-1", title: "Which currency first?", detail: "shop · Q-1 · asked by cart", root: "/w/shop", machine: "box", terminal: "box/t1" };
+assert.deepEqual(all.waits.map(w => w.open), [{ question: asked }, { report: "/r/ready.result.md", machine: "box", title: "ready" }, { terminal: "box/t1" }]);
 assert.deepEqual(all.digest.map(d => d.id), ["D-3", "D-9", "D-2"], "urgent first, then the newest");
 assert.deepEqual(all.groups.map(g => g.name), ["shop"], "a project where nothing runs takes no room among the lanes");
 assert.deepEqual(all.groups[0].leads, [{ address: "box/t1", label: "t1", state: "blocked", doing: "Release" }]);
 assert.deepEqual(all.groups[0].lanes[0].open, { terminal: "box/t9" });
 assert.deepEqual(all.boards.map(b => [b.name, b.tasks.map(t => t.id), b.counts]), [["shop", ["shop#1", "shop#2"], "1 waiting · 1 doing · 3 to do"]]);
+
+// Only a project with a running lead or lane asks the owner now; the questions of the others are counted apart, and its ready PR still shows.
+{
+  const ask = (...ids) => ids.map(id => ({ id, title: `About ${id}`, asked: null, by: null }));
+  const at = (name, fields) => project({ name, root: `/w/${name}`, ...fields });
+  const projects = [
+    at("led", { leads: shop.leads, questions: ask("Q-1") }), at("runs", { lanes: [lane()], questions: ask("Q-2") }),
+    at("few", { questions: ask("Q-3"), ready: shop.ready, tasks: shop.tasks }), at("many", { questions: ask("Q-4", "Q-5") }), at("quiet")];
+  const seen = overview([{ machine: null, data: data(projects) }], [], en);
+  assert.deepEqual(seen.waits.map(w => [w.kind, w.detail]), [["question", "led · Q-1"], ["question", "runs · Q-2"], ["ready", "few · ready"]]);
+  assert.deepEqual(seen.closed.map(c => [c.name, c.questions.map(q => q.title)]), [["many", ["About Q-4", "About Q-5"]], ["few", ["About Q-3"]]]);
+  assert.equal(seen.closed[1].questions[0].open.question.terminal, null);
+  projects[3] = { ...projects[3], leads: shop.leads };   // its lead starts
+  const later = overview([{ machine: null, data: data(projects) }], [], en);
+  assert.deepEqual([later.waits.filter(w => w.kind === "question").length, later.closed.map(c => c.name)], [4, ["few"]]);
+}
 
 // Projects with a live lane or an open question come first.
 {
@@ -96,22 +115,14 @@ assert.deepEqual(two.groups.map(g => g.machine), [en.here, "box"]);
 assert.deepEqual(two.problems, ["kanzo: no answer in 30 s", "box did not answer"]);
 assert.equal(overview([{ machine: "box", data: data([project({ name: null, leads: shop.leads })]) }], [], en).groups[0].name, en.outside);
 
-// The leads' inboxes as one list, the newest first; Lonca's own notes in the owner's words, any other text as it is.
-const note = (at, from, kind, text) => ({ at, from, kind, text });
-const mail = overview([{ machine: null, data: data([
-  project({ leads: shop.leads, inbox: { unread: 4, last: [note(50, "lane-watch", "ready-in-fix-round", "READY (fix round running): shop#108 head abcdef1 — checks complete for this head (lane x). Run: merge-pr"), note(20, "x", "other", "said")] } }),
-  project({ name: "garden", root: "/w/g", inbox: { unread: 1, last: [note(60, "lane-watch", "paused", "paused beds: lane --resume beds <fix-file>"), note(40, "lane-watch", "duplicate", "READY: garden#7 head abcdef1 — checks")] } })],
-  { quotas: [{ name: "Codex", used_pct: 87, resets: NOW + 500, at: NOW - 7300 }, { name: "Later", used_pct: 5, resets: NOW + 3 * 86400, at: NOW - 60 }], cleanup: NOW + 60 }) }], [], en, NOW);
-assert.equal(mail.unread, 5);
-assert.deepEqual(mail.inbox.map(m => [m.project, m.text]), [["garden", "beds is paused"], ["shop", "PR #108 is ready (fix round running)"], ["garden", "PR #7 is ready"]], "three rows");
-assert.deepEqual(mail.inbox.map(m => m.open), [null, { terminal: "t1" }, null]);
-assert.deepEqual(mail.quotas.map(q => [q.name, q.pct, q.note, q.low]), [
+const spent = overview([{ machine: null, data: data([], { quotas: [{ name: "Codex", used_pct: 87, resets: NOW + 500, at: NOW - 7300 }, { name: "Later", used_pct: 5, resets: NOW + 3 * 86400, at: NOW - 60 }] }) }], [], en, NOW);
+assert.deepEqual(spent.quotas.map(q => [q.name, q.pct, q.note, q.low]), [
   ["Codex", 87, `resets ${stamp(NOW + 500).slice(11)} · read 2h ago`, true], ["Later", 5, `resets Jan 5 ${stamp(NOW).slice(11)}`, false]]);
 
 // An older Lonca on another machine sends none of the new fields.
-const old = data([{ ...shop, inbox: undefined }]);
+const old = data([shop]);
 delete old.quotas; delete old.cleanup;
-assert.deepEqual((({ inbox, quotas, unread }) => [inbox, quotas, unread])(overview([{ machine: "box", data: old }], [], en, NOW)), [[], [], 0]);
+assert.deepEqual(overview([{ machine: "box", data: old }], [], en, NOW).quotas, []);
 
 assert.deepEqual([age(20, en), age(150, en), age(7300, en), age(200000, en)], ["now", "2m ago", "2h ago", "2d ago"]);
 assert.equal(age(150, WORDS.tr), "2 dk önce");
@@ -120,5 +131,130 @@ assert.deepEqual([day("2026-12-25 22:41", "2026-12-25", en), day("2026-12-24 22:
 const file = path => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 assert.equal(file("herdr/app/mods/lonca/logo.svg"), file("assets/logo.svg"), "cp assets/logo.svg herdr/app/mods/lonca/logo.svg");
 assert.match(file("herdr/app/mods/lonca/main.js"), /image\("mods\/lonca\/logo\.svg"\)/);
+
+// main.js itself, with stand-ins for the app's modules: an element keeps its children, id and click.
+const shown = [];   // overlays that were opened
+const ran = [], copies = [];
+const app = { language: "tr", projects: [], drop: { code: 0, stdout: "Q-3\n", stderr: "" }, props: null };
+globalThis.stand = {
+  element() {
+    const kids = [], el = new Proxy({ kids }, { get: (own, key) => key in own ? own[key] : (...args) => {
+      if (key === "child") kids.push(args[0]);
+      else if (key === "children") kids.push(...args[0]);
+      else if (key === "when") { if (args[0]) args[1](el); }
+      else if (key === "on_click") own.click = args[0];
+      else if (key === "id") own.name = args[0];
+      return el;
+    } });
+    return el;
+  },
+  input() {
+    const heard = {};
+    let text = "";
+    return { value: () => text, on: (event, call) => { heard[event] = call; }, focus() {}, type(next) { text = next; heard.change?.({}, cx); }, enter: () => heard.submit?.({}, cx) };
+  },
+  herdr: {
+    agents: () => [], checking: () => false, machines: () => [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }], terminals: () => [], window: () => ({ visible: true }),
+    theme: () => new Proxy({}, { get: () => "#000000ff" }), setBadge() {}, closeOverlay() {}, readTextFile: async () => null, props: () => app.props,
+    openOverlay: spec => { shown.push(spec); }, run: (name, args) => { ran.push(args ? [name, args] : [name]); if (name === "lonca.refresh") copies.shift()?.("refresh"); },
+    nextCommand: () => new Promise(done => copies.push(done)),
+    exec: async (command, args, options) => {
+      if (args[1] === READ) { app.reads = (app.reads ?? 0) + 1; return options.on ? { code: 0, stderr: "", stdout: JSON.stringify(data(app.projects, { language: app.language })) } : { code: MISSING, stdout: "", stderr: "" }; }
+      app.dropped.push([command, args, options]);
+      return app.drop;
+    },
+  },
+};
+const module = text => `data:text/javascript,${encodeURIComponent(text)}`;
+const names = Object.keys(globalThis.stand.herdr);
+const stands = {
+  "gpui-kit": "export class View {} export const div = stand.element, image = stand.element, svg = stand.element;",
+  "gpui-base": "export const h_flex = stand.element, v_flex = stand.element, TextView = { markdown: stand.element }, Input = { new: stand.element }, InputState = { new: stand.input };",
+  herdr: names.map(name => `export const ${name} = stand.herdr.${name};`).join(" "),
+  "./model.js": source,
+};
+const { default: Lonca } = await import(module(file("herdr/app/mods/lonca/main.js").replace(/ from "([^"]+)";/g, (_, name) => ` from "${module(stands[name])}";`)));
+const cx = { notify() {}, spawn: call => { call(cx); }, timer: { every() {}, after() {} }, focus_handle: () => ({ focus() {} }) };
+const settle = () => new Promise(done => setTimeout(done, 5));
+const open = props => { app.props = props; const view = new Lonca(); view.init({}, cx); return view; };
+const draw = (view, props = null) => { app.props = props; return view.render(cx); };
+const words = el => (typeof el === "string" ? el : (el?.kids ?? []).map(words).filter(Boolean).join("|"));
+const find = (el, name) => (el?.name === name ? el : (el?.kids ?? []).reduce((found, kid) => found ?? find(kid, name), undefined));
+const click = (el, name, click_count = 1) => { const found = find(el, name); assert.ok(found?.click, `nothing to click: ${name}`); found.click({ click_count }, cx); };
+
+{
+  app.projects = [
+    { ...shop, inbox: { unread: 4, last: [{ at: 50, from: "x", kind: "other", text: "for the lead only" }] } },
+    project({ name: "dhl", root: "/w/d h l", questions: [{ id: "Q-3", title: "Which label?", asked: null, by: null }, { id: "Q-4", title: "Which box?", asked: null, by: null }] }),
+    project({ name: "azure", root: "/w/azure", questions: [{ id: "Q-7", title: "Which region?", asked: null, by: null }] })];
+  app.dropped = [];
+  const panel = open(null);
+  await settle();
+  let tree = draw(panel);
+  assert.match(words(tree), /Kapalı projelerde 3 soru \(dhl 2, azure 1\)/);
+  assert.doesNotMatch(words(tree), /Which label|gelen kutusu|for the lead only/);
+  click(tree, "closed");
+  tree = draw(panel);
+  assert.match(words(tree), /dhl.*Which label\?.*Which box\?.*azure.*Which region\?/s);
+
+  // A question of a project with a lead: the way there, as before.
+  click(tree, "wait-box:/w/shop:Q-1");
+  let props = shown.at(-1).props, dialog = open(props);
+  click(draw(dialog, props), "to-lead");
+  assert.deepEqual(ran.at(-1), ["terminal.peek", { terminal: "box/t1" }]);
+
+  click(tree, "wait-box:/w/d h l:Q-3");
+  props = shown.at(-1).props;
+  dialog = open(props);
+  const step = name => { click(draw(dialog, props), name); return words(draw(dialog, props)); };
+  assert.equal(find(draw(dialog, props), "to-lead"), undefined, "no lead runs there");
+  step("drop");
+  for (const empty of ["", "  \n "]) {
+    dialog.reason.type(empty);
+    dialog.reason.enter();
+    if (find(draw(dialog, props), "next")?.click) step("next");
+    assert.equal(find(draw(dialog, props), "confirm"), undefined, "no confirmation without a reason");
+  }
+  const reason = `--all "it's" $(touch /tmp/x) \`id\`;\nsecond line`;
+  dialog.reason.type(reason);
+  assert.ok(step("next").includes(reason), "the confirmation shows the reason");
+  click(draw(dialog, props), "confirm", 2);   // the second half of a double-click on Continue, which was in the same place
+  await settle();
+  assert.deepEqual(app.dropped, [], "nothing runs before the confirmation");
+
+  app.drop = { code: 2, stdout: "", stderr: "usage: …\nlonca questions drop: error: Q-3 is not open: answered\n" };
+  step("confirm");
+  await settle();
+  assert.match(words(draw(dialog, props)), /Q-3 is not open: answered/);
+  app.drop = { code: 0, stdout: "Q-3\n", stderr: "" };
+  const reads = app.reads;
+  const twice = draw(dialog, props);
+  click(twice, "confirm");
+  click(twice, "confirm");
+  await settle();
+  assert.match(words(draw(dialog, props)), /Q-3 iptal edildi/);
+  assert.ok(app.reads > reads, "the panel reads again");
+  assert.equal(app.dropped.length, 2);
+  const [command, args, options] = app.dropped[1];
+  assert.deepEqual([command, args.slice(2), options.on], ["sh", ["sh", "/w/d h l", "Q-3", "--", reason], "box"]);
+
+  // The shell hands them on as they are.
+  const home = mkdtempSync(`${tmpdir()}/panel-`);
+  try {
+    mkdirSync(`${home}/lonca/bin`, { recursive: true });
+    writeFileSync(`${home}/lonca/bin/lonca`, "#!/bin/sh\nprintf '%s\\0' \"$@\"\n", { mode: 0o755 });
+    assert.deepEqual(execFileSync(command, args, { env: { ...process.env, HOME: home }, encoding: "utf8" }).split("\0").slice(0, -1), ["questions", "drop", "/w/d h l", "Q-3", "--", reason]);
+  } finally { rmSync(home, { recursive: true }); }
+}
+
+// A read that was under way when a question was dropped can still hold it, so that machine is read once more.
+{
+  app.props = null;
+  open(null);
+  const before = app.reads;
+  copies.at(-1)("refresh");
+  await settle();
+  assert.equal(app.reads - before, 2);
+}
 
 console.log("herdr panel: ok");

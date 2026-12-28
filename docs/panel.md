@@ -4,7 +4,8 @@
 
 The Herdr desktop app (0.1.21 or later) can keep a Lonca panel on its right side. From top to bottom it shows:
 
-- **Waits for you**: open questions, PRs whose checks passed, and tasks or cards that wait for you. The app's icon carries their number.
+- **Waits for you**: PRs whose checks passed, and the open questions and waiting tasks or cards of projects with a running lead or lane. The app's icon carries
+  their number. The questions of all other projects are one line below them; click it to see them per project. A click on a question opens it: go to its lead, or drop it.
 - **Lanes** per project: the lead, and each lane with its task, model and state: working, needs you, stuck and for how long, CI, SHIP, ready.
   Only a lane whose terminal runs has a row, and only a lead whose terminal runs is named; a project where neither runs is not listed here.
   A paused or closed lane is in `lanes`, and `lane-watch` tells the lead about one that stopped without a report ([Quiet and stuck lanes](lanes.md#quiet-and-stuck-lanes)).
@@ -13,11 +14,11 @@ The Herdr desktop app (0.1.21 or later) can keep a Lonca panel on its right side
 - **Tasks** per project, from its Markdown tasks or its Kanzo board. Click a project to open its list.
 - **New for you**: the digest items the lead has not told you yet. The panel does not mark them as told.
 - **Quotas**: how full the Codex plan is and when it resets, as of Codex's last turn on that machine. Claude keeps no such number on disk, so it is not shown.
-- **Inbox of the leads**: the last messages that needed nothing from a lead and were not typed to it, and how many are unread.
 - The machine's disk, load, memory and next cleanup, and above them any source that could not be read.
 
 The panel shows the names, questions and tasks of **every** project on your machines. Think of that before you share your screen.
-It only shows and opens: a click goes to a lead's or a lane's terminal, or opens a report. It cannot answer a question, merge or start anything.
+It shows and opens: a click goes to a lead's or a lane's terminal, or opens a report or a question. The one thing it changes: **Drop** in a question asks for a
+reason and a confirmation, then runs `lonca questions drop` on that project's machine. It cannot answer a question, merge or start anything.
 It follows `language` in `~/.config/lonca/config.toml` (English and Turkish). While the window is hidden it reads nothing. Each machine is read on
 its own, so one that hangs is named and holds up only itself.
 

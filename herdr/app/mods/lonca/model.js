@@ -3,7 +3,10 @@
 export const MISSING = 44;   // our own exit code: this machine has no Lonca
 // The owner's view, so every project. Commands on another machine run with its core's PATH, which can lack the folder install.sh links into.
 export const READ = `[ -x "$HOME/lonca/bin/lonca" ] || exit ${MISSING}; PATH="$PATH:$HOME/.local/bin" exec "$HOME/lonca/bin/lonca" status --json --all`;
-const LAST = 3;   // messages of the inbox that are shown
+const DROP = `PATH="$PATH:$HOME/.local/bin" exec "$HOME/lonca/bin/lonca" questions drop "$@"`;
+
+/** `sh`'s arguments that drop a question. Its folder and the reason are arguments of their own, never part of the script; `--` because a reason can start with a dash. */
+export const dropArgs = ({ root, id }, reason) => ["-c", DROP, "sh", root, id, "--", reason];
 
 /** Starts `read` for every machine that has none running, each on its own: one that hangs holds up only itself. */
 export function readEach(machines, busy, read) {
@@ -20,7 +23,9 @@ export const WORDS = {
     waits: "Waits for you", noWaits: "Nothing waits for you", lanes: "Lanes", noLanes: "No lead or lane is open", tasks: "Tasks", digest: "New for you",
     lead: "lead", noLead: "no lead", laneCount: n => `${n} ${n === 1 ? "lane" : "lanes"}`, fresh: n => `${n} new`, more: n => `${n} more`, less: "Show fewer",
     askedBy: by => `asked by ${by}`, readyPr: n => `PR #${n} is ready to merge`, urgent: "Urgent", outside: "Outside a project", here: "this computer",
-    inbox: "Inbox of the leads", prReady: n => `PR #${n} is ready`, prReadyFix: n => `PR #${n} is ready (fix round running)`, isPaused: lane => `${lane} is paused`,
+    closed: (n, projects) => `${n} ${n === 1 ? "question" : "questions"} in closed projects (${projects})`,
+    toLead: "Go to lead", drop: "Drop", why: "Why is it dropped?", next: "Continue", back: "Back",
+    sure: id => `Drop ${id} for this reason?`, dropping: "Dropping…", dropped: id => `${id} is dropped`,
     quotas: "Quotas", percent: n => `${n}%`, resets: at => `resets ${at}`, readAt: ago => `read ${ago}`, cleanup: "Cleanup",
     ci: "CI", ciFailed: "CI failed", ciPassed: "CI passed", ship: "SHIP",
     blocked: "needs you", working: "working", stuck: "stuck", ready: "ready", report: "report in", idle: "idle", done: "idle", paused: "paused", gone: "gone", finished: "gone", live: "open",
@@ -35,7 +40,9 @@ export const WORDS = {
     waits: "Seni bekleyen", noWaits: "Seni bekleyen bir şey yok", lanes: "Lane'ler", noLanes: "Açık lead veya lane yok", tasks: "Görevler", digest: "Senin için yeni",
     lead: "lead", noLead: "lead kapalı", laneCount: n => `${n} lane`, fresh: n => `${n} yeni`, more: n => `${n} tane daha`, less: "Daha az göster",
     askedBy: by => `soran: ${by}`, readyPr: n => `PR #${n} birleştirmeye hazır`, urgent: "Acil", outside: "Proje dışında", here: "bu bilgisayar",
-    inbox: "Lead'lerin gelen kutusu", prReady: n => `PR #${n} hazır`, prReadyFix: n => `PR #${n} hazır (düzeltme turu sürüyor)`, isPaused: lane => `${lane} duraklatıldı`,
+    closed: (n, projects) => `Kapalı projelerde ${n} soru (${projects})`,
+    toLead: "Lead'e git", drop: "İptal et", why: "Neden iptal ediliyor?", next: "Devam", back: "Geri",
+    sure: id => `${id} bu nedenle iptal edilsin mi?`, dropping: "İptal ediliyor…", dropped: id => `${id} iptal edildi`,
     quotas: "Kotalar", percent: n => `%${n}`, resets: at => `sıfırlanma: ${at}`, readAt: ago => `${ago} okundu`, cleanup: "Temizlik",
     ci: "CI", ciFailed: "CI başarısız", ciPassed: "CI geçti", ship: "SHIP",
     blocked: "seni bekliyor", working: "çalışıyor", stuck: "takıldı", ready: "hazır", report: "rapor geldi", idle: "boşta", done: "boşta", paused: "duraklatıldı", gone: "kapandı", finished: "kapandı", live: "açık",
@@ -96,17 +103,10 @@ export function chip(w, state, lane, ready, now) {
   return { text: w[state] ?? state, tone: state === "report" ? "done" : "quiet" };
 }
 
-/** A message in the inbox. lane-watch writes most of them, in fixed words (bin/lonca_inbox.py); those are said in the owner's language. */
-function message({ kind, text }, w) {
-  const pr = /^READY\b.*?#(\d+) head /.exec(text)?.[1], lane = /^paused ([\w.-]+):/.exec(text)?.[1];
-  if (pr) return kind === "ready-in-fix-round" ? w.prReadyFix(pr) : w.prReady(pr);
-  return lane ? w.isPaused(lane) : text;
-}
-
 /** Everything the panel draws. `sources`: one { machine, data, error } per machine that has Lonca; `machine` is null for this computer. */
 export function overview(sources, terminals, w, now = Date.now() / 1000) {
-  const waits = [], groups = [], boards = [], digest = [], problems = [], inbox = [], quotas = [];
-  let unread = 0;
+  const waits = [], groups = [], boards = [], digest = [], problems = [], quotas = [];
+  const closed = [];   // the open questions of projects where nothing runs
   const read = sources.filter(s => s.data);
   for (const { machine, data } of read) {
     for (const p of data.projects) {
@@ -119,10 +119,16 @@ export function overview(sources, terminals, w, now = Date.now() / 1000) {
       }));
       const lead = leads[0] ? { terminal: leads[0].address } : null;   // the owner answers there
       const report = (path, title) => (path ? { report: path, machine, title } : null);
-      for (const q of p.questions) waits.push({ kind: "question", key: `${key}:${q.id}`, title: q.title, detail: [name, q.id, q.by && w.askedBy(q.by)].filter(Boolean).join(" · "), open: lead });
+      const active = leads.length > 0 || p.lanes.length > 0;
+      const questions = p.questions.map(({ id, title, by }) => {
+        const detail = [name, id, by && w.askedBy(by)].filter(Boolean).join(" · ");
+        return { kind: "question", key: `${key}:${id}`, title, detail, open: { question: { id, title, detail, root: p.root, machine, terminal: lead?.terminal ?? null } } };
+      });
+      if (active) waits.push(...questions);
+      else if (questions.length) closed.push({ key, name, machine: where, questions });
       for (const r of p.ready) waits.push({ kind: "ready", key: `${key}:pr${r.pr}`, title: w.readyPr(r.pr), detail: `${name} · ${r.lane}`, open: report(r.report, r.lane) });
-      for (const t of p.tasks) if (t.status === "waiting") waits.push({ kind: "task", key: `${key}:${t.id}`, title: t.title, detail: [t.id, t.note].filter(Boolean).join(" · "), open: lead });
-      if (leads.length || p.lanes.length) groups.push({
+      for (const t of p.tasks) if (active && t.status === "waiting") waits.push({ kind: "task", key: `${key}:${t.id}`, title: t.title, detail: [t.id, t.note].filter(Boolean).join(" · "), open: lead });
+      if (active) groups.push({
         key, name, machine: where, leads, first: p.lanes.length > 0 || p.questions.length > 0,
         lanes: p.lanes.map(l => ({
           key: `${key}:${l.name}`, name: l.name, title: l.title, model: l.model,
@@ -138,8 +144,6 @@ export function overview(sources, terminals, w, now = Date.now() / 1000) {
         });
       }
       for (const d of p.digest) digest.push({ ...d, key: `${key}:${d.id}`, project: name });
-      unread += p.inbox?.unread ?? 0;
-      for (const m of p.inbox?.last ?? []) inbox.push({ key: `${key}:${m.at}`, at: m.at, from: m.from, project: name, text: message(m, w), full: m.text, open: lead });
     }
     for (const q of data.quotas ?? []) {
       const at = stamp(q.resets), today = stamp(now).slice(0, 10), time = at.slice(11);
@@ -155,6 +159,6 @@ export function overview(sources, terminals, w, now = Date.now() / 1000) {
   const order = ["question", "ready", "task"];
   waits.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
   digest.sort((a, b) => b.urgent - a.urgent || (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
-  inbox.sort((a, b) => b.at - a.at);
-  return { waits, groups, boards, digest, problems, unread, inbox: inbox.slice(0, LAST), quotas };
+  closed.sort((a, b) => b.questions.length - a.questions.length);
+  return { waits, closed, groups, boards, digest, problems, quotas };
 }
