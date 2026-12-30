@@ -5,7 +5,7 @@ The shell is read by `parse`, a small subset of sh: words, quotes, `;` `&&` `||`
 Everything that makes text into something else at run time ($VAR, $(...), backticks, globs, ~, braces, subshells, `&`)
 is refused; the one `$(...)` allowed is a heredoc or file read that becomes a commit message."""
 import hashlib, os, re, subprocess
-from lonca_registry import GENERATED_CONFIG, PROJECT_MARKERS, WORKTREE_OWNER
+from lonca_registry import GENERATED_CONFIG, PROJECT_MARKERS, WORKTREE_OWNER, launch_file, save
 
 DEFAULT_COMMANDS = ["make test", "make check", "make lint", "npm test", "npm run test", "npm run lint", "npm run build",
                     "pnpm test", "pnpm run test", "pnpm run lint", "pnpm run build", "go test", "go vet", "go build",
@@ -437,6 +437,15 @@ def outer_config(cwd):
     mine = sorted(f"{scope} {entry}" for scope, entry in zip(entries[::2], entries[1::2])
                   if scope in ("global", "system") and OUTER_KEYS.match(entry.split("\n")[0]))
     return hashlib.sha256("\0".join(mine).encode()).hexdigest()
+
+
+def save_launch(rec):
+    """Write what the lead started the lane with, outside the folders the lane writes to."""
+    ask = lambda *args: subprocess.run(["git", "-C", rec["worktree"], *args], capture_output=True, text=True).stdout.strip()
+    save(launch_file(rec["name"]), {**{k: rec[k] for k in ("name", "worktree", "branch", "base", "repo", "project", "temp", "result", "agent")},
+                                    "base_commit": ask("rev-parse", "--verify", "-q", f"origin/{rec['base']}^{{commit}}") or rec.get("start_head", ""),
+                                    "origin": ask("config", "--get-all", "remote.origin.url").split("\n"),
+                                    "outer": outer_config(rec["worktree"])})
 
 
 def safe_git(lane, cwd):

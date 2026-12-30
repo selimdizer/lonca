@@ -83,6 +83,17 @@ A review lane needs `lonca init` like a writer lane (it has a shell inside the p
 - A Claude lane that did closes when `ps` shows nothing below its agent's tool shells (a job detached with `nohup … &` is not seen); a Codex or omp lane stays open, and `lane-watch.log` says why.
 - Start a lane only with `lane`: under `nohup`, `&` or `setsid` it leaves Herdr, the owner cannot watch it, and nothing tracks its terminal.
 
+### Follow-up work after the merge
+
+`lane --follow-up <name> <brief-file> <result-file> [branch]` gives a lane whose PR is merged or closed, or that opened none, new work: what a review left over goes to the agent that already knows the code.
+
+- The same worktree folder (made again when the merge removed it) goes to a new branch from origin's default branch: `[branch]`, or `<old branch>-followup`, `-followup-2`, ... Commits of the old branch that were never pushed stay on that local branch.
+- The lane keeps its name and session. Its record names the new branch, brief, report and task, and none of the old fix rounds, READY notes and holds. The old record goes aside (`<old result>.superseded-*.json`), and the old report stays as it is.
+- The session is resumed with the brief as its first prompt, as `lane --resume` does; without a session to resume, a new one gets the brief and the last report. An idle agent that still runs gets the brief typed.
+- When the start fails, `lane --resume <name>` tries again with the same brief.
+- Refused while the lane's PR is open, while GitHub does not answer, while the agent works, with uncommitted changes in the worktree, for a result file that exists, in a lane, and from outside the lane's project.
+- Until the follow-up has its report, `lane --close <name>` asks for a reason, so a close meant for the merged PR does not end the new work.
+
 ### Continue on another agent
 
 When a lane's agent cannot go on (quota, credit, account switch, provider down), `lane --resume <name> --agent <other-agent> [<fix-file>]` starts the same worktree and branch again on another agent as a new session.

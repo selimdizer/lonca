@@ -751,6 +751,8 @@ for _, rec in lanes:
     # never told it stalled, and its mark is never overwritten by our older copy.
     with state_lock(state_path):
         current = read_state(state_path)
+        if current.get("follow_up_at") != previous.get("follow_up_at"):
+            continue   # `lane --follow-up` gave the lane new work while we looked: what we saw is the old work's
         if current.get("closed") and (not rec.get("closed") or current.get("closed_at") != previous.get("closed_at")):
             rec.update(current)   # a mark written while we looked (`lane --close`) wins over ours, closed_at and all
             cause = None

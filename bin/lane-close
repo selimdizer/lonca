@@ -5,7 +5,7 @@ Marks the lane closed by its lead in lane-watch's state for it (so it is never r
 (systemd scope, containers, the hc terminals it started, its own terminal) and removes its worktree, but only when
 every stop worked, nothing of the lane still runs, and removing loses nothing (no uncommitted changes, no commits that
 no remote has). When a stop fails or work remains, the mark is taken back (lane-watch watches the lane again), the
-worktree stays and this exits 1. A closed lane's temp folder is removed when no process uses it; its containers and
+worktree stays and this exits 1. A lane that `lane --follow-up` gave new work closes without a reason only after its report. A closed lane's temp folder is removed when no process uses it; its containers and
 volumes only once its worktree is gone (a kept worktree keeps them, stopped). Only a lead (or the owner outside every project) closes, and only its project's lanes.
 
 lane-close --merged <worktree>: merge-pr's part, after it removed the worktree and stopped its terminals: the
@@ -89,6 +89,8 @@ if merged:
         if lane_work(rec, None, shell_tools=claude) is None or not wait(idle):   # killed terminals exit async
             print(f"kept temp and containers of lane {rec['name']}: something still uses them, or cannot tell")
             continue
+        if Path(merged).exists():   # `lane --follow-up` made it again while we waited
+            continue
         lines = remove_lane_containers([rec])
         for line in lines + release_temp(rec):
             print(line)
@@ -101,6 +103,9 @@ name = rec["name"]   # `name` may have been its terminal's address
 project = project_of(rec["repo"])
 if caller and caller != project:
     sys.exit(f"lane --close: {name} belongs to another project than {caller}")
+if rec.get("last_report") and not sys.argv[2:] and not os.path.isfile(rec["result"]):   # the close meant for its merged PR would end the new work
+    sys.exit(f"lane --close: {name} works on a follow-up ({rec['branch']}) and has not reported yet: wait for its DONE, or end it "
+             f"with a reason: lane --close {name} <reason>")
 state_path = lane_watch_path(rec)
 MARKS = ("closed", "closed_by", "close_reason", "closed_at")
 with state_lock(state_path):
