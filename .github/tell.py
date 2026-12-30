@@ -57,6 +57,95 @@ if state == "hang":
 """
 
 
+def timing(home, env, state, queued):
+    """~/.local/state/lonca/tell.log: one line per delivery that ended, without the message; `tell --stats` sums it up."""
+    log = home / ".local/state/lonca/tell.log"
+    env = dict(env, HC_TERMINAL_ID="t9", LONCA_TELL_WAIT="0")
+    for f in queued():
+        f.unlink()
+
+    def tell(*a, **extra):
+        return subprocess.run([BIN / "tell", *a], env=dict(env, **extra), text=True, capture_output=True)
+
+    def logged(*a, code=0, **extra):
+        """The lines this one call wrote."""
+        log.unlink(missing_ok=True)
+        r = tell(*a, **extra)
+        assert r.returncode == code, r
+        text = log.read_text() if log.exists() else ""
+        assert "SECRETWORD" not in text, text
+        rows = [json.loads(l) for l in text.splitlines()]
+        for row in rows:
+            assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", row.pop("ts")), row
+        return rows
+
+    def status(s):
+        (home / "status").write_text(s)
+
+    line = lambda **f: {"from": "t9", "to": "t1", "kind": "send", **f}
+    status("idle"); state("ok")
+    [row] = logged("t1", "DONE: SECRETWORD")
+    assert row.pop("waited_s") < 5 and row == line(status_at_start="idle", outcome="typed"), row
+    status("working")
+    [row] = logged("t1", "DONE: SECRETWORD", LONCA_TELL_WAIT="5", LONCA_TELL_WORKING_WAIT="0.5")
+    assert 0.5 <= row["waited_s"] == round(row["waited_s"], 1) and {**row, "waited_s": 0} == line(status_at_start="working", waited_s=0, outcome="typed"), row
+    status("blocked"); state("blocked")
+    [row] = logged("t1", "DONE: SECRETWORD", LONCA_TELL_WAIT="0.5")
+    assert row.pop("waited_s") >= 0.5 and row == line(status_at_start="blocked", outcome="queued"), row
+    assert logged("--flush") == [] and len(queued()) == 1   # still blocked: this delivery has not ended
+    [item] = queued()
+    item.write_text(json.dumps({**json.loads(item.read_text()), "at": time.time() - 600}))
+    status("idle"); state("ok")
+    [row] = logged("--flush")
+    assert 600 <= row.pop("queued_s") < 660 and row.pop("waited_s") < 5 and row == line(kind="flush", status_at_start="idle", outcome="typed"), row
+    state("blocked")
+    [row] = logged("t1", "DONE: SECRETWORD", code=1, LONCA_TELL_QUEUE="0")
+    assert row["outcome"] == "failed:blocked" and not queued(), row
+    tell("t1", "DONE: SECRETWORD"); state("gone")
+    lost = [row for row in logged("--flush") if row["to"] == "t1"]   # the notice to the setup session has a line of its own
+    assert [(row["kind"], row["outcome"]) for row in lost] == [("flush", "failed:gone")], lost
+    for f in queued() + queued(".undeliverable"):
+        f.unlink()
+    state("needs_target")
+    [row] = logged("t1", "DONE: SECRETWORD", code=1)
+    assert row.pop("waited_s") < 5 and row == line(status_at_start="idle", outcome="failed:needs_target"), row
+    # a log that cannot be written changes nothing for the sender, and a pipe nobody reads does not hold it up
+    state("ok")
+    for block in (log.mkdir, lambda: os.mkfifo(log)):
+        log.unlink(missing_ok=True)
+        block()
+        r = subprocess.run([BIN / "tell", "t1", "DONE: y"], env=env, text=True, capture_output=True, timeout=10)
+        assert r.returncode == 0 and not r.stderr and (home / "typed").read_text().endswith("] DONE: y\n"), r
+        log.rmdir() if log.is_dir() else log.unlink()
+    # over 1 MB the newest half stays, in whole lines
+    row = {"ts": "2026-01-01T00:00:00+00:00", "from": "t9", "to": "t1", "kind": "send", "status_at_start": "idle", "waited_s": 0.1, "outcome": "typed"}
+    log.write_text("".join(json.dumps({**row, "n": n}) + "\n" for n in range(9000)))
+    assert log.stat().st_size > 1_000_000
+    assert tell("t1", "DONE: z").returncode == 0
+    kept = [json.loads(l) for l in log.read_text().splitlines()]
+    assert 4000 < len(kept) < 5000 and [r["n"] for r in kept[:-1]] == list(range(9001 - len(kept), 9000)) and "n" not in kept[-1], (len(kept), kept[:1], kept[-2:])
+    # --stats
+    ago = lambda days: time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - days * 86400))
+    rows = [dict(row, ts=ago(1), waited_s=w, status_at_start=s, outcome=o) for w, s, o in
+            ((0.1, "idle", "typed"), (0.3, "idle", "typed"), (20.0, "working", "typed"), (60.0, "working", "typed"), (61.0, "working", "typed"),
+             (120.5, "blocked", "queued"), (0.2, None, "failed:not_found"))]
+    rows += [dict(row, ts=ago(1), kind="flush", status_at_start="working", waited_s=0.0, queued_s=q) for q in (100.0, 500.0, 300.0)]
+    rows += [dict(row, ts=ago(20), waited_s=999.0)]
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows) + "{half a li")
+    words = lambda *a: [l.split() for l in tell("--stats", *a).stdout.splitlines()]
+    out = words()
+    for want in ("typed 8", "queued 1", "failed:not_found 1", "idle 2 0.2 0.3", "working 3 60.0 61.0", "blocked 1 120.5 120.5", "unknown 1 0.2 0.2",
+                 "flushed 3 300.0 500.0"):
+        assert want.split() in out, (want, out)
+    assert [l[3] for l in out[-5:]] == ["120.5", "61.0", "60.0", "20.0", "0.3"] and out[-5][1:] == ["t9", "t1", "120.5", "queued"], out
+    assert "typed 9".split() in words("30") and words("30")[-5][3] == "999.0"
+    assert all(tell("--stats", bad).returncode for bad in ("0", "week"))
+    log.unlink()
+    none = tell("--stats")
+    assert none.returncode == 0 and "no deliveries" in none.stdout, none
+    (home / "status").unlink()
+
+
 def main():
     lead_shell()   # a lead's process tree, also when a lane runs this
     with tempfile.TemporaryDirectory() as tmp:
@@ -242,6 +331,7 @@ def main():
             tell("t1", "DONE: " + n)
         state("ok")
         race_flush(lambda: queued()[0].unlink())
+        timing(home, env, state, queued)
     print("tell: ok")
 
 

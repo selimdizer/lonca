@@ -217,6 +217,12 @@ assert "ls-remote" not in (home / "git.calls").read_text()   # no network for a 
 assert "STALLED" not in out and lane.wt.is_dir() and lane.temp.is_dir() and not lane.state.get("closed"), out
 assert not [c for c in calls()[before:] if c["argv"][0] == "send"], calls()[before:]
 
+def delivery():
+    """What tell's timing log says about the last delivery."""
+    row = json.loads((home / ".local/state/lonca/tell.log").read_text().splitlines()[-1])
+    return row["kind"], row["to"], row["outcome"]
+
+
 # a message resumes it with the recorded agent and effort, the message is the first prompt, the sender sees one line; the
 # terminal belongs to the lead, whatever terminal of the project sends
 for target, more in ((lane.name, {}), ("t-a", {"HC_TERMINAL_ID": "t55"})):
@@ -227,6 +233,7 @@ for target, more in ((lane.name, {}), ("t-a", {"HC_TERMINAL_ID": "t55"})):
     assert len(started) == count + 1 and started[-1]["from"] == "t1", started
     line = " ".join(started[-1]["argv"])
     assert f"--resume '{SID}'" in line and "--model 'opus' --effort 'high'" in line and "s the port?" in line and "Your lead resumed you" not in line, line
+    assert delivery() == ("resume", target, "resumed")
     assert not [c for c in calls() if c["argv"][:2] == ["send", lane.name]] and "paused" not in lane.state, lane.state
     if target == lane.name:   # answered, idle: an old DONE does not close it; the next one does
         put(LEAD, {**terms()[-1], "status": "idle"})
@@ -247,6 +254,10 @@ r = run(BIN / "tell", "--fix", lane.name, fix)
 assert r.stdout == f"resumed lane {lane.name}\n" and lane.state["round_items"] == ["1. rename it"], (r, lane.state)
 assert f"Read {fix} and fix" in " ".join(launches(lane.name)[-1]["argv"])
 
+assert delivery()[::2] == ("resume", "resumed")
+run(BIN / "tell", "--fix", lane.name, fix)
+assert delivery()[::2] == ("fix", "typed")
+
 # a resume that fails: the send fails and says so
 lane = Lane("broken", "idle")
 lane.done()
@@ -254,6 +265,7 @@ lane.wait_closed()
 (home / "run.fails").touch()
 r = run(BIN / "tell", lane.name, "hello", ok=False)
 assert "not delivered" in r.stderr and "could not be resumed" in r.stderr and "hc could not start" in r.stderr and "resumed lane" not in r.stdout, r
+assert delivery() == ("resume", lane.name, "failed:resume")   # not `lane`'s own words, which can quote the message
 (home / "run.fails").unlink()
 assert lane.state["paused"] and run(BIN / "tell", lane.name, "hello").stdout == f"resumed lane {lane.name}\n"
 
@@ -311,6 +323,7 @@ lane.done()
 lane.stays_open()   # a message waits for it
 run(BIN / "lane", "--pause", lane.name)
 assert f"resumed lane {lane.name}" in run(BIN / "tell", "--flush").stdout
+assert delivery() == ("flush", lane.name, "resumed")
 assert "later" in " ".join(launches(lane.name)[-1]["argv"]) and not list((home / ".cache/ai-runs/setup/tell-queue").iterdir())
 
 # only the lead or the owner resumes a lane, from inside its project: not a lane, not another project, not through the queue
