@@ -43,6 +43,12 @@
 #     one is paused first). It gets a handoff file: the brief, the last report, the commits, the diff stat and the redacted tail of
 #     the old agent's transcript. The lane record keeps the history (old agent, new agent, when, why) and the helpers this run
 #     decided. After an account switch alone, `lane --resume <name>` (same agent, new login) is enough.
+#   lane --follow-up <name> <brief-file> <result-file> [branch]
+#     new work for a lane whose PR is merged or closed (or that opened none): what a review left over goes to the agent that has the
+#     context. Its worktree (made again when the merge removed it) moves to a new branch from origin's default branch (default:
+#     <old branch>-followup, made unique), its record to the new brief, report and task, without the old rounds, READY and holds; the
+#     old report stays as it is. The same session is resumed with the brief, or an idle live agent gets it typed. Refused while its PR
+#     is open, while it works, and with uncommitted changes
 #   lane --browser <repo-dir> <branch> claude:<role> <brief-file> <result-file> [base-branch]
 #     a Claude lane with a browser: chrome-devtools MCP from ~/lonca-local/mcp/chrome-devtools.json (Codex/omp: not needed now)
 #   agent: claude:<role>[:<model>[:<effort>]] (role: implementer|reviewer|verifier|security-auditor; model: e.g. sonnet, opus;
@@ -67,6 +73,7 @@ set -eu
 # Drop the calling agent's session variables: a lane is its own session (else Claude skips its transcript),
 # and an hc core started from here must not carry them (they include the caller's messaging token).
 for v in $(env | cut -d= -f1 | grep -E '^(CLAUDECODE|CLAUDE_[A-Z_]*|CODEX_COMPANION_[A-Z_]*|OMARCHY_AGENT_CLAUDE_HOME)$'); do unset "$v"; done
+[ "${1:-}" = --follow-up ] && { shift; exec python3 "$(dirname "$(realpath "$0")")/lane-pause" follow-up "$@"; }
 # Agents run with full permissions; ~/lonca/shims (docker, pkill, killall, pgrep, lonca guards) go first in PATH.
 export PATH="$HOME/lonca/shims:$HOME/lonca-local/shims:$PATH"   # Lonca's guards, then your own shims
 self=$(dirname "$(realpath "$0")")
@@ -115,7 +122,9 @@ if [ "${1:-}" = --resume ]; then
   # The message is the agent's first prompt, never typed into a box that may not take text yet (lonca#1557).
   if [ -n "$fix" ]; then msg="Your lead resumed you for a fix round. Read $fix and fix what it lists in this worktree. Then update your report at $result and send DONE as before."
   elif [ -n "$message" ]; then msg=$message
+  elif [ -n "$r_pending" ]; then msg=
   else msg="Your lead resumed you. Continue the lane; when you are done update your report at $result and send DONE as before."; fi
+  msg="$r_pending${r_pending:+${msg:+ }}$msg"   # the follow-up its agent has not been given yet comes first
 else
 newagent=
 [ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: lane [--read|--review] [--browser] [--slow <provider/model>] [--smol <provider/model>] <repo-dir> <branch|name> <agent> <brief-file> <result-file> [base-branch]   (lane --help)" >&2; exit 2; }
@@ -348,7 +357,7 @@ if [ $resume = 1 ] && [ -z "$r_session" ]; then   # no session to pick up: a new
   else
   echo "lane --resume: no session id for $name ($agent): starting a NEW session with the brief, the last report and the commits" >&2
   commits=$(git -C "$r_worktree" log --oneline "origin/$base..HEAD" 2>/dev/null | head -20 | cut -c1-100 | LC_ALL=C tr -c '[:print:]\n' '?' | tr '\n' ';')
-  prompt="$prompt This lane was paused and is resumed as a NEW session: your earlier session could not be picked up. Your earlier work is in this worktree; your last report is $result (read it). Commits on this branch so far: $commits Your lead's message: $msg"
+  prompt="$prompt This lane was paused and is resumed as a NEW session: your earlier session could not be picked up. Your earlier work is in this worktree; your last report is $r_report (read it). Commits on this branch so far: $commits Your lead's message: $msg"
   fi
   quoted=$(printf '%s' "$prompt" | sed "s/'/'\\\\''/g")
 fi
@@ -473,13 +482,13 @@ python3 "$(dirname "$(realpath "$0")")/lane-pause" live "$name" || exit 1   # a 
 # its own temp folder, so a cleanup inside it can't reach another lane's files (ai-cleanup removes it once idle);
 # Claude's and Codex's own settings may pin TMPDIR for their tools, so they get it through their override flags too
 if [ $resume = 1 ]; then ltmp=$r_temp; [ -d "$ltmp" ] || { echo "lane --resume: the temp folder $ltmp of $name is gone" >&2; exit 1; }   # the lane's own env file in it keeps what the lane appended
-else ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX")
-"$HOME/lonca/bin/lonca-project" --resource-shims "$ltmp/resource-shims" "$repo" || exit 1; fi
+else ltmp=$(mktemp -d "$TMPDIR/lane-$name.XXXXXXXX"); fi
 # The lane's own env: the project's [lane.env] first, then what the lane appends (later lines win). Sourced by the
 # launcher and again before each shell call: Claude through CLAUDE_ENV_FILE (hook below), omp through its command
 # prefix, other bash `-c` calls through BASH_ENV (unset there, so scripts they start keep per-command overrides).
 lenv="$ltmp/lane.env" benv="$ltmp/bash_env"
-if [ $resume = 0 ]; then
+if [ ! -e "$lenv" ]; then   # a new folder: of a new lane, or of a follow-up whose old one went with the merge
+"$HOME/lonca/bin/lonca-project" --resource-shims "$ltmp/resource-shims" "$repo" || exit 1
 printf '%s\n' "$lane_env" > "$lenv"
 # A review lane has a shell, so it can run git and gh: block pushes through the environment every git it starts reads
 # (GIT_CONFIG_*: no push to origin or the default remote, and a pre-push hook in the lane's temp folder that refuses every push,

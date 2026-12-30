@@ -102,6 +102,7 @@ lanes                            # every open lane: agent, state, card, report
 tell <lane> "<message>"          # write to a lane, also a closed one
 lane --close <lane> [reason]     # end it; uncommitted or unpushed work is kept
 lane --resume <lane> [fix-file]  # go on, with --agent <other-agent> on another one
+lane --follow-up <lane> <brief> <result>  # after the merge: new work on a new branch, same session
 ```
 
 More: [Lanes](docs/lanes.md).

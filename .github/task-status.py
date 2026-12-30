@@ -25,7 +25,11 @@ def fail(kind, code):
     print(json.dumps({"error": {"kind": kind, "message": kind}}), file=sys.stderr); sys.exit(code)
 def find(who):
     return next((t for t in terms if who in (t["name"], t["address"])), None) or fail("not_found", 3)
-if a[0] == "ls": print(json.dumps({"terminals": terms}))
+if a[0] == "ls":
+    print(json.dumps({"terminals": terms}))
+    if (hook := home / "hc.ls.hook").exists():   # what happens between two looks of merge-pr
+        import subprocess
+        args = json.loads(hook.read_text()); hook.unlink(); subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
 elif a[0] == "get": print(json.dumps(find(a[1])))
 elif a[0] == "send":
     if find(a[1])["status"] == "blocked": fail("blocked", 9)
@@ -38,6 +42,7 @@ elif a[0] == "send":
 elif a[0] in ("kill", "rm"):
     terms.remove(find(a[1])); file.write_text(json.dumps(terms))
 elif a[0] == "run":
+    if (home / "run.fails").exists(): fail("no_core", 1)
     opt = lambda k: a[a.index(k) + 1]
     terms.append({"name": opt("--name"), "address": "t%d" % (100 + len(terms)), "state": "live", "status": "working", "cwd": opt("--cwd"),
                   "labels": dict(a[i + 1].split("=", 1) for i, x in enumerate(a) if x == "--label"), "argv": a[a.index("--") + 1:],
@@ -711,6 +716,156 @@ record.write_text(json.dumps(lane.rec))
 (home / "sent").unlink()
 assert "not changed" in lane.done("finished").stderr and "DONE: finished" in (home / "sent").read_text()
 (home / "gh.odd").unlink()
+
+# `lane --follow-up`: new work for a lane whose PR is over, in the same session and worktree, on its own branch and PR
+def follow(lane, tag, brief="Do the leftover", *branch, ok=True, **more):
+    """Give the lane a new brief. When it is taken, `lane` stands for the new work."""
+    result = run_dir / f"{tag}.result.md"
+    (run_dir / f"{tag}.brief.md").write_text(brief + "\n")
+    r = run(L / "lane", "--follow-up", lane.name, run_dir / f"{tag}.brief.md", result, *branch, ok=ok, **more)
+    if ok:
+        moved(lane, result)
+    return r
+
+
+def moved(lane, result):
+    lane.old, lane.result = lane.result, result
+    lane.rec = json.loads(Path(lane.record()).read_bytes())
+    lane.tag = lane.rec["branch"]
+    lane.term = next((t for t in terms() if t["name"] == lane.name), None)
+    lane.state_file = Path(registry("print(r.lane_watch_path(json.load(open(sys.argv[1]))))", lane.record()))
+    assert not Path(f"{lane.old}.lane.json").exists()
+    assert registry("print([x['result'] for _, x in r.records(r.registered()) if x['name'] == sys.argv[1]])", lane.name) == str([str(result)])
+    assert registry("print(next(r.lane_worktree(x) for _, x in r.records(r.registered()) if x['name'] == sys.argv[1]))", lane.name) == "True"
+    assert git("-C", lane.rec["worktree"], "branch", "--show-current") == lane.tag
+
+
+def omp_session(lane, sid):
+    """The agent's own log of its session in the lane's worktree."""
+    log = home / f".omp/agent/sessions/{sid}/log.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps({"type": "session", "id": sid, "cwd": lane.rec["worktree"],
+                               "timestamp": datetime.now(timezone.utc).isoformat()}) + "\n")
+
+
+git("push", "-q", "origin", "main:trunk")   # the default branch need not be the lane's base
+first, second = add(), add("Leftover")
+lane = Lane("left", f"Task: {first}", base="trunk")
+omp_session(lane, "sid-left")
+lane.pr(50)
+lane.done("PR 50 opened")
+report, wt, old_temp, record = lane.result.read_text(), Path(lane.rec["worktree"]), Path(lane.rec["temp"]), Path(lane.record()).read_text()
+lane.goes("idle")
+assert "PR #50" in (r := follow(lane, "left2", ok=False)).stderr and "still open" in r.stderr and "after the merge" in r.stderr, r
+assert Path(lane.record()).read_text() == record and git("-C", wt, "branch", "--show-current") == "left"
+lane.merge(50)
+assert not wt.exists() and not old_temp.exists() and status(first) == "done"
+follow(lane, "left2", f"Task: {second}")
+assert (lane.tag, lane.rec["base"], lane.rec["brief"]) == ("left-followup", "main", str(run_dir / "left2.brief.md")), lane.rec
+assert lane.rec["worktree"] == str(wt) and git("-C", wt, "rev-parse", "HEAD") == git("rev-parse", "origin/main")
+assert lane.old.read_text() == report and status(first) == "done" and status(second) == "doing", (logged(first), logged(second))
+assert all((Path(lane.rec["temp"]) / f).exists() for f in ("lane.env", "bash_env"))
+line = " ".join(lane.term["argv"])
+assert "--resume='sid-left'" in line and lane.rec["brief"] in line and f"Your task(s): {second}." in line and "Your lead resumed you" not in line, line
+assert not {"paused", "pending", "round_at", "round_head", "round_items", "ready_head", "ready_held", "done_at"} & set(lane.state()), lane.state()
+# its lead closes "the merged lane": not while the follow-up has no report
+assert "wait for its DONE" in run(L / "lane", "--close", lane.name, ok=False).stderr and lane.term in terms()
+lane.pr(51)
+assert "check: OK" in lane.done("PR 51 opened").stdout and lane.old.read_text() == report
+assert status(second) == "review" and logged(first)[-1] == f"lane {lane.name}: done, PR 50 merged"
+lane.merge(51)
+assert status(second) == "done" and not wt.exists()
+# a second one, with no session to resume: a new session gets the brief and the last report; the free name counts the merged PR's
+for log in (home / ".omp").rglob("*.jsonl"):
+    log.unlink()
+lane.saves(session=None)
+follow(lane, "left3")
+line = " ".join(lane.term["argv"])
+assert lane.tag == "left-followup-2" and "--resume=" not in line and lane.rec["brief"] in line and f"your last report is {lane.old} (read it)" in line, line
+run(L / "lane", "--close", lane.name, "not needed")
+assert not wt.exists()
+
+# a live idle lane, merged by hand: typed, and nothing of the old work's rounds, READY and holds stays, also when lane-watch looks meanwhile
+third, fourth = add(), add()
+lane = Lane("live", f"Task: {third}")
+omp_session(lane, "sid-live")
+fix = home / "fix.md"
+fix.write_text("1. rename it\n")
+lane.pr(52, "MERGED")
+lane.done("PR 52 opened")
+report = lane.result.read_text()
+run(L / "tell", "--fix", lane.name, fix)
+lane.saves(ready_head="52:x", ready_held="52:x", nw_seen=["a", "b"], done=True, screen_told={"nw": "nw"})
+assert lane.state()["round_items"] == ["1. rename it"]
+wt = Path(lane.rec["worktree"])
+for why, more in (("working", {}), ("not a lane", {"LONCA_LANE": "shop-other"}), ("inside its own project", {"cwd": home})):
+    lane.goes("working" if why == "working" else "idle")
+    assert why in follow(lane, "live2", ok=False, **more).stderr
+(wt / "new.txt").write_text("x")
+assert "uncommitted changes" in follow(lane, "live2", ok=False).stderr
+(wt / "new.txt").unlink()
+(home / "gh.down").touch()
+assert "cannot tell whether one is open" in follow(lane, "live2", ok=False).stderr
+(home / "gh.down").unlink()
+assert "already exists" in follow(lane, "live2", "x", "main", ok=False).stderr
+r = run(L / "lane", "--follow-up", lane.name, run_dir / "live2.brief.md", lane.result, ok=False)
+assert "new result file" in r.stderr and lane.result.read_text() == report and lane.state()["round_items"]
+assert git("-C", wt, "branch", "--show-current") == "live"
+address = lane.term["address"]
+(run_dir / "live2.brief.md").write_text(f"Task: {fourth}\n")
+(home / "gh.hook.live").write_text(json.dumps([str(L / "lane"), "--follow-up", lane.name, str(run_dir / "live2.brief.md"), str(run_dir / "live2.result.md"), "own-name"]))
+watch()
+moved(lane, run_dir / "live2.result.md")
+assert lane.tag == "own-name" and lane.term["address"] == address and lane.rec["brief"] in (home / "sent").read_text().splitlines()[-1]
+assert set(lane.state()) <= {"follow_up_at", "pending", "session", "hold_at", "task_waiting"} and not lane.state()["pending"], lane.state()
+assert lane.state()["session"] == "sid-live" and status(third) == "done" and status(fourth) == "doing", (logged(third), logged(fourth))
+watch()
+assert "fix round" not in lane.done("nothing to change").stdout and lane.old.read_text() == report
+
+# a lane that opened no PR: its task is open again, with nobody on it
+fifth = add()
+lane = Lane("bare", f"Task: {fifth}")
+lane.goes("idle")
+follow(lane, "bare2")
+assert status(fifth) == "todo" and logged(fifth)[-1] == f"lane {lane.name}: todo, lane closed without a PR", logged(fifth)
+
+# the start fails: the lane is moved, and `lane --resume` still gives it the brief; its merge by hand was not seen before
+sixth = add()
+lane = Lane("late", f"Task: {sixth}")
+lane.pr(54, "MERGED")
+lane.stop()
+(home / "run.fails").touch()
+follow(lane, "late2", ok=False)
+(home / "run.fails").unlink()
+run(L / "lane", "--resume", lane.name)
+moved(lane, run_dir / "late2.result.md")
+assert lane.rec["brief"] in " ".join(lane.term["argv"]) and "pending" not in lane.state(), lane.term
+assert status(sixth) == "done", logged(sixth)
+
+# the follow-up starts while merge-pr still cleans up after the merge (a fast-forward: both branches at one commit): its worktree stays
+lane = Lane("quick", "x")
+omp_session(lane, "sid-quick")
+lane.pr(53)
+git("-C", lane.rec["worktree"], "push", "-q", "origin", "HEAD:main")
+lane.stop()
+(run_dir / "quick2.brief.md").write_text("x\n")
+(home / "hc.ls.hook").write_text(json.dumps([str(L / "lane"), "--follow-up", lane.name, str(run_dir / "quick2.brief.md"), str(run_dir / "quick2.result.md")]))
+said = lane.merge(53).stdout
+assert not (home / "hc.ls.hook").exists() and "a follow-up uses it" in said, said
+moved(lane, run_dir / "quick2.result.md")
+assert lane.term and Path(lane.rec["temp"]).is_dir() and git("branch", "--list", "quick-followup"), said
+
+# the merge removed the worktree but not the temp folder yet: `lane-close --merged` leaves the folder to a follow-up that made the worktree
+# again meanwhile
+lane = Lane("swift", "x")
+lane.stop()
+git("worktree", "remove", lane.rec["worktree"])
+run(sys.executable, "-c", f"""import os, runpy, sys
+sys.path.insert(0, {str(BIN)!r})
+import lonca_registry
+lonca_registry.lane_work = lambda *a, **k: os.makedirs(sys.argv[2], exist_ok=True) or []
+runpy.run_path({str(BIN / 'lane-close')!r}, run_name="__main__")""", "--merged", lane.rec["worktree"])
+assert Path(lane.rec["temp"]).is_dir()
 
 # nothing here stops a lane or a merge: an unknown task, another project's, a broken file; one line each
 five = add()

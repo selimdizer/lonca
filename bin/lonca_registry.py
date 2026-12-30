@@ -417,7 +417,7 @@ def state_lock(path, *, blocking=True):
 # What lane_key() and the removal of containers, worktrees and branches read. The record sits in the run folder, which its
 # lane writes to, so the registration keeps these values and they win over the record's.
 PINNED = ("lane_id", "earlier_runs", "name", "repo", "branch", "base", "worktree", "temp",
-          "worktree_id", "branch_created")
+          "worktree_id", "worktree_branch", "branch_created")
 
 
 def pins(rec):
@@ -818,8 +818,9 @@ def lane_worktree(rec):
     branch = rec["branch"]
     try:
         repo, wt = Path(rec["repo"]).resolve(), Path(rec["worktree"]).resolve(strict=True)
-        expected = branch_worktree(repo, branch)
-        legacy = expected.parent / branch.replace("/", "-")
+        named = rec.get("worktree_branch") or branch   # a follow-up keeps the folder that is named after the lane's first branch
+        expected = branch_worktree(repo, named)
+        legacy = expected.parent / named.replace("/", "-")
         if (not wt.is_relative_to(WORKTREE_ROOT) or wt not in (expected, legacy)
                 or not wt.is_dir() or identity(wt) != rec.get("worktree_id")):
             return False
