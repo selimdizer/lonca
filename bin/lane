@@ -278,9 +278,8 @@ case $agent in
             [ $browser = 1 ] && cmd="$cmd"' --mcp-config "$HOME/lonca-local/mcp/chrome-devtools.json"' ;;
   # codex: full permissions; its own rules don't apply in that mode, the shims below do
   # interactive (not exec) so the Herdr app shows its status; --no-daemon is required under hc
-  # --disable apps: the ChatGPT GitHub connector may act as a different GitHub account; lanes use gh
   codex:*)  m=${agent#codex:}; e=${m#*:}; [ "$e" = "$m" ] && e=xhigh; m=${m%%:*}   # codex:<model>[:<effort>], default xhigh (routing.md)
-            cmd="codex --no-daemon --dangerously-bypass-approvals-and-sandbox --disable apps -m $(sq "$m") -c model_reasoning_effort=$(sq "$e")"
+            cmd="codex --no-daemon --dangerously-bypass-approvals-and-sandbox -m $(sq "$m") -c model_reasoning_effort=$(sq "$e")"
             # An external worktree may not load the main checkout's personal MCP tables.
             for server in kanzo deja; do
               cmd="$cmd -c $(override "mcp_servers.$server.command" "$server") -c 'mcp_servers.$server.args=[\"mcp\"]'"
