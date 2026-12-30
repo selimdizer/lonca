@@ -282,14 +282,21 @@ while read -r wt; do
       continue
     }
   fi
+  # fd 9 holds the lane's lock until its temp folder is gone too: no `lane --follow-up` starts and no message resumes it in between.
+  # hc may start its core, which must not keep the lock (9>&-).
+  lane_lock=$(python3 "$L/lane-close" --lock-file "$wt") || { echo "$me: left $wt (could not find its lane's lock); ai-cleanup takes it later"; continue; }
+  if [ -n "$lane_lock" ]; then
+    mkdir -p "${lane_lock%/*}"
+    exec 9>>"$lane_lock"; lock 9 "lane" "$lane_lock" || { echo "$me: left $wt (its lane is busy); ai-cleanup takes it later"; continue; }
+  fi
   removal_safe "$wt" || continue
   # close its terminals first: those in the worktree or below it, not in a sibling whose name starts the same
-  hc ls --json 2>/dev/null | python3 -I -c 'import json,sys
+  hc ls --json 2>/dev/null 9>&- | python3 -I -c 'import json,sys
 for t in json.load(sys.stdin).get("terminals", []):
     c = t.get("cwd", "")
     if c == sys.argv[1] or c.startswith(sys.argv[1] + "/"): print(t["address"], "".join(ch if ch.isalnum() or ch in "-_." else "?" for ch in t.get("name") or t["address"]))' "$wt" | while read -r t n; do
     # hc types its own "exited (signal ...)" note into the lead for this kill: say here what it is
-    if hc kill "$t" >/dev/null 2>&1; then
+    if hc kill "$t" >/dev/null 2>&1 9>&-; then
       echo "$me: closed $n after PR #$pr merged (an 'exited' note from hc for it is expected, not a failure)"
       echo "$(timestamp) merge-pr closed terminal $t ($n) after merging $repo #$pr" >> "$LOG"
     else echo "$me: could not close terminal $t ($n) after PR #$pr merged"; fi
@@ -300,7 +307,7 @@ for t in json.load(sys.stdin).get("terminals", []):
   if git -C "$repo" worktree remove -- "$wt" 2>/dev/null; then git -C "$repo" update-ref -d "refs/heads/$branch" "$local_head" 2>/dev/null
     echo "$me: removed $wt"
     echo "$(timestamp) removed worktree $wt + branch $branch after merging $repo #$pr" >> "$LOG"
-    python3 "$L/lane-close" --merged "$wt" || echo "$me: could not clean up the lane of $wt; ai-cleanup takes it later"
+    python3 "$L/lane-close" --merged "$wt" 9>&- || echo "$me: could not clean up the lane of $wt; ai-cleanup takes it later"
   else echo "$me: left $wt (could not remove it); ai-cleanup takes it later"; fi
 done
 echo "$me: merged $nwo#$pr into $base ($method, tier $tier)"

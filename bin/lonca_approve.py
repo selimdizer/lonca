@@ -439,13 +439,13 @@ def outer_config(cwd):
     return hashlib.sha256("\0".join(mine).encode()).hexdigest()
 
 
-def save_launch(rec):
-    """Write what the lead started the lane with, outside the folders the lane writes to."""
+def save_launch(rec, first={}):
+    """Write what the lead started the lane with, outside the folders the lane writes to. `first`: the settings to keep from its first start."""
     ask = lambda *args: subprocess.run(["git", "-C", rec["worktree"], *args], capture_output=True, text=True).stdout.strip()
     save(launch_file(rec["name"]), {**{k: rec[k] for k in ("name", "worktree", "branch", "base", "repo", "project", "temp", "result", "agent")},
                                     "base_commit": ask("rev-parse", "--verify", "-q", f"origin/{rec['base']}^{{commit}}") or rec.get("start_head", ""),
                                     "origin": ask("config", "--get-all", "remote.origin.url").split("\n"),
-                                    "outer": outer_config(rec["worktree"])})
+                                    "outer": outer_config(rec["worktree"]), **first})
 
 
 def safe_git(lane, cwd):

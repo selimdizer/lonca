@@ -87,10 +87,12 @@ A review lane needs `lonca init` like a writer lane (it has a shell inside the p
 
 `lane --follow-up <name> <brief-file> <result-file> [branch]` gives a lane whose PR is merged or closed, or that opened none, new work: what a review left over goes to the agent that already knows the code.
 
-- The same worktree folder (made again when the merge removed it) goes to a new branch from origin's default branch: `[branch]`, or `<old branch>-followup`, `-followup-2`, ... Commits of the old branch that were never pushed stay on that local branch.
+- The same worktree folder (made again when the merge removed it) goes to a new branch from origin's default branch: `[branch]`, or `<old branch>-followup`, `-followup-2`, ... A name that ever had a PR is refused. Commits of the old branch that were never pushed stay on that local branch, and the command says how many.
 - The lane keeps its name and session. Its record names the new branch, brief, report and task, and none of the old fix rounds, READY notes and holds. The old record goes aside (`<old result>.superseded-*.json`), and the old report stays as it is.
 - The session is resumed with the brief as its first prompt, as `lane --resume` does; without a session to resume, a new one gets the brief and the last report. An idle agent that still runs gets the brief typed.
-- When the start fails, `lane --resume <name>` tries again with the same brief.
+- When the move fails, worktree, record and state go back to the old work. When only the agent's start fails, `lane --resume <name>` tries again with the same brief.
+- A follow-up given while `merge-pr` still cleans up the lane waits until that is done.
+- `lane --approve` keeps comparing with the origin URL and Git settings of the lane's first start.
 - Refused while the lane's PR is open, while GitHub does not answer, while the agent works, with uncommitted changes in the worktree, for a result file that exists, in a lane, and from outside the lane's project.
 - Until the follow-up has its report, `lane --close <name>` asks for a reason, so a close meant for the merged PR does not end the new work.
 
