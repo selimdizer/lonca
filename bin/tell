@@ -30,7 +30,7 @@ The text goes after `--`, so a message that starts with `-` is text, not a flag.
 Each delivery that ends (typed, queued, resumed or failed) adds one JSON line to ~/.local/state/lonca/tell.log: who, to whom, the target's
 status at the start, the seconds until the end and a flushed message's age in the queue, never its text. `tell --stats [days]` (default 7) sums it up.
 """
-import json, os, re, statistics, subprocess, sys, time, uuid
+import json, os, re, statistics, subprocess, sys, tempfile, time, uuid
 from collections import Counter
 from contextlib import nullcontext
 from datetime import datetime, timezone
@@ -56,10 +56,15 @@ def log_delivery(kind, sender, to, status, waited, outcome, queued_at=None):
         with state_lock(LOG, blocking=False) as mine:
             # shortcut: a line that another tell appends during this rewrite is lost, use a blocking lock when that skews the numbers
             if mine and LOG.is_file() and LOG.stat().st_size > LOG_MAX:
-                old, half = LOG.read_bytes(), LOG.with_suffix(".tmp")
-                half.touch(0o600)
-                half.write_bytes(old[old.index(b"\n", len(old) // 2) + 1:])
-                half.replace(LOG)
+                old = LOG.read_bytes()
+                fd, half = tempfile.mkstemp(prefix="tell.", suffix=".tmp", dir=LOG.parent)   # never follows a link or reuses a file
+                try:
+                    with open(fd, "wb") as f:
+                        f.write(old[old.index(b"\n", len(old) // 2) + 1:])
+                    os.replace(half, LOG)
+                except BaseException:
+                    os.unlink(half)
+                    raise
             # O_NONBLOCK: a FIFO in its place fails instead of waiting for a reader
             fd = os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
             with open(fd, "a") as f:
@@ -82,11 +87,17 @@ def stats(days):
         except (KeyError, TypeError, ValueError):   # a half-written line
             return 0
 
+    def complete(row):
+        """Has every field log_delivery() writes, in its type: the file can be edited by hand or come from another version."""
+        text = all(isinstance(row.get(k), str) for k in ("to", "kind", "outcome"))
+        maybe = all(k in row and isinstance(row[k], (str, type(None))) for k in ("from", "status_at_start"))
+        return text and maybe and all(isinstance(row.get(k), (int, float)) for k in ("waited_s", *(["queued_s"] if row["kind"] == "flush" else [])))
+
     def line(name, values):
         print(f"  {name:<12} {len(values):>5} {statistics.median(values):>9.1f} {max(values):>9.1f}")
 
     since = time.time() - days * 86400
-    rows = [row for row in lonca_inbox.entries(LOG) if logged_at(row) > max(since, 0)]
+    rows = [row for row in lonca_inbox.entries(LOG) if logged_at(row) > max(since, 0) and complete(row)]
     if not rows:
         return print(f"tell: no deliveries in the last {days:g} days in {LOG}")
     print(f"deliveries in the last {days:g} days: {len(rows)}")
@@ -237,17 +248,17 @@ def notify(text):
     here = os.path.dirname(os.path.realpath(__file__))
     r = subprocess.run([os.path.join(here, "leads"), "--json"], capture_output=True, text=True)
     try:
-        rows = [l["address"] for l in json.loads(r.stdout) if l.get("project") == "-"]
+        rows = [(l["address"], l.get("status")) for l in json.loads(r.stdout) if l.get("project") == "-"]
     except (ValueError, TypeError, KeyError):
         rows = []
     print(f"tell: {text}", file=sys.stderr)
     msg = framed("tell", f"tell: {text}")
     if len(rows) == 1:
-        status, start = status_of(hc_term(rows[0])[0]), time.monotonic()
-        r = send(rows[0], msg)[0]
-        log_delivery("send", "tell", rows[0], status, time.monotonic() - start, "typed" if r == OK else "queued")
+        [(to, status)], start = rows, time.monotonic()
+        r = send(to, msg)[0]
+        log_delivery("send", "tell", to, status, time.monotonic() - start, "typed" if r == OK else "queued")
         if r != OK:
-            queue(rows[0], msg, identity(rows[0]), "tell", notice=True)
+            queue(to, msg, identity(to), "tell", notice=True)
 
 
 def retire(f, why, m=None):
