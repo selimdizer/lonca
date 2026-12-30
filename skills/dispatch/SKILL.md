@@ -64,6 +64,7 @@ codex exec review -c "$DJ" --base <base>      # built-in diff review, run inside
 ```
 `DJ="mcp_servers.deja.env.DEJA_POLICY_FILE=\"$DEJA_POLICY_FILE\""`: Codex starts MCP servers with a minimal environment, so it gets the project's deja scope this way (every other CLI inherits `DEJA_POLICY_FILE` from you).
 Codex writers run as `codex:` lanes; with full permissions they commit their own lane branch, and the hard limits in AGENTS.md (merge, push to the default branch, force-push ...) are rules they follow, not enforced.
+`-s read-only` does not cover ChatGPT app connectors, and a reviewer started this way does not read `~/lonca/AGENTS.md` by itself: every Codex review brief says "GitHub writes only with `gh`; never use a connector or app tool".
 Read-only Codex can't run tools that write caches (`uvx`, `npm`): it falls back to `python -m pytest` etc. Test results come from the `verifier`; the Codex reviewer reads and reasons.
 
 omp's hard limits are enforced by the `lonca-guard` extension (`~/lonca/config/omp-guard`) and `~/.omp/agent/RULES.md`.
