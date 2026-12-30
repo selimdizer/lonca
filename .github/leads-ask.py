@@ -13,7 +13,7 @@ from lead_shell import lead_shell  # noqa: E402
 
 SRC = Path(__file__).resolve().parents[1] / "bin" / "leads"
 HC = """#!/usr/bin/env python3
-import json, os, sys
+import glob, json, os, sys, time
 a = sys.argv[1:]
 if a[0] == "ls":
     hide = set(os.environ.get("HIDE", "").split(","))
@@ -24,6 +24,13 @@ elif a[0] == "get":
     role = {"t1": "lead", "t2": "lead", "t3": "lead", "t4": "dev", "t5": "lead"}[a[1]]
     print(json.dumps({"labels": {"lonca.role": role}}))
 elif a[0] == "send":
+    if os.environ.get("TOGETHER"):   # answers only once that many sends run at the same time
+        open(os.environ["LOG"] + ".at." + a[1], "w").close()
+        end = time.monotonic() + 10
+        while len(glob.glob(os.environ["LOG"] + ".at.*")) < int(os.environ["TOGETHER"]):
+            if time.monotonic() > end:
+                sys.exit("sent alone")
+            time.sleep(0.02)
     if a[1] == "t3":
         sys.exit("gone")
     open(os.environ["LOG"], "a").write(json.dumps(a[1:]) + "\\n")
@@ -47,13 +54,15 @@ def main():
         def run(*args, me="t1", **extra):
             log.write_text("")
             p = subprocess.run([d / "bin" / "leads", *args], capture_output=True, text=True, env={**env, "HC_TERMINAL_ID": me, **extra})
-            return p, [json.loads(l) for l in log.read_text().splitlines()]
+            return p, sorted(json.loads(l) for l in log.read_text().splitlines())   # sends run at the same time: no order
 
         p, sent = run("--ask", "who touched X?")
-        assert p.returncode == 0 and [s[0] for s in sent] == ["t2", "t5"], (p, sent)   # not me (t1), not the dev (t4)
+        assert p.returncode == 0 and sorted(s[0] for s in sent) == ["t2", "t5"], (p, sent)   # not me (t1), not the dev (t4)
         assert sent[0][1].split("] ", 1)[1].startswith("QUESTION from the tebli lead") and "\n> who touched X?" in sent[0][1]
         assert 'Answer once with: ~/lonca/bin/tell t1 "ANSWER from ganbitera: ..."' in sent[0][1]
         assert "failed to send to dead lead t3: gone" in p.stdout and "no live lead for dead" not in p.stdout
+        p, sent = run("--ask", "q", "ganbitera", "solo", TOGETHER="2")               # at the same time, one line each
+        assert p.returncode == 0 and p.stdout.splitlines() == ["sent to ganbitera lead t2", "sent to solo lead t5"], p
         p, sent = run("--ask", "q", "ganbitera", "nope")
         assert p.returncode == 0 and "no live lead for nope" in p.stdout and len(sent) == 1, p.stdout
         p, sent = run("--ask", "q", "nope")

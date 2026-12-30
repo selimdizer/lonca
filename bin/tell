@@ -6,8 +6,7 @@ Never `hc send --force`: it types into a blocked program and answers its dialog.
 (status `blocked`: a permission prompt or question; hc exit code 9) is refused and types nothing. Only that case waits:
 tell retries for LONCA_TELL_WAIT seconds (default 120, every LONCA_TELL_STEP, default 5), then queues the message in
 ~/.cache/ai-runs/setup/tell-queue; lane-watch (every 10 min) retries delivery to the same identified terminal with `tell --flush`.
-A terminal that is merely `working` (a turn runs, no dialog) is waited for too, for LONCA_TELL_WORKING_WAIT seconds
-(default 60): the message is typed as soon as it is idle; after that it is sent as before (the agent queues it).
+A terminal that is merely `working` (a turn runs, no dialog) gets the message at once: the agent queues what is typed during a turn.
 `tell --fix <lane> <fix-file>`: sends the fix request and marks the lane's fix round once delivery is confirmed.
 A message to a lane whose terminal is closed (`lane --pause`, or closed after its DONE) resumes the lane with the message as its
 first prompt and prints `resumed lane <name>`; when the resume fails the send fails. Only the lead or the owner can do that, from
@@ -42,7 +41,6 @@ from lonca_registry import (STATE, caller_project, find_lane, framed, in_lane, l
                             read_state, records, registered, state_lock)
 
 WAIT, STEP = float(os.environ.get("LONCA_TELL_WAIT", 120)), float(os.environ.get("LONCA_TELL_STEP", 5))
-WORKING_WAIT = float(os.environ.get("LONCA_TELL_WORKING_WAIT", 60))
 STUCK, ORPHAN, KEEP = 86400, 3600, 30 * 86400   # blocked this long: give up; stale temp/claim; how long .undeliverable stays
 OK, BLOCKED, UNSURE, FAIL = "ok", "blocked", "unsure", "fail"
 LOG, LOG_MAX = STATE / "tell.log", 1_000_000
@@ -192,10 +190,6 @@ def identity_of(term, known):
 def status_of(term):
     st = term.get("status")
     return st.get("state") if isinstance(st, dict) else st
-
-
-def working(to):
-    return status_of(hc_term(to)[0]) == "working"
 
 
 def fix_request(name, fix):
@@ -399,11 +393,7 @@ def main():
     # An answer takes this lock too, so it comes after the question in the tasks' log, however fast it is.
     asking = lambda: delivery_lock(asker) if asker else nullcontext()
     who, end = identity(to), time.monotonic() + WAIT
-    busy_end = time.monotonic() + min(WORKING_WAIT, WAIT)   # a caller that does not wait (WAIT 0, lane-watch) does not wait here either
     while True:
-        if who and time.monotonic() < busy_end and working(to):   # idle soon: typing into a running turn is the worse delivery
-            time.sleep(STEP)
-            continue
         with asking():
             r, why, closed = deliver(to, text, rec, request, answer=answer)
             waited = time.monotonic() - start

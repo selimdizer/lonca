@@ -26,8 +26,6 @@ if a[0] == "get":
         print(json.dumps({"error": {"kind": "not_found", "message": "no terminal"}}), file=sys.stderr)
         sys.exit(3)
     term = {"address": a[1], "status": (home / "status").read_text().strip() if (home / "status").exists() else "idle", "pid": 7, "created_ms": int(ident), "labels": {"lonca.role": "machine"}, "foreground": {"cwd": "/", "pid": 100}}
-    if term["status"] == "working":
-        (home / "working-reads").open("a").write("get\\n")
     if (home / "nofields").exists() and a[1] == "t1":
         del term["created_ms"]
     print(json.dumps(term))
@@ -87,11 +85,12 @@ def timing(home, env, state, queued):
     [row] = logged("t1", "DONE: SECRETWORD")
     assert row.pop("waited_s") < 5 and row == line(status_at_start="idle", outcome="typed"), row
     status("working")
-    [row] = logged("t1", "DONE: SECRETWORD", LONCA_TELL_WAIT="5", LONCA_TELL_WORKING_WAIT="0.5")
-    assert 0.5 <= row["waited_s"] == round(row["waited_s"], 1) and {**row, "waited_s": 0} == line(status_at_start="working", waited_s=0, outcome="typed"), row
+    [row] = logged("t1", "DONE: SECRETWORD")
+    assert row.pop("waited_s") < 5 and row == line(status_at_start="working", outcome="typed"), row
     status("blocked"); state("blocked")
     [row] = logged("t1", "DONE: SECRETWORD", LONCA_TELL_WAIT="0.5")
-    assert row.pop("waited_s") >= 0.5 and row == line(status_at_start="blocked", outcome="queued"), row
+    waited = row.pop("waited_s")
+    assert 0.5 <= waited == round(waited, 1) and row == line(status_at_start="blocked", outcome="queued"), row
     assert logged("--flush") == [] and len(queued()) == 1   # still blocked: this delivery has not ended
     [item] = queued()
     item.write_text(json.dumps({**json.loads(item.read_text()), "at": time.time() - 600}))
@@ -295,26 +294,11 @@ def main():
             assert len([f for f in queued() if "DONE: k" in f.read_text()]) <= 1 and slow.returncode in (0, 1) and (slow.returncode or "queued" in slow.stdout)
             for f in queued():
                 f.unlink()
-        # a lead that is merely working is waited for: the message is typed once it is idle, not into the running turn (lonca#1557)
+        # a terminal that is merely working gets the message at once: only a blocked one makes the sender wait
         state("ok"); (home / "status").write_text("working"); (home / "typed").unlink(missing_ok=True)
-        with subprocess.Popen([BIN / "tell", "t1", "DONE: w"], env=dict(env, LONCA_TELL_WAIT="15", LONCA_TELL_WORKING_WAIT="15"),
-                              text=True, stdout=subprocess.PIPE) as waiter:
-            reads = home / "working-reads"
-            try:
-                deadline = time.monotonic() + 10
-                while not reads.exists() or reads.read_text().count("\n") < 3:
-                    assert waiter.poll() is None and time.monotonic() < deadline, "tell did not wait for the working lead"
-                    time.sleep(0.01)
-                assert typed() == [], typed()
-                (home / "status").write_text("idle")
-                assert waiter.wait(timeout=5) == 0 and typed() == ["DONE: w"], typed()
-            finally:
-                if waiter.poll() is None:
-                    waiter.kill()
-        # ... but only for LONCA_TELL_WORKING_WAIT: after that it is sent as before
-        (home / "status").write_text("working"); (home / "typed").unlink()
-        late = subprocess.run([BIN / "tell", "t1", "DONE: x"], env=dict(env, LONCA_TELL_WORKING_WAIT="0.3"), text=True, capture_output=True)
-        assert late.returncode == 0 and typed() == ["DONE: x"], (late, typed())
+        began = time.monotonic()
+        busy = subprocess.run([BIN / "tell", "t1", "DONE: w"], env=dict(env, LONCA_TELL_WAIT="15"), text=True, capture_output=True)
+        assert busy.returncode == 0 and typed() == ["DONE: w"] and time.monotonic() - began < 8, (busy, typed())
         (home / "status").unlink()
         # one notice per item: a "cannot be matched" item that gives up is not announced a second time
         old = queue / "1-2.json"
