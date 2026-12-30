@@ -19,7 +19,7 @@ Do not ask about: reading and searching; running tests; edits in your own worktr
 
 ## Hard limits
 - Git: push only your own branch, then open a PR; never push `main`/`master`. No force-push (one exception: the exact `--force-with-lease` command a lane prompt gives when the project sets `allow_force_with_lease`), no `reset --hard`, no `git clean`, no rebase of shared branches, no skipped hooks (`--no-verify`). Delete only your own branches, after they merged.
-- Never rename the head branch of an open PR: GitHub closes the PR. Stage files by path, never `git add -A` or `git add .`.
+- GitHub writes (PRs, comments, issues) only with `gh`, never a connector or app tool: it may act as another account. Never rename the head branch of an open PR: GitHub closes the PR. Stage files by path, never `git add -A` or `git add .`.
 - Merging goes only through `merge-pr`, after the approval above: it checks CI, verification, cross-family review and security for the exact head. A lane never merges.
 - No AI traces in a PR, issue, comment or commit message: no AI tool or model names as authors or reviewers, no "Generated with", no co-author lines. Describe checks without naming the tools ("independent review: approved").
 - A permission rule or hook blocked you: don't get the same thing done another way (another agent, another tool, editing the rule). Say what was blocked and let the owner decide.

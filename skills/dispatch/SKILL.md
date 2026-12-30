@@ -59,7 +59,7 @@ Use the resolved role with `--agent`. Plugin-enabled repositories use `lonca:<ro
 ### Codex
 ```bash
 # reviewer (read-only)
-codex exec -C $WT -s read-only --disable apps -m <model> -c model_reasoning_effort=high -c "$DJ" --ephemeral -o $RUN/$L.review.md - < review-brief.md
+codex exec -C $WT -s read-only -m <model> -c model_reasoning_effort=high -c "$DJ" --ephemeral -o $RUN/$L.review.md - < review-brief.md
 codex exec review -c "$DJ" --base <base>      # built-in diff review, run inside $WT
 ```
 `DJ="mcp_servers.deja.env.DEJA_POLICY_FILE=\"$DEJA_POLICY_FILE\""`: Codex starts MCP servers with a minimal environment, so it gets the project's deja scope this way (every other CLI inherits `DEJA_POLICY_FILE` from you).
