@@ -17,6 +17,8 @@ lonca tasks --projects                    # every registered project; --json: fo
 
 You can edit the files by hand: `status` in the header decides, and the next write moves the file to the right folder. Unknown header keys and the text stay as they are; a file that cannot be read is listed as `broken` with the reason. Writes are refused while Git would show the folder. Lanes can read the list, not change it, and a lane's worktree reaches the main checkout's files.
 
+What was left out on purpose and does not need you the same day, or that you put off, is kept here too, as tasks titled `Left out: …`: `lonca tasks "Left out:"` is the list your lead shows you before a release.
+
 ### Status by itself
 
 With `board = "files"`, a brief names its tasks as `Task: shop#45` (`Card:` works too), or `Part of: shop#45` when its PR does not finish the task. Lonca's commands then keep the status, and `kanzo-sync` skips the project:

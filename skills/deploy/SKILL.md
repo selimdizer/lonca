@@ -5,7 +5,7 @@ description: Rules for a deploy step (service, container or release) - write the
 
 # Deploy
 
-A deploy is irreversible until proven otherwise. The owner approves it (AGENTS.md: prod decisions are theirs); this skill is how you run it once approved.
+A deploy is irreversible until proven otherwise. The owner approves it (AGENTS.md: prod decisions are theirs); this skill is how you run it once approved. Before a release is put to them for approval, the lead shows them the open left-out list (`orchestrate` skill, section 6, item 8).
 
 ## 1. Rollback first
 Write the rollback command in the brief or report before the deploy, with the previous revision or version it returns to. No rollback command, no deploy.

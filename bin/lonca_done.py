@@ -64,6 +64,25 @@ def no_push(brief):
         return False
 
 
+LEFT_OUT = re.compile(r"(?:[-*]\s+)?(#*)[\s*_\d.)]*left out on purpose[*_]*\s*(?:[:.(—–-](.*))?", re.I)   # a heading or a label, not prose
+HEADING = re.compile(r"(?:(#+)\s|\*\*[^*]+\*\*:?$)")
+
+
+def left_out(text):
+    """Why the report does not say what was left out on purpose; None when it does ("none" says it)."""
+    lines = [line.strip() for line in text.splitlines()]
+    found = [(i, m) for i, m in enumerate(map(LEFT_OUT.fullmatch, lines)) if m]
+    if not found:
+        return 'the report has no "Left out on purpose" section: add one, a line each with what, who meets it, why and the cure, or "none"'
+    for i, match in found:
+        after = next(filter(None, lines[i + 1:]), "")
+        heading = HEADING.match(after)
+        deeper = heading and match[1] and len(heading[1] or "") > len(match[1])
+        if (match[2] or "").strip(" *_") or after and (not heading or deeper):
+            return None
+    return 'the "Left out on purpose" section is empty: write "none" when nothing was'
+
+
 def check(rec):
     """(failures, warnings) for the lane's current state; a failure is something the lead would otherwise find out later."""
     fails, warns = [], []
@@ -76,6 +95,8 @@ def check(rec):
     temp = rec.get("temp") or os.environ.get("TMPDIR", "")   # the lane's own TMPDIR is its record's temp folder
     if "\ufffd" in text:
         warns.append("the result is not valid UTF-8: scanned with replacement characters")
+    if unsaid := left_out(text):
+        fails.append(unsaid)
     ours = [p for p in (wt, temp, str(Path(rec["result"]).parent)) if p]
     words = text.replace("${TMPDIR}", temp).replace("$TMPDIR", temp)
     cited = [w.strip("`'\"()[]<>,;:.") for w in re.split(r"[\s`'\"()\[\]<>,;]+", words) if "://" not in w]   # a URL is not a file

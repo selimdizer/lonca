@@ -114,12 +114,17 @@ A project's own verify recipe (how to run its tests and branch CI, pinned tool v
 3. After PASS, by the PR's tier (`merge-tier <repo-dir> <pr>` once the PR is open): low = the `security-check` scanners only and one cheap cross-family review; medium = `security-check`; high = `security-check` with its deep review, and a `PERF:` line. The `security-auditor` subagent runs `security-check` (deep `differential-review` only for HIGH-risk diffs); the `verifier` runs `perf-check` at every tier: it reads the diff for slow patterns and measures only on a hot path. Findings go back to the lane like review findings.
 4. NEEDS_WORK → send the findings back to the same lane, with "root cause first, no workarounds". A finding that returns in a new form means the root cause was missed: stop patching, name the root cause and change the approach (a design choice goes to the owner). At most 2 fix rounds, then stop and report to the owner with findings and a recommendation.
 5. Codex lanes with full permissions commit their own branch; if one could not, commit and push it yourself after PASS + SHIP. The PR is opened with the `pr` skill.
-6. PR packet check before you report it: `gh pr view <n> --json body` must contain `Closes #N` or `Part of #N`, per-file changes, the commands run with their output, a **Not verified** section, the self-review record (each finding fixed or answered), and risk/rollback. Missing parts: fix the PR body first.
-7. Leftovers (a LOW or Info finding, a follow-up a check names) that this PR does not fix: write the task or card, set it to doing, not todo (Lonca's commands move it from there), and write its brief with the `Task:` line. As soon as the PR is merged give it to the same lane: `lane --follow-up <lane> <brief-file> <new-result-file>` (not `tell --fix`, that is a fix round of the old PR) continues its session on its own branch and PR. Close the lane only after the follow-up's DONE. Start a fresh lane, with the task, the PR and the old report in its brief, only when the old lane's context is nearly full: its own context meter says so (`hc read <lane>`), or it already did 2 fix rounds. A leftover waits only for a real reason (an open owner decision, files held by another open PR, no money or test access): set it to waiting and tell the owner the reason.
+6. PR packet check before you report it: `gh pr view <n> --json body` must contain `Closes #N` or `Part of #N`, per-file changes, the commands run with their output, a **Not verified** and a **Left out on purpose** section, the self-review record (each finding fixed or answered), and risk/rollback. Missing parts: fix the PR body first.
+7. Leftovers (a LOW, Info or non-blocking finding, a follow-up a check names) that this PR does not fix: write the task or card, set it to doing, not todo (Lonca's commands move it from there), and write its brief with the `Task:` line. As soon as the PR is merged give it to the same lane: `lane --follow-up <lane> <brief-file> <new-result-file>` (not `tell --fix`, that is a fix round of the old PR) continues its session on its own branch and PR. Close the lane only after the follow-up's DONE. Start a fresh lane, with the task, the PR and the old report in its brief, only when the old lane's context is nearly full: its own context meter says so (`hc read <lane>`), or it already did 2 fix rounds. A leftover waits only for a real reason (an open owner decision, files held by another open PR, no money or test access): set it to waiting and tell the owner the reason.
+8. "Left out on purpose" (every lane's and checker's report, and what you leave out yourself): give each line a place when you read the report; none stays only there. The first that fits:
+   - a user can see it wrong, lose something or wait for it → the owner, the same day, who decides: `lonca questions add` with your recommendation (fix now, later, or accept);
+   - it should simply be fixed → item 7;
+   - anything else, and what the owner answers "later" to → the project's one left-out list: a todo task or card titled `Left out: <what>` (`references/work-list.md`).
+   Before you ask the owner to approve a release, show them that whole list; they say per line: fix first, keep, or drop.
 
 For non-code work, skip the PR packet and CI-only checks; report what you verified.
 
-Done when a review round finds nothing new (or the owner has the open findings after 2 fix rounds), the PR's self-review record lists each finding fixed or answered, and the PR packet carries the required sections.
+Done when a review round finds nothing new (or the owner has the open findings after 2 fix rounds), the PR's self-review record lists each finding fixed or answered, the PR packet carries the required sections, and every left-out line has its place.
 
 ## 7. Report to the owner (their language)
 What started the turn decides where your words go:
@@ -132,9 +137,10 @@ A report has:
 - What was done, PR links, one line per lane with model used and verdicts (verify, review, SECURITY, PERF).
 - Decisions you need from the owner, each with your recommendation.
 - "Not verified" (in their language): everything not verified.
+- "Left out on purpose" (in their language): each line the owner decides (step 6, item 8) with its Q-id, and how many went on the left-out list; or "none".
 - Merge order for several ready PRs: **independent** (passes the checks and shares no file with another batch PR) merge back to back; **chained** (stacked, or sharing files or a contract such as an API shape or migration number) merge in order, then bring the next up to date and rerun its checks; **blocked** (red gate, open finding, conflict, or waiting on the owner) waits with the reason said.
 
-Done when the owner has the report with PR links, verdicts, decisions and Not verified, or the digest and the ledger hold it for their next message.
+Done when the owner has the report with PR links, verdicts, decisions, Not verified and Left out on purpose, or the digest and the ledger hold it for their next message.
 
 ## 8. Log
 Append one JSON line per lane to `~/lonca-local/model-log.jsonl`:

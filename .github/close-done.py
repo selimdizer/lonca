@@ -128,7 +128,7 @@ class Lane:
         self.id = run(BIN / "lane-record", self.name, self.wt, "t1", agent, "main", self.result, "", tag, root, root,
                       self.temp, "1", brief, SID, "0", "", "", "", "high").stdout.strip()
         self.state_file = Path(registry("print(r.lane_watch_path(json.load(open(sys.argv[1]))))", f"{self.result}.lane.json"))
-        self.result.write_text("done, HEAD " + run("git", "-C", self.wt, "rev-parse", "HEAD").stdout)
+        self.result.write_text("Left out on purpose: none\ndone, HEAD " + run("git", "-C", self.wt, "rev-parse", "HEAD").stdout)
         self.term = {"name": self.name, "address": f"t-{tag}", "state": "live", "status": status, "cwd": str(self.wt), "created_ms": 2,
                      "labels": {"lonca.run": str(self.temp)}, "argv": ["env", f"LONCA_LANE_ID={self.id}"], "foreground": {"pid": 999999997}}
         self.log = home / ".claude/projects" / re.sub("[^A-Za-z0-9]", "-", str(self.wt)) / f"{SID}.jsonl"
