@@ -717,27 +717,6 @@ record.write_text(json.dumps(lane.rec))
 assert "not changed" in lane.done("finished").stderr and "DONE: finished" in (home / "sent").read_text()
 (home / "gh.odd").unlink()
 
-# nothing here stops a lane or a merge: an unknown task, another project's, a broken file; one line each
-five = add()
-file_of(five).write_text("broken")
-lane = Lane("five", f"Tasks: shop#99, other#1 and {five}")
-said = [line for line in lane.start.stderr.splitlines() if "not changed" in line]
-assert len(said) == 3 and "no task shop#99" in said[0] and "no task other#1" in said[1] and "broken" in said[2], lane.start.stderr
-lane.pr(9)
-assert "not changed" in lane.merge(9).stderr
-file_of(five).unlink()
-
-# a lane that only reads moves nothing
-six = add()
-run(L / "lane", "--read", root, "look", "omp:example/small", run_dir / "one.brief.md", run_dir / "look.result.md")
-assert status(one) == "todo"
-
-# which references a brief names; `Part of:` wins, a sentence about a task is no reference
-brief = home / "brief.md"
-brief.write_text("Task: a.b#1, a.b#2 and a#3\nTask: a#4 is not used\n- Part of: a#3; a#5 (design)\nSubTask: a#6\nCard: a#1\n(Cards: a#7)\nTask: fix it\n")
-refs = lambda what: run(sys.executable, L / "lonca_task_status.py", what, brief).stdout.split()
-assert refs("task") == ["a.b#1", "a.b#2", "a#1", "a#7"] and refs("part-of") == ["a#3", "a#5"], (refs("task"), refs("part-of"))
-
 # `lane --follow-up`: new work for a lane whose PR is over, in the same session and worktree, on its own branch and PR
 def follow(lane, tag, brief="Do the leftover", *branch, ok=True, **more):
     """Give the lane a new brief. When it is taken, `lane` stands for the new work."""
@@ -887,6 +866,27 @@ import lonca_registry
 lonca_registry.lane_work = lambda *a, **k: os.makedirs(sys.argv[2], exist_ok=True) or []
 runpy.run_path({str(BIN / 'lane-close')!r}, run_name="__main__")""", "--merged", lane.rec["worktree"])
 assert Path(lane.rec["temp"]).is_dir()
+
+# nothing here stops a lane or a merge: an unknown task, another project's, a broken file; one line each
+five = add()
+file_of(five).write_text("broken")
+lane = Lane("five", f"Tasks: shop#99, other#1 and {five}")
+said = [line for line in lane.start.stderr.splitlines() if "not changed" in line]
+assert len(said) == 3 and "no task shop#99" in said[0] and "no task other#1" in said[1] and "broken" in said[2], lane.start.stderr
+lane.pr(9)
+assert "not changed" in lane.merge(9).stderr
+file_of(five).unlink()
+
+# a lane that only reads moves nothing
+six = add()
+run(L / "lane", "--read", root, "look", "omp:example/small", run_dir / "one.brief.md", run_dir / "look.result.md")
+assert status(one) == "todo"
+
+# which references a brief names; `Part of:` wins, a sentence about a task is no reference
+brief = home / "brief.md"
+brief.write_text("Task: a.b#1, a.b#2 and a#3\nTask: a#4 is not used\n- Part of: a#3; a#5 (design)\nSubTask: a#6\nCard: a#1\n(Cards: a#7)\nTask: fix it\n")
+refs = lambda what: run(sys.executable, L / "lonca_task_status.py", what, brief).stdout.split()
+assert refs("task") == ["a.b#1", "a.b#2", "a#1", "a#7"] and refs("part-of") == ["a#3", "a#5"], (refs("task"), refs("part-of"))
 
 # Kanzo is never asked about this project
 run(L / "kanzo-sync")
