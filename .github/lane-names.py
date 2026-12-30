@@ -239,7 +239,7 @@ assert f"get {NAME} --json" in (stub / "calls").read_text() and f"get {gid}" not
 fix2 = base / "fix2.md"
 fix2.write_text("1. x\n")
 (stub / "calls").write_text("")
-env = {**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_STEP": "0", "LONCA_TELL_WORKING_WAIT": "0"}
+env = {**os.environ, "LONCA_TELL_WAIT": "0", "LONCA_TELL_STEP": "0"}
 subprocess.run([BIN / "tell", "--fix", gid, str(fix2)], capture_output=True, text=True, cwd=proj2, env=env)
 calls = (stub / "calls").read_text()
 assert NAME in calls and gid not in calls, calls

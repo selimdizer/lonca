@@ -15,14 +15,21 @@ from lead_shell import lead_shell  # noqa: E402
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 HC = """#!/usr/bin/env python3
-import json, os, sys
+import glob, json, os, sys, time
 a = sys.argv[1:]
 if a[0] == "ls":
     print(json.dumps({"terminals": [{"address": x, "state": "live", "agent": "claude-code", "cwd": os.environ["W"] + "/" + p}
                                     for x, p in (("t1", "tebli"), ("t2", "ganbitera"), ("t3", "dhl"), ("t4", "tebli"), ("t9", ".."))]}))
 elif a[0] == "get":
-    print(json.dumps({"labels": {"lonca.role": "dev" if a[1] == "t4" else "lead"}}))
+    print(json.dumps({"labels": {"lonca.role": "dev" if a[1] == "t4" else "lead"}, "status": "working"}))
 elif a[0] == "send":
+    if os.environ.get("TOGETHER"):   # answers only once that many sends run at the same time
+        open(os.environ["LOG"] + ".at." + a[1], "w").close()
+        end = time.monotonic() + 10
+        while len(glob.glob(os.environ["LOG"] + ".at.*")) < int(os.environ["TOGETHER"]):
+            if time.monotonic() > end:
+                sys.exit("sent alone")
+            time.sleep(0.02)
     open(os.environ["LOG"], "a").write(json.dumps(a[1:]) + "\\n")
 """
 
@@ -116,6 +123,11 @@ def main():
         assert "act" in ids("dhl")
         p, sent = run("--done", "act")
         assert not sent                                  # the end of an acted notice is not typed again
+        # three working leads are typed to at the same time, one line each
+        p, sent = run("--notice", "stop now", "--affects", "machine", "--act", "--id", "all", me="t9", TOGETHER="3")
+        assert p.returncode == 0 and sorted(s[0] for s in sent) == ["t1", "t2", "t3"], (p, sent)
+        assert [l for l in p.stdout.splitlines() if l.startswith("typed")] == ["typed to dhl lead t3", "typed to ganbitera lead t2", "typed to tebli lead t1"], p
+        run("--done", "all", me="t9")
         # an act notice for a project without a live lead: recorded, nothing typed
         p, sent = run("--notice", "x", "--affects", "idle", "--act", "--id", "noone")
         assert p.returncode == 0 and not sent and "no live lead" in p.stdout

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """tell <terminal> <text>: the one way a lane or checker messages its lead (or any terminal). tell --flush: deliver the queue. tell --list: show it.
+tell --stats [days]: how long deliveries took.
 
 Never `hc send --force`: it types into a blocked program and answers its dialog. A plain `hc send` to a blocked terminal
 (status `blocked`: a permission prompt or question; hc exit code 9) is refused and types nothing. Only that case waits:
 tell retries for LONCA_TELL_WAIT seconds (default 120, every LONCA_TELL_STEP, default 5), then queues the message in
 ~/.cache/ai-runs/setup/tell-queue; lane-watch (every 10 min) retries delivery to the same identified terminal with `tell --flush`.
-A terminal that is merely `working` (a turn runs, no dialog) is waited for too, for LONCA_TELL_WORKING_WAIT seconds
-(default 60): the message is typed as soon as it is idle; after that it is sent as before (the agent queues it).
+A terminal that is merely `working` (a turn runs, no dialog) gets the message at once: the agent queues what is typed during a turn.
 `tell --fix <lane> <fix-file>`: sends the fix request and marks the lane's fix round once delivery is confirmed.
 A message to a lane whose terminal is closed (`lane --pause`, or closed after its DONE) resumes the lane with the message as its
 first prompt and prints `resumed lane <name>`; when the resume fails the send fails. Only the lead or the owner can do that, from
@@ -27,19 +27,81 @@ lead, whatever label it carries; a lane is always typed to.
 With `board = "files"` a lane's QUESTION, BLOCKED or blocked DONE to its lead sets its tasks to waiting once it is delivered or queued,
 and a message of the lead or the owner to that lane moves them on.
 The text goes after `--`, so a message that starts with `-` is text, not a flag.
+Each delivery that ends (typed, queued, resumed or failed) adds one JSON line to ~/.local/state/lonca/tell.log: who, to whom, the target's
+status at the start, the seconds until the end and a flushed message's age in the queue, never its text. `tell --stats [days]` (default 7) sums it up.
 """
-import json, os, re, subprocess, sys, time, uuid
+import json, os, re, statistics, subprocess, sys, time, uuid
+from collections import Counter
 from contextlib import nullcontext
+from datetime import datetime, timezone
 from pathlib import Path
 import lonca_inbox, lonca_task_status
 from lonca_closing import QUEUE, delivery_lock, done_delivered, lane_of, resume, resume_refused, resuming, sent_done, stopped, update
-from lonca_registry import (caller_project, find_lane, framed, in_lane, live_address, hc_call, hc_term, lane_id, lane_watch_path, own_lane, printable,
-                            read_state, records, registered)
+from lonca_registry import (STATE, caller_project, find_lane, framed, in_lane, live_address, hc_call, hc_term, lane_id, lane_watch_path, own_lane, printable,
+                            read_state, records, registered, state_lock)
 
 WAIT, STEP = float(os.environ.get("LONCA_TELL_WAIT", 120)), float(os.environ.get("LONCA_TELL_STEP", 5))
-WORKING_WAIT = float(os.environ.get("LONCA_TELL_WORKING_WAIT", 60))
 STUCK, ORPHAN, KEEP = 86400, 3600, 30 * 86400   # blocked this long: give up; stale temp/claim; how long .undeliverable stays
 OK, BLOCKED, UNSURE, FAIL = "ok", "blocked", "unsure", "fail"
+LOG, LOG_MAX = STATE / "tell.log", 1_000_000
+
+
+def log_delivery(kind, sender, to, status, waited, outcome, queued_at=None):
+    """One line in LOG. It never waits, and an error here never reaches the sender: the message matters, its timing does not."""
+    try:
+        row = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "from": sender, "to": to, "kind": kind,
+               "status_at_start": status, "waited_s": round(waited, 1), "outcome": outcome}
+        if kind == "flush":
+            row["queued_s"] = round(time.time() - queued_at, 1)
+        with state_lock(LOG, blocking=False) as mine:
+            # shortcut: a line that another tell appends during this rewrite is lost, use a blocking lock when that skews the numbers
+            if mine and LOG.is_file() and LOG.stat().st_size > LOG_MAX:
+                old, half = LOG.read_bytes(), LOG.with_suffix(".tmp")
+                half.touch(0o600)
+                half.write_bytes(old[old.index(b"\n", len(old) // 2) + 1:])
+                half.replace(LOG)
+            # O_NONBLOCK: a FIFO in its place fails instead of waiting for a reader
+            fd = os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            with open(fd, "a") as f:
+                f.write(json.dumps(row) + "\n")
+    except Exception:
+        pass
+
+
+def outcome(r, why, closed):
+    """The log's word for deliver()'s answer. A failed resume's reason quotes `lane`'s output, which can hold the message: not logged."""
+    if r == OK:
+        return "resumed" if closed else "typed"
+    return f"failed:{'resume' if closed else why or 'blocked'}"
+
+
+def stats(days):
+    def logged_at(row):
+        try:
+            return datetime.fromisoformat(row["ts"]).timestamp()
+        except (KeyError, TypeError, ValueError):   # a half-written line
+            return 0
+
+    def line(name, values):
+        print(f"  {name:<12} {len(values):>5} {statistics.median(values):>9.1f} {max(values):>9.1f}")
+
+    since = time.time() - days * 86400
+    rows = [row for row in lonca_inbox.entries(LOG) if logged_at(row) > max(since, 0)]
+    if not rows:
+        return print(f"tell: no deliveries in the last {days:g} days in {LOG}")
+    print(f"deliveries in the last {days:g} days: {len(rows)}")
+    for name, n in Counter(row["outcome"] for row in rows).most_common():
+        print(f"  {printable(name)}  {n}")
+    sent, flushed = [row for row in rows if row["kind"] != "flush"], [row["queued_s"] for row in rows if row["kind"] == "flush"]
+    print("seconds waited, by the target's status at the start, without flushes (count, median, max)")
+    for status in sorted({row["status_at_start"] or "unknown" for row in sent}):
+        line(printable(status), [row["waited_s"] for row in sent if (row["status_at_start"] or "unknown") == status])
+    if flushed:
+        print("seconds in the queue (count, median, max)")
+        line("flushed", flushed)
+    print("slowest (ts, from, to, seconds waited, outcome)")
+    for row in sorted(rows, key=lambda row: -row["waited_s"])[:5]:
+        print(printable(f"  {row['ts']}  {row['from'] or '?'}  {row['to']}  {row['waited_s']}  {row['outcome']}"))
 
 
 def send(to, text):
@@ -67,29 +129,29 @@ def move_tasks(change, *args):
 
 
 def deliver(to, text, rec=None, request=None, refused=None, answer=False):
-    """send(), for a lane (rec) under its delivery lock: a closed one is resumed with the message, a live one is held open.
+    """send() and whether the lane was closed; for a lane (rec) under its delivery lock: a closed one is resumed with the message, a live one is held open.
     `refused`: resume_refused() of the sender of a queued message; None: this process is the sender. answer: the lead or the
     owner sent it, so what the lane's tasks waited for is there."""
     if rec is None:
-        return send(to, text)
+        return *send(to, text), False
     with delivery_lock(rec):
         if stopped(rec):
             if why := resume_refused(rec) if refused is None else refused:
-                return FAIL, why
+                return FAIL, why, True
             fix = (request or {}).get("fix")
             why = resume(rec, text, fix)
             if why:
-                return FAIL, why
+                return FAIL, why, True
             if fix:
                 request.clear()   # `lane --resume` marked the round
-            return OK, ""
+            return OK, "", True
         if resuming(rec):
-            return BLOCKED, ""
+            return BLOCKED, "", False
         update(rec, hold_at=time.time())
         r, why = send(live_address(rec)[0] or to, text)
         if r == OK and answer:
             move_tasks(lonca_task_status.answered, rec)
-        return r, why
+        return r, why, False
 
 
 def from_lead(rec, term_id):
@@ -115,17 +177,19 @@ def delivered(to, request):
 
 def identity(to):
     """[foreground pid, created_ms] of the terminal now; [] when it does not exist; None when hc cannot say."""
-    term, known = hc_term(to)
+    return identity_of(*hc_term(to))
+
+
+def identity_of(term, known):
     if not known:
         return None
     me = [(term.get("foreground") or {}).get("pid"), term.get("created_ms")] if term else []
     return None if None in me else me   # a field hc did not give is unknown, never a match
 
 
-def working(to):
-    term, known = hc_term(to)
+def status_of(term):
     st = term.get("status")
-    return known and (st.get("state") if isinstance(st, dict) else st) == "working"
+    return st.get("state") if isinstance(st, dict) else st
 
 
 def fix_request(name, fix):
@@ -158,11 +222,11 @@ def mark_fix_round(to, request):
     return subprocess.run([os.path.join(here, "lane-done"), "--round", result, fix]).returncode
 
 
-def queue(to, text, who, unsure=False, notice=False, request=None, rec=None, answer=False):
+def queue(to, text, who, sender, unsure=False, notice=False, request=None, rec=None, answer=False):
     QUEUE.mkdir(parents=True, exist_ok=True)
     tmp = QUEUE / f".{uuid.uuid4().hex}.tmp"
     lane = {"lane": rec["temp"], "refused": resume_refused(rec), "answer": answer} if rec else {}   # judged here: the flush runs as lane-watch
-    tmp.write_text(json.dumps({"to": to, "text": text, "who": who, "unsure": unsure, "notice": notice, "at": time.time(),
+    tmp.write_text(json.dumps({"to": to, "text": text, "who": who, "from": sender, "unsure": unsure, "notice": notice, "at": time.time(),
                                "request": request, **lane}))
     tmp.rename(QUEUE / f"{time.time_ns()}-{os.getpid()}.json")   # name order = send order
 
@@ -178,8 +242,12 @@ def notify(text):
         rows = []
     print(f"tell: {text}", file=sys.stderr)
     msg = framed("tell", f"tell: {text}")
-    if len(rows) == 1 and send(rows[0], msg)[0] != OK:
-        queue(rows[0], msg, identity(rows[0]), notice=True)
+    if len(rows) == 1:
+        status, start = status_of(hc_term(rows[0])[0]), time.monotonic()
+        r = send(rows[0], msg)[0]
+        log_delivery("send", "tell", rows[0], status, time.monotonic() - start, "typed" if r == OK else "queued")
+        if r != OK:
+            queue(rows[0], msg, identity(rows[0]), "tell", notice=True)
 
 
 def retire(f, why, m=None):
@@ -211,6 +279,7 @@ def flush():
 
 
 def flush_one(f, now):
+    start = time.monotonic()
     age = now - f.stat().st_mtime
     if f.suffix == ".tmp" and age > ORPHAN:
         f.unlink(); print(f"tell: removed stale {f.name}", file=sys.stderr)
@@ -231,6 +300,7 @@ def flush_one(f, now):
         except (OSError, ValueError, KeyError, TypeError):
             dead = claim.with_suffix(".undeliverable"); claim.rename(dead)
             return notify(f"unreadable queued message, kept at {dead}")
+        ended = lambda how, status=None: log_delivery("flush", m.get("from"), to, status, time.monotonic() - start, how, m.get("at"))
         rec = next((r for _, r in records(registered()) if r["temp"] == m["lane"]), None) if m.get("lane") else None
         same_lane = rec is not None and bool(live_address(rec)[0] or stopped(rec))   # its record identifies it, also closed or resumed since
         who = m.get("who")   # recorded at queue time: [] no such terminal, None hc could not say, else its identity
@@ -239,22 +309,28 @@ def flush_one(f, now):
                 m["noticed"] = True; claim.write_text(json.dumps(m))
                 notify(f"a queued message for {to} cannot be matched to its terminal; waiting in {f}")
             if now - m.get("at", now) > STUCK:
+                ended("failed:target unknown")
                 return retire(claim, "its terminal could not be identified", m)
             return claim.rename(f)
         if who == [] and not same_lane:   # no such terminal when it was queued: nothing to send to
+            ended("failed:no target when queued")
             return retire(claim, "it could not be matched to its terminal: none existed when it was queued", m)
-        now_is = identity(to)
+        term, known = hc_term(to)
+        now_is, status = identity_of(term, known), status_of(term)
         if now_is is None:   # hc cannot say who is there: not now
             return claim.rename(f)
         if now_is != who and not same_lane:   # gone ([]) or another terminal under that name
+            ended("failed:target gone or replaced", status)
             return retire(claim, "the terminal it was for is gone or replaced", m)
-        r, why = deliver(to, ("[repeat?] " if m.get("unsure") else "") + text, rec, m.get("request"),
-                         m.get("refused", "the queued message does not say who may resume the lane"), m.get("answer", False))
+        r, why, closed = deliver(to, ("[repeat?] " if m.get("unsure") else "") + text, rec, m.get("request"),
+                                 m.get("refused", "the queued message does not say who may resume the lane"), m.get("answer", False))
         if r == OK:
             claim.unlink()
+            ended(outcome(r, why, closed), status)
             if delivered(to, m.get("request")):
                 notify(f"a fix request reached {to}, but its round could not be marked")
         elif r == FAIL or (r == BLOCKED and now - m.get("at", now) > STUCK):
+            ended(outcome(r, why, closed), status)
             retire(claim, why or f"still blocked after {STUCK // 3600} h", m)
         else:   # still blocked, or hc silent (it may have typed): back in the queue
             if r == UNSURE:
@@ -268,8 +344,17 @@ def main():
         return flush()
     if sys.argv[1:] == ["--list"]:
         return listing()
+    if sys.argv[1:2] == ["--stats"]:
+        try:
+            days = float(sys.argv[2]) if sys.argv[2:] else 7
+        except ValueError:
+            days = 0
+        if len(sys.argv) > 3 or not days > 0:
+            sys.exit("usage: tell --stats [days]")
+        return stats(days)
+    start, kind = time.monotonic(), "fix" if sys.argv[1:2] == ["--fix"] else "send"
     if len(sys.argv) < 3:
-        sys.exit("usage: tell <terminal> <text> | tell --fix <lane> <fix-file> | tell --flush | tell --list")
+        sys.exit("usage: tell <terminal> <text> | tell --fix <lane> <fix-file> | tell --flush | tell --list | tell --stats [days]")
     request = rec = None
     if sys.argv[1] == "--fix":
         if len(sys.argv) != 4:
@@ -280,8 +365,9 @@ def main():
         sys.argv[1:] = [target, text]
     # Outside a lane's scope anyone can set these: they name a lane, a terminal or lane-watch, never the owner, and cannot end the sender line early.
     lane, term_id = (None if v is None else re.sub(r"[^\w.~-]", "?", v) for v in (own_lane(), os.environ.get("HC_TERMINAL_ID", "")))
-    sender = (f"lane {lane or '?'} via tell" if lane is not None else "lane-watch" if os.environ.get("LONCA_TELL_AS") == "lane-watch"
-              else f"terminal {term_id or '?'} via tell")
+    me, sender = ((lane or "?", f"lane {lane or '?'} via tell") if lane is not None
+                  else ("lane-watch", "lane-watch") if os.environ.get("LONCA_TELL_AS") == "lane-watch"
+                  else (term_id or "?", f"terminal {term_id or '?'} via tell"))
     to, plain = sys.argv[1], " ".join(sys.argv[2:])
     text, (term, known) = framed(sender, plain), hc_term(to)
     if inbox := lonca_inbox.inbox_file(term):
@@ -291,6 +377,7 @@ def main():
     try:
         rec = rec or lane_of(to, term, known)
     except ValueError as e:
+        log_delivery(kind, me, to, status_of(term), time.monotonic() - start, "failed:several lanes fit")
         sys.exit(f"tell: not delivered to {to}: {e}")
     asker = asked = None   # the lane whose tasks wait once its lead has, or will get, this question
     if lane and (own := next((r for _, r in records(registered()) if lane_id(r) and lane_id(r) == own_lane(name="LONCA_LANE_ID")), None)):
@@ -306,13 +393,10 @@ def main():
     # An answer takes this lock too, so it comes after the question in the tasks' log, however fast it is.
     asking = lambda: delivery_lock(asker) if asker else nullcontext()
     who, end = identity(to), time.monotonic() + WAIT
-    busy_end = time.monotonic() + min(WORKING_WAIT, WAIT)   # a caller that does not wait (WAIT 0, lane-watch) does not wait here either
     while True:
-        if who and time.monotonic() < busy_end and working(to):   # idle soon: typing into a running turn is the worse delivery
-            time.sleep(STEP)
-            continue
         with asking():
-            r, why = deliver(to, text, rec, request, answer=answer)
+            r, why, closed = deliver(to, text, rec, request, answer=answer)
+            waited = time.monotonic() - start
             if r == OK and asker:
                 move_tasks(lonca_task_status.waiting, asker, asked)
         if r == BLOCKED and who and time.monotonic() < end:   # only a known terminal is waited for: a name could be anyone's later
@@ -320,15 +404,18 @@ def main():
             if identity(to) == who:   # only the same, identified terminal is tried again; anything else is queued for flush to judge
                 continue
         break
+    unqueued = os.environ.get("LONCA_TELL_QUEUE") == "0"
+    log_delivery("resume" if closed else kind, me, to, status_of(term), waited,
+                 "queued" if r in (BLOCKED, UNSURE) and not unqueued else outcome(r, why, closed))
     if r == FAIL:
         sys.exit(f"tell: not delivered to {to}: {why}")
-    if r != OK and os.environ.get("LONCA_TELL_QUEUE") == "0":
+    if r != OK and unqueued:
         if inbox and r == UNSURE:   # no queue keeps the mark: the caller's next try of the same text gets it from here
             lonca_inbox.unsure(inbox, plain)
         sys.exit(f"tell: not delivered to {to}: {why or 'it is blocked'}; not queued")
     if r != OK:
         with asking():
-            queue(to, text, who, unsure=r == UNSURE, request=request, rec=rec, answer=answer)
+            queue(to, text, who, me, unsure=r == UNSURE, request=request, rec=rec, answer=answer)
             if asker:
                 move_tasks(lonca_task_status.waiting, asker, asked)
         print(f"tell: {to} is blocked or silent; queued for retry to the original terminal")
