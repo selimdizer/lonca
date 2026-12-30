@@ -3,6 +3,7 @@
 import json
 import re
 import os
+import resource
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ if a[0] == "ls":   # one session outside every project: the owner's setup sessio
     print(json.dumps({"terminals": [{"address": "s1", "state": "live", "agent": "claude-code", "cwd": "/"}]}))
     sys.exit(0)
 if a[0] == "get":
+    (home / "gets").open("a").write(a[1] + "\\n")
     if (home / "absent").exists() and a[1] == "t1":
         print(json.dumps({"error": {"kind": "not_found", "message": "no terminal"}}), file=sys.stderr)
         sys.exit(3)
@@ -100,9 +102,12 @@ def timing(home, env, state, queued):
     state("blocked")
     [row] = logged("t1", "DONE: SECRETWORD", code=1, LONCA_TELL_QUEUE="0")
     assert row["outcome"] == "failed:blocked" and not queued(), row
-    tell("t1", "DONE: SECRETWORD"); state("gone")
-    lost = [row for row in logged("--flush") if row["to"] == "t1"]   # the notice to the setup session has a line of its own
-    assert [(row["kind"], row["outcome"]) for row in lost] == [("flush", "failed:gone")], lost
+    tell("t1", "DONE: SECRETWORD"); state("gone"); (home / "state.s1").write_text("ok"); (home / "gets").unlink()
+    lost, notice = logged("--flush")   # the notice to the setup session has a line of its own
+    assert (lost["to"], lost["kind"], lost["outcome"]) == ("t1", "flush", "failed:gone"), lost
+    assert (notice["to"], notice["status_at_start"], notice["outcome"]) == ("s1", "idle", "typed"), notice
+    assert (home / "gets").read_text().split().count("s1") == 1, "only `leads` asks hc for the setup session, the log does not"
+    (home / "state.s1").unlink()
     for f in queued() + queued(".undeliverable"):
         f.unlink()
     state("needs_target")
@@ -118,9 +123,18 @@ def timing(home, env, state, queued):
         log.rmdir() if log.is_dir() else log.unlink()
     # over 1 MB the newest half stays, in whole lines
     row = {"ts": "2026-01-01T00:00:00+00:00", "from": "t9", "to": "t1", "kind": "send", "status_at_start": "idle", "waited_s": 0.1, "outcome": "typed"}
-    log.write_text("".join(json.dumps({**row, "n": n}) + "\n" for n in range(9000)))
+    full = "".join(json.dumps({**row, "n": n}) + "\n" for n in range(9000))
+    log.write_text(full)
     assert log.stat().st_size > 1_000_000
+    other, planted = home / "other", log.with_suffix(".tmp")   # a link where the rewrite could put its copy
+    other.write_text("keep"); planted.symlink_to(other)
+    names = set(os.listdir(log.parent))
+    small = lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (100_000, 100_000))   # the rewrite fails halfway
+    failed = subprocess.run([BIN / "tell", "t1", "DONE: z"], env=env, text=True, capture_output=True, preexec_fn=small)
+    assert failed.returncode == 0 and not failed.stderr and log.read_text() == full and set(os.listdir(log.parent)) == names, (failed, os.listdir(log.parent))
     assert tell("t1", "DONE: z").returncode == 0
+    assert other.read_text() == "keep" and not log.is_symlink() and log.stat().st_mode & 0o777 == 0o600 and set(os.listdir(log.parent)) == names
+    planted.unlink()
     kept = [json.loads(l) for l in log.read_text().splitlines()]
     assert 4000 < len(kept) < 5000 and [r["n"] for r in kept[:-1]] == list(range(9001 - len(kept), 9000)) and "n" not in kept[-1], (len(kept), kept[:1], kept[-2:])
     # --stats
@@ -130,6 +144,9 @@ def timing(home, env, state, queued):
              (120.5, "blocked", "queued"), (0.2, None, "failed:not_found"))]
     rows += [dict(row, ts=ago(1), kind="flush", status_at_start="working", waited_s=0.0, queued_s=q) for q in (100.0, 500.0, 300.0)]
     rows += [dict(row, ts=ago(20), waited_s=999.0)]
+    good = dict(row, ts=ago(1))
+    rows += [{k: v for k, v in good.items() if k != gone} for gone in good]   # rows `tell` did not write like this are left out
+    rows += [dict(good, status_at_start={"state": "x"}), dict(good, outcome=["typed"]), dict(good, waited_s="1"), dict(good, kind="flush")]
     log.write_text("".join(json.dumps(r) + "\n" for r in rows) + "{half a li")
     words = lambda *a: [l.split() for l in tell("--stats", *a).stdout.splitlines()]
     out = words()
