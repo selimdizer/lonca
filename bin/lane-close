@@ -13,6 +13,7 @@ containers and temp folder of the lanes that ran there.
 """
 import json, os, subprocess, sys, time
 from pathlib import Path
+from lonca_closing import delivery_file
 from lonca_plugins import forget as forget_plugins
 from lonca_registry import (find_lane, save, read_state, state_lock, registered, records, remove_lane_containers,
                             lane_work, in_lane, stop_lane_canvas, stop_lane_containers, stop_lane_terminal, clear_paused, release_temp, remove_pushed_worktree,
@@ -20,7 +21,7 @@ from lonca_registry import (find_lane, save, read_state, state_lock, registered,
                             remove_check_copies, path_busy, busy_reason, legacy_lane_resources, lane_watch_path, read_worktree)
 
 merged = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--merged" else None
-if len(sys.argv) < 2 or sys.argv[1].startswith("-") and not merged and sys.argv[1:] != ["--free"]:
+if len(sys.argv) < 2 or sys.argv[1].startswith("-") and not merged and sys.argv[1:] != ["--free"] and not (len(sys.argv) == 3 and sys.argv[1] == "--lock-file"):
     sys.exit("usage: lane --close <name> [reason]")
 name, reason = sys.argv[1], " ".join(sys.argv[2:]) or "closed by the lead"
 WAIT = float(os.environ.get("LONCA_CLOSE_WAIT", 20))   # seconds a stop may take to land (`hc kill` and the scope are async)
@@ -63,6 +64,10 @@ if sys.argv[1:] == ["--free"]:   # merge-pr: the worktree path on stdin (not in 
     # one scan per worktree without /proc (an lsof call may take its 30 s); with /proc the killed terminals get WAIT seconds to exit
     reason = busy_reason(wt) if not Path("/proc").is_dir() else (None if wait(lambda: not path_busy(wt)) else busy_reason(wt))
     sys.exit(print(reason, file=sys.stderr) or 1 if reason else 0)
+
+if sys.argv[1] == "--lock-file":   # merge-pr: the lock of the lane that works in this worktree
+    rec = next((r for _, r in records(registered()) if os.path.realpath(r["worktree"]) == sys.argv[2] and r.get("base") != "-"), None)
+    sys.exit(print(delivery_file(rec)) if rec else 0)
 
 caller = project_of(os.getcwd())
 if merged:

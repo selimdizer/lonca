@@ -2,6 +2,7 @@
 """With `board = "files"` Lonca's own commands move a lane's tasks (real lane, merge-pr and lane-watch; stub hc and gh, disposable HOME)."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -748,6 +749,20 @@ def omp_session(lane, sid):
                                "timestamp": datetime.now(timezone.utc).isoformat()}) + "\n")
 
 
+def follow_fails_late(lane):
+    """A follow-up whose record cannot be written (its file name is too long) leaves everything as it was."""
+    def seen():
+        kept = [Path(lane.record()), home / f".local/state/lonca/approve/{lane.name}.json", *map(Path, registry(
+            "print('\\n'.join(str(f) for d in ('temp', 'lane') for f in (r.STATE / 'activity' / r.key(sys.argv[1]) / d).iterdir()))", root).splitlines())]
+        wt = lane.rec["worktree"]
+        state = {k: v for k, v in lane.state().items() if not k.startswith("task_")}   # its merged PR settles the old task all the same
+        return ({f: f.read_text() if f.exists() else None for f in kept}, state, git("branch", "--format=%(refname) %(objectname)"), sorted(run_dir.glob("*.json")),
+                Path(wt).exists() and (git("-C", wt, "branch", "--show-current"), os.stat(wt).st_ino, (Path(wt) / ".lonca-lane-owner.json").read_text()))
+    before = seen()
+    r = follow(lane, "l" * 240, ok=False)
+    assert "nothing changed" in r.stderr and seen() == before, (r.stderr, before, seen())
+
+
 git("push", "-q", "origin", "main:trunk")   # the default branch need not be the lane's base
 first, second = add(), add("Leftover")
 lane = Lane("left", f"Task: {first}", base="trunk")
@@ -760,7 +775,8 @@ assert "PR #50" in (r := follow(lane, "left2", ok=False)).stderr and "still open
 assert Path(lane.record()).read_text() == record and git("-C", wt, "branch", "--show-current") == "left"
 lane.merge(50)
 assert not wt.exists() and not old_temp.exists() and status(first) == "done"
-follow(lane, "left2", f"Task: {second}")
+follow_fails_late(lane)
+assert "not on origin" not in follow(lane, "left2", f"Task: {second}").stdout
 assert (lane.tag, lane.rec["base"], lane.rec["brief"]) == ("left-followup", "main", str(run_dir / "left2.brief.md")), lane.rec
 assert lane.rec["worktree"] == str(wt) and git("-C", wt, "rev-parse", "HEAD") == git("rev-parse", "origin/main")
 assert lane.old.read_text() == report and status(first) == "done" and status(second) == "doing", (logged(first), logged(second))
@@ -808,14 +824,29 @@ assert "uncommitted changes" in follow(lane, "live2", ok=False).stderr
 assert "cannot tell whether one is open" in follow(lane, "live2", ok=False).stderr
 (home / "gh.down").unlink()
 assert "already exists" in follow(lane, "live2", "x", "main", ok=False).stderr
+git("switch", "-q", "-c", "side")
+git("switch", "-q", "main")
+assert "no valid branch name" in follow(lane, "live2", "x", "@{-1}", ok=False).stderr   # git reads it as "side"
+prs = json.loads((home / "prs.json").read_text())
+(home / "prs.json").write_text(json.dumps([*prs, {**prs[-1], "number": 49, "headRefName": "used", "url": "https://github.com/own/shop/pull/49"}]))
+assert "had PR #49" in follow(lane, "live2", "x", "used", ok=False).stderr
+follow_fails_late(lane)
 r = run(L / "lane", "--follow-up", lane.name, run_dir / "live2.brief.md", lane.result, ok=False)
 assert "new result file" in r.stderr and lane.result.read_text() == report and lane.state()["round_items"]
 assert git("-C", wt, "branch", "--show-current") == "live"
 address = lane.term["address"]
 (run_dir / "live2.brief.md").write_text(f"Task: {fourth}\n")
 (home / "gh.hook.live").write_text(json.dumps([str(L / "lane"), "--follow-up", lane.name, str(run_dir / "live2.brief.md"), str(run_dir / "live2.result.md"), "own-name"]))
+# the lane could change these since its start: `lane --approve` still compares with the first ones, as after `lane --resume`
+launch = lambda: json.loads((home / f".local/state/lonca/approve/{lane.name}.json").read_text())
+first_launch = launch()
+git("remote", "set-url", "origin", f"{home}//origin.git")
+(home / ".gitconfig").write_text("[alias]\n\tx = status\n")
 watch()
+(home / ".gitconfig").unlink()
+git("remote", "set-url", "origin", home / "origin.git")
 moved(lane, run_dir / "live2.result.md")
+assert launch() == {**first_launch, "branch": "own-name", "result": str(lane.result), "base_commit": git("rev-parse", "origin/main")}, (first_launch, launch())
 assert lane.tag == "own-name" and lane.term["address"] == address and lane.rec["brief"] in (home / "sent").read_text().splitlines()[-1]
 assert set(lane.state()) <= {"follow_up_at", "pending", "session", "hold_at", "task_waiting"} and not lane.state()["pending"], lane.state()
 assert lane.state()["session"] == "sid-live" and status(third) == "done" and status(fourth) == "doing", (logged(third), logged(fourth))
@@ -825,8 +856,9 @@ assert "fix round" not in lane.done("nothing to change").stdout and lane.old.rea
 # a lane that opened no PR: its task is open again, with nobody on it
 fifth = add()
 lane = Lane("bare", f"Task: {fifth}")
+git("-C", lane.rec["worktree"], "commit", "-q", "--allow-empty", "-m", "never pushed")
 lane.goes("idle")
-follow(lane, "bare2")
+assert "branch bare keeps 1 commit(s) that are not on origin" in follow(lane, "bare2").stdout
 assert status(fifth) == "todo" and logged(fifth)[-1] == f"lane {lane.name}: todo, lane closed without a PR", logged(fifth)
 
 # the start fails: the lane is moved, and `lane --resume` still gives it the brief; its merge by hand was not seen before
@@ -842,16 +874,46 @@ moved(lane, run_dir / "late2.result.md")
 assert lane.rec["brief"] in " ".join(lane.term["argv"]) and "pending" not in lane.state(), lane.term
 assert status(sixth) == "done", logged(sixth)
 
-# the follow-up starts while merge-pr still cleans up after the merge (a fast-forward: both branches at one commit): its worktree stays
+# a follow-up cannot start while merge-pr stops the lane's terminals and removes its worktree and temp folder: it waits for the lane's lock
+lane = Lane("calm", "x")
+lane.pr(55)
+lane.goes("idle")
+probe = [sys.executable, "-c", f"""import sys
+sys.path.insert(0, {str(BIN)!r})
+import lonca_registry as r
+from lonca_closing import delivery_file
+rec = r.read_state(r.Path({lane.record()!r}))
+with r.state_lock(delivery_file(rec), blocking=False) as free:
+    open({str(home / "held")!r}, "a").write(sys.argv[1] + (" free\\n" if free else " held\\n"))"""]
+(home / "hc.ls.hook").write_text(json.dumps([*probe, "terminals"]))
+(L / "lane-close").unlink()
+(L / "lane-close").write_text(f"""import subprocess, sys
+if sys.argv[1] != "--lock-file":
+    subprocess.run([*{probe!r}, sys.argv[1]], check=True, stdin=subprocess.DEVNULL)
+sys.exit(subprocess.run([sys.executable, {str(BIN / "lane-close")!r}, *sys.argv[1:]]).returncode)
+""")
+said = lane.merge(55).stdout
+(L / "lane-close").unlink()
+(L / "lane-close").symlink_to(BIN / "lane-close")
+assert (home / "held").read_text().split("\n") == ["terminals held", "--free held", "--merged held", ""], ((home / "held").read_text(), said)
+assert not Path(lane.rec["worktree"]).exists() and not Path(lane.rec["temp"]).exists(), said
+follow(lane, "calm2")
+assert lane.term and lane.tag == "calm-followup"
+
+# the follow-up starts just before merge-pr takes that lock (a fast-forward: both branches at one commit): its worktree stays
 lane = Lane("quick", "x")
 omp_session(lane, "sid-quick")
 lane.pr(53)
 git("-C", lane.rec["worktree"], "push", "-q", "origin", "HEAD:main")
 lane.stop()
 (run_dir / "quick2.brief.md").write_text("x\n")
-(home / "hc.ls.hook").write_text(json.dumps([str(L / "lane"), "--follow-up", lane.name, str(run_dir / "quick2.brief.md"), str(run_dir / "quick2.result.md")]))
+(stubs / "git").write_text(f"""#!/bin/sh
+case " $* " in *" ls-remote "*) rm "$0"; {L}/lane --follow-up {lane.name} {run_dir}/quick2.brief.md {run_dir}/quick2.result.md >/dev/null ;; esac
+exec {shutil.which("git", path="/usr/local/bin:/usr/bin:/bin")} "$@"
+""")
+(stubs / "git").chmod(0o755)
 said = lane.merge(53).stdout
-assert not (home / "hc.ls.hook").exists() and "a follow-up uses it" in said, said
+assert not (stubs / "git").exists() and "a follow-up uses it" in said, said
 moved(lane, run_dir / "quick2.result.md")
 assert lane.term and Path(lane.rec["temp"]).is_dir() and git("branch", "--list", "quick-followup"), said
 

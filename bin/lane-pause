@@ -27,7 +27,7 @@ resumed agent runs; keep it paused; refuse a second lane on a paused lane's bran
 and after the mark), and only an idle agent is stopped, by the pid and terminal that second look saw (the residual is the few
 tens of milliseconds between that look and `hc kill`; `tell` queues what is sent to a blocked lane and resumes a paused one); a paused mark with a live agent (a crashed pause) is finished or taken back.
 """
-import contextlib, datetime, itertools, json, os, re, secrets, shlex, subprocess, sys, tempfile, time
+import contextlib, datetime, itertools, json, os, re, secrets, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 import lonca_agent, lonca_secrets, lonca_stuck, lonca_task_status
 from lonca_approve import save_launch
@@ -485,31 +485,42 @@ def prs_of(repo, branch):
 
 
 def new_branch(rec, wanted):
-    """`wanted`, or the lane's branch with -followup, -followup-2, ...: a name no branch has and, for one we choose, no PR ever had."""
+    """`wanted`, or the lane's branch with -followup, -followup-2, ...: a name no branch has and no PR ever had (cleanup would take its
+    merged PR for the follow-up's)."""
     repo = rec["repo"]
     def exists(name):
         return any(subprocess.run(["git", "-C", repo, "show-ref", "-q", "--verify", ref + name]).returncode == 0 for ref in ("refs/heads/", "refs/remotes/origin/"))
     if wanted:
-        if subprocess.run(["git", "check-ref-format", "--branch", wanted], capture_output=True).returncode:
+        # git prints the name it would use: another one for @{-1}, none for an invalid name
+        if subprocess.run(["git", "-C", repo, "check-ref-format", "--branch", wanted], capture_output=True, text=True).stdout != wanted + "\n":
             sys.exit(f"{FOLLOW}: {wanted} is no valid branch name")
         if exists(wanted):
             sys.exit(f"{FOLLOW}: branch {wanted} already exists: a follow-up starts a new one")
+        if prs := prs_of(repo, wanted):
+            sys.exit(f"{FOLLOW}: branch {wanted} already had PR #{prs[0]['number']}: give a name no PR used")
         return wanted
     stem = re.sub(r"-followup(-\d+)?$", "", rec["branch"]) + "-followup"
     return next(name for n in itertools.count(1) if not exists(name := stem + (f"-{n}" if n > 1 else "")) and not prs_of(repo, name))
 
 
-def switch_worktree(rec, branch, base):
-    """The lane's worktree on the new branch, at the path its session was started in; made again when the merge removed it."""
+def switch_worktree(rec, branch, base, undo):
+    """The lane's worktree on the new branch, at the path its session was started in; made again when the merge removed it.
+    `undo` (an ExitStack) gets the way back."""
     repo, wt = rec["repo"], rec["worktree"]
+    git = lambda *args: subprocess.run(["git", "-C", repo, *args], capture_output=True)
     if os.path.lexists(wt):
         ask("git", "-C", wt, "switch", "-q", "--no-track", "-c", branch, f"origin/{base}")
+        undo.callback(git, "branch", "-q", "-D", branch)
+        undo.callback(own_worktree, rec)
+        undo.callback(git, "-C", wt, "switch", "-q", rec["branch"])
         return
     if not Path(os.path.realpath(wt)).is_relative_to(WORKTREE_ROOT):
         sys.exit(f"{FOLLOW}: worktree destination is outside {WORKTREE_ROOT} ({wt})")
-    subprocess.run(["git", "-C", repo, "worktree", "remove", "--", wt], capture_output=True)   # Git may still list the missing folder
+    git("worktree", "remove", "--", wt)   # Git may still list the missing folder
     Path(wt).parent.mkdir(parents=True, exist_ok=True)
     ask("git", "-C", repo, "-c", "gc.worktreePruneExpire=never", "worktree", "add", "-q", "--no-track", "-b", branch, wt, f"origin/{base}")
+    undo.callback(git, "branch", "-q", "-D", branch)
+    undo.callback(git, "worktree", "remove", "--", wt)
 
 
 def follow_up(name, brief, result, branch=""):
@@ -554,45 +565,62 @@ def follow_up(name, brief, result, branch=""):
             card = subprocess.run([os.path.join(BIN, "kanzo-sync"), "cards", brief], capture_output=True, text=True).stdout.strip()
             part_of = ""
         sessions_now = discover(rec, state)
-        switch_worktree(rec, branch, base)
-        # The old work ends here: nobody looks at its PRs and tasks through this record again.
-        if state.get("task_settled") is not True:
-            lonca_task_status.follow(rec, prs)
-            if not lonca_task_status.had_pr(rec, prs):
-                lonca_task_status.closed_without_pr(rec)
-        temp = Path(rec["temp"])
-        if not address and temp not in resources(project, "temp"):   # it went with the merge; `lane --resume` fills the new one
-            folder = ask(os.path.join(BIN, "lonca-config"), "tmpdir", DEFAULT_TMPDIR)
-            os.makedirs(folder, exist_ok=True)
-            temp = Path(tempfile.mkdtemp(prefix=f"lane-{name}.", dir=os.path.realpath(folder)))
-            remember(project, "temp", temp)
-        old, old_file = rec, Path(rec["result"] + ".lane.json")
         os.makedirs(os.path.dirname(result), exist_ok=True)
-        rec = {**old, "lane_id": lane_id(old) or secrets.token_hex(16), "lead": os.environ.get("HC_TERMINAL_ID") or old.get("lead", ""),
-               "branch": branch, "branch_created": True, "base": base, "brief": brief, "result": result, "card": card, "part_of": part_of,
-               "temp": str(temp), "started": time.time(), "start_head": ask("git", "-C", old["worktree"], "rev-parse", "HEAD"),
-               "worktree_branch": old.get("worktree_branch") or old["branch"], "last_report": old["result"], "run_id": identity(Path(result).parent)}
-        rec["worktree_id"] = own_worktree(rec)
-        text = (f"Your lead has follow-up work for you, because you know this code. Your work on branch {old['branch']} is over: leave its PR and its report "
-                f"{old['result']} as they are. Read the brief at {brief} and do it in this worktree, which is now on the new branch {branch} from origin/{base}: "
-                f"own commits, own PR.{f' Your task(s): {card} {part_of}'.rstrip() + '.' if card or part_of else ''} Write your report to {result} and send DONE with "
-                f"~/lonca/bin/lane-done {shlex.quote(result)} '<outcome>'.{f' Your lead is hc terminal ' + rec['lead'] + '.' if rec['lead'] else ''}")
-        path, now = state_path(rec), time.time()
-        with state_lock(path):   # nothing of the old work's state stays: rounds, holds, READY, its DONE, its PR
-            save(path, {"follow_up_at": now, "pending": text, "session": sessions_now[0] if sessions_now else None,
-                        **({} if address else {"paused": True, "paused_at": now})})
-        new_file = Path(result + ".lane.json")
-        save(new_file, rec)
-        remember(project, "lane", new_file)
-        save_launch(rec)
-        with state_lock(old_file):
-            os.replace(old_file, f"{old['result']}.superseded-{int(now)}-{rec['lane_id'][:8]}.json")
-        forget_resource(project, "lane", old_file)
+        old, old_file, new_file, launch = rec, Path(rec["result"] + ".lane.json"), Path(result + ".lane.json"), read_state(launch_file(name))
+        try:
+            with contextlib.ExitStack() as undo:   # worktree, state and record move together: a step that fails takes back the ones before it
+                temp = Path(old["temp"])
+                if not address and temp not in resources(project, "temp"):   # it went with the merge; `lane --resume` fills the new one
+                    folder = ask(os.path.join(BIN, "lonca-config"), "tmpdir", DEFAULT_TMPDIR)
+                    os.makedirs(folder, exist_ok=True)
+                    temp = Path(tempfile.mkdtemp(prefix=f"lane-{name}.", dir=os.path.realpath(folder)))
+                    undo.callback(shutil.rmtree, temp, ignore_errors=True)
+                    undo.callback(forget_resource, project, "temp", temp)
+                    remember(project, "temp", temp)
+                switch_worktree(old, branch, base, undo)
+                rec = {**old, "lane_id": lane_id(old) or secrets.token_hex(16), "lead": os.environ.get("HC_TERMINAL_ID") or old.get("lead", ""),
+                       "branch": branch, "branch_created": True, "base": base, "brief": brief, "result": result, "card": card, "part_of": part_of,
+                       "temp": str(temp), "started": time.time(), "start_head": ask("git", "-C", old["worktree"], "rev-parse", "HEAD"),
+                       "worktree_branch": old.get("worktree_branch") or old["branch"], "last_report": old["result"], "run_id": identity(Path(result).parent)}
+                rec["worktree_id"] = own_worktree(rec)
+                text = (f"Your lead has follow-up work for you, because you know this code. Your work on branch {old['branch']} is over: leave its PR and its report "
+                        f"{old['result']} as they are. Read the brief at {brief} and do it in this worktree, which is now on the new branch {branch} from origin/{base}: "
+                        f"own commits, own PR.{f' Your task(s): {card} {part_of}'.rstrip() + '.' if card or part_of else ''} Write your report to {result} and send DONE with "
+                        f"~/lonca/bin/lane-done {shlex.quote(result)} '<outcome>'.{f' Your lead is hc terminal ' + rec['lead'] + '.' if rec['lead'] else ''}")
+                # The old work ends here: nobody looks at its PRs and tasks through this record again.
+                if state.get("task_settled") is not True:
+                    lonca_task_status.follow(old, prs)
+                    if not lonca_task_status.had_pr(old, prs):
+                        lonca_task_status.closed_without_pr(old)
+                path, now = state_path(rec), time.time()
+                with state_lock(path):   # nothing of the old work's state stays: rounds, holds, READY, its DONE, its PR
+                    before = read_state(path)
+                    undo.callback(lambda: save(path, before) if before else path.unlink(missing_ok=True))
+                    save(path, {"follow_up_at": now, "pending": text, "session": sessions_now[0] if sessions_now else None,
+                                **({} if address else {"paused": True, "paused_at": now})})
+                undo.callback(lambda: save(launch_file(name), launch) if launch else launch_file(name).unlink(missing_ok=True))
+                # as after `lane --resume`, `lane --approve` compares with the settings from before the agent's first run: it could change them since
+                save_launch(rec, {k: launch[k] for k in ("origin", "outer") if k in launch})
+                undo.callback(new_file.unlink, missing_ok=True)
+                save(new_file, rec)
+                undo.callback(forget_resource, project, "lane", new_file)
+                remember(project, "lane", new_file)
+                aside = f"{old['result']}.superseded-{int(now)}-{rec['lane_id'][:8]}.json"
+                with state_lock(old_file):
+                    os.replace(old_file, aside)
+                undo.callback(os.replace, aside, old_file)
+                forget_resource(project, "lane", old_file)
+                undo.pop_all()
+        except OSError as e:
+            sys.exit(f"{FOLLOW}: {type(e).__name__}: {e.strerror}: nothing changed, {name} is still on {old['branch']}")
         if state_path(old) != path:
             forget_resource(project, "watch", old["temp"])
         retire_duplicates(str(project), new=new_file)
     lonca_task_status.started(rec)
     print(f"{FOLLOW}: {name} moves to {branch} from origin/{base} in {rec['worktree']} -> {result}", flush=True)
+    ahead = subprocess.run(["git", "-C", rec["repo"], "rev-list", "--count", f"refs/heads/{old['branch']}", "--not", "--remotes=origin"], capture_output=True, text=True).stdout.strip()
+    if ahead not in ("", "0"):   # "": the branch went with the merge
+        print(f"{FOLLOW}: branch {old['branch']} keeps {ahead} commit(s) that are not on origin; no lane looks after it now", flush=True)
     if not address:
         os.execv(os.path.join(BIN, "lane"), ["lane", "--resume", rec["lane_id"]])
     if card and not files_board(rec["project"]):

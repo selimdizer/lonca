@@ -21,10 +21,15 @@ def outside_env():
     return {k: v for k, v in os.environ.items() if k not in SESSION_ENV and not k.startswith(("CLAUDE_", "CODEX_COMPANION_"))}
 
 
-def delivery_lock(rec):
-    """Held while a message is delivered to a lane and while an idle lane is stopped, so neither happens inside the other."""
+def delivery_file(rec):
     path = lane_watch_path(rec)
-    return state_lock(path.with_name(path.stem + "-delivery.json"))
+    return path.with_name(path.stem + "-delivery.lock")
+
+
+def delivery_lock(rec):
+    """Held while a message is delivered to a lane, while an idle lane is stopped, while it gets follow-up work and while merge-pr
+    removes its worktree, so none of these happens inside another."""
+    return state_lock(delivery_file(rec))
 
 
 def update(rec, **fields):
