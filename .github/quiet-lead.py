@@ -209,9 +209,11 @@ def ready_rounds(home):
         if str(cmd[0]).endswith("tell"):
             sent.append(cmd[2])
             return types.SimpleNamespace(returncode=delivers[0])
-        return types.SimpleNamespace(returncode=0)   # merge-pr --dry-run passes
+        return types.SimpleNamespace(returncode=int(bool(refusal[0])), stdout="", stderr=refusal[0])   # merge-pr --dry-run
+    refusal = [""]
+    import lonca_done
     scope = {"__file__": str(BIN / "lane-watch"), "os": os, "subprocess": types.SimpleNamespace(run=run), "shlex": shlex, "DRY": False, "HERE": str(BIN), "print": lambda *a: None,
-             "log": lambda lines: None, "lead_of": lambda rec: "t1", "time": time, "lane_prs": lambda *a: [pr], "open_prs": lambda prs: prs, "gh_pr": lambda *a: pr,
+             "lonca_done": lonca_done, "log": lambda lines: None, "lead_of": lambda rec: "t1", "time": time, "lane_prs": lambda *a: [pr], "open_prs": lambda prs: prs, "gh_pr": lambda *a: pr,
              "hc_term": lambda n: ({"state": "live", "status": lead_is[0]}, True)}
     exec(src[src.index("ROUND_HOLD ="):src.index("\ndef check_unrun(")], scope)
     import lonca_inbox
@@ -239,6 +241,29 @@ def ready_rounds(home):
     delivers[0] = 0
     scope["ready"](rec); scope["ready"](rec)
     assert len(sent) == 3 and sent[-1].startswith("READY: ") and "Run: merge-pr" in sent[-1], sent
+    # lonca#2913: only a checker's missing section keeps it from being READY: said once per head, with merge-evidence's own words
+    for kind, text in (("verify", "VERDICT: PASS"), ("review", "VERDICT: SHIP"), ("security", "SECURITY: CLEAN")):
+        (home / f"held.{kind}.md").write_text(f"{text}\nHEAD: abcdef1234\n")
+    said = subprocess.run([BIN / "merge-evidence", home, "held", "abcdef1234"], capture_output=True, text=True).stderr
+    fresh = {k: v for k, v in rec.items() if not k.startswith("ready_")}
+    del sent[:]
+    refusal[0] = "merge-pr: refused PR #5: required check not finished: check\n"   # it moves without the lead
+    scope["ready"](fresh)
+    assert not sent and "ready_refused" not in fresh, sent
+    refusal[0] = f"merge-pr: refused PR #5: {said}"
+    scope["ready"]({**fresh, "round_at": result.stat().st_mtime + 5})  # a fix round runs: its checkers write new files
+    assert not sent, sent
+    delivers[0] = 1
+    scope["ready"](fresh)
+    assert len(sent) == 1 and "ready_refused" not in fresh, sent   # not delivered: tried again
+    delivers[0] = 0
+    scope["ready"](fresh); scope["ready"](fresh)
+    assert len(sent) == 2 and sent[-1] == f"HELD: {home.name}#5 head abcdef123 (lane lane-a) is not READY: {said.strip()}" and informational(sent[-1]) is None, sent
+    assert all(f"held.{kind}.md" in sent[-1] for kind in ("verify", "review", "security")) and "ready_head" not in fresh, sent
+    refusal[0] = ""
+    scope["ready"](fresh)
+    assert len(sent) == 3 and sent[-1].startswith("READY: "), sent
+    assert '"ready_refused"' in src[src.index("state = {k: rec[k]"):]
     # what pausing sends: a note, but a wake when the round has no report
     del sent[:]
     scope.update(PAUSE_MIN=15, lane_worktree=lambda r: True, work_of=lambda t, r: [], newest_change=lambda w: 0,

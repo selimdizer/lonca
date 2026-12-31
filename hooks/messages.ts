@@ -42,6 +42,7 @@ const SECOND_MESSAGE = /<\s*\/?\s*(?:hc|pasted_content)\b|\[LONCA /i
 // Only the lines lane-watch and tell write, whole and to their last word, count as theirs.
 const UNTAGGED = [
   /^READY(?: \(fix round running\))?: \S+ head \w+ — checks complete for this head \(lane [^\s;)]+(?:; its fix round has no report)?\)\. Run: merge-pr (?:'[^']*'|\S+) \d+ (?:'[^']*'|\S+) \S+$/,
+  /^HELD: \S+ head \w+ \(lane [^\s;)]+\) is not READY: .+ section is missing or empty\. Each file's own checker adds it \("none" is enough\), then store its report again$/,
   /^CHECK: \S+ — .+ \(backstop: the lane did not run lane-done\)\. Report: \S+$/,
   /^STUCK: (\S+) — .+\. Check: hc read \1$/,
   /^STALLED: (\S+) — .+\. Check: (?:hc read \1 --lines 40; |partial output \S+\.part; )?worktree \S+$/,
@@ -82,6 +83,7 @@ const KINDS = new Map<string, Tone>([
   ['STALLED', 'action'],
   ['STALE', 'action'],
   ['UNWATCHED', 'action'],
+  ['HELD', 'action'],
   ['UNDELIVERED', 'action'],
   ['DONE', 'plain'],
   ['CHECK', 'plain'],

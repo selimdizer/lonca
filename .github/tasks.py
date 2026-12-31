@@ -101,7 +101,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "No open tasks match" in t("--left-out", "nothing-like-it")
     t("set", left, "done")
     assert left not in t("--left-out") and left in t("--left-out", "--all")
-    assert "Kanzo" in t("--left-out", ok=False, cwd=kanzo)
+    for folder in (kanzo, project("boardless", board='board = "none"\n')):   # the second has no list anywhere (lonca#2913)
+        told = t("--left-out", ok=False, cwd=folder)
+        assert "On Kanzo" in told and 'With board = "none" there is no list' in told and "to the owner at once" in told, told
 
     # Hand edits: unknown keys, nested lines, comments, CRLF and the body survive; another title style is read.
     hand = tasks / "20-by-hand.md"

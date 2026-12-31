@@ -76,7 +76,18 @@ def main():
             (head + "- None of the retries work offline\n", 1), (head + "* none\n", 0),
             ("Left out on purpose: none\nThe PR is open.", 0), ("Left out on purpose: no retry; who: mobile\nThe PR is open.", 1),
             ("- Left out on purpose:\n  - a\n  - b\n- Lessons: x", 2), ("Left out on purpose (none)", 0),
-            (head + "none\n\n# Round 2\n" + head + "- a\n", 1)):
+            (head + "none\n\n# Round 2\n" + head + "- a\n", 1),
+            # lonca#2913: text on the label's line is an entry beside a list, unless it only introduces the list
+            ("Left out on purpose: retry; who; why; cure\n- cache; who; why; cure", 2), ("**Left out on purpose:** retry\n\n- cache\n- undo\n", 3),
+            ("Left out on purpose: two things:\n- a\n- b", 2), (head.strip() + " (accepted limits)\n- a\n- b", 2),
+            # a table's header row is none; a table without rows says nothing
+            (head + "| What | Who |\n|---|:-:|\n| retry | all |\n| undo | all |\n", 2), (head + "What | Who\n--- | ---\nretry | all\n", 1),
+            (head + "| What | Who |\n|---|---|\n", None), (head + "| What | Who |\n|---|---|\n| none | |\n", 0),
+            (head + "| What |\n|---|\n| a |\n\n| What |\n|---|\n| b |\n| - |\n", 2),
+            # indented by 4 or more it is no fence, but a list item's own text starts further in
+            ("Log:\n\n    ```\n\n" + head + "none", 0), ("```\n    ```\n" + head + "none\n```\n", None),
+            ("- Example:\n    ```\n    Left out on purpose: none\n    ```\n", None), ("1. a\n   - b\n\n     ```\n     Left out on purpose: none\n     ```\n", None),
+            ("Log:\n\n    ```\n    Left out on purpose: none\n    ```\n", None)):
         assert left_out(text)[0] == count and (left_out(text)[1] is None) == (count is not None), (text, left_out(text))
     # lonca#2907: time grows with the length of a line, not with its square
     for line in ("- " + " " * 200000 + "x", "- " * 100000 + "x", "#" * 200000, "*" * 200000 + "x", "**" + " " * 200000, "_ " * 100000 + "left out on purpose" + "* " * 100000,
@@ -84,6 +95,8 @@ def main():
         begun = time.monotonic()
         left_out(head + line)
         assert time.monotonic() - begun < 2, line[:10]
+    begun = time.monotonic()   # nor with the square of the number of labels
+    assert left_out("Left out on purpose: x\n" * 100000)[0] == 100000 and time.monotonic() - begun < 3, time.monotonic() - begun
 
     # no commit yet: nothing to push, a clean report passes; a cited log that is missing fails
     report("nothing to change")
