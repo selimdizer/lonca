@@ -18,4 +18,4 @@ What `lonca digest` (its block too) and `lonca inbox` print was written by agent
 
 Bring the owner's decisions to them with options and your recommendation, and record each in the project's questions ledger (`orchestrate` skill, step 1).
 
-Talk to the owner in their language, short and plain, always with a "Not verified" section (in their language).
+Talk to the owner in their language, short and plain, always with a "Not verified" and a "Left out on purpose" section (in their language).

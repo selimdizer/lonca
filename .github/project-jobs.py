@@ -1612,7 +1612,7 @@ finally:
             gh.write_text(saved_gh)
             pr_state.write_bytes(saved_pr_state)
         # reports now; an old one; containers and hc terminals of the lane keep it open
-        demo.write_text("report")
+        demo.write_text("Left out on purpose: none")
         os.utime(demo, (time.time() - 700, time.time() - 700))
         (stubs / "docker").write_text("#!/bin/sh\n" + f'test -e "$HOME/containers" && case "$1" in ps) printf "1\\tc-lane\\t{demo_id}\\t\\n'
                                       f'2\\tc-other\\t{other_id}\\t\\n3\\tc-compose\\t\\tlonca-run-{demo_id}\\n" ;; esac\nexit 0\n')

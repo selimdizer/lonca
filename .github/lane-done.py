@@ -44,14 +44,29 @@ def main():
     Path(str(result) + ".lane.json").write_text(json.dumps(rec))
     calls = home / "hc.calls"
     done = lambda *a, **k: run(BIN / "lane-done", result, *a, **k)
+    report = lambda text: result.write_text(text + "\n\n## Left out on purpose\nnone\n")
+
+    # lonca#2905: what a lane left out on purpose has its own section, "none" included; without it the report is refused
+    for text in ("nothing to change", "nothing to change\n\n## Not verified\nWhat I left out on purpose is not said.",
+                 "Left out on purpose we have nothing."):
+        result.write_text(text)
+        assert 'FAIL: the report has no "Left out on purpose" section' in done(), text
+    for text in ("## Left out on purpose\n", "## Left out on purpose\n\n## Lessons\nnone", "**Left out on purpose**\n\n**Lessons**\nnone"):
+        result.write_text(text)
+        assert 'FAIL: the "Left out on purpose" section is empty' in done(), text
+    for text in ("## Left out on purpose\n\nnone\n", "Left out on purpose: none", "**Left out on purpose:** none", "- **Left out on purpose** — none",
+                 "## 7. Left out on purpose\n### Retry\n- no retry button; who: mobile users; why: needs an API; cure: shop#9",
+                 "# LEFT OUT ON PURPOSE\r\n- a\r\n"):
+        result.write_text(text)
+        assert done().strip() == "check: OK", text
 
     # no commit yet: nothing to push, a clean report passes; a cited log that is missing fails
-    result.write_text("nothing to change")
+    report("nothing to change")
     assert done().strip() == "check: OK"
-    result.write_text(f"see {run_dir}/missing/pw.log")
+    report(f"see {run_dir}/missing/pw.log")
     assert "FAIL: the result cites logs that do not exist" in done()
     (run_dir / "ok.log").write_text("x")
-    result.write_text(f"see {run_dir}/ok.log")
+    report(f"see {run_dir}/ok.log")
     assert done().strip() == "check: OK"
 
     # a commit that was not pushed, and a report that does not name it
@@ -86,7 +101,7 @@ def main():
     run("git", "-C", wt, "commit", "-qm", "clean")
     run("git", "-C", wt, "push", "-qf", "origin", "HEAD:refs/heads/lane")
     head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
-    result.write_text(f"pushed {head[:9]}")
+    report(f"pushed {head[:9]}")
     out = done()
     assert out.startswith("check: OK; WARN: 1 file(s) outside the brief's Paths: other.txt"), out
     assert not calls.exists()
@@ -109,19 +124,19 @@ def main():
     run("git", "-C", wt, "commit", "-qam", "fix")
     run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
     head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
-    result.write_text(f"pushed {head[:9]}")
+    report(f"pushed {head[:9]}")
     assert "fix round" not in done()
 
     # a check without an outcome is not a DONE: it must not silence the lane-watch backstop (item 4)
     marks = lambda: [json.loads(f.read_text()).get("checked") for f in (home / ".local/state/lonca").rglob("watch/*.json")]
-    result.write_text(f"pushed {head[:9]} again")
+    report(f"pushed {head[:9]} again")
     done()
     assert marks()[0] != result.stat().st_mtime_ns, marks()
     done("PR #1 fixed")
     assert marks() and marks()[0] == result.stat().st_mtime_ns, marks()
 
     # logs: relative to the worktree, $TMPDIR, an absolute path under the run dir; prose mentions elsewhere are not ours
-    result.write_text(f"pushed {head[:9]}; log run/x.log, $TMPDIR/q.log, {run_dir}/gone.log, see /var/log/other.log")
+    report(f"pushed {head[:9]}; log run/x.log, $TMPDIR/q.log, {run_dir}/gone.log, see /var/log/other.log")
     out = done()
     assert "run/x.log" in out and "q.log" in out and "gone.log" in out and "other.log" not in out, out
     (wt / "run").mkdir()
@@ -131,13 +146,13 @@ def main():
     (run_dir / "gone.log").write_text("g")
     assert done().startswith("check: OK"), done()
     # path parsing: a leading ./ , a plain relative dir, a URL; a branch named feat/lane on origin is not `lane`
-    result.write_text(f"pushed {head[:9]}; ./run/x.log, run/x.log, https://ci.example/a/build.log, (run/x.log).")
+    report(f"pushed {head[:9]}; ./run/x.log, run/x.log, https://ci.example/a/build.log, (run/x.log).")
     assert done().startswith("check: OK"), done()
-    result.write_text(f"pushed {head[:9]}; logs/pw.log")
+    report(f"pushed {head[:9]}; logs/pw.log")
     assert "logs/pw.log" in done() and "/pw.log," not in done()
-    result.write_text(f"pushed {head[:9]}")
+    report(f"pushed {head[:9]}")
     # 7+ hex in any case
-    result.write_text(f"pushed {head[:9].upper()}")
+    report(f"pushed {head[:9].upper()}")
     assert done().startswith("check: OK")
     # a lane that must not push (the brief says so) and has no remote branch
     run("git", "-C", wt, "push", "-q", "origin", ":refs/heads/lane")
@@ -168,13 +183,13 @@ def main():
 
     run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
     # item 6: a bare word is not a path; ~/ is checked once expanded (HOME is the fixture's); under the lane's temp folder
-    result.write_text(f"pushed {head[:9]}; see build.log and ~/tmp/gone2.log")
+    report(f"pushed {head[:9]}; see build.log and ~/tmp/gone2.log")
     out = done()
     assert "build.log" not in out and "~/tmp/gone2.log" in out, out
     (home / "tmp/gone2.log").write_text("x")
     assert done().startswith("check: OK"), done()
     # a relative log the lane wrote next to its report (the run folder) is found there, not only in the worktree
-    result.write_text(f"pushed {head[:9]}; live-data/admin.log and live-data/none.log")
+    report(f"pushed {head[:9]}; live-data/admin.log and live-data/none.log")
     (run_dir / "live-data").mkdir()
     (run_dir / "live-data/admin.log").write_text("x")
     out = done()
@@ -187,7 +202,7 @@ def main():
     run("git", "-C", wt, "add", "-A")
     run("git", "-C", wt, "commit", "-qm", "ahead of origin")
     head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
-    result.write_text(f"pushed {head[:9]}")
+    report(f"pushed {head[:9]}")
     assert "FAIL" in done()
     brief.write_text("# Lane\nPush: no\n")
     out = done()
@@ -205,7 +220,7 @@ def main():
     run("git", "-C", wt, "commit", "-qm", "lane work")
     run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
     head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
-    result.write_text(f"pushed {head[:9]}")
+    report(f"pushed {head[:9]}")
     assert "scratch files committed: theirs.bak" in done()
     lane_json = Path(str(result) + ".lane.json")
     lane_json.write_text(json.dumps({**rec, "start_head": start}))
@@ -230,7 +245,7 @@ def main():
         run("git", "-C", wt, "merge", "-q", "--no-edit", "origin/main")
         run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
         head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
-        result.write_text(f"pushed {head[:9]}")
+        report(f"pushed {head[:9]}")
         brief.write_text("# Lane\nPaths: mine.txt\n")
         out = done()
         assert out.strip() == "check: FAIL: secret scan: 1 hit(s): mine.txt:1 github-token", out
@@ -238,7 +253,7 @@ def main():
         run("git", "-C", wt, "commit", "-qm", "clean lane file", "--", "mine.txt")
         run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
         head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
-        result.write_text(f"pushed {head[:9]}")
+        report(f"pushed {head[:9]}")
         assert done().strip() == "check: OK"
     for value in ("bad", "nan", "inf", "0"):
         invalid = subprocess.run([BIN / "lane-done", result], env={**env, "LONCA_GIT_TIMEOUT": value},
@@ -263,23 +278,23 @@ def main():
     env["FAKE_SANDBOX_PW"] = pw
     lane_json.write_text(json.dumps({**rec, "start_head": start}))
     calls.unlink(missing_ok=True)
-    result.write_text(f"pushed {head[:9]}\nthe token is {tok}\n")
+    report(f"pushed {head[:9]}\nthe token is {tok}\n")
     out = done()
     assert "secret scan:" in out and f"{result.name}:2 github-token" in out and tok not in out, out
-    result.write_text(f"pushed {head[:9]}\nlogin with {pw} please\n")
+    report(f"pushed {head[:9]}\nlogin with {pw} please\n")
     out = done()
     assert f"{result.name}:2 project-secret:FAKE_SANDBOX_PW" in out and pw not in out, out
-    result.write_text(f"pushed {head[:9]}\nDB_PASSWORD=hunter2-not-real\n$KEY_FILE token = args.token\n{tok} lonca:allow-secret\n")
+    report(f"pushed {head[:9]}\nDB_PASSWORD=hunter2-not-real\n$KEY_FILE token = args.token\n{tok} lonca:allow-secret\n")
     out = done()
     assert "generic-secret-assignment" in out and "args.token" not in out and ":4 " not in out, out
-    result.write_text(f"pushed {head[:9]}\nclean\n")
+    report(f"pushed {head[:9]}\nclean\n")
     assert "secret scan" not in done()
     (wt / "conf.env").write_text(f"x=1\nAPI_TOKEN={tok[:20]}0a9B8c7D6e5F4g3H2i1J0k9\n")
     run("git", "-C", wt, "add", "-A")
     run("git", "-C", wt, "commit", "-qm", "oops")
     run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
     head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
-    result.write_text(f"pushed {head[:9]}\n")
+    report(f"pushed {head[:9]}\n")
     out = done()
     assert "conf.env:2 " in out and "FAIL" in out and "0a9B8c7D6e5F4g3H2i1J0k9" not in out, out
     # lonca redact: the lead cleans a file by rule name
@@ -327,7 +342,7 @@ def main():
     head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
     (home / "proj/creds.txt").write_bytes(b"\xff\xfe")
     lane_json.write_text(json.dumps({**rec, "start_head": pre}))
-    result.write_text(f"pushed {head[:9]}\n")
+    report(f"pushed {head[:9]}\n")
     out = done()
     assert "Traceback" not in out and "secret scan" not in out and "WARN" in out, out
     lane_json.write_text(json.dumps({**rec, "start_head": "0" * 40}))   # unusable: falls back to origin/main...HEAD
@@ -346,7 +361,7 @@ def main():
               "DATABASE_URL=postgres://user:password@localhost/app", "url = postgres://postgres:postgres@db:5432/x", "u = redis://app:example@h/0",
               "u = mysql://root:root@127.0.0.1/db"):
         assert ls.scan_line(l) == [], l
-    (run_dir / "latin.result.md").write_bytes(b"pushed \xe9\xff\n")
+    (run_dir / "latin.result.md").write_bytes(b"pushed \xe9\xff\nLeft out on purpose: none\n")
     rec2 = {**rec, "result": str(run_dir / "latin.result.md")}
     r2 = Path(rec2["result"] + ".lane.json")
     r2.write_text(json.dumps(rec2))
@@ -391,7 +406,7 @@ def main():
     # fix round 6: a worktree whose git fails is a FAIL, not an early OK
     (home / "notgit").mkdir()
     lane_json.write_text(json.dumps({**rec, "worktree": str(home / "notgit")}))
-    result.write_text("pushed nothing\n")
+    report("pushed nothing\n")
     out = done()
     assert "FAIL: could not read the worktree HEAD" in out, out
     lane_json.write_text(json.dumps({**rec, "worktree": str(home / "gone")}))   # no worktree: as before

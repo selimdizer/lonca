@@ -38,6 +38,6 @@ Use the Sui version the repo's CI pins (`SUI_VERSION` in `.github/workflows`); w
 Done when any Move lock is unchanged or the stale lock is reported.
 
 ## 7. Report
-Report per check: command → pass/fail with key output lines, then "Not verified". Anything you could not run (missing service, credentials, platform) is FAIL / not verified, never OK.
+Report per check: command → pass/fail with key output lines, then "Not verified", then "Left out on purpose" (a gap you saw and did not count as a failure: what, who meets it, why, cure; or "none"). Anything you could not run (missing service, credentials, platform) is FAIL / not verified, never OK.
 
-Done when the report names every check with its result and every gap under Not verified.
+Done when the report names every check with its result, every gap under Not verified, and Left out on purpose.

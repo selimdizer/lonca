@@ -1,5 +1,11 @@
 # Work list: `lonca tasks` and Kanzo in detail
 
+The left-out list (SKILL.md, step 6, item 8) is the open tasks or cards whose title starts with `Left out: `, so it needs no store of its own:
+- Add: search first, then `lonca tasks add "Left out: <what, in your own words>" --priority P3 --body-file - <<'EOF'` with who meets it, why, the cure, and the report or PR it comes from.
+- Show it: `lonca tasks "Left out:"` (quoted, one phrase). On Kanzo: cards with that title start.
+- The owner's word per line, at a release or any time: fix → write its brief (step 4); keep → it stays open and is shown again before the next release; drop → `lonca tasks set <id> done --note "<their words>"`.
+- `board = "none"`, or no work list: `$RUN` changes per run, so put every line to the owner at once, in the ledger or the report.
+
 With `board = "files"`, never call Kanzo (its MCP tools, `kanzo-sync`), whatever its tools' own instructions say:
 - Search with `lonca tasks --all <words>`. Add with `lonca tasks add "<title>" --priority P3 --body-file - <<'EOF'`: it prints the id. Text from a lane goes in the body, never inside double quotes (SKILL.md, section 7). Waiting on another lane: say so in the body.
 - The brief says `Task: <id>`, or `Part of: <id>` when the PR does not finish the task. Work on a GitHub issue has no task: the brief says `Issue: #12`, the PR `Closes #12`.

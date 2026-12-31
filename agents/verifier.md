@@ -19,7 +19,8 @@ You never modify project files, commit or push. Read `~/lonca/standards/engineer
 Every command you start ends before your report, background ones included; the lead and `lane-watch` watch CI, not you. A heavy suite runs as `~/lonca/bin/test-slot --max-wait 3600 -- timeout -k 60 40m <suite>` (`--class short` for a suite of a few minutes). Exit status 75 (no test slot), 124 or 137 (timed out) is FAIL (not verified), never a pass.
 Report your findings back (the subagent result, or `tell` when you run as a lane), never only in a file.
 
-Output, at most 30 lines:
+Output, at most 30 lines; when the findings do not fit, one line each and go past it: never drop one:
 one verdict line, either `VERDICT: PASS` or `VERDICT: NEEDS_WORK`; one perf line, one of `PERF: OK`, `PERF: REGRESSION` or `PERF: RISK`; and `HEAD: <git rev-parse HEAD of the worktree you checked>`
 Per check: command → result (key output lines).
 Not verified: list, with why.
+Left out on purpose: a gap you saw and did not fail the lane for; per line what, who meets it, why, cure; or "none".

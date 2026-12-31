@@ -175,7 +175,7 @@ class Lane:
 
     def done(self, outcome, ok=True, **more):
         head = git("-C", self.rec["worktree"], "rev-parse", "HEAD")
-        self.result.write_text(f"HEAD {head}\n")
+        self.result.write_text(f"HEAD {head}\nLeft out on purpose: none\n")
         return run(L / "lane-done", self.result, outcome, ok=ok, **more, LONCA_LANE=self.name, LONCA_LANE_ID=self.rec["lane_id"], HC_TERMINAL_ID=self.term["address"])
 
     def goes(self, status, minutes=0):

@@ -26,6 +26,6 @@ Done when every changed hot path is checked against the list, with a count or me
 Done when each candidate has a before/after number or is listed as not measured with why.
 
 ## 3. Output (at most 30 lines, written into `$RUN/<lane>.verify.md` by one mechanism)
-one perf line, one of `PERF: OK`, `PERF: REGRESSION` or `PERF: RISK`, and `HEAD: <git rev-parse HEAD you checked>` (without git, `HEAD: none`), then each item: `file:line — pattern — measured numbers or count — smallest fix`. Then "Not verified" (what was not measured and why; without git, anything needing git history or a base-branch comparison). A measured regression on a hot path blocks the PR report until fixed or the owner accepts it.
+one perf line, one of `PERF: OK`, `PERF: REGRESSION` or `PERF: RISK`, and `HEAD: <git rev-parse HEAD you checked>` (without git, `HEAD: none`), then each item: `file:line — pattern — measured numbers or count — smallest fix`. Then "Not verified" (what was not measured and why; without git, anything needing git history or a base-branch comparison), then "Left out on purpose" (a slow pattern you accepted: what, who meets it, why, cure; or "none"). A measured regression on a hot path blocks the PR report until fixed or the owner accepts it.
 
-Done when the perf line, head, findings and Not verified are in the report file and reported back to the lead.
+Done when the perf line, head, findings, Not verified and Left out on purpose are in the report file and reported back to the lead.

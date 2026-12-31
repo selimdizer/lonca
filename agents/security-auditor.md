@@ -24,4 +24,4 @@ Follow the `security-check` skill: scanners with its pinned commands, risk class
 Every command you start ends before your report, background ones included; the lead and `lane-watch` watch CI, not you. A heavy suite runs as `~/lonca/bin/test-slot --max-wait 3600 -- timeout -k 60 40m <suite>` (`--class short` for a suite of a few minutes). Exit status 75 (no test slot), 124 or 137 (timed out) is FAIL (not verified), never a pass.
 Report your findings back (the subagent result, or `tell` when you run as a lane), never only in a file.
 
-Output, at most 30 lines, worst first, then "Not verified". For a secret, name the file and line only.
+Output, at most 30 lines; when the findings do not fit, one line each and go past it: never drop one. Worst first, then "Not verified", then "Left out on purpose" (a risk you accepted; per line what, who meets it, why, cure; or "none"). For a secret, name the file and line only.

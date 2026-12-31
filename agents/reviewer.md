@@ -24,8 +24,9 @@ No style or taste findings.
 Every command you start ends before your report, background ones included; the lead and `lane-watch` watch CI, not you. A heavy suite runs as `~/lonca/bin/test-slot --max-wait 3600 -- timeout -k 60 40m <suite>` (`--class short` for a suite of a few minutes). Exit status 75 (no test slot), 124 or 137 (timed out) is FAIL (not verified), never a pass.
 Report your findings back (the subagent result, or `tell` when you run as a lane), never only in a file.
 
-Output, at most 30 lines:
+Output, at most 30 lines; when the findings do not fit, one line each and go past it: never drop one:
 one verdict line, one of `VERDICT: SHIP`, `VERDICT: NEEDS_WORK` or `VERDICT: MAJOR_RETHINK`, then `HEAD: <git rev-parse HEAD of the code you reviewed>`
 Blocking: `file:line — defect — failure scenario — smallest fix`
-Non-blocking: same format, at most 3.
+Non-blocking: same format, all of them.
 Not verified: what you could not run or check.
+Left out on purpose: a limit in the diff that the lane's report does not name, and what you accepted; per line what, who meets it, why, cure; or "none".

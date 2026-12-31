@@ -44,6 +44,10 @@ Commands run:
 
 - <what was not run or checked, and why>
 
+## Left out on purpose
+
+- <what> — <who meets it> — <why> — <cure>
+
 ## Merge Danger
 
 **Door:** <one-way or two-way>
@@ -194,9 +198,9 @@ Screenshots are S-tier - when the environment is set up for it and the change is
 
 Execution-based evidence is A-tier. Test results, console output. Show the exact test that now fails and passes, using pseudocode.
 
-### Review and Not verified
+### Review, Not verified and Left out on purpose
 
-Each review finding with what was done about it (fixed, with the commit; or why not). Not verified: everything you could not run or check; never leave it out.
+Each review finding with what was done about it (fixed, with the commit; or why not). Not verified: everything you could not run or check; never leave it out. Left out on purpose: what the change does not do, a limit you accepted or a choice of your own that someone will meet, the same lines as in your report.
 
 ### Merge Danger
 
