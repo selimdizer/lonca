@@ -120,10 +120,10 @@ if [ "${1:-}" = --resume ]; then
   [ -n "$newagent" ] || [ -z "${r_plan_agent:-}" ] || r_agent=$r_plan_agent
   resume=1 browser=$r_browser repo=$r_repo branch=$r_branch agent=$r_agent brief=$r_brief result=$r_result base=$r_base name=$r_name
   # The message is the agent's first prompt, never typed into a box that may not take text yet (lonca#1557).
-  if [ -n "$fix" ]; then msg="Your lead resumed you for a fix round. Read $fix and fix what it lists in this worktree. Then update your report at $result and send DONE as before."
+  if [ -n "$fix" ]; then msg="Your lead resumed you for a fix round. Read $fix and fix what it lists in this worktree. Then update your report at $result, with its Left out on purpose section (what, who meets it, why, cure; or none), and send DONE as before."
   elif [ -n "$message" ]; then msg=$message
   elif [ -n "$r_pending" ]; then msg=
-  else msg="Your lead resumed you. Continue the lane; when you are done update your report at $result and send DONE as before."; fi
+  else msg="Your lead resumed you. Continue the lane; when you are done update your report at $result, with its Left out on purpose section (what, who meets it, why, cure; or none), and send DONE as before."; fi
   msg="$r_pending${r_pending:+${msg:+ }}$msg"   # the follow-up its agent has not been given yet comes first
 else
 newagent=

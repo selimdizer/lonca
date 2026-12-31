@@ -109,7 +109,10 @@ jobs:
       - name: Merge evidence (head pairing, stale head, HIGH finding, template lines, missing file)
         run: |
           T=$(mktemp -d); A=aaaaaaa1111; B=bbbbbbb2222
-          ev() { python3 bin/merge-evidence "$T" x "$1" >/dev/null 2>&1; }
+          ev() {   # each file gets the section every report has: without it the refusals below would prove nothing
+            for f in "$T"/x.*.md; do echo 'Left out on purpose: none' >> "$f"; done
+            python3 bin/merge-evidence "$T" x "$1" >/dev/null 2>&1
+          }
           printf 'VERDICT: SHIP\nHEAD: %s\n' $B > $T/x.review.md
           printf 'SECURITY: CLEAN\nHEAD: %s\n' $B > $T/x.security.md
           printf 'VERDICT: PASS\nHEAD: %s\nPERF: OK\nHEAD: %s\n' $A $B > $T/x.verify.md

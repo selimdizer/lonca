@@ -58,16 +58,41 @@ def main():
                  "## 7. Left out on purpose\n### Retry\n- no retry button; who: mobile users; why: needs an API; cure: shop#9",
                  "# LEFT OUT ON PURPOSE\r\n- a\r\n"):
         result.write_text(text)
-        assert done().strip() == "check: OK", text
+        assert done().startswith("check: OK; left out: "), text
+    # lonca#2908, #2911: what counts as an entry, and how many there are; None: no section, or nothing in it
+    sys.path.insert(0, str(BIN))
+    from lonca_done import left_out
+    head = "## Left out on purpose\n"
+    for text, count in (
+            (head + "---\n\n## Lessons\nnone", None), (head + "- \n***\n", None),   # a rule or an empty bullet says nothing
+            ("```\nLeft out on purpose: none\n```\n", None), ("~~~~md\n## Left out on purpose\n~~~\nnone\n~~~~\n", None),   # an example is no section
+            (head + "```\nretry\n```\n", None), ("```\nx\n```\n" + head + "none", 0),
+            ("Left out on purpose:\nLessons: none", None), ("**Left out on purpose:**\n**Not verified:** x", None),
+            (head + "\nVERDICT: SHIP\nHEAD: abc1234\n", None), ("# Left out on purpose\n## Lessons\n- x", None),
+            (head + "**Retry button**\n- who: mobile users\n- why: needs an API\n\n**Undo**\n- who: all\n\n**Lessons**\n- x", 2),
+            (head + "### Retry\n- who: a\n- why: b\n### Undo\n- who: c", 2),
+            (head + "- a\n  - who: x\n- b\n  wrapped\n- **c**: d\n\n## Lessons\n- x\n- y", 3), (head + "Two things:\n1. a\n2. b", 2),
+            (head + "a — who — why — cure\nb — who — why — cure\n", 2), (head + "**None.**\n\nHEAD: abc1234\n", 0),
+            (head + "- None of the retries work offline\n", 1), (head + "* none\n", 0),
+            ("Left out on purpose: none\nThe PR is open.", 0), ("Left out on purpose: no retry; who: mobile\nThe PR is open.", 1),
+            ("- Left out on purpose:\n  - a\n  - b\n- Lessons: x", 2), ("Left out on purpose (none)", 0),
+            (head + "none\n\n# Round 2\n" + head + "- a\n", 1)):
+        assert left_out(text)[0] == count and (left_out(text)[1] is None) == (count is not None), (text, left_out(text))
+    # lonca#2907: time grows with the length of a line, not with its square
+    for line in ("- " + " " * 200000 + "x", "- " * 100000 + "x", "#" * 200000, "*" * 200000 + "x", "**" + " " * 200000, "_ " * 100000 + "left out on purpose" + "* " * 100000,
+                 head + "none" + "* " * 100000 + "x"):
+        begun = time.monotonic()
+        left_out(head + line)
+        assert time.monotonic() - begun < 2, line[:10]
 
     # no commit yet: nothing to push, a clean report passes; a cited log that is missing fails
     report("nothing to change")
-    assert done().strip() == "check: OK"
+    assert done().strip() == "check: OK; left out: 0"
     report(f"see {run_dir}/missing/pw.log")
     assert "FAIL: the result cites logs that do not exist" in done()
     (run_dir / "ok.log").write_text("x")
     report(f"see {run_dir}/ok.log")
-    assert done().strip() == "check: OK"
+    assert done().strip() == "check: OK; left out: 0"
 
     # a commit that was not pushed, and a report that does not name it
     (wt / "src").mkdir()
@@ -107,6 +132,10 @@ def main():
     assert not calls.exists()
     out = done("PR #1 opened")
     assert re.sub(r"\[LONCA [^\]]*\] ", "", calls.read_text().strip().splitlines()[-1]) == f"send lead-1 -- DONE: PR #1 opened [check: {out.split('check: ', 1)[1].strip()}] — {result}"
+    assert "; left out: 0] — " in calls.read_text(), calls.read_text()
+    result.write_text(f"pushed {head[:9]}\n\n## Left out on purpose\n- a\n- b\n")   # the lead sees how many lines need a place
+    done("PR #1 opened")
+    assert "; left out: 2] — " in calls.read_text().splitlines()[-1], calls.read_text()
 
     # fix round: the lead marks HEAD; a DONE without a new commit says so, a new commit clears it
     fix = run_dir / "x.fix1.md"
@@ -248,17 +277,17 @@ def main():
         report(f"pushed {head[:9]}")
         brief.write_text("# Lane\nPaths: mine.txt\n")
         out = done()
-        assert out.strip() == "check: FAIL: secret scan: 1 hit(s): mine.txt:1 github-token", out
+        assert out.strip() == "check: FAIL: secret scan: 1 hit(s): mine.txt:1 github-token; left out: 0", out
         (wt / "mine.txt").write_text("m")
         run("git", "-C", wt, "commit", "-qm", "clean lane file", "--", "mine.txt")
         run("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/lane")
         head = run("git", "-C", wt, "rev-parse", "HEAD").strip()
         report(f"pushed {head[:9]}")
-        assert done().strip() == "check: OK"
+        assert done().strip() == "check: OK; left out: 0"
     for value in ("bad", "nan", "inf", "0"):
         invalid = subprocess.run([BIN / "lane-done", result], env={**env, "LONCA_GIT_TIMEOUT": value},
                                  capture_output=True, text=True)
-        assert invalid.returncode == 0 and invalid.stdout.strip() == "check: OK", invalid
+        assert invalid.returncode == 0 and invalid.stdout.strip() == "check: OK; left out: 0", invalid
         assert invalid.stderr.count("LONCA_GIT_TIMEOUT must be a positive finite number") == 1, invalid.stderr
     # item 3: a remote that cannot be reached (or hangs) is a warning; the DONE still goes out
     run("git", "-C", wt, "remote", "add", "slow", "ssh://nowhere.invalid/x.git")

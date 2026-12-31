@@ -16,7 +16,7 @@ Thanks for helping. Lonca is small on purpose: shell and Python scripts, Markdow
 
 ## Releasing
 
-First go through what was left out on purpose: `lonca tasks "Left out:"` in the maintainer's checkout. Each line is fixed first, kept, or dropped.
+First go through what was left out on purpose: `lonca tasks --left-out` in the maintainer's checkout. Each line is fixed first, kept, or dropped.
 
 On a `release/X.Y.Z` branch run `bin/changelog-build X.Y.Z` (optional date, default today). It adds a `## [X.Y.Z] - date`
 section to `CHANGELOG.md` (Added, Changed, Fixed, Removed, Security) from `changelog.d/`, deletes the fragments and leaves

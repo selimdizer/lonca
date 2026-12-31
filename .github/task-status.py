@@ -783,6 +783,7 @@ assert lane.old.read_text() == report and status(first) == "done" and status(sec
 assert all((Path(lane.rec["temp"]) / f).exists() for f in ("lane.env", "bash_env"))
 line = " ".join(lane.term["argv"])
 assert "--resume='sid-left'" in line and lane.rec["brief"] in line and f"Your task(s): {second}." in line and "Your lead resumed you" not in line, line
+assert "with a Left out on purpose section" in line, line   # its first prompt may be older than the section (lonca#2910)
 assert not {"paused", "pending", "round_at", "round_head", "round_items", "ready_head", "ready_held", "done_at"} & set(lane.state()), lane.state()
 # its lead closes "the merged lane": not while the follow-up has no report
 assert "wait for its DONE" in run(L / "lane", "--close", lane.name, ok=False).stderr and lane.term in terms()

@@ -2,7 +2,8 @@
 
 The left-out list (SKILL.md, step 6, item 8) is the open tasks or cards whose title starts with `Left out: `, so it needs no store of its own:
 - Add: search first, then `lonca tasks add "Left out: <what, in your own words>" --priority P3 --body-file - <<'EOF'` with who meets it, why, the cure, and the report or PR it comes from.
-- Show it: `lonca tasks "Left out:"` (quoted, one phrase). On Kanzo: cards with that title start.
+- Show it: `lonca tasks --left-out` (titles only).
+- On Kanzo: add with `create_task` (the same title start, status todo), show with `list_tasks` and keep the open cards whose title starts with `Left out:`; drop: comment the owner's words and set it to done.
 - The owner's word per line, at a release or any time: fix → write its brief (step 4); keep → it stays open and is shown again before the next release; drop → `lonca tasks set <id> done --note "<their words>"`.
 - `board = "none"`, or no work list: `$RUN` changes per run, so put every line to the owner at once, in the ledger or the report.
 

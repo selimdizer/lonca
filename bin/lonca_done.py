@@ -64,23 +64,71 @@ def no_push(brief):
         return False
 
 
-LEFT_OUT = re.compile(r"(?:[-*]\s+)?(#*)[\s*_\d.)]*left out on purpose[*_]*\s*(?:[:.(—–-](.*))?", re.I)   # a heading or a label, not prose
-HEADING = re.compile(r"(?:(#+)\s|\*\*[^*]+\*\*:?$)")
+LEFT_OUT = re.compile(r"(#*)[\s*_\d.)-]*left out on purpose[*_]*\s*(?:[:.(—–-](.*))?", re.I)   # a heading or a label, not prose
+# What ends the section whatever it looks like: the other sections of a report, and a checker's result lines
+NEXT = re.compile(r"[\s#*_\d.)]*(?:not verified|lessons|open questions|(?:non-)?blocking)[*_]*\s*(?:[:—–-].*)?|\**(?:VERDICT|PERF|SECURITY|HEAD):.*", re.I)
+TITLE = re.compile(r"(#+)\s.*|\*\*[^*]+\*\*:?")
+BULLET = re.compile(r"(?:[-*+]|\d+[.)])\s")
+RULE = re.compile(r"[-*_=|:\s]*")   # a horizontal rule, an empty bullet, a blank line
+NONE = re.compile(r"[\W_]*none[\W_]*", re.I)
+FENCE = re.compile(r"(`{3,}|~{3,})(.*)")
+
+
+def unfenced(text):
+    """The lines outside code blocks: an example in one is no part of the report."""
+    fence, out = "", []
+    for line in text.splitlines():
+        mark = FENCE.match(line.strip())
+        if fence:
+            if mark and mark[1].startswith(fence) and not mark[2].strip():
+                fence = ""
+        elif mark:
+            fence = mark[1]
+        else:
+            out.append(line)
+    return out
+
+
+def entries(own, match, lines):
+    """How many entries the section has whose label is the line `own` (as LEFT_OUT read it), with `lines` after it; None when it is empty."""
+    indent = lambda line: len(line) - len(line.lstrip())
+    level, inline = len(match[1]), (match[2] or "").strip(" *_")
+    if NONE.fullmatch(inline):
+        return 0
+    started, depth, titles, bullets, plain = False, None, 0, 0, 0
+    for raw in lines:
+        line = raw.strip()
+        if RULE.fullmatch(line):
+            continue
+        title, bullet = TITLE.fullmatch(line), BULLET.match(line)
+        ends = (LEFT_OUT.fullmatch(line) or not bullet and NEXT.fullmatch(line)
+                or title and (not level or title[1] and len(title[1]) <= level)
+                or bullet and BULLET.match(own.strip()) and indent(raw) <= indent(own))   # the label is itself in a list
+        if ends or not started and inline and not level and not bullet:   # "Left out on purpose: x" is whole unless a list follows
+            break
+        if not started and NONE.fullmatch(line):
+            return 0
+        started = True
+        if title:
+            titles += 1
+        elif titles:   # it belongs to the title above it
+            continue
+        elif bullet:
+            depth = indent(raw) if depth is None else depth
+            bullets += indent(raw) <= depth
+        else:
+            plain += 1
+    return titles + (bullets or plain) or (1 if inline else None)
 
 
 def left_out(text):
-    """Why the report does not say what was left out on purpose; None when it does ("none" says it)."""
-    lines = [line.strip() for line in text.splitlines()]
-    found = [(i, m) for i, m in enumerate(map(LEFT_OUT.fullmatch, lines)) if m]
+    """(how many entries "Left out on purpose" has, None), 0 for "none"; (None, why) when the report has no such section or an empty one."""
+    lines = unfenced(text)
+    found = [entries(line, match, lines[i + 1:]) for i, line in enumerate(lines) if (match := LEFT_OUT.fullmatch(line.strip()))]
     if not found:
-        return 'the report has no "Left out on purpose" section: add one, a line each with what, who meets it, why and the cure, or "none"'
-    for i, match in found:
-        after = next(filter(None, lines[i + 1:]), "")
-        heading = HEADING.match(after)
-        deeper = heading and match[1] and len(heading[1] or "") > len(match[1])
-        if (match[2] or "").strip(" *_") or after and (not heading or deeper):
-            return None
-    return 'the "Left out on purpose" section is empty: write "none" when nothing was'
+        return None, 'the report has no "Left out on purpose" section: add one, a line each with what, who meets it, why and the cure, or "none"'
+    said = [n for n in found if n is not None]
+    return (sum(said), None) if said else (None, 'the "Left out on purpose" section is empty: write "none" when nothing was')
 
 
 def check(rec):
@@ -95,7 +143,7 @@ def check(rec):
     temp = rec.get("temp") or os.environ.get("TMPDIR", "")   # the lane's own TMPDIR is its record's temp folder
     if "\ufffd" in text:
         warns.append("the result is not valid UTF-8: scanned with replacement characters")
-    if unsaid := left_out(text):
+    if unsaid := left_out(text)[1]:
         fails.append(unsaid)
     ours = [p for p in (wt, temp, str(Path(rec["result"]).parent)) if p]
     words = text.replace("${TMPDIR}", temp).replace("$TMPDIR", temp)
@@ -181,5 +229,11 @@ def check(rec):
 
 
 def line(rec):
+    """The check in one line; `left out: N` is how many entries the lead has to give a place."""
     fails, warns = check(rec)
-    return ("FAIL: " + "; ".join(fails) if fails else "OK") + ("; WARN: " + "; ".join(warns) if warns else "")
+    try:
+        count = left_out(Path(rec["result"]).read_text(errors="replace"))[0]
+    except OSError:
+        count = None
+    return ("FAIL: " + "; ".join(fails) if fails else "OK") + ("; WARN: " + "; ".join(warns) if warns else "") + (
+        "" if count is None else f"; left out: {count}")
