@@ -37,7 +37,7 @@ import argparse, json, os, re, subprocess, sys
 from pathlib import Path
 from uuid import uuid4
 
-from lonca_done import left_out
+from lonca_done import UNSAID, left_out
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 
@@ -339,9 +339,8 @@ if stale:
     if not proof:
         name, line, judged = stale[0]
         sys.exit(f"{name}: '{line}' judged {judged[:12]}, the PR head is {head[:12]}; expected 'HEAD: {head}': re-check")
-for kind in KINDS:   # also a file that was not stored by WRITE
-    name = f"{lane}.{kind}.md"
-    unsaid = left_out(Path(run, name).read_text(errors="replace"))[1]
-    if unsaid:
-        sys.exit(f"{name}: {unsaid}. The checker adds it, then store its report again")
+# Also files that WRITE did not store. Last and all at once: with only this left, lane-watch tells the lead
+unsaid = [name for kind in KINDS if left_out(Path(run, name := f"{lane}.{kind}.md").read_text(errors="replace"))[1]]
+if unsaid:
+    sys.exit(f"{', '.join(unsaid)}: {UNSAID}. Each file's own checker adds it (\"none\" is enough), then store its report again")
 print(proof or f"evidence OK for {head[:12]} ({tier})")

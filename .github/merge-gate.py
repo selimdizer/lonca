@@ -465,11 +465,15 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
         assert r.returncode == 0 and "; left out: 2" in r.stdout, r
     whole = lambda: subprocess.run([SRC / "bin/merge-evidence", run, "e0", h], env=env, capture_output=True, text=True)
     assert whole().returncode == 0, whole().stderr
-    for kind, text in (("verify", "VERDICT: PASS"), ("review", "VERDICT: SHIP"), ("security", "SECURITY: CLEAN")):   # written by hand, not stored
-        saved = (run / f"e0.{kind}.md").read_text()
-        (run / f"e0.{kind}.md").write_text(text + f"\nHEAD: {h}\n")
-        assert whole().returncode == 1 and f"e0.{kind}.md: the report has no" in whole().stderr, (kind, whole())
-        (run / f"e0.{kind}.md").write_text(saved)
+    # written by hand or stored before the rule: every file that needs the section is named at once (lonca#2913)
+    unsaid = {"verify": "VERDICT: PASS", "review": "VERDICT: SHIP", "security": "SECURITY: CLEAN"}
+    stored = {kind: (run / f"e0.{kind}.md").read_text() for kind in unsaid}
+    for kinds in (["verify"], ["review"], ["security"], ["verify", "security"], list(unsaid)):
+        for kind in unsaid:
+            (run / f"e0.{kind}.md").write_text(f"{unsaid[kind]}\nHEAD: {h}\n" if kind in kinds else stored[kind])
+        r = whole()
+        assert r.returncode == 1 and '"Left out on purpose" section is missing or empty' in r.stderr and '"none"' in r.stderr, r
+        assert [kind for kind in unsaid if f"e0.{kind}.md" in r.stderr] == kinds and r.stderr.count("\n") == 1, (kinds, r)
     r = ev("e1", "review", f"**VERDICT: SHIP**\nHEAD: {h}\n\nlong review body\nmore\n")   # at the start, decorated
     assert r.returncode == 0, r.stderr
     body = (run / "e1.review.md").read_text()

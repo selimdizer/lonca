@@ -72,34 +72,52 @@ BULLET = re.compile(r"(?:[-*+]|\d+[.)])\s")
 RULE = re.compile(r"[-*_=|:\s]*")   # a horizontal rule, an empty bullet, a blank line
 NONE = re.compile(r"[\W_]*none[\W_]*", re.I)
 FENCE = re.compile(r"(`{3,}|~{3,})(.*)")
+UNDER_HEADER = re.compile(r"(?=.*\|)(?=.*-)[-|:\s]+")   # the line between a table's header row and its rows
+UNSAID = 'the "Left out on purpose" section is missing or empty'   # merge-evidence's words at the merge; lane-watch knows them
 
 
 def unfenced(text):
-    """The lines outside code blocks: an example in one is no part of the report."""
-    fence, out = "", []
+    """The lines outside code blocks: an example in one is no part of the report. Indented by 4 or more from the text of the
+    list item it is in, a line is no fence, and after a blank line it is code itself: no label."""
+    fence, out, item, code, blank = "", [], 0, False, True
     for line in text.splitlines():
-        mark = FENCE.match(line.strip())
+        words, far = line.strip(), len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+        if words and not fence:
+            item = min(item, far)   # where the text of the list item starts that this line is in
+        deep = far - item >= 4
+        mark = not deep and FENCE.match(words)
         if fence:
             if mark and mark[1].startswith(fence) and not mark[2].strip():
                 fence = ""
-        elif mark:
+            continue
+        if mark:
             fence = mark[1]
-        else:
+            continue
+        if words:
+            code = deep and (blank or code)
+            if not deep and (bullet := BULLET.match(words)):
+                item = far + bullet.end()
+        blank = not words
+        if not (code and LEFT_OUT.fullmatch(words)):
             out.append(line)
     return out
 
 
-def entries(own, match, lines):
-    """How many entries the section has whose label is the line `own` (as LEFT_OUT read it), with `lines` after it; None when it is empty."""
+def entries(lines, at, match):
+    """How many entries the section has whose label is line `at` (as LEFT_OUT read it); None when it is empty."""
     indent = lambda line: len(line) - len(line.lstrip())
-    level, inline = len(match[1]), (match[2] or "").strip(" *_")
+    own, level, inline = lines[at], len(match[1]), (match[2] or "").strip(" *_")
     if NONE.fullmatch(inline):
         return 0
+    # beside a list the label's own text is one more entry, not when it introduces the list: "(accepted limits)", "two things:"
+    beside = bool(inline) and own.strip()[match.start(2) - 1] != "(" and not inline.endswith(":")
     started, depth, titles, bullets, plain = False, None, 0, 0, 0
-    for raw in lines:
-        line = raw.strip()
+    for i in range(at + 1, len(lines)):
+        raw, line = lines[i], lines[i].strip()
         if RULE.fullmatch(line):
             continue
+        if "|" in line and "|" not in lines[i - 1] and i + 1 < len(lines) and UNDER_HEADER.fullmatch(lines[i + 1].strip()):
+            continue   # a table's header row
         title, bullet = TITLE.fullmatch(line), BULLET.match(line)
         ends = (LEFT_OUT.fullmatch(line) or not bullet and NEXT.fullmatch(line)
                 or title and (not level or title[1] and len(title[1]) <= level)
@@ -118,13 +136,13 @@ def entries(own, match, lines):
             bullets += indent(raw) <= depth
         else:
             plain += 1
-    return titles + (bullets or plain) or (1 if inline else None)
+    return titles + (bullets or plain) + (beside and bool(titles or bullets)) or (1 if inline else None)
 
 
 def left_out(text):
     """(how many entries "Left out on purpose" has, None), 0 for "none"; (None, why) when the report has no such section or an empty one."""
     lines = unfenced(text)
-    found = [entries(line, match, lines[i + 1:]) for i, line in enumerate(lines) if (match := LEFT_OUT.fullmatch(line.strip()))]
+    found = [entries(lines, i, match) for i, line in enumerate(lines) if (match := LEFT_OUT.fullmatch(line.strip()))]
     if not found:
         return None, 'the report has no "Left out on purpose" section: add one, a line each with what, who meets it, why and the cure, or "none"'
     said = [n for n in found if n is not None]

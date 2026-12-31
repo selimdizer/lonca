@@ -10,6 +10,8 @@ Only a message that has exactly one of these shapes waits; everything else is ty
 
 A READY held back is typed when the fix round ends on that head: its report is in, the lane was paused without one, or 2 hours passed; `lane --close` names one still held.
 
+When everything passes except that a checker's report has no "Left out on purpose" section, the lead gets one `HELD:` line for that head, with every file that needs it.
+
 ```sh
 lonca inbox                    # in the lead's terminal: the unread ones, marked read (--all: every one)
 lonca inbox t7 [--follow]      # another lead's inbox, unread marks untouched (`leads` lists the addresses); --follow: for an hour

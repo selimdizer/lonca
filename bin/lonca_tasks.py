@@ -316,7 +316,8 @@ def main(argv):
     root = owner_project(parser, Path.cwd())[1]
     if action == "list":
         if args.left_out and not files_board(root):   # an empty answer would read as "nothing was left out"
-            parser.error(f'{root} does not keep its work list here. On Kanzo the list is its open cards whose title starts with "Left out:" (list_tasks)')
+            parser.error(f'{root} does not keep its work list here. On Kanzo the list is its open cards whose title starts with "Left out:" (list_tasks). '
+                         'With board = "none" there is no list: each line went to the owner at once, in the questions ledger or a report')
         return show_list([root], args)
     if action == "show":
         if not (root / TASKS).is_dir():
