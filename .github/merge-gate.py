@@ -11,6 +11,7 @@ from lane_scope import DETACH, detached, scopes_work
 from lead_shell import lead_shell  # noqa: E402
 
 SRC = Path(__file__).resolve().parents[1]
+SAID = "Left out on purpose: none\n\n"   # every checker's report has the section
 GH = r'''#!/bin/sh
 [ "${EXPECT_GH_HOST:-${GH_HOST:-}}" = "${GH_HOST:-}" ] || exit 1
 pr=$3; [ "$1" = api ] && pr=$(echo "$*" | sed 's|.*/pulls/\([0-9]*\)/files.*|\1|')
@@ -140,7 +141,7 @@ def main(home):
         (home / f"files_{n}").write_text(DOC)
         for kind, text in (("verify", "VERDICT: PASS\nHEAD: {h}\nPERF: OK\nHEAD: {h}\n"),
                            ("review", "VERDICT: SHIP\nHEAD: {h}\n"), ("security", "SECURITY: CLEAN\nHEAD: {h}\n")):
-            (run / f"x{n}.{kind}.md").write_text(text.format(h=head))
+            (run / f"x{n}.{kind}.md").write_text(SAID + text.format(h=head))
         return head, wt
 
     def merge(n, *opts, lane_env=None, at=None):
@@ -450,9 +451,25 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     base_config('name = "fixture"\n')
 
     # merge-evidence <run> <lane> <kind>: verbatim text, result lines last, whichever end they were at
-    ev = lambda lane, kind, text, *a: subprocess.run([SRC / "bin/merge-evidence", run, lane, kind, *a], input=text, env=env,
-                                                     capture_output=True, text=True)
+    raw = lambda lane, kind, text, *a: subprocess.run([SRC / "bin/merge-evidence", run, lane, kind, *a], input=text, env=env,
+                                                      capture_output=True, text=True)
+    # with the section on the side that has no result lines
+    ev = lambda lane, kind, text, *a: raw(lane, kind, text + "\n" + SAID if re.match(r"\**(VERDICT|PERF|SECURITY|HEAD):", text) else SAID + text, *a)
     h = "abcdef0123456789"
+    # lonca#2906: a checker's report says what was left out on purpose, or it is not stored and does not merge
+    for kind, text in (("verify", f"VERDICT: PASS\nHEAD: {h}\n"), ("review", f"VERDICT: SHIP\nHEAD: {h}\n"), ("security", f"SECURITY: CLEAN\nHEAD: {h}\n")):
+        for said, why in (("I accepted that there is no retry.\n\n", 'no "Left out on purpose" section'), ("## Left out on purpose\n\n", "section is empty")):
+            r = raw("e0", kind, said + text)
+            assert r.returncode and why in r.stderr and '"none"' in r.stderr and not (run / f"e0.{kind}.md").exists(), (kind, said, r)
+        r = raw("e0", kind, "## Left out on purpose\n- no retry; who: mobile; why: rare; cure: a task\n- b\n\n" + text)
+        assert r.returncode == 0 and "; left out: 2" in r.stdout, r
+    whole = lambda: subprocess.run([SRC / "bin/merge-evidence", run, "e0", h], env=env, capture_output=True, text=True)
+    assert whole().returncode == 0, whole().stderr
+    for kind, text in (("verify", "VERDICT: PASS"), ("review", "VERDICT: SHIP"), ("security", "SECURITY: CLEAN")):   # written by hand, not stored
+        saved = (run / f"e0.{kind}.md").read_text()
+        (run / f"e0.{kind}.md").write_text(text + f"\nHEAD: {h}\n")
+        assert whole().returncode == 1 and f"e0.{kind}.md: the report has no" in whole().stderr, (kind, whole())
+        (run / f"e0.{kind}.md").write_text(saved)
     r = ev("e1", "review", f"**VERDICT: SHIP**\nHEAD: {h}\n\nlong review body\nmore\n")   # at the start, decorated
     assert r.returncode == 0, r.stderr
     body = (run / "e1.review.md").read_text()
@@ -466,8 +483,8 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     assert chk().returncode == 0, chk().stderr
     r = ev("e9", "verify", f"VERDICT: pass\nHEAD: {h}\nPERF: ok (no hot path)\nHEAD: {h}\n")
     assert r.returncode == 0, r.stderr
-    (run / "e9.review.md").write_text(f"VERDICT: ship\nHEAD: {h}\n")
-    (run / "e9.security.md").write_text(f"SECURITY: clean (scanned)\nHEAD: {h}\n")
+    (run / "e9.review.md").write_text(f"{SAID}VERDICT: ship\nHEAD: {h}\n")
+    (run / "e9.security.md").write_text(f"{SAID}SECURITY: clean (scanned)\nHEAD: {h}\n")
     e9 = lambda: subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, "high"], env=env, capture_output=True, text=True)
     assert e9().returncode == 0, e9().stderr
     # tier high: CLEAN, or LOW with at least n distinct cards in the result line's note; MEDIUM needs the owner
@@ -492,8 +509,8 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
         if not (run / f"{lane}.security.md").exists():
             assert not ok and why in r.stderr, (text, r.stderr)
             continue
-        (run / f"{lane}.verify.md").write_text(f"VERDICT: PASS\nHEAD: {h}\nPERF: OK\nHEAD: {h}\n")
-        (run / f"{lane}.review.md").write_text(f"VERDICT: SHIP\nHEAD: {h}\n")
+        (run / f"{lane}.verify.md").write_text(f"{SAID}VERDICT: PASS\nHEAD: {h}\nPERF: OK\nHEAD: {h}\n")
+        (run / f"{lane}.review.md").write_text(f"{SAID}VERDICT: SHIP\nHEAD: {h}\n")
         r = subprocess.run([SRC / "bin/merge-evidence", run, lane, h, tier], env=env, capture_output=True, text=True)
         assert (r.returncode == 0) == ok and why in r.stderr, (text, tier, r.stderr)
     # board = "files": each LOW finding needs a task that is in the project's list, open or closed
@@ -506,12 +523,12 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     git("worktree", "add", "-q", "-b", "low", home / "tasked-low", cwd=tasked)
 
     def low(note, repo=None):
-        (run / "low.security.md").write_text(f"{two} ({note})\nHEAD: {h}\n")
+        (run / "low.security.md").write_text(f"{SAID}{two} ({note})\nHEAD: {h}\n")
         return subprocess.run([SRC / "bin/merge-evidence", run, "low", h, "high", *(("-R", repo) if repo else ())], env=env,
                               capture_output=True, text=True)
 
-    (run / "low.verify.md").write_text(f"VERDICT: PASS\nHEAD: {h}\nPERF: OK\nHEAD: {h}\n")
-    (run / "low.review.md").write_text(f"VERDICT: SHIP\nHEAD: {h}\n")
+    (run / "low.verify.md").write_text(f"{SAID}VERDICT: PASS\nHEAD: {h}\nPERF: OK\nHEAD: {h}\n")
+    (run / "low.review.md").write_text(f"{SAID}VERDICT: SHIP\nHEAD: {h}\n")
     r = low("shop#1, shop#2", tasked)
     assert r.returncode == 1 and "0 distinct tasks" in r.stderr and not (tasked / ".lonca").exists(), r.stderr   # no list yet, and none is made
     (tasked / ".lonca/tasks/done").mkdir(parents=True)
@@ -542,13 +559,13 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     r = ev("indent2", "security", f"intro\n    SECURITY: CLEAN\n    HEAD: {h}\n")
     assert r.returncode and "no bare SECURITY" in r.stderr, r.stderr
     # written directly in lower case: the normalized value decides
-    (run / "e9.security.md").write_text(f"SECURITY: findings (1), highest: medium\nHEAD: {h}\n")
+    (run / "e9.security.md").write_text(f"{SAID}SECURITY: findings (1), highest: medium\nHEAD: {h}\n")
     r = subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, "high"], env=env, capture_output=True, text=True)
     assert r.returncode and "owner's approval" in r.stderr, r.stderr
-    (run / "e9.security.md").write_text(f"SECURITY: findings (1), highest: low\nHEAD: {h}\n")
+    (run / "e9.security.md").write_text(f"{SAID}SECURITY: findings (1), highest: low\nHEAD: {h}\n")
     r = subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, "high"], env=env, capture_output=True, text=True)
     assert r.returncode and "0 distinct cards" in r.stderr, r.stderr
-    (run / "e9.security.md").write_text(f"SECURITY: clean (scanned)\nHEAD: {h}\n")
+    (run / "e9.security.md").write_text(f"{SAID}SECURITY: clean (scanned)\nHEAD: {h}\n")
     e9 = lambda: subprocess.run([SRC / "bin/merge-evidence", run, "e9", h, "high"], env=env, capture_output=True, text=True)
     assert e9().returncode == 0, e9().stderr
     for kind, bad, expected in (("verify", "PERF: OK or REGRESSION", "PERF: OK"),
@@ -582,7 +599,7 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
                       # two different bare verdicts anywhere, or a start and an end block that disagree
                       (f"VERDICT: SHIP\nHEAD: {h}\n\nmiddle\nVERDICT: NEEDS_WORK\nmore\n", "also bare"),
                       (f"VERDICT: SHIP\nHEAD: {h}\n\nbody\n\nVERDICT: NEEDS_WORK\nHEAD: {h}\n", "disagree")):
-        r = ev("e2", "review", text)
+        r = raw("e2", "review", text)
         assert r.returncode and why in r.stderr and "Traceback" not in r.stderr and not (run / "e2.review.md").exists(), (text, r.stderr)
     # a quoted SHIP inside a NEEDS_WORK review is ignored: the stored result is NEEDS_WORK
     r = ev("e8", "review", f"VERDICT: NEEDS_WORK\nHEAD: {h}\n\nwhat SHIP looks like:\n> VERDICT: SHIP\n> HEAD: {h}\n")
@@ -591,9 +608,9 @@ save(REGISTRY / (key(repo) + ".json"), {"root": str(repo), "repos": {str(repo): 
     r = ev("e2", "review", f"VERDICT: SHIP\nHEAD: {h}\n\nbody\nVERDICT: SHIP\n\nVERDICT: SHIP\nHEAD: {h}\n")
     assert r.returncode == 0, r.stderr
     # the gate reads the same way: a quoted PASS after a bare NEEDS_WORK is not a result
-    (run / "e4.verify.md").write_text(f"VERDICT: NEEDS_WORK\nHEAD: {h}\n\n> VERDICT: PASS\n> HEAD: {h}\n")
-    (run / "e4.review.md").write_text(f"VERDICT: SHIP\nHEAD: {h}\n")
-    (run / "e4.security.md").write_text(f"SECURITY: CLEAN\nHEAD: {h}\n")
+    (run / "e4.verify.md").write_text(f"{SAID}VERDICT: NEEDS_WORK\nHEAD: {h}\n\n> VERDICT: PASS\n> HEAD: {h}\n")
+    (run / "e4.review.md").write_text(f"{SAID}VERDICT: SHIP\nHEAD: {h}\n")
+    (run / "e4.security.md").write_text(f"{SAID}SECURITY: CLEAN\nHEAD: {h}\n")
     r = subprocess.run([SRC / "bin/merge-evidence", run, "e4", h], env=env, capture_output=True, text=True)
     assert r.returncode and "NEEDS_WORK" in r.stderr, r.stdout + r.stderr
     # clean refusals, no traceback

@@ -210,7 +210,7 @@ def fix_request(name, fix):
         sys.exit(f"tell --fix: no fix file {fix}")
     fix = os.path.realpath(fix)
     return (f"Your lead sent you a fix request. Read {fix} and fix what it lists in this worktree. "
-            f"Then update your report at {rec['result']} and send DONE as before.",
+            f"Then update your report at {rec['result']}, with its Left out on purpose section (what, who meets it, why, cure; or none), and send DONE as before.",
             {"fix": fix, "result": rec["result"], "temp": rec["temp"]}, live_address(rec)[0] or rec["name"], rec)
 
 

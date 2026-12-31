@@ -11,6 +11,7 @@ the same kind with a different value. A verdict word that is not
 one of the values below is refused, nothing written. With --pr <n>, or when <run-dir>/<lane>.result.md.lane.json names the
 lane's repo and branch (--pr alone needs that record or -R <repo-dir>), the HEAD must be that PR's head, else nothing
 is written, and it is stored in full. Without either, HEAD is not checked (the output says so).
+Both forms refuse a text whose "Left out on purpose" section is missing or empty ("none" is enough).
 
 CHECK: merge-evidence <run-dir> <lane> <pr-head-sha> [low|medium|high]: exit 0 when the lane's checks pass for exactly this
 head, as the tier asks (default medium): verify PASS, review SHIP and a security result with no HIGH finding always
@@ -35,6 +36,8 @@ When -R, --base and --pr are given, the first parent of a locally verified clean
 import argparse, json, os, re, subprocess, sys
 from pathlib import Path
 from uuid import uuid4
+
+from lonca_done import left_out
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 
@@ -181,6 +184,9 @@ def write(argv):
         key = next(iter(KINDS[kind]))
         sys.exit(f"merge-evidence: no bare {key}: line at the start or the end of the text; "
                  f"expected {expected(key, *KINDS[kind][key])}: nothing written")
+    count, unsaid = left_out(text)
+    if unsaid:
+        sys.exit(f"merge-evidence: {unsaid}. The checker adds it, not you: nothing written")
     pr_sha = pr_head(run, lane, opts.get("--pr"), opts.get("-R"))
     if pr_sha:
         for h in new[1::2]:
@@ -189,7 +195,7 @@ def write(argv):
         new = [f"HEAD: {pr_sha}" if l.startswith("HEAD:") else l for l in new]   # stored in full
     with open(os.path.join(run, f"{lane}.{kind}.md"), "a") as f:
         f.write(text.rstrip("\n") + "\n\n" + "\n".join(new) + "\n")
-    print(f"{lane}.{kind}.md: " + "; ".join(new[::2]) + (" (HEAD matches the PR head)" if pr_sha else " (HEAD not checked: no PR given or derivable)"))
+    print(f"{lane}.{kind}.md: " + "; ".join(new[::2]) + (" (HEAD matches the PR head)" if pr_sha else " (HEAD not checked: no PR given or derivable)") + f"; left out: {count}")
 
 
 def check(run, lane, head, kind, key, *accepted, optional=False):
@@ -333,4 +339,9 @@ if stale:
     if not proof:
         name, line, judged = stale[0]
         sys.exit(f"{name}: '{line}' judged {judged[:12]}, the PR head is {head[:12]}; expected 'HEAD: {head}': re-check")
+for kind in KINDS:   # also a file that was not stored by WRITE
+    name = f"{lane}.{kind}.md"
+    unsaid = left_out(Path(run, name).read_text(errors="replace"))[1]
+    if unsaid:
+        sys.exit(f"{name}: {unsaid}. The checker adds it, then store its report again")
 print(proof or f"evidence OK for {head[:12]} ({tier})")

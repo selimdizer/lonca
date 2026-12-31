@@ -585,7 +585,7 @@ def follow_up(name, brief, result, branch=""):
                 rec["worktree_id"] = own_worktree(rec)
                 text = (f"Your lead has follow-up work for you, because you know this code. Your work on branch {old['branch']} is over: leave its PR and its report "
                         f"{old['result']} as they are. Read the brief at {brief} and do it in this worktree, which is now on the new branch {branch} from origin/{base}: "
-                        f"own commits, own PR.{f' Your task(s): {card} {part_of}'.rstrip() + '.' if card or part_of else ''} Write your report to {result} and send DONE with "
+                        f"own commits, own PR.{f' Your task(s): {card} {part_of}'.rstrip() + '.' if card or part_of else ''} Write your report to {result}, with a Left out on purpose section (what, who meets it, why, cure; or none), and send DONE with "
                         f"~/lonca/bin/lane-done {shlex.quote(result)} '<outcome>'.{f' Your lead is hc terminal ' + rec['lead'] + '.' if rec['lead'] else ''}")
                 # The old work ends here: nobody looks at its PRs and tasks through this record again.
                 if state.get("task_settled") is not True:

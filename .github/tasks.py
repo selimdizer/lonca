@@ -92,6 +92,17 @@ with tempfile.TemporaryDirectory() as tmp:
     second = next(done.glob("2-*.md")).read_text().split('title: "')[1].split('"')[0]
     assert "shop#2" not in t(*second.split()) and "shop#2" in t("--all", *second.split())
 
+    # The left-out list is read from titles alone, and a project that keeps its cards on Kanzo gets no empty list for an answer.
+    left = t("add", "Left out: no undo", "--body-file", "-", stdin="who: all")
+    quoted = t("add", "Fix the cart", "--body-file", "-", stdin="The report said\nLeft out: no undo")
+    late = t("add", "What was Left out: the rest")
+    out = t("--left-out")
+    assert left in out and quoted not in out and late not in out, out
+    assert "No open tasks match" in t("--left-out", "nothing-like-it")
+    t("set", left, "done")
+    assert left not in t("--left-out") and left in t("--left-out", "--all")
+    assert "Kanzo" in t("--left-out", ok=False, cwd=kanzo)
+
     # Hand edits: unknown keys, nested lines, comments, CRLF and the body survive; another title style is read.
     hand = tasks / "20-by-hand.md"
     hand.write_bytes(b"---\r\nid: shop#20\r\naliases:\r\n  - x\r\n# note\r\ntitle: 'It''s mine'\r\nstatus: waiting\r\ndue: 2026-12-31\r\n---\r\nBody  \r\n\r\n"

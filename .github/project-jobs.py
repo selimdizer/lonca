@@ -2453,6 +2453,7 @@ print(json.dumps(bool(agent_session(gone, 13, 13))))
     assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000" in run_line, run_line   # lonca#1960: a resumed Claude lane compacts at the project's window too
     # the fix request is the CLI's first prompt, right after its resume id; nothing is typed into the box (lonca#1557)
     assert run_line.index(f"--resume '{sid}'") < run_line.index(f"'Your lead resumed you for a fix round. Read {fix} and fix"), run_line
+    assert "with its Left out on purpose section" in run_line, run_line   # its first prompt may be older than the section (lonca#2910)
     assert "send close-auto" not in calls.read_text(), calls.read_text()
     rs = stat(state_of(ctemp))   # the round is marked by the resume itself, and the idle clock starts there
     assert rs["round_items"] == ["1. fix it"] and rs["round_at"] > time.time() - 60 and rs["resumed_at"] > time.time() - 60, rs
@@ -2484,6 +2485,7 @@ print(json.dumps(bool(agent_session(gone, 13, 13))))
     r = tellfix("close-auto", str(fix))
     sent = [l for l in calls.read_text().splitlines() if l.startswith("send close-auto -- ") and "Your lead sent you a fix request. Read " + str(fix) in l]
     assert r.returncode == 0 and len(sent) == 1 and stat(state_of(ctemp))["round_items"] == ["1. fix it"], (r.stderr, calls.read_text())
+    assert "with its Left out on purpose section" in sent[0], sent
     clear_round()
     prose = home / "prose.md"; prose.write_text("just prose, no list\n")
     r = tellfix("close-auto", str(prose))

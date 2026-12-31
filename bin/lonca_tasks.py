@@ -1,6 +1,7 @@
 """lonca tasks: the project's work list, one Markdown file per task in `<project root>/.lonca/tasks/` (closed ones in `done/`).
 
   lonca tasks [--all] [--projects] [--json] [WORDS]   open tasks, or those whose title and text have every word; --all: closed ones too
+  lonca tasks --left-out                              what was left out on purpose: open tasks whose title starts with "Left out:"
   lonca tasks show ID                                 one task, open or closed (shop#44, or 44)
   lonca tasks add TITLE [--priority P3] [--body-file F|-]   prints the new id
   lonca tasks set ID STATUS [--note WHY]              todo, doing, waiting, review or done
@@ -240,14 +241,14 @@ def add(root, title, priority, body):
     return f"{prefix}#{number}"
 
 
-def listing(root, words, closed):
-    """(tasks, broken) of a project to show; reading creates no folder."""
+def listing(root, words, closed, left_out=False):
+    """(tasks, broken) of a project to show; reading creates no folder. left_out: only those whose title starts with `Left out:`."""
     if not (root / TASKS).is_dir():
         return [], []
     with shelves(root, create=False) as folders:
         tasks, broken = load(folders)
     words = [word.casefold() for word in words]
-    shown = [t for t in tasks if (closed or t["status"] != "done")
+    shown = [t for t in tasks if (closed or t["status"] != "done") and (not left_out or t["title"].casefold().startswith("left out:"))
              and all(word in (t["id"] + " " + t["title"] + "\n" + "\n".join(t["lines"])).casefold() for word in words)]
     return sorted(shown, key=lambda t: (STATUSES.index(t["status"]), t["number"])), broken
 
@@ -262,7 +263,7 @@ def show_list(roots, args):
     projects = []
     for root in roots:
         try:
-            tasks, broken = listing(root, args.words, args.all)
+            tasks, broken = listing(root, args.words, args.all, args.left_out)
         except (ValueError, OSError) as error:
             tasks, broken = [], [{"path": root / TASKS, "error": flat(str(error))}]
         projects.append({"root": str(root), "tasks": tasks, "broken": broken})
@@ -279,7 +280,7 @@ def show_list(roots, args):
     for b in broken:
         print(f"broken   {flat(str(b['path']))}: {b['error']}")
     if not tasks and not broken:
-        print(f"No {'' if args.all else 'open '}tasks{' match' if args.words else ''}.")
+        print(f"No {'' if args.all else 'open '}tasks{' match' if args.words or args.left_out else ''}.")
 
 
 def main(argv):
@@ -290,6 +291,7 @@ def main(argv):
         parser.add_argument("--all", action="store_true", help="closed tasks too")
         parser.add_argument("--projects", action="store_true", help="every registered project (not in a lane)")
         parser.add_argument("--json", action="store_true")
+        parser.add_argument("--left-out", action="store_true", help='what was left out on purpose: titles that start with "Left out:"')
         parser.add_argument("words", nargs="*")
     elif action == "add":
         parser.add_argument("title")
@@ -313,6 +315,8 @@ def main(argv):
         return show_list(sorted(registered()), args)
     root = owner_project(parser, Path.cwd())[1]
     if action == "list":
+        if args.left_out and not files_board(root):   # an empty answer would read as "nothing was left out"
+            parser.error(f'{root} does not keep its work list here. On Kanzo the list is its open cards whose title starts with "Left out:" (list_tasks)')
         return show_list([root], args)
     if action == "show":
         if not (root / TASKS).is_dir():

@@ -22,7 +22,7 @@ A new push needs fresh evidence. After `gh pr update-branch`, evidence for the o
 
 ## Evidence
 
-`merge-evidence <run-dir> <lane> verify|review|security [file|-]` stores a checker's result. Only a bare verdict block at the very start or end of its text counts, quoted, fenced or indented lines never; unknown or conflicting verdicts are refused. The HEAD is checked against the PR's head only when a PR is given with `--pr` or derivable from the lane record, otherwise the output says it was not checked.
+`merge-evidence <run-dir> <lane> verify|review|security [file|-]` stores a checker's result. Only a bare verdict block at the very start or end of its text counts, quoted, fenced or indented lines never; unknown or conflicting verdicts are refused. So is a report whose "Left out on purpose" section is missing or empty, here and at the merge ("none" is enough); evidence stored before this rule needs its checker's section added. The HEAD is checked against the PR's head only when a PR is given with `--pr` or derivable from the lane record, otherwise the output says it was not checked.
 
 Read-only reviewer subagents return their review text to the lead, who passes it verbatim to `merge-evidence <run-dir> <lane> review -`. Verdict words are case-insensitive. `PERF: OK (1-2 ms)` and `SECURITY: CLEAN (scanned)` can include a parenthesized note free of verdict words. Each result still needs its `HEAD: <sha>` line.
 

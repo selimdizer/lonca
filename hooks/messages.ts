@@ -62,13 +62,13 @@ const ARGUMENT = String.raw`[\w@%+=:,./-]+`
 type From = 'lane' | 'terminal' | 'lane-watch'
 const CALM: [from: From, template: RegExp, tone: Tone, summary?: string][] = [
   ['lane', new RegExp(String.raw`^DONE: \[(?:read|review) lane (?<lane>${NAME})\] ${PHRASES} — ${PATH}$`), 'ok'],   // what `lane` sends for a read lane
-  ['lane', new RegExp(String.raw`^DONE: ${PHRASES} \[check: OK\] — ${PATH}$`), 'plain'],   // what `lane-done` sends
-  ['lane-watch', new RegExp(String.raw`^CHECK: ${NAME} — OK \(backstop: the lane did not run lane-done\)\. Report: ${PATH}$`), 'ok'],
+  ['lane', new RegExp(String.raw`^DONE: ${PHRASES} \[check: OK(?:; left out: 0)?\] — ${PATH}$`), 'plain'],   // what `lane-done` sends; a line that was left out needs a place
+  ['lane-watch', new RegExp(String.raw`^CHECK: ${NAME} — OK(?:; left out: 0)? \(backstop: the lane did not run lane-done\)\. Report: ${PATH}$`), 'ok'],
   ['lane-watch', new RegExp(String.raw`^READY: (${NAME})#(\d+) head (\w{7,40}) — checks complete for this head \(lane (${NAME})\)\. Run: merge-pr ${ARGUMENT} \2 ${ARGUMENT} ${ARGUMENT}$`),
     'info', '$1#$2 head $3 ready for merge-pr (lane $4)'],
   ['lane-watch', new RegExp(String.raw`^paused (${NAME}): lane --resume \1 <fix-file>$`), 'quiet'],
   ['terminal', new RegExp(String.raw`^ANSWER from ${NAME}: ${PHRASES}$`), 'info'],
-  ['terminal', new RegExp(String.raw`^Your lead sent you a fix request\. Read ${PATH} and fix what it lists in this worktree\. Then update your report at ${PATH} and send DONE as before\.$`),
+  ['terminal', new RegExp(String.raw`^Your lead sent you a fix request\. Read ${PATH} and fix what it lists in this worktree\. Then update your report at ${PATH}, with its Left out on purpose section \(what, who meets it, why, cure; or none\), and send DONE as before\.$`),
     'info', 'read …/$1, then update …/$2'],
 ]
 
@@ -162,7 +162,7 @@ function build(kind: string, tone: Tone, text: string, body: string, sender: Sen
 /** What `lane-done` found, "[check: …]", goes first: it is Lonca's own word, and the end of a long line is cut. */
 function checkFirst(text: string): string {
   const [start, end] = [text.lastIndexOf('[check: '), text.lastIndexOf(']')]
-  if (start < 0 || end < start || text.slice(start, end) === '[check: OK') return text
+  if (start < 0 || end < start || /^\[check: OK(?:; left out: 0)?$/.test(text.slice(start, end))) return text
   return `${text.slice(start + 1, end)} · ${text.slice(0, start)}${text.slice(end + 1)}`
 }
 
