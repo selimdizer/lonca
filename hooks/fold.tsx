@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Color, EngineInterface, Register, RenderInput } from 'claude-code'
 
-import { asPlainCode, boxWords, type Digest, digestBlock, isDigestCall, type Item, readDigest } from './digest'
+import { boxWords, type Digest, hasBlock, isDigestCall, type Item, openQuestions, readDigest, settledBy } from './digest'
 import { fit, isAutomatic, isLikeLane, isLouder, type Message, type Part, readMessage, readTask, type Tone } from './messages'
 
 const toggled = atom({ plugin: 'lonca', key: 'toggledMessages' } as const, [])
@@ -18,8 +18,9 @@ const BADGE: Record<Tone, { color: Color; backgroundColor: Color }> = {
   quiet: tinted('inactive'),
 }
 
-const GROUP: Record<Digest['groups'][number]['kind'], Color> = { urgent: 'fastMode', decide: 'planMode', results: 'text' }
-const RESULTS_SHOWN = 5   // the other groups show every item: one that waits for the owner is never behind a count
+const GROUP: Record<Digest['groups'][number]['kind'], Color> = { urgent: 'fastMode', results: 'text' }
+const RESULTS_SHOWN = 5   // an urgent item is never behind a count
+const SEEN = 'The owner sees the block above as a box, drawn from this result: do not repeat its items.'
 
 /** Text without the marks of markdown a `Text` would show as typed. */
 const unmarked = (text: string) => text.replace(/`([^`]+)`|\*\*([^*]+)\*\*/g, '$1$2')
@@ -31,16 +32,12 @@ type Turn = {
   asked?: string
   isAutomatic: boolean
   message?: Message
-  /** The first row with text the lead wrote in it. */
-  firstText?: string
-  /** What that row says. */
-  reply?: string
-  /** The block `lonca digest show` printed in it. */
-  digest?: string
+  /** The open questions `lonca digest show` printed in it. */
+  open?: string[]
+  /** The questions the lead has put to the owner in it, or recorded as answered. */
+  settled?: string[]
 }
 let turn: Turn = { isAutomatic: false }
-/** The blocks proven to be the box, each with the row it answers: a click asks for one again, also when later turns have come. */
-const proven = new Map<string, string>()
 /** What each reply answers, by row id. */
 const answered = new Map<string, Turn>()
 const userRows = new Set<string>()
@@ -48,10 +45,8 @@ const userRows = new Set<string>()
 const foreignRows = new Set<string>()
 /** Rows the owner is known to have typed; a row that is not here may be anyone's. */
 const ownerRows = new Set<string>()
-/** The turns whose `lonca digest show` has not answered yet, by the id of the call. */
+/** The turn of each `lonca digest show`, by the id of the call. */
 const digestCalls = new Map<string, Turn>()
-/** A digest block opened in the turn that runs: until the turn ends a block counts only as that turn's own. */
-let isStreaming = false
 let lastRow: string | undefined
 let reading: Promise<void> = Promise.resolve()
 
@@ -68,12 +63,14 @@ function readRows($: EngineInterface): Promise<void> {
       lastRow = uuid || lastRow
       if (role === 'assistant') {
         answered.set(uuid, turn)
-        if (text && turn.firstText === undefined) Object.assign(turn, { firstText: uuid, reply: text })
-        for (const { tool, input, tool_use_id } of toolUses) if (isDigestCall(tool, input)) digestCalls.set(tool_use_id, turn)
+        for (const { tool, input, tool_use_id } of toolUses) {
+          if (isDigestCall(tool, input)) digestCalls.set(tool_use_id, turn)
+          turn.settled = [...turn.settled ?? [], ...settledBy(tool, input)]
+        }
       } else userRows.add(uuid)
       for (const { tool_use_id, text: output, isError } of toolResults ?? []) {
         const asking = digestCalls.get(tool_use_id)
-        if (asking && !isError) asking.digest = digestBlock(output)
+        if (asking && !isError) asking.open = openQuestions(output)
       }
       if (role === 'assistant' || (!text && toolResults?.length)) continue   // tool results do not start a turn
       const message = readMessage(text)
@@ -106,15 +103,27 @@ function layout(message: Message, isOpen: boolean, { surface, viewport }: { surf
 
 const toggle = ($: EngineInterface, id: string) => update($, toggled, ids => (ids.includes(id) ? ids.filter(one => one !== id) : [...ids, id]))
 
-/** The owner's "While you were away" box. `row` is the message it answers: with it an item stays open when its reply is drawn again. */
-async function digestBox($: EngineInterface, e: RenderInput, digest: Digest, row: string) {
+/** What the owner sees of a `lonca digest show` that answers their own message, and that message's row; without a digest when it printed
+ * only questions, which come as a dialog. Undefined for every other call: that one is drawn as Claude Code does. */
+async function ownersDigest($: EngineInterface, { tool_use_id = '', output, isErrored }: { tool_use_id?: string; output?: unknown; isErrored: boolean }) {
+  const printed = (output as { stdout?: unknown } | undefined)?.stdout
+  if (isErrored || typeof printed !== 'string') return undefined
+  const digest = readDigest(printed)
+  if (!digest && (hasBlock(printed) || !openQuestions(printed).length)) return undefined
+  if (!digestCalls.has(tool_use_id)) await readRows($)
+  const { row = '' } = digestCalls.get(tool_use_id) ?? {}
+  return ownerRows.has(row) ? { digest, row } : undefined
+}
+
+/** The owner's "While you were away" box. `row` is the message it answers: with it an item stays open when the box is drawn again. */
+async function digestBox($: EngineInterface, e: RenderInput, digest: Digest, row: string, isExpanded: boolean) {
   const { Box, Button, Text } = $.ui.resolve(e)
   const open = await read($, toggled)
   const words = boxWords(digest)
   const isClickable = e.surface !== 'terminal' || e.viewport?.isFullscreen === true   // elsewhere in a terminal nobody can open an item
-  const line = ({ id, title, by, recommendation, full = title }: Item) => {
+  const line = ({ id, title, by, full = title }: Item) => {
     const key = `${row}:${id}`
-    const isOpen = open.includes(key)
+    const isOpen = isExpanded ? full !== title : open.includes(key)
     return (
       <Box flexDirection="column">
         <Button key={key} plain label={[unmarked(title), by].filter(Boolean).join(', ')} onPress={() => toggle($, key)}>
@@ -124,21 +133,16 @@ async function digestBox($: EngineInterface, e: RenderInput, digest: Digest, row
             {by && <Box flexShrink={0}><Text color={by.startsWith('“') ? 'inactive' : 'text'}>{by}</Text></Box>}
           </Box>
         </Button>
-        {recommendation && (
-          <Box paddingLeft={3}>
-            <Text color="text" wrap={isOpen ? 'wrap' : 'truncate-end'}><Text color="planMode" weight="bold">{recommendation.label}</Text> {unmarked(recommendation.text)}</Text>
-          </Box>
-        )}
         {isOpen && <Box marginLeft={3} paddingX={1} borderStyle="round" borderColor="promptBorder"><Text color="text">{unmarked(full)}</Text></Box>}
       </Box>
     )
   }
   return (
-    <Box flexDirection="column" marginTop={e.surface === 'terminal' ? 0 : 1} paddingX={1} borderStyle="round" borderColor="promptBorder" backgroundColor="userMessageBackground">
+    <Box flexDirection="column" marginTop={1} paddingX={1} borderStyle="round" borderColor="promptBorder" backgroundColor="userMessageBackground">
       <Text color="text" weight="bold">{digest.title}</Text>
       {digest.groups.map(({ kind, name, items }) => {
         const key = `${row}:${kind}`
-        const shown = kind === 'results' && !open.includes(key) ? items.slice(0, RESULTS_SHOWN) : items
+        const shown = kind === 'results' && !isExpanded && !open.includes(key) ? items.slice(0, RESULTS_SHOWN) : items
         const hidden = items.length - shown.length
         return (
           <Box flexDirection="column" marginTop={1}>
@@ -152,57 +156,59 @@ async function digestBox($: EngineInterface, e: RenderInput, digest: Digest, row
           </Box>
         )
       })}
-      <Box marginTop={1}><Text color="inactive">{isClickable ? `▸ ${words.click}` : words.key}</Text></Box>
+      {!isExpanded && <Box marginTop={1}><Text color="inactive">{isClickable ? `▸ ${words.click}` : words.key}</Text></Box>}
     </Box>
   )
 }
 
 export const register: Register = on => {
-  // The reply as it streams in. Drawn as code until its last line, a digest longer than the window leaves its first rows in the
-  // terminal for good: the language of the block on top, and an item torn where the box takes over. So nothing shows until the
-  // block is whole, and then the box, with the proof the finished reply needs below.
-  on('ui.render', { component: 'CodeBlock' }, async ($, e, next) => {
-    if (e.props.language !== 'lonca-digest') return next(e)
+  // The digest is drawn from the command's own output: nobody has to write it again, and no reply can pass for it.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (e.agentId !== undefined || ran.deny !== undefined || ran.isError || !isDigestCall(e.tool, e) || !readDigest(ran.result.stdout)) return ran
     await readRows($)
-    const { row = '', reply, digest: block } = turn
-    const isOwners = ownerRows.has(row) && block !== undefined
-    if (!e.props.isClosed) {
-      // Claude Code knows a closed block by its content and draws one it has seen without asking: an older box with these words is asked again.
-      if (!isStreaming && !isOwners && proven.size) $.ui.invalidate('ui.render')
-      isStreaming = true
-      const { Box } = $.ui.resolve(e)
-      return isOwners && reply === undefined ? <Box /> : next(e)
-    }
-    // The reply may be stored by the time its block closes.
-    const isProof = isOwners && (reply === undefined || readDigest(reply, block) !== undefined)
-    if (isProof) proven.set(block, row)
-    const text = `\`\`\`lonca-digest\n${e.props.source.replace(/\n$/, '')}\n\`\`\``
-    const asked = isStreaming && !(isProof && text === block) ? undefined : proven.get(text)
-    const found = asked !== undefined && readDigest(text, text)
-    return found ? digestBox($, e, found.digest, asked) : next({ ...e, props: { ...e.props, language: '' } })
+    return ownerRows.has(turn.row ?? '') ? { ...ran, context: [...ran.context ?? [], SEEN] } : ran
+  })
+
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    const found = await ownersDigest($, e.props)
+    if (!found) return next(e)
+    const { Box } = $.ui.resolve(e)
+    return found.digest ? digestBox($, e, found.digest, found.row, e.props.isExpanded === true) : <Box />
+  })
+
+  on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
+    const { Box } = $.ui.resolve(e)
+    return await ownersDigest($, e.props) ? <Box /> : next(e)
+  })
+
+  // Claude Code folds commands that only read into one line with their count; the box stands below it.
+  on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
+    if (e.props.isExpanded) return next(e)   // each call is a ToolUse row
+    const found = (await Promise.all(e.props.calls.map(call => ownersDigest($, call)))).filter(one => one !== undefined)
+    if (!found.length) return next(e)
+    const { Box } = $.ui.resolve(e)
+    const isAlone = found.length === e.props.calls.length && e.props.isCallsOnly === true
+    return (
+      <Box flexDirection="column">
+        {!isAlone && await next(e)}
+        {await Promise.all(found.map(({ digest, row }) => digest && digestBox($, e, digest, row, false)))}
+      </Box>
+    )
+  })
+
+  // A question the lead forgot would wait until the owner asks for it.
+  on('classic.Stop', async ($, e, next) => {
+    const ended = await next(e)
+    if (e.stop_hook_active || ended.block !== undefined) return ended
+    await readRows($)
+    const { row = '', open = [], settled = [] } = turn
+    const left = open.filter(id => !settled.includes(id))
+    if (!ownerRows.has(row) || !left.length) return ended
+    return { ...ended, block: `The owner has not been asked ${left.join(', ')}. Ask now with AskUserQuestion: its inputs are the last lines \`lonca digest show\` printed.` }
   })
 
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
-    if (/^```lonca-digest$/m.test(e.props.text)) {
-      if (!answered.has(e.requestId)) await readRows($)
-      const { row = '', firstText, digest: block } = answered.get(e.requestId) ?? {}
-      const found = ownerRows.has(row) && firstText === e.requestId && block !== undefined && readDigest(e.props.text, block)
-      // Whatever is not proven to be the owner's turn and the command's output stays a code block.
-      if (!found) return next({ ...e, props: { ...e.props, text: asPlainCode(e.props.text) } })
-      const { digest, rest } = found
-      // In the terminal the box is the reply's code block, as in the stream: rows that are drawn twice have to be the same ones.
-      if (e.surface === 'terminal') {
-        proven.set(block, row)
-        return next({ ...e, props: { ...e.props, text: rest ? `${block}\n\n${asPlainCode(rest)}` : block } })
-      }
-      const { Box } = $.ui.resolve(e)
-      return (
-        <Box flexDirection="column">
-          {await digestBox($, e, digest, row)}
-          {rest && await next({ ...e, props: { ...e.props, text: asPlainCode(rest) } })}
-        </Box>
-      )
-    }
     // Faint is a color of the theme, not the terminal's dim, whose contrast nobody can check. Markdown takes no color,
     // so only a line that reads the same without its marks is drawn here.
     const text = unmarked(e.props.text.trim())
@@ -224,11 +230,7 @@ export const register: Register = on => {
   let hasTurnEnded = false
   const isDurationHidden = new Map<string, boolean>()
   on('turn.complete', ($, e, next) => {
-    if (e.agentId === undefined) {
-      hasTurnEnded = true
-      if (isStreaming) $.ui.invalidate('ui.render')   // the older boxes come back
-      isStreaming = false
-    }
+    if (e.agentId === undefined) hasTurnEnded = true
     return next(e)
   })
   on('ui.render', { component: 'TurnDuration' }, async ($, e, next) => {

@@ -26,21 +26,23 @@ Messages sent with a plain `hc send`, and the notifications an agent CLI gives i
 
 ## What the owner has not heard yet
 
-On a turn that an automatic message started, a lead acts and writes at most one line of chat. Results (tests and measurements with their numbers), findings and changes go to `<project root>/.lonca/digest.jsonl`; at the owner's next message the lead starts its reply with them and the questions still open, then answers.
+On a turn that an automatic message started, a lead acts and writes at most one line of chat. Results (tests and measurements with their numbers), findings and changes go to `<project root>/.lonca/digest.jsonl`; at the owner's next message they come first, then the answer, then every question still open.
 
 Urgent goes to chat at once, with a notification: a client-facing breakage, data at risk, a security finding of MEDIUM or higher, or a failed release gate.
 
-`lonca digest show` prints that start as a block. Claude Code draws it as a "While you were away" box, titled with how long the owner was away: the longest time between two of their messages in that session since the oldest new item came in (no time where the session cannot be read); other CLIs show a code block.
+The lead runs `lonca digest show` for that. Claude Code draws the new items at once, in the place of the command, as a "While you were away" box, titled with how long the owner was away: the longest time between two of their messages in that session since the oldest new item came in (no time where the session cannot be read). In other CLIs the lead writes the items out, one line each.
 
-The box appears only when Claude Code itself recorded that the owner typed the message, `lonca digest show` ran in that turn, and the reply starts with exactly what it printed. In every other case, a resumed session whose rows are not on screen included, the block stays a code block.
+The box is drawn from the command's own output, never from what a lead writes, and only when Claude Code itself recorded that the owner typed the message that turn answers. In every other case the command is drawn like any other.
 
-`language = "tr"` in `.lonca.toml`, or in `~/.config/lonca/config.toml` for every project, gives the headings in Turkish (default `en`); items stay in the language they were added in.
+The open questions come after the answer as a dialog (Claude Code's AskUserQuestion), four at a time, oldest first, the recommended option on top; a question with more than four options lists the others in its text. The command prints them as the input of that tool, and a lead that ends the owner's turn without asking one of them is sent back once to ask it. One that is not answered stays open and comes back at the owner's next message. A CLI without such a dialog gets them as text at the end of the reply.
 
-The box has three sections, each with its count: **Urgent**, **Waiting for your decision** (the open questions, each with the lead's recommendation) and **Results** (five, then "+12 more results"). An item is one row; a click opens its full text. Only the fullscreen terminal and the apps report clicks: elsewhere ctrl+o shows the whole block.
+`language = "tr"` in `.lonca.toml`, or in `~/.config/lonca/config.toml` for every project, gives the headings and the fixed words of the questions in Turkish (default `en`); items and questions stay in the language they were added in.
+
+The box has two sections, each with its count: **Urgent** and **Results** (five, then "+12 more results"). An item is one row; a click opens its full text. Only the fullscreen terminal and the apps report clicks: ctrl+o shows every item with its full text.
 
 ```sh
 lonca digest                   # what is new, and the open questions
-lonca digest show              # the same, as the block that starts the lead's reply
+lonca digest show              # the same for the lead: the items as the box's block, the questions as the dialog's input
 lonca digest add --by load-test --title "Search is faster: p95 480 → 212 ms" --text-file - <<'EOF'    # prints D-7
 Load test of 10,000 requests: p95 212 ms (was 480), no errors
 EOF
