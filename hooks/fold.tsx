@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Color, EngineInterface, Register, RenderInput } from 'claude-code'
 
-import { asPrinted, boxWords, type Digest, hasBlock, isDigestCall, type Item, openQuestions, type Question, questionId, readDigest, settledBy } from './digest'
+import { asPrinted, boxWords, type Digest, hasBlock, isDigestCall, isDone, type Item, openQuestions, type Question, questionId, readDigest, settledBy } from './digest'
 import { fit, isAutomatic, isLikeLane, isLouder, type Message, type Part, readMessage, readTask, type Tone } from './messages'
 
 const toggled = atom({ plugin: 'lonca', key: 'toggledMessages' } as const, [])
@@ -24,7 +24,7 @@ const SEEN = 'The owner sees the block above as a box, drawn from this result: d
 const ASK = 'Lonca fills in the questions itself, as printed above: in each AskUserQuestion call give only the ids, for each question '
   + '{"question": "Q-n", "header": "Q-n", "options": [{"label": "1", "description": ""}, {"label": "2", "description": ""}], "multiSelect": false}.'
 const NOT_PRINTED = 'not among the questions `lonca digest show` printed in this turn, so the owner would read your words as the ledger\'s. '
-  + 'Run `lonca digest show` as a command of its own, then ask again with the ids it prints. A question that is not in the ledger must not name a Q-id.'
+  + 'Run `lonca digest show` as a command of its own, then ask again with the ids it prints. A question that is not in the ledger must not name a Q-id or anything that reads like one ("Q3": write "third quarter").'
 
 /** Text without the marks of markdown a `Text` would show as typed. */
 const unmarked = (text: string) => text.replace(/`([^`]+)`|\*\*([^*]+)\*\*/g, '$1$2')
@@ -51,8 +51,8 @@ const foreignRows = new Set<string>()
 const ownerRows = new Set<string>()
 /** The turn of each `lonca digest show`, by the id of the call. */
 const digestCalls = new Map<string, Turn>()
-/** What a call settles once it succeeds: a refused dialog has asked nothing. */
-const settling = new Map<string, { turn: Turn; ids: string[] }>()
+/** What a call settles once it is done: a refused dialog has asked nothing. */
+const settling = new Map<string, { turn: Turn; tool: string; ids: string[] }>()
 let lastRow: string | undefined
 let reading: Promise<void> = Promise.resolve()
 
@@ -72,14 +72,14 @@ function readRows($: EngineInterface): Promise<void> {
         for (const { tool, input, tool_use_id } of toolUses) {
           if (isDigestCall(tool, input)) digestCalls.set(tool_use_id, turn)
           const ids = settledBy(tool, input)
-          if (ids.length) settling.set(tool_use_id, { turn, ids })
+          if (ids.length) settling.set(tool_use_id, { turn, tool, ids })
         }
       } else userRows.add(uuid)
       for (const { tool_use_id, text: output, isError } of toolResults ?? []) {
         const asking = digestCalls.get(tool_use_id)
         if (asking && !isError) asking.open = openQuestions(output)
         const done = settling.get(tool_use_id)
-        if (done && !isError) done.turn.settled = [...done.turn.settled ?? [], ...done.ids]
+        if (done && isDone(done.tool, output, isError)) done.turn.settled = [...done.turn.settled ?? [], ...done.ids]
         settling.delete(tool_use_id)
       }
       if (role === 'assistant' || (!text && toolResults?.length)) continue   // tool results do not start a turn
@@ -166,6 +166,7 @@ async function digestBox($: EngineInterface, e: RenderInput, digest: Digest, row
           </Box>
         )
       })}
+      {digest.deferred && <Box marginTop={1}><Text color="text">{digest.deferred}</Text></Box>}
       {!isExpanded && <Box marginTop={1}><Text color="inactive">{isClickable ? `▸ ${words.click}` : words.key}</Text></Box>}
     </Box>
   )

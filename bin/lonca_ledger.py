@@ -155,6 +155,8 @@ def read(path):
 HEADING = re.compile(r"## Q-(\d+)\. ")
 STATUS = " · Status: "
 RECOMMENDED = "Recommended: "
+URGENT = "Urgent: yes"
+DEFERRED, CHANGED = "Deferred: ", "Changed: "
 
 
 def blocks(text):
@@ -173,6 +175,17 @@ def state(block):
     # A block missing its Asked line or status still shows as open rather than vanishing.
     i = asked(block)
     return block[i].rsplit(STATUS, 1)[1].strip() if i is not None and STATUS in block[i] else "open"
+
+
+def deferred_on(block):
+    """The local date an open question was last put off on, None when it was not, changed since, or is urgent."""
+    last = next((line for line in reversed(block) if line.startswith((DEFERRED, CHANGED))), "")
+    return last[len(DEFERRED):][:10] if last.startswith(DEFERRED) and URGENT not in block else None
+
+
+def puts_off(words):
+    """Whether an answer is the dialog's "Decide later", in any language: the question stays open."""
+    return any(flat(words).strip("\"'“” ").casefold().startswith(fixed["later"][0].casefold()) for fixed in DIGEST_WORDS.values())
 
 
 def digest_rows(data):
@@ -194,11 +207,13 @@ DIGEST_WORDS = {
     "en": {"away": "WHILE YOU WERE AWAY", "minute": ("MINUTE", "MINUTES"), "hour": ("HOUR", "HOURS"), "day": ("DAY", "DAYS"),
            "urgent": "Urgent", "results": "Results", "owner": ("owner",),
            "recommend": "I recommend:", "recommended": "(Recommended)", "more": "Also possible, type its letter:",
-           "later": ("Decide later", "The question stays open"), "else": ("Something else", "Type what you want")},
+           "later": ("Decide later", "Asked again tomorrow"), "else": ("Something else", "Type what you want"),
+           "deferred": ("{} decision put off:", "{} decisions put off:")},
     "tr": {"away": "SEN YOKKEN", "minute": ("DAKİKA",) * 2, "hour": ("SAAT",) * 2, "day": ("GÜN",) * 2,
            "urgent": "Acil", "results": "Sonuçlar", "owner": ("sahip", "sahib"),
            "recommend": "Önerim:", "recommended": "(Önerilen)", "more": "Diğer seçenekler, harfini yaz:",
-           "later": ("Sonra karar vereceğim", "Soru açık kalır"), "else": ("Başka bir şey", "Ne istediğini yaz")},
+           "later": ("Sonra karar vereceğim", "Yarın yeniden sorulur"), "else": ("Başka bir şey", "Ne istediğini yaz"),
+           "deferred": ("Ertelenen {} karar:",) * 2},
 }
 TITLE_LONGEST = 72   # one row of the box in a terminal of 80 columns, with the shortest names
 
@@ -243,6 +258,8 @@ def question(block):
     for line in block[1 if at is None else at + 1:end]:
         if line.startswith(RECOMMENDED):
             why = line[len(RECOMMENDED):]
+        elif line == URGENT:
+            pass
         elif re.match(r"[A-Z]\. ", line):
             options.append(line)
         elif options and line.startswith("  "):

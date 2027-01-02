@@ -11,6 +11,8 @@ export type Item = {
 export type Digest = {
   title: string
   groups: { kind: 'urgent' | 'results'; name: string; items: Item[] }[]
+  /** The line of the decisions put off today. */
+  deferred?: string
 }
 /** One question as Claude Code's AskUserQuestion takes it. */
 export type Question = { question: string; header: string; options: { label: string; description: string }[]; multiSelect: boolean }
@@ -36,6 +38,7 @@ export function readDigest(output: string): Digest | undefined {
   const [title, ...lines] = inside.split('\n')
   if (!title) return undefined
   const groups: Digest['groups'] = []
+  const deferred = lines.at(-1)?.startsWith('~ ') ? lines.pop()!.slice(2) : undefined
   for (const line of lines) {
     const group = groups.at(-1)
     const last = group?.items.at(-1)
@@ -47,7 +50,7 @@ export function readDigest(output: string): Digest | undefined {
     else if (full && last) last.full = last.full === undefined ? full[1] ?? '' : `${last.full}\n${full[1] ?? ''}`
     else return undefined
   }
-  return groups.length && groups.every(({ items }) => items.length) ? { title, groups } : undefined
+  return groups.length && groups.every(({ items }) => items.length) ? { title, groups, deferred } : undefined
 }
 
 const all = (text: string, pattern: RegExp): string[] => [...text.matchAll(pattern)].map(([, id]) => id!)
@@ -63,11 +66,12 @@ export const openQuestions = (output: string): Question[] =>
     }
   })
 
-/** The id of the ledger's question that a question of the tool says it is, in its header or else its text. Any dash counts, and nothing
- * invisible hides one: the owner would read it as Lonca's all the same. */
+/** The id of the ledger's question that a question of the tool says it is, in its header or else its text. Whatever the
+ * owner could read as one counts (Q106, "Q 106", fullwidth letters, any dash, a Cyrillic Q, something invisible in it): one that Lonca did
+ * not print is refused. */
 export function questionId({ header, question }: Pick<Question, 'header' | 'question'>): string | undefined {
   for (const text of [header, question]) {
-    const number = /\bQ[\p{Pd}\u2212](\d+)/iu.exec(String(text).replace(/\p{C}/gu, ''))?.[1]
+    const number = /(?<![\p{L}\p{N}])[QԚ][^\p{L}\p{N}]*(\p{Nd}+)/iu.exec(String(text).normalize('NFKC').replace(/\p{C}/gu, ''))?.[1]
     if (number) return `Q-${number}`
   }
 }
@@ -84,6 +88,11 @@ export function asPrinted(asked: readonly Question[], printed: readonly Question
   })
   return { questions: [...new Set(questions)], missing }
 }
+
+/** Whether a call that ended did what it settles. A dialog the owner declined has asked; one Claude Code or Lonca refused never opened, and
+ * Claude Code marks that result. */
+export const isDone = (tool: string, text: string, isError: boolean): boolean =>
+  !isError || (tool === 'AskUserQuestion' && !text.startsWith('<tool_use_error>'))
 
 /** The ids of the questions a call puts to the owner, or takes off the ledger because the owner's message answered them. */
 export const settledBy = (tool: string, input: Record<string, unknown>): string[] =>

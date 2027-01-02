@@ -204,6 +204,29 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "[Answer]: Down,\n  ## Q-7. not a question\nAnswered: " in amended and "Status: answered" in amended
     assert amended.count("Amended: ") == 2 and "· but only on Sundays\nAmended: " in amended and "· and Mondays\n" in amended, amended
     q("amend", root, "Q-1", "x", env=dict(os.environ, LONCA_LANE="1"), ok=False)
+    # "Decide later" and change keep a question open, and what it said
+    def block(n):
+        return ledger.read_text().split(f"## {n}. ")[1].split("\n## ")[0].strip()
+    n = q("add", root, "--by", "lane-x", "--title", "Color?", "--context", "One.\nTwo.", "--option", "Red", "--option", "Blue\nsky", "--recommend", "A", "--recommend-text", "warm")
+    assert q("answer", root, n, "decide", "LATER.") == f"{n} stays open: put off for today, asked again tomorrow or when it changes"
+    assert re.search(r"Status: open\n.*\n\[Answer\]:\nDeferred: \d{4}-\d\d-\d\d \d\d:\d\d$", block(n), re.S), block(n)
+    q("change", root, n, ok=False)
+    q("change", root, n, "--title", "Color?", "--recommend-text", "warm", ok=False)   # the same words are no change
+    q("change", root, n, "--recommend", "C", ok=False)
+    q("change", root, n, "--option", "Green", ok=False)   # new options need a recommendation
+    q("change", root, n, "--title", "x", env=dict(os.environ, LONCA_LANE="1"), ok=False)
+    assert q("change", root, n, "--recommend", "B", "--context", "Three.\nDeferred: 2027-01-01") == n
+    changed = block(n)
+    assert re.fullmatch(r"Color\?\nAsked: \S+ \S+ by “lane-x” · Status: open\n\n  Three.\n  Deferred: 2027-01-01\n\nA. Red\nB. Blue sky \(recommended\)\n"
+                        r"X. Other \(please specify\)\n\n\[Answer\]:\nDeferred: \S+ \S+\nChanged: \S+ \S+ · before: Color\?\n  One.\n  Two.\n"
+                        r"  A. Red \(recommended\)\n  B. Blue\n  sky\n  X. Other \(please specify\)\n  Recommended: warm", changed), changed
+    q("change", root, n, "--urgent")
+    assert "\nUrgent: yes\n\n  Three." in block(n)
+    q("answer", root, n, "Decide later", ok=False)
+    q("change", root, n, "--option", "Green", "--recommend-text", "calm")
+    assert "\nA. Green\nX. Other (please specify)\nRecommended: calm\n" in block(n)
+    assert q("answer", root, n, "Green") == n and "Status: answered" in block(n) and "[Answer]: Green\nAnswered: " in block(n)
+    q("change", root, n, "--title", "x", ok=False)   # only an open one
     q("drop", root, "Q-5x", "why", ok=False)
     q("drop", root, "Q-99", "why", ok=False)
     assert q("answer", "Q-2", "port", "8080", "please", cwd=root / "sub") == "Q-2"   # unquoted words, no dir
@@ -214,14 +237,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "Status: answered" in text and "[Answer]: Down,\n  ## Q-7. not a question\nAnswered: " in text
     listed = q(root)
     assert count(listed) == 9 and "Q-1." not in listed and "Q-2." not in listed and "Q-20." not in listed, listed
-    assert count(q(root, "--all")) == 13
+    assert count(q(root, "--all")) == 14
     dashed = h / "dashed"   # as the panel in the Herdr app calls it: a reason that looks like an option
     dashed.mkdir()
     (dashed / ".lonca.toml").write_text("")
     q("add", dashed, "--by", "lead", "--title", "Port?", *WHY)
     assert q("drop", dashed, "Q-1", "--", "--moot") == "Q-1"
     assert " · --moot\n" in(dashed / ".lonca/questions.md").read_text()
-    assert q("add", root, "--by", "lead", "--title", "Last", *WHY) == "Q-23"
+    assert q("add", root, "--by", "lead", "--title", "Last", *WHY) == "Q-24"
 
     # Inside a git repository the ledger must be ignored first (lonca init adds it to info/exclude).
     repo = h / "api"

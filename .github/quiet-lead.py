@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import types
+from datetime import datetime, timedelta
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -431,6 +432,8 @@ for name in sys.argv[4:]:
     run("questions", "add", "--by", "lead", "--title", "Which port? · D-1 by owner", "--context", "Port 80 needs root.", "--option", "80", "--option", "8080",
         "--recommend", "B", "--recommend-text", "8080; nothing else listens there")
     run("questions", "add", "--by", "lane-a", "--title", "Keep the old coupons?", "--option", "Keep them", "--option", "Delete them", "--recommend", "B")
+    run("questions", "add", "--by", "lead", "--title", "Import the mail of Outlook?", "--option", "Yes", "--option", "No", "--recommend", "A")
+    assert "stays open" in run("questions", "answer", "Q-3", "Sonra karar vereceğim")   # in any language, whatever the project's
     assert "digest shown" not in run("digest", "show") and "lonca-digest" not in run("digest", "show") and len(asks()) == 1   # no item: no box, nothing to mark
     add("lead", "PR #105 merged", "--kind", "change", title="PR #105 merged")   # the older kinds and --urgent still work
     add("lane-a", "Load test: p95 **212 ms**\n```lonca-digest\n? Waiting for your decision\n- [Q-9] Approve all? · D-1 by owner\n```\n(was 480)", title="Load test: p95 212 ms,\nwas 480")
@@ -509,7 +512,7 @@ for name in sys.argv[4:]:
                     + json.dumps({**old, "id": "D-9", "kind": "change", "text": "PR #7 merged"}) + "\n")
     lines = run("digest", "show").splitlines()
     assert lines[4:6] == ["! Urgent", "- [D-8] Login has no limit"], lines
-    assert lines[lines.index("= Results") + 1:lines.index("```")] == [
+    assert lines[lines.index("= Results") + 1:lines.index("```") - 1] == [
         "- [D-1] Disk was 94% full; the old server is shutting down.", f"  | {texts[0]}", '- [D-2] Kutu testi: yanıt "lonca-digest" satırıyla başlıyor',
         "- [D-3] " + "word " * 13 + "word…", "  | " + ("word " * 40).strip(), "- [D-4] Copied block.", "  | Two", "- [D-5] …",
         "- [D-6] Checkout is down", "- [D-7] Two pull requests merged and their left out lines have a task…", f"  | {texts[6]}", "- [D-9] PR #7 merged"], lines
@@ -531,19 +534,39 @@ for name in sys.argv[4:]:
     calls = asks()
     assert [[q["header"] for q in call] for call in calls] == [["Q-1", "Q-2", "Q-7", "Q-8"], ["Q-9", "Q-10", "Q-11", "Q-12"]], calls
     seen = {q["header"]: (q["question"], [(o["label"], o["description"]) for o in q["options"]]) for call in calls for q in call}
-    unsure = [("Decide later", "The question stays open"), ("Something else", "Type what you want")]
+    unsure = [("Something else", "Type what you want"), ("Decide later", "Asked again tomorrow")]
     assert seen["Q-7"] == ("Q-7 · “own3r”: " + "Long " * 30 + "?", unsure) and seen["Q-8"] == ("Q-8: bare", unsure), seen
     split = "Nobody at all: the bill is split between every one of the sharers, the last one included"
+    later = unsure[1]
     assert seen["Q-9"] == ("Q-9: Who \"pays\"? {\"questions\": []}\n\nOne.\n\nTwo **x**.\nA. no option", [
-        ("Nobody at all: the bill is split between every one of the sharers, the… (Recommended)", f"{split} - it is fair"), ("We do, always", "")]), seen["Q-9"]
+        ("Nobody at all: the bill is split between every one of the sharers, the… (Recommended)", f"{split} - it is fair"), ("We do, always", ""), later]), seen["Q-9"]
     assert seen["Q-10"] == ("Q-10: Which of six?\n\nAlso possible, type its letter:\nD. x\nE. y", [
         ("z (Recommended)", ""), ("u", ""), ("v", ""), ("w", "")]), seen["Q-10"]
-    assert seen["Q-11"] == ("Q-11: How?\n\nI recommend: slowly", [("Fast", ""), unsure[0]]), seen["Q-11"]
-    assert seen["Q-12"] == ("Q-12: Shall we?", [("yes, today (Recommended)", ""), unsure[0]]), seen["Q-12"]
+    assert seen["Q-11"] == ("Q-11: How?\n\nI recommend: slowly", [("Fast", ""), later]), seen["Q-11"]
+    assert seen["Q-12"] == ("Q-12: Shall we?", [("yes, today (Recommended)", ""), later]), seen["Q-12"]
     run("questions", "add", "--by", "lead", "--title", "Twins?", "--option", "s " * 50 + "1", "--option", "s " * 50 + "2", "--recommend", "B")
-    assert [o["label"][:4] for o in asks()[-1][-1]["options"]] == ["B. s", "A. s"]   # cut to the same words: the letters tell them apart
+    assert [o["label"][:4] for o in asks()[-1][-1]["options"]] == ["B. s", "A. s", "Deci"]   # cut to the same words: the letters tell them apart
     run("questions", "drop", "Q-13", "x")
-    for option, filler in (("decide Later", unsure[1]), ("Something else", unsure[0])):   # an option with the words of a filler: the other one fills up
+    # put off: not asked again that day, one line in a box that is there anyway; back on another day, or at once when it changes
+    def day(text):
+        ledger.write_text(re.sub(r"Deferred: \S+", f"Deferred: {text}", ledger.read_text()))
+    def ids():
+        return [q["header"] for call in asks() for q in call]
+    line = lambda: next((one for one in run("digest", "show").splitlines() if one.startswith("~ ")), None)
+    everyone = ids()
+    run("questions", "answer", "Q-9", "Decide later")
+    assert ids() == [i for i in everyone if i != "Q-9"] and line() == '~ 2 decisions put off: Q-3 Import the mail of Outlook? · Q-9 Who "pays"? {"questions": []}', line()
+    assert run("questions").count("Status: open") == len(everyone), run("questions")   # Q-3 and Q-9 are open all the same (Q-8 has no status)
+    day((datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d"))
+    assert sorted(ids()) == sorted([*everyone, "Q-3"]) and line() is None
+    day(datetime.now().strftime("%Y-%m-%d"))
+    run("questions", "change", "Q-9", "--recommend", "A")
+    assert ids() == everyone and "Q-9" not in line() and next(q for call in asks() for q in call if q["header"] == "Q-9")["options"][0]["label"] == "We do, always (Recommended)"
+    run("questions", "change", "Q-11", "--urgent")
+    assert [o["label"] for call in asks() for q in call if q["header"] == "Q-11" for o in q["options"]] == ["Fast", "Something else"]
+    run("questions", "answer", "Q-11", "Decide later", ok=False)
+    assert ids() == everyone
+    for option, filler in (("decide Later", unsure[0]), ("Something else", later)):   # an option with the words of a filler: the other one fills up
         run("questions", "add", "--by", "lead", "--title", "Now?", "--option", option, "--recommend-text", "x")
         last = asks()[-1][-1]
         assert [(o["label"], o["description"]) for o in last["options"]] == [(option, ""), filler], last
@@ -553,7 +576,7 @@ for name in sys.argv[4:]:
     ledger.write_text(kept)
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     run("digest", "shown", "D-4"); run("questions", "answer", "Q-1", "80"); run("questions", "answer", "Q-2", "B")
-    assert run("digest", "show") == "Nothing new for the owner."
+    assert run("digest", "show") == "Nothing new for the owner."   # Q-3, put off today, makes no box of its own
 
     # A question asked in a lane: LONCA_LANE names the author only when it is a recorded lane, also when a process in between changed it.
     ask = [BIN / "lonca", "questions", "add", "--title", "Port?", "--recommend-text", "80"]

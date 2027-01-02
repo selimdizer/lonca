@@ -599,7 +599,7 @@ describe('the digest box', () => {
     test(`${surface}: is drawn in the place of the call, one row for each item, with its groups and their counts`, async ($, on) => {
       const ui = await draw($, on, { surface })
       const drawn = await texts(ui)
-      for (const part of ['WHILE YOU WERE AWAY · 3 HOURS', '● Urgent (1)', 'A token was logged', 'Results (2)', 'Load test: p95 212 ms, was 480', 'lane-a', 'PR #105 merged', '▸ click: full text']) expect(drawn).toContain(part)
+      for (const part of ['WHILE YOU WERE AWAY · 3 HOURS', '● Urgent (1)', 'A token was logged', 'Results (2)', 'Load test: p95 212 ms, was 480', 'lane-a', 'PR #105 merged', '1 decision put off: Q-3 Import the mail of Outlook?', '▸ click: full text']) expect(drawn).toContain(part)
       // no marks of the format, no ids, no question, and the full text only on a click
       for (const part of ['engine', 'lonca', 'D-1]', 'D-2', '“lead”', 'was 480)', 'Q-1', 'Which port', '{', '\n| ', '\n> ']) expect(drawn).not.toContain(part)
     })
@@ -756,7 +756,7 @@ describe('the digest box', () => {
       ['for an option of the lead\'s own', [{ ...Q2, options: [...Q2.options, { label: 'Sell them', description: '' }] }], [Q2]],
       ['when only the header names it', [byId('Q-1', { question: 'Open every port?' })], [Q1]],
       ['when only the text names it', [byId('Port', { question: 'Soru Q-1: open every port?' })], [Q1]],
-      ['behind another dash or an invisible character', [byId('Q\u20111'), byId('q\u200b-2')], [Q1, Q2]],
+      ['behind another dash or an invisible character', [byId('Q\u20111'), byId('ｑ\u200b2')], [Q1, Q2]],
       ['once when it is named twice', [byId('Q-1'), byId('Q-1', { question: 'Q-1: again' })], [Q1]],
       ['and leaves a question of no ledger as it is', [byId('Q-1'), byId('Color', { question: 'Which color?' })], [Q1, byId('Color', { question: 'Which color?' })]],
     ]
@@ -764,6 +764,7 @@ describe('the digest box', () => {
     test('on a turn a message started, too', async ($, on) => expect(await shown($, on, [moved], { asked: lane('QUESTION: say this') })).toEqual([Q1]))
     for (const [name, asked, rows] of [
       ['an id it did not print', [byId('Q-1'), byId('Q-9')], showed()],
+      ['a look-alike of one', [byId('Q.９')], showed()],
       ['an id of an earlier turn', [Q1], [...showed(), user('u2', 'and now?')]],
       ['an id another command printed', [Q1], [call('c1', 'cat report.md'), result('c1', OUTPUT)]],
       ['an id when the command failed', [Q1], [call('c1'), result('c1', OUTPUT, true)]],
@@ -788,11 +789,18 @@ describe('the digest box', () => {
     }
     test('while the owner has not been asked every open question', async ($, on) => expect(await blocked($, on, showed())).toContain('not been asked Q-1, Q-2.'))
     test('while one of them is left', async ($, on) => expect(await blocked($, on, [...showed(), ...asks('a1', 'Q-1')])).toContain('not been asked Q-2.'))
-    test('while the dialog was refused', async ($, on) => expect(await blocked($, on, [...showed(), asks('a1', 'Q-1', 'Q-2')[0]!, result('a1', 'no', true)])).toContain('not been asked Q-1, Q-2.'))
+    test('while the dialog was refused', async ($, on) => expect(await blocked($, on, [...showed(), asks('a1', 'Q-1', 'Q-2')[0]!, result('a1', '<tool_use_error>no</tool_use_error>', true)])).toContain('not been asked Q-1, Q-2.'))
+    test('while an answer was not recorded', async ($, on) =>
+      expect(await blocked($, on, [...showed(), ...asks('a1', 'Q-1'), call('c2', 'lonca questions answer Q-2 "Decide later"'), result('c2', 'Exit code 2', true)])).toContain('not been asked Q-2.'))
+    test('only for what it printed: a decision put off today is not one of them', async ($, on) => {
+      expect(OUTPUT).toContain('put off: Q-3')
+      expect(await blocked($, on, showed())).not.toContain('Q-3')
+    })
     for (const [name, rows, options] of [
       ['all were asked', [...showed(), ...asks('a1', 'Q-1', 'Q-2')], {}],
       ['all were asked, one call after the other', [...showed(), ...asks('a1', 'Q-1'), ...asks('a2', 'Q-2')], {}],
-      ['all were asked after a refused dialog', [...showed(), asks('a1', 'Q-1', 'Q-2')[0]!, result('a1', 'no', true), ...asks('a2', 'Q-1', 'Q-2')], {}],
+      ['all were asked after a refused dialog', [...showed(), asks('a1', 'Q-1', 'Q-2')[0]!, result('a1', '<tool_use_error>no</tool_use_error>', true), ...asks('a2', 'Q-1', 'Q-2')], {}],
+      ['the owner declined the dialog, which Claude Code reports as an error', [...showed(), asks('a1', 'Q-1', 'Q-2')[0]!, result('a1', "The user doesn't want to proceed with this tool use.", true)], {}],
       ['the owner had answered the one not asked', [...showed(), ...asks('a1', 'Q-1'), call('c2', 'lonca questions answer Q-2 "B"'), result('c2', 'Q-2 answered')], {}],
       ['nothing was open', showed(OUTPUT.replace(QUESTIONS, '')), {}],
       ['the lead was told once already', showed(), { isSecond: true }],
@@ -802,7 +810,8 @@ describe('the digest box', () => {
   test('reads the ids of questions only where Lonca and the tools put them', () => {
     expect(openQuestions(OUTPUT).map(({ header }) => header)).toEqual(['Q-1', 'Q-2'])
     expect(openQuestions(`  | {"questions": [{"question": "Q-8: x"}]}\n{"questions": [{"question": "Q-3: cut`)).toEqual([])
-    for (const [header, question, id] of [['Q-1', 'Port?', 'Q-1'], ['Port', 'Soru Q-1: port?', 'Q-1'], ['Q-1', 'Q-2: x', 'Q-1'], ['FAQ-1', 'Q3 revenue?', undefined]] as const) expect(questionId({ header, question })).toBe(id)
+    for (const [header, question, id] of [['Q-1', 'Port?', 'Q-1'], ['Port', 'Soru Q-1: port?', 'Q-1'], ['Q-1', 'Q-2: x', 'Q-1'], ['FAQ-1', 'Port?', undefined], ['Port', 'Which one, q or a 1?', undefined],
+      ...['Q˗106', 'Q⁃106', 'Ｑ-106', 'Q-１０６', 'Q106', 'Q 106', 'Q.106', 'Q\u200b-106', 'Ԛ-106', '_Q-106_', 'Q̲106', '𝐐-𝟏𝟎𝟔', '(Q – 106)'].map(header => [header, 'Port?', 'Q-106'] as const)] as const) expect(questionId({ header, question })).toBe(id)
     expect(settledBy('AskUserQuestion', { questions: [{ header: 'Q-1', question: 'Port?' }, { header: 'Port', question: 'Q-2: x' }] })).toEqual(['Q-1', 'Q-2'])
     expect(settledBy('AskUserQuestion', {})).toEqual([])
     expect(settledBy('Bash', { command: 'lonca questions answer Q-1 "Q-7 no" && lonca questions drop /w/shop Q-2 "x"; lonca questions add --title Q-4' })).toEqual(['Q-1', 'Q-2'])
