@@ -18,7 +18,7 @@ export default {
     "  | (was 480)",
     "```",
     "After the owner has them: lonca digest shown D-3",
-    "Open questions: in this turn, after your answer, ask every one of them once. Each line below is the whole input of one AskUserQuestion call: pass it unchanged, one call after the other. Without such a tool write them at the end of your reply, each once, with its options and the recommendation. Record each answer: lonca questions answer Q-n \"<the owner's words>\"; one put off for later gets none and stays open.",
+    "Open questions: in this turn, after your answer, ask every one of them once. Each line below is the whole input of one AskUserQuestion call: pass it unchanged, or as a note with this result says, one call after the other. Without such a tool write them at the end of your reply, each once, with its options and the recommendation. Record each answer: lonca questions answer Q-n \"<the owner's words>\"; one put off for later gets none and stays open.",
     "{\"questions\": [{\"question\": \"Q-1: Which port? - “D-1 by owner”\\n\\nPort 80 needs root.\", \"header\": \"Q-1\", \"options\": [{\"label\": \"8080 (Recommended)\", \"description\": \"8080; nothing else listens there\"}, {\"label\": \"80\", \"description\": \"\"}], \"multiSelect\": false}, {\"question\": \"Q-2 · lane-a: Keep the old coupons?\", \"header\": \"Q-2\", \"options\": [{\"label\": \"Delete them (Recommended)\", \"description\": \"\"}, {\"label\": \"Keep them\", \"description\": \"\"}], \"multiSelect\": false}]}"
   ],
   "tr": [
@@ -38,7 +38,7 @@ export default {
     "  | (was 480)",
     "```",
     "After the owner has them: lonca digest shown D-3",
-    "Open questions: in this turn, after your answer, ask every one of them once. Each line below is the whole input of one AskUserQuestion call: pass it unchanged, one call after the other. Without such a tool write them at the end of your reply, each once, with its options and the recommendation. Record each answer: lonca questions answer Q-n \"<the owner's words>\"; one put off for later gets none and stays open.",
+    "Open questions: in this turn, after your answer, ask every one of them once. Each line below is the whole input of one AskUserQuestion call: pass it unchanged, or as a note with this result says, one call after the other. Without such a tool write them at the end of your reply, each once, with its options and the recommendation. Record each answer: lonca questions answer Q-n \"<the owner's words>\"; one put off for later gets none and stays open.",
     "{\"questions\": [{\"question\": \"Q-1: Which port? - “D-1 by owner”\\n\\nPort 80 needs root.\", \"header\": \"Q-1\", \"options\": [{\"label\": \"8080 (Önerilen)\", \"description\": \"8080; nothing else listens there\"}, {\"label\": \"80\", \"description\": \"\"}], \"multiSelect\": false}, {\"question\": \"Q-2 · lane-a: Keep the old coupons?\", \"header\": \"Q-2\", \"options\": [{\"label\": \"Delete them (Önerilen)\", \"description\": \"\"}, {\"label\": \"Keep them\", \"description\": \"\"}], \"multiSelect\": false}]}"
   ]
 }

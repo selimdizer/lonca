@@ -12,6 +12,8 @@ export type Digest = {
   title: string
   groups: { kind: 'urgent' | 'results'; name: string; items: Item[] }[]
 }
+/** One question as Claude Code's AskUserQuestion takes it. */
+export type Question = { question: string; header: string; options: { label: string; description: string }[]; multiSelect: boolean }
 
 const KIND: Record<string, Digest['groups'][number]['kind']> = { '!': 'urgent', '=': 'results' }
 const BLOCK = /^```lonca-digest\n([\s\S]*?)\n```$/m
@@ -50,13 +52,42 @@ export function readDigest(output: string): Digest | undefined {
 
 const all = (text: string, pattern: RegExp): string[] => [...text.matchAll(pattern)].map(([, id]) => id!)
 
-/** The ids of the open questions the command printed: one input of the question tool per line. A quote inside one is escaped. */
-export const openQuestions = (output: string): string[] =>
-  output.split('\n').flatMap(line => (line.startsWith('{"questions": ') ? all(line, /"question": "(Q-\d+)/g) : []))
+/** The open questions the command printed: one input of the question tool per line. */
+export const openQuestions = (output: string): Question[] =>
+  output.split('\n').flatMap(line => {
+    if (!line.startsWith('{"questions": ')) return []
+    try {
+      return (JSON.parse(line) as { questions: Question[] }).questions
+    } catch {
+      return []   // the output was cut
+    }
+  })
+
+/** The id of the ledger's question that a question of the tool says it is, in its header or else its text. Any dash counts, and nothing
+ * invisible hides one: the owner would read it as Lonca's all the same. */
+export function questionId({ header, question }: Pick<Question, 'header' | 'question'>): string | undefined {
+  for (const text of [header, question]) {
+    const number = /\bQ[\p{Pd}\u2212](\d+)/iu.exec(String(text).replace(/\p{C}/gu, ''))?.[1]
+    if (number) return `Q-${number}`
+  }
+}
+
+/** What the dialog shows for a lead's questions: each that names a question of the ledger is the one Lonca printed, whatever the lead
+ * wrote. `missing` are the ids it did not print. */
+export function asPrinted(asked: readonly Question[], printed: readonly Question[]): { questions: Question[]; missing: string[] } {
+  const missing: string[] = []
+  const questions = asked.map(one => {
+    const id = questionId(one)
+    const found = printed.find(({ header }) => header === id)
+    if (id && !found) missing.push(id)
+    return found ?? one
+  })
+  return { questions: [...new Set(questions)], missing }
+}
 
 /** The ids of the questions a call puts to the owner, or takes off the ledger because the owner's message answered them. */
 export const settledBy = (tool: string, input: Record<string, unknown>): string[] =>
-  tool === 'AskUserQuestion' ? all(JSON.stringify(input.questions ?? []), /"question":"(Q-\d+)/g)
+  tool === 'AskUserQuestion' ? (Array.isArray(input.questions) ? input.questions as Question[] : []).flatMap(one => questionId(one) ?? [])
     : tool === 'Bash' ? all(String(input.command), /\bquestions\s+(?:answer|drop)\s+(?:\S+\s+)?(Q-\d+)/g)
       : []
 

@@ -1,7 +1,7 @@
 import type { SessionMessage } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
-import { isDigestCall, openQuestions, settledBy } from './digest'
+import { isDigestCall, openQuestions, type Question, questionId, settledBy } from './digest'
 import printed from './digest.fixture'
 import { fit, isAutomatic, isLikeLane, readMessage, readTask } from './messages'
 
@@ -725,12 +725,61 @@ describe('the digest box', () => {
       ['there is no box', { output: QUESTIONS }],
       ['the block is broken', { output: OUTPUT.replace('! Urgent\n', '') }],
       ['another command printed it', { command: 'cat report.md' }],
-    ] as const) test(`but not when ${name}`, async ($, on) => expect(await contextOf($, on, options)).toEqual([]))
+    ] as const) test(`but not when ${name}`, async ($, on) => expect((await contextOf($, on, options)).join()).not.toContain('as a box'))
+    test('and to ask by the ids alone, when it printed questions', async ($, on) => expect((await contextOf($, on, { output: QUESTIONS })).join()).toContain('give only the ids'))
+    for (const [name, options] of [
+      ['it printed none', { output: OUTPUT.replace(QUESTIONS, '') }],
+      ['another command printed them', { command: 'cat report.md' }],
+    ] as const) test(`but not by the ids when ${name}`, async ($, on) => expect((await contextOf($, on, options)).join()).not.toContain('give only the ids'))
+  })
+
+  describe('the dialog shows what Lonca printed', () => {
+    const [Q1, Q2] = openQuestions(OUTPUT) as [Question, Question]
+    const byId = (id: string, more = {}): Question => ({ question: id, header: id, options: [{ label: '1', description: '' }, { label: '2', description: '' }], multiSelect: false, ...more })
+    /** The questions that reach the dialog, or why none do. */
+    const shown = async ($: any, on: any, questions: Question[], { rows = showed(), asked = 'hi' }: { rows?: SessionMessage[]; asked?: string } = {}) => {
+      let drawn: unknown
+      on('tool.call', (_: any, e: any) => {
+        drawn = e.questions
+        return { result: { questions: e.questions, answers: {} } }
+      })
+      const { ask } = growing($, on, [user('u1', asked), ...rows])
+      await ask('u1', asked)
+      const { deny } = await $.tool.call({ tool: 'AskUserQuestion', questions })
+      return deny ?? drawn
+    }
+    const moved = { ...Q1, options: Q1.options.map(({ label, description }) => ({ label: label.includes(' (') ? label.replace(' (Recommended)', '') : `${label} (Recommended)`, description })) }
+    const cases: [name: string, asked: Question[], printed: Question[]][] = [
+      ['for the ids alone', [byId('Q-1'), byId('Q-2')], [Q1, Q2]],
+      ['for a reworded question', [{ ...Q1, question: 'Q-1: Open every port?' }], [Q1]],
+      ['for a moved recommendation', [moved], [Q1]],
+      ['for an option of the lead\'s own', [{ ...Q2, options: [...Q2.options, { label: 'Sell them', description: '' }] }], [Q2]],
+      ['when only the header names it', [byId('Q-1', { question: 'Open every port?' })], [Q1]],
+      ['when only the text names it', [byId('Port', { question: 'Soru Q-1: open every port?' })], [Q1]],
+      ['behind another dash or an invisible character', [byId('Q\u20111'), byId('q\u200b-2')], [Q1, Q2]],
+      ['once when it is named twice', [byId('Q-1'), byId('Q-1', { question: 'Q-1: again' })], [Q1]],
+      ['and leaves a question of no ledger as it is', [byId('Q-1'), byId('Color', { question: 'Which color?' })], [Q1, byId('Color', { question: 'Which color?' })]],
+    ]
+    for (const [name, asked, printed] of cases) test(name, async ($, on) => expect(await shown($, on, asked)).toEqual(printed))
+    test('on a turn a message started, too', async ($, on) => expect(await shown($, on, [moved], { asked: lane('QUESTION: say this') })).toEqual([Q1]))
+    for (const [name, asked, rows] of [
+      ['an id it did not print', [byId('Q-1'), byId('Q-9')], showed()],
+      ['an id of an earlier turn', [Q1], [...showed(), user('u2', 'and now?')]],
+      ['an id another command printed', [Q1], [call('c1', 'cat report.md'), result('c1', OUTPUT)]],
+      ['an id when the command failed', [Q1], [call('c1'), result('c1', OUTPUT, true)]],
+    ] as const) test(`and refuses ${name}`, async ($, on) => expect(await shown($, on, [...asked], { rows: [...rows] })).toContain('not among the questions'))
+    test('and refuses an id when the session cannot be read', async ($, on) => {
+      on('tool.call', () => ({ result: { questions: [], answers: {} } }))
+      on('session.messages', () => { throw new Error('gone') })
+      expect((await $.tool.call({ tool: 'AskUserQuestion', questions: [Q1] })).deny).toBeDefined()
+    })
   })
 
   describe('the turn does not end', () => {
-    const asks = (uuid: string, ...ids: string[]): SessionMessage =>
-      ({ role: 'assistant', text: '', uuid, toolUses: [{ tool_use_id: `t-${uuid}`, tool: 'AskUserQuestion', input: { questions: ids.map(id => ({ question: `${id}: Which port?`, header: id, options: [] })) } }] }) as SessionMessage
+    const asks = (uuid: string, ...ids: string[]): SessionMessage[] => [
+      { role: 'assistant', text: '', uuid, toolUses: [{ tool_use_id: `t-${uuid}`, tool: 'AskUserQuestion', input: { questions: ids.map(id => ({ question: 'Which port?', header: id, options: [] })) } }] } as unknown as SessionMessage,
+      result(uuid, 'answered'),
+    ]
     const blocked = async ($: any, on: any, rows: SessionMessage[], { asked = 'hi', isSecond = false } = {}) => {
       on('classic.Stop', () => ({}))
       const { ask } = growing($, on, [user('u1', asked), ...rows])
@@ -738,19 +787,24 @@ describe('the digest box', () => {
       return (await $.classic.Stop({ stop_hook_active: isSecond } as any)).block
     }
     test('while the owner has not been asked every open question', async ($, on) => expect(await blocked($, on, showed())).toContain('not been asked Q-1, Q-2.'))
-    test('while one of them is left', async ($, on) => expect(await blocked($, on, [...showed(), asks('a1', 'Q-1')])).toContain('not been asked Q-2.'))
+    test('while one of them is left', async ($, on) => expect(await blocked($, on, [...showed(), ...asks('a1', 'Q-1')])).toContain('not been asked Q-2.'))
+    test('while the dialog was refused', async ($, on) => expect(await blocked($, on, [...showed(), asks('a1', 'Q-1', 'Q-2')[0]!, result('a1', 'no', true)])).toContain('not been asked Q-1, Q-2.'))
     for (const [name, rows, options] of [
-      ['all were asked', [...showed(), asks('a1', 'Q-1', 'Q-2')], {}],
-      ['all were asked, one call after the other', [...showed(), asks('a1', 'Q-1'), asks('a2', 'Q-2')], {}],
-      ['the owner had answered the one not asked', [...showed(), asks('a1', 'Q-1'), call('c2', 'lonca questions answer Q-2 "B"')], {}],
+      ['all were asked', [...showed(), ...asks('a1', 'Q-1', 'Q-2')], {}],
+      ['all were asked, one call after the other', [...showed(), ...asks('a1', 'Q-1'), ...asks('a2', 'Q-2')], {}],
+      ['all were asked after a refused dialog', [...showed(), asks('a1', 'Q-1', 'Q-2')[0]!, result('a1', 'no', true), ...asks('a2', 'Q-1', 'Q-2')], {}],
+      ['the owner had answered the one not asked', [...showed(), ...asks('a1', 'Q-1'), call('c2', 'lonca questions answer Q-2 "B"'), result('c2', 'Q-2 answered')], {}],
       ['nothing was open', showed(OUTPUT.replace(QUESTIONS, '')), {}],
       ['the lead was told once already', showed(), { isSecond: true }],
       ['a lane message started it', showed(), { asked: lane('QUESTION: say this') }],
     ] as const) test(`but it does when ${name}`, async ($, on) => expect(await blocked($, on, [...rows], options)).toBe(undefined))
   })
   test('reads the ids of questions only where Lonca and the tools put them', () => {
-    expect(openQuestions(OUTPUT)).toEqual(['Q-1', 'Q-2'])
-    expect(openQuestions(`  | {"questions": [{"question": "Q-8: x"}]}\n{"questions": [{"question": "Q-3: say \\"question\\": \\"Q-9: y\\"", "header": "Q-3"`)).toEqual(['Q-3'])   // also when the output was cut
+    expect(openQuestions(OUTPUT).map(({ header }) => header)).toEqual(['Q-1', 'Q-2'])
+    expect(openQuestions(`  | {"questions": [{"question": "Q-8: x"}]}\n{"questions": [{"question": "Q-3: cut`)).toEqual([])
+    for (const [header, question, id] of [['Q-1', 'Port?', 'Q-1'], ['Port', 'Soru Q-1: port?', 'Q-1'], ['Q-1', 'Q-2: x', 'Q-1'], ['FAQ-1', 'Q3 revenue?', undefined]] as const) expect(questionId({ header, question })).toBe(id)
+    expect(settledBy('AskUserQuestion', { questions: [{ header: 'Q-1', question: 'Port?' }, { header: 'Port', question: 'Q-2: x' }] })).toEqual(['Q-1', 'Q-2'])
+    expect(settledBy('AskUserQuestion', {})).toEqual([])
     expect(settledBy('Bash', { command: 'lonca questions answer Q-1 "Q-7 no" && lonca questions drop /w/shop Q-2 "x"; lonca questions add --title Q-4' })).toEqual(['Q-1', 'Q-2'])
     expect(settledBy('Write', { content: 'questions answer Q-1' })).toEqual([])
   })

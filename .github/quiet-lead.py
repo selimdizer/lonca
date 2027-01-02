@@ -543,6 +543,11 @@ for name in sys.argv[4:]:
     run("questions", "add", "--by", "lead", "--title", "Twins?", "--option", "s " * 50 + "1", "--option", "s " * 50 + "2", "--recommend", "B")
     assert [o["label"][:4] for o in asks()[-1][-1]["options"]] == ["B. s", "A. s"]   # cut to the same words: the letters tell them apart
     run("questions", "drop", "Q-13", "x")
+    for option, filler in (("decide Later", unsure[1]), ("Something else", unsure[0])):   # an option with the words of a filler: the other one fills up
+        run("questions", "add", "--by", "lead", "--title", "Now?", "--option", option, "--recommend-text", "x")
+        last = asks()[-1][-1]
+        assert [(o["label"], o["description"]) for o in last["options"]] == [(option, ""), filler], last
+        run("questions", "drop", last["header"], "x")
     run("questions", "answer", "Q-7", "ok")
     assert [q["header"] for call in asks() for q in call] == ["Q-1", "Q-2", "Q-8", "Q-9", "Q-10", "Q-11", "Q-12"]   # an open one comes back, an answered one does not
     ledger.write_text(kept)

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Color, EngineInterface, Register, RenderInput } from 'claude-code'
 
-import { boxWords, type Digest, hasBlock, isDigestCall, type Item, openQuestions, readDigest, settledBy } from './digest'
+import { asPrinted, boxWords, type Digest, hasBlock, isDigestCall, type Item, openQuestions, type Question, questionId, readDigest, settledBy } from './digest'
 import { fit, isAutomatic, isLikeLane, isLouder, type Message, type Part, readMessage, readTask, type Tone } from './messages'
 
 const toggled = atom({ plugin: 'lonca', key: 'toggledMessages' } as const, [])
@@ -21,6 +21,10 @@ const BADGE: Record<Tone, { color: Color; backgroundColor: Color }> = {
 const GROUP: Record<Digest['groups'][number]['kind'], Color> = { urgent: 'fastMode', results: 'text' }
 const RESULTS_SHOWN = 5   // an urgent item is never behind a count
 const SEEN = 'The owner sees the block above as a box, drawn from this result: do not repeat its items.'
+const ASK = 'Lonca fills in the questions itself, as printed above: in each AskUserQuestion call give only the ids, for each question '
+  + '{"question": "Q-n", "header": "Q-n", "options": [{"label": "1", "description": ""}, {"label": "2", "description": ""}], "multiSelect": false}.'
+const NOT_PRINTED = 'not among the questions `lonca digest show` printed in this turn, so the owner would read your words as the ledger\'s. '
+  + 'Run `lonca digest show` as a command of its own, then ask again with the ids it prints. A question that is not in the ledger must not name a Q-id.'
 
 /** Text without the marks of markdown a `Text` would show as typed. */
 const unmarked = (text: string) => text.replace(/`([^`]+)`|\*\*([^*]+)\*\*/g, '$1$2')
@@ -33,8 +37,8 @@ type Turn = {
   isAutomatic: boolean
   message?: Message
   /** The open questions `lonca digest show` printed in it. */
-  open?: string[]
-  /** The questions the lead has put to the owner in it, or recorded as answered. */
+  open?: Question[]
+  /** The ids of the questions the lead has put to the owner in it, or recorded as answered. */
   settled?: string[]
 }
 let turn: Turn = { isAutomatic: false }
@@ -47,6 +51,8 @@ const foreignRows = new Set<string>()
 const ownerRows = new Set<string>()
 /** The turn of each `lonca digest show`, by the id of the call. */
 const digestCalls = new Map<string, Turn>()
+/** What a call settles once it succeeds: a refused dialog has asked nothing. */
+const settling = new Map<string, { turn: Turn; ids: string[] }>()
 let lastRow: string | undefined
 let reading: Promise<void> = Promise.resolve()
 
@@ -65,12 +71,16 @@ function readRows($: EngineInterface): Promise<void> {
         answered.set(uuid, turn)
         for (const { tool, input, tool_use_id } of toolUses) {
           if (isDigestCall(tool, input)) digestCalls.set(tool_use_id, turn)
-          turn.settled = [...turn.settled ?? [], ...settledBy(tool, input)]
+          const ids = settledBy(tool, input)
+          if (ids.length) settling.set(tool_use_id, { turn, ids })
         }
       } else userRows.add(uuid)
       for (const { tool_use_id, text: output, isError } of toolResults ?? []) {
         const asking = digestCalls.get(tool_use_id)
         if (asking && !isError) asking.open = openQuestions(output)
+        const done = settling.get(tool_use_id)
+        if (done && !isError) done.turn.settled = [...done.turn.settled ?? [], ...done.ids]
+        settling.delete(tool_use_id)
       }
       if (role === 'assistant' || (!text && toolResults?.length)) continue   // tool results do not start a turn
       const message = readMessage(text)
@@ -165,10 +175,22 @@ export const register: Register = on => {
   // The digest is drawn from the command's own output: nobody has to write it again, and no reply can pass for it.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await next(e)
-    if (e.agentId !== undefined || ran.deny !== undefined || ran.isError || !isDigestCall(e.tool, e) || !readDigest(ran.result.stdout)) return ran
+    if (e.agentId !== undefined || ran.deny !== undefined || ran.isError || !isDigestCall(e.tool, e)) return ran
     await readRows($)
-    return ownerRows.has(turn.row ?? '') ? { ...ran, context: [...ran.context ?? [], SEEN] } : ran
+    const notes = [
+      ...readDigest(ran.result.stdout) && ownerRows.has(turn.row ?? '') ? [SEEN] : [],
+      ...openQuestions(ran.result.stdout).length ? [ASK] : [],
+    ]
+    return notes.length ? { ...ran, context: [...ran.context ?? [], ...notes] } : ran
   })
+
+  // A question under a Q-id reads as the ledger's: the owner sees the one Lonca printed, whatever the lead (or what it read) made of it.
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    if (!e.questions.some(questionId)) return next(e)
+    await readRows($)
+    const { questions, missing } = asPrinted(e.questions, turn.open ?? [])
+    return missing.length ? { deny: `${missing.join(', ')}: ${NOT_PRINTED}` } : next({ ...e, questions })
+  }).catch((_, e, next) => (next.called || !e.questions.some(questionId) ? next(e) : { deny: 'Lonca could not check these questions. Ask again.' }))
 
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     const found = await ownersDigest($, e.props)
@@ -203,9 +225,9 @@ export const register: Register = on => {
     if (e.stop_hook_active || ended.block !== undefined) return ended
     await readRows($)
     const { row = '', open = [], settled = [] } = turn
-    const left = open.filter(id => !settled.includes(id))
+    const left = open.map(({ header }) => header).filter(id => !settled.includes(id))
     if (!ownerRows.has(row) || !left.length) return ended
-    return { ...ended, block: `The owner has not been asked ${left.join(', ')}. Ask now with AskUserQuestion: its inputs are the last lines \`lonca digest show\` printed.` }
+    return { ...ended, block: `The owner has not been asked ${left.join(', ')}. Ask now with AskUserQuestion, up to four in a call. ${ASK}` }
   })
 
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {

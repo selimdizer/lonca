@@ -1364,7 +1364,9 @@ def digest_block(items, questions, language, lanes):
             labels = [option[:3] + label for option, label in zip(options, labels)]
         choices = [(label, " - ".join([text] * (label.endswith("…")) + [why] * (option == recommended and bool(why))), option == recommended)
                    for option, text, label in zip(options, texts, labels)]
-        choices += [(*words[name], False) for name in ("later", "else")][:max(0, 2 - len(choices))]   # the tool wants two
+        taken = {label.casefold() for label in labels}
+        fillers = [(*words[name], False) for name in ("later", "else") if words[name][0].casefold() not in taken]
+        choices += fillers[:max(0, 2 - len(choices))]   # the tool wants two
         return {"question": "\n\n".join(filter(None, [f"{head(f'Q-{n}', by)}: {title}", fitting(unfenced(context))])), "header": f"Q-{n}",
                 "options": [{"label": f"{label} {words['recommended']}" if is_best else label, "description": fitting(about)}
                             for label, about, is_best in choices], "multiSelect": False}
@@ -1439,7 +1441,7 @@ def owner_digest(argv):
             print(f"After the owner has them: lonca digest shown {items[-1]['id']}")
         if calls:
             print("Open questions: in this turn, after your answer, ask every one of them once. Each line below is the whole input of one AskUserQuestion call: "
-                  "pass it unchanged, one call after the other. Without such a tool write them at the end of your reply, each once, with its options and the "
+                  "pass it unchanged, or as a note with this result says, one call after the other. Without such a tool write them at the end of your reply, each once, with its options and the "
                   "recommendation. Record each answer: lonca questions answer Q-n \"<the owner's words>\"; one put off for later gets none and stays open.")
             for call in calls:
                 print(json.dumps(call, ensure_ascii=False))
