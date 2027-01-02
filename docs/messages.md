@@ -34,7 +34,9 @@ The lead runs `lonca digest show` for that. Claude Code draws the new items at o
 
 The box is drawn from the command's own output, never from what a lead writes, and only when Claude Code itself recorded that the owner typed the message that turn answers. In every other case the command is drawn like any other.
 
-The open questions come after the answer as a dialog (Claude Code's AskUserQuestion), four at a time, oldest first, the recommended option on top; a question with more than four options lists the others in its text. What the dialog shows under a question's id (Q-n) is always what `lonca digest show` printed from the ledger in that turn: a lead only names the ids, other words or another recommendation are replaced, and an id the command did not print is refused. A question without an id is the lead's own. A lead that ends the owner's turn without asking one of them is sent back once to ask it. One that is not answered stays open and comes back at the owner's next message. A CLI without such a dialog gets them as text at the end of the reply.
+The open questions come after the answer as a dialog (Claude Code's AskUserQuestion), four at a time, oldest first, the recommended option on top; a question with more than four options lists the others in its text. What the dialog shows under a question's id (Q-n) is always what `lonca digest show` printed from the ledger in that turn: a lead only names the ids, other words or another recommendation are replaced, and an id the command did not print is refused. A question without an id is the lead's own. A lead that ends the owner's turn without asking one of them is sent back once to ask it. A question that only looks as if it had such an id (`Q106`, `Q 106`, other dashes or letters) is refused, too, so a lead writes "third quarter" for Q3. One that is not answered stays open and comes back at the owner's next message.
+
+**Decide later** is the last option of every question with room for it (up to three options of its own). The question stays open and is not asked again that day; a box that has something new anyway ends with a line such as "2 decisions put off: Q-106 Outlook · Q-107 Interest". It is asked again at the owner's first message of the next day, by the computer's local date, or at once when the lead changes it. A question added with `--urgent` cannot be put off. A CLI without such a dialog gets them as text at the end of the reply.
 
 `language = "tr"` in `.lonca.toml`, or in `~/.config/lonca/config.toml` for every project, gives the headings and the fixed words of the questions in Turkish (default `en`); items and questions stay in the language they were added in.
 
@@ -66,6 +68,8 @@ lonca questions                           # open questions of this project, olde
 lonca questions add --by lead --title "Who gets the leftover cent?" --context "10.00 / 3" \
   --option "The first sharer" --option "The payer" --recommend A    # prints its id, e.g. Q-4; without options: --recommend-text "…"
 lonca questions answer Q-4 "A"            # the owner's words; drop Q-4 "<why>" retires it
+lonca questions answer Q-4 "Decide later" # stays open, asked again the next day
+lonca questions change Q-4 --recommend B --recommend-text "cheaper"   # an open question: what it said before stays below it
 lonca questions amend Q-4 "only if paid"   # adds to an answered question; the answer stays
 ```
 
