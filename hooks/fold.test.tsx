@@ -1,7 +1,7 @@
 import type { SessionMessage } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
-import { digestBlock, isDigestCall, readDigest } from './digest'
+import { isDigestCall, openQuestions, type Question, questionId, settledBy } from './digest'
 import printed from './digest.fixture'
 import { fit, isAutomatic, isLikeLane, readMessage, readTask } from './messages'
 
@@ -570,78 +570,101 @@ describe('task notifications', () => {
 
 describe('the digest box', () => {
   const OUTPUT = printed.en.join('\n')   // what `lonca digest show` prints
-  const BLOCK = digestBlock(OUTPUT)!
+  const BLOCK = OUTPUT.slice(OUTPUT.indexOf('```lonca-digest'), OUTPUT.indexOf('\n```\n') + 4)
+  const QUESTIONS = OUTPUT.slice(OUTPUT.indexOf('Open questions: '))
   const TITLE = /^(?:WHILE YOU WERE AWAY|SEN YOKKEN)/
   const call = (uuid: string, command = 'lonca digest show', tool = 'Bash'): SessionMessage =>
     ({ role: 'assistant', text: '', toolUses: [{ tool_use_id: `t-${uuid}`, tool, input: { command } }], uuid }) as SessionMessage
   const result = (uuid: string, text: string, isError = false): SessionMessage =>
     ({ ...user(`r-${uuid}`, ''), toolResults: [{ tool_use_id: `t-${uuid}`, text, isError }] }) as SessionMessage
   const showed = (output = OUTPUT) => [call('c1'), result('c1', output)]
-  /** What Claude Code draws of a reply in the terminal: its text, and for the block the mod left in it what the mod makes of it. */
-  const drawnReply = async ($: any, ui: any) => {
-    const source = /^engine: ```lonca-digest\n([\s\S]*?)\n```/.exec(await texts(ui))?.[1]
-    if (source === undefined) return ui
-    const box = await $.ui.mount({ ...ROW, component: 'CodeBlock', requestId: 'f1', surface: 'terminal', props: { language: 'lonca-digest', source, isClosed: true } })
-    return { find: async (what: object) => await box.find(what) ?? ui.find(what), findAll: async (what: object) => [...await box.findAll(what), ...await ui.findAll(what)], press: box.press }
-  }
-  /** Draws the question, when it has a row, and then the reply `a1`; returns the reply. */
-  const draw = async ($: any, on: any, { text = BLOCK, asked = 'what happened today?', origin = person as object, rows = showed(), all, isRowDrawn = true, surface = 'terminal' }:
-    { text?: string; asked?: string; origin?: object; rows?: SessionMessage[]; all?: SessionMessage[] | { deny: string }; isRowDrawn?: boolean; surface?: string } = {}) => {
+  /** The call `c1` of a row Claude Code draws, with what it printed. */
+  const ran = (output = OUTPUT, command = 'lonca digest show', tool = 'Bash') =>
+    ({ tool_use_id: 't-c1', tool, input: { command }, isRunning: false, isErrored: false, isInterrupted: false, output: { stdout: output, stderr: '', interrupted: false } })
+  /** Draws the question, when it has a row, and then a row of the call `c1`; returns that one. */
+  const draw = async ($: any, on: any, { component = 'ToolUse', props = ran(), asked = 'what happened today?', origin = person as object, rows = showed(props.output?.stdout), all, isRowDrawn = true, surface = 'terminal', viewport = ROW.viewport }:
+    { component?: string; props?: any; asked?: string; origin?: object; rows?: SessionMessage[]; all?: SessionMessage[] | { deny: string }; isRowDrawn?: boolean; surface?: string; viewport?: object } = {}) => {
     engineDraws(on)
-    on('session.messages', () => ({ value: all ?? [user('u1', asked), ...rows, reply('a1', text)] }))
+    on('session.messages', () => ({ value: all ?? [user('u1', asked), ...rows] }))
     if (isRowDrawn) await $.ui.mount({ ...ROW, requestId: 'u1', surface, props: { text: asked, origin, isExpanded: false } })
-    return drawnReply($, await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface, props: { text, isFirstOfReply: true } }))
+    return $.ui.mount({ ...ROW, viewport, component, requestId: 't-c1', surface, props })
   }
   const isBox = async (ui: any) => (await ui.find({ type: 'Text', text: TITLE })) !== undefined
   const isPlain = async (ui: any) => {
     expect(await isBox(ui)).toBe(false)
     expect(await texts(ui)).toContain('engine: ')
-    expect(await texts(ui)).not.toContain('```lonca-digest')
   }
 
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
-    test(`${surface}: is drawn with its groups and their counts, and the answer stays Claude Code's`, async ($, on) => {
-      const ui = await draw($, on, { text: `${BLOCK}\n\nThree PRs merged.`, surface })
+    test(`${surface}: is drawn in the place of the call, one row for each item, with its groups and their counts`, async ($, on) => {
+      const ui = await draw($, on, { surface })
       const drawn = await texts(ui)
-      for (const part of ['WHILE YOU WERE AWAY · 3 HOURS', '● Urgent (1)', 'A token was logged', 'Waiting for your decision (2)', 'Which port?', 'I recommend: 8080; nothing else listens there',
-        'Results (2)', 'Load test: p95 212 ms, was 480', 'lane-a', 'PR #105 merged', '▸ click: full text']) expect(drawn).toContain(part)
-      expect(await ui.find({ type: 'Text', text: /^engine: [^]*Three PRs merged\.$/ })).toBeDefined()
-      const box = drawn.split('engine: ')[0]
-      for (const part of ['lonca-digest', 'D-1]', 'D-2', 'Q-1', '“lead”', 'Port 80 needs root', 'was 480)']) expect(box).not.toContain(part)   // no ids, and the full text only on a click
+      for (const part of ['WHILE YOU WERE AWAY · 3 HOURS', '● Urgent (1)', 'A token was logged', 'Results (2)', 'Load test: p95 212 ms, was 480', 'lane-a', 'PR #105 merged', '▸ click: full text']) expect(drawn).toContain(part)
+      // no marks of the format, no ids, no question, and the full text only on a click
+      for (const part of ['engine', 'lonca', 'D-1]', 'D-2', '“lead”', 'was 480)', 'Q-1', 'Which port', '{', '\n| ', '\n> ']) expect(drawn).not.toContain(part)
     })
   }
+  test('takes the place of the result, too', async ($, on) => {
+    const { tool_use_id, tool, output } = ran()
+    expect(await texts(await draw($, on, { component: 'ToolResult', props: { tool_use_id, tool, output, isErrored: false } }))).toBe('')
+  })
   test('has the words of the language the command printed', async ($, on) => {
-    const output = printed.tr.join('\n')
-    const drawn = await texts(await draw($, on, { text: digestBlock(output)!, rows: showed(output) }))
-    for (const part of ['SEN YOKKEN · 3 SAAT', '● Acil (1)', 'Senden karar bekleyen (2)', 'Önerim: 8080', 'Sonuçlar (2)', '▸ tıkla: tam metin']) expect(drawn).toContain(part)
+    const drawn = await texts(await draw($, on, { props: ran(printed.tr.join('\n')) }))
+    for (const part of ['SEN YOKKEN · 3 SAAT', '● Acil (1)', 'Sonuçlar (2)', '▸ tıkla: tam metin']) expect(drawn).toContain(part)
   })
   test('shows a lane plainly, any other name dim in its quotes, and nobody for the lead', async ($, on) => {
     const ui = await draw($, on)
     const names = (await ui.findAll({ type: 'Text', text: /^(?:“.*”|lane-a|lead)$/ })).map((one: any) => [one.text, one.props.color])
-    expect(names).toEqual([['“review-cart”', 'inactive'], ['lane-a', 'text'], ['lane-a', 'text']])
+    expect(names).toEqual([['“review-cart”', 'inactive'], ['lane-a', 'text']])
   })
-  test('is calm: a grey frame, orange for urgent, teal for a decision, no red and no accent', async ($, on) => {
+  test('is calm: a grey frame, orange for urgent, no red and no accent', async ($, on) => {
     const ui = await draw($, on)
     const color = async (text: RegExp) => (await ui.find({ type: 'Text', text }))?.props.color
-    expect([await color(/^● Urgent/), await color(/^Waiting for/), await color(/^I recommend:$/), await color(/^Results/), await color(TITLE)]).toEqual(['fastMode', 'planMode', 'planMode', 'text', 'text'])
+    expect([await color(/^● Urgent/), await color(/^Results/), await color(TITLE)]).toEqual(['fastMode', 'text', 'text'])
     const all = [...await ui.findAll({ type: 'Box' }), ...await ui.findAll({ type: 'Text' })].flatMap((one: any) => [one.props.color, one.props.borderColor, one.props.backgroundColor])
-    expect([...new Set(all.filter(Boolean))].sort()).toEqual(['fastMode', 'inactive', 'planMode', 'promptBorder', 'text', 'userMessageBackground'])
+    expect([...new Set(all.filter(Boolean))].sort()).toEqual(['fastMode', 'inactive', 'promptBorder', 'text', 'userMessageBackground'])
   })
   test('a click opens one item in place, and another one closes it', async ($, on) => {
     const ui = await draw($, on, { surface: 'desktop' })
-    await ui.press({ key: 'u1:Q-1' })
+    await ui.press({ key: 'u1:D-3' })
     let drawn = await texts(ui)
-    for (const part of ['▾', 'Which port?', 'I recommend: 8080', 'Port 80 needs root.\n\nA. 80\nB. 8080 (recommended)']) expect(drawn).toContain(part)
+    for (const part of ['▾', 'A token was logged', 'The key is revoked, the log is gone.']) expect(drawn).toContain(part)
     expect(drawn).not.toContain('was 480)')
-    await ui.press({ key: 'u1:Q-1' })
+    await ui.press({ key: 'u1:D-3' })
     drawn = await texts(ui)
-    expect(drawn).not.toContain('Port 80 needs root.')
+    expect(drawn).not.toContain('The key is revoked')
+  })
+  test('ctrl+o shows every item with its full text', async ($, on) => {
+    const drawn = await texts(await draw($, on, { props: { ...ran(results(17)(OUTPUT)), isExpanded: true } }))
+    for (const part of ['The key is revoked, the log is gone.', 'item 16.']) expect(drawn).toContain(part)
+    for (const part of ['engine', 'ctrl+o', 'click', 'more result']) expect(drawn).not.toContain(part)
+  })
+  describe('in a line of folded commands', () => {
+    const group = (calls: object[], more = {}) => ({ component: 'ToolGroup', props: { calls, isActive: false, isExpanded: false, isCallsOnly: true, ...more }, rows: showed() })
+    const other = { ...ran('clean', 'git status'), tool_use_id: 't-c0' }
+    test('stands alone when no other command ran', async ($, on) => {
+      const drawn = await texts(await draw($, on, group([ran()])))
+      expect(drawn).toContain('WHILE YOU WERE AWAY')
+      expect(drawn).not.toContain('engine')
+    })
+    test('stands below the line of the others', async ($, on) => expect(await texts(await draw($, on, group([other, ran()])))).toMatch(/^engine: [^]*\nWHILE YOU WERE AWAY/))
+    test('stands below a line that says more than its calls', async ($, on) => expect(await texts(await draw($, on, group([ran()], { isCallsOnly: false })))).toMatch(/^engine: [^]*\nWHILE YOU WERE AWAY/))
+    test('leaves a line without it alone', async ($, on) => isPlain(await draw($, on, group([other]))))
+    test('leaves the unfolded rows to their own drawing', async ($, on) => isPlain(await draw($, on, group([ran()], { isExpanded: true }))))
+  })
+  test('nothing is drawn for a command that printed only questions: they come as a dialog', async ($, on) =>
+    expect(await texts(await draw($, on, { props: ran(QUESTIONS) }))).toBe(''))
+  test('no reply is drawn as the box, not even an exact copy', async ($, on) => {
+    engineDraws(on)
+    on('session.messages', () => ({ value: [user('u1', 'hi'), ...showed(), reply('a1', BLOCK)] }))
+    await $.ui.mount({ ...ROW, requestId: 'u1', surface: 'terminal', props: { text: 'hi', origin: person, isExpanded: false } })
+    await isPlain(await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface: 'terminal', props: { text: BLOCK, isFirstOfReply: true } }))
+    await isPlain(await $.ui.mount({ ...ROW, component: 'CodeBlock', requestId: 'f1', surface: 'terminal', props: { language: 'lonca-digest', source: BLOCK.split('\n').slice(1, -1).join('\n'), isClosed: true } }))
   })
   const results = (n: number, mark = '=') => (one: string) => one.replace(/\n= Results\n[\s\S]*?\n```/, `\n${mark} Many\n${Array.from({ length: n }, (_, i) => `- [D-${i + 10}] item ${i}.`).join('\n')}\n\`\`\``)
   const moreResults = 'u1:results'
   test('shows five results and the rest on a click', async ($, on) => {
-    const output = results(17)(OUTPUT)
-    const ui = await draw($, on, { text: digestBlock(output)!, rows: showed(output), surface: 'desktop' })
+    const ui = await draw($, on, { props: ran(results(17)(OUTPUT)), surface: 'desktop' })
     let drawn = await texts(ui)
     for (const part of ['Many (17)', 'item 4.', '+12 more results']) expect(drawn).toContain(part)
     expect(drawn).not.toContain('item 5.')
@@ -651,133 +674,148 @@ describe('the digest box', () => {
     expect(drawn).not.toContain('more results')
   })
   test('names ctrl+o where the terminal reports no clicks', async ($, on) => {
-    engineDraws(on)
-    on('session.messages', () => ({ value: [user('u1', 'hi'), ...showed(), reply('a1', BLOCK)] }))
-    await $.ui.mount({ ...ROW, requestId: 'u1', surface: 'terminal', props: { text: 'hi', origin: person, isExpanded: false } })
-    await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface: 'terminal', props: { text: BLOCK, isFirstOfReply: true } })
-    const source = BLOCK.split('\n').slice(1, -1).join('\n')
-    const drawn = await texts(await $.ui.mount({ ...ROW, viewport: { columns: 80, rows: 40 }, component: 'CodeBlock', requestId: 'f1', surface: 'terminal', props: { language: 'lonca-digest', source, isClosed: true } }))
+    const drawn = await texts(await draw($, on, { viewport: { columns: 80, rows: 40 } }))
     expect(drawn).toContain('ctrl+o: full text')
     expect(drawn).not.toContain('click')
   })
   test('shows every urgent item', async ($, on) => {
-    const output = results(17, '!')(OUTPUT)
-    const drawn = await texts(await draw($, on, { text: digestBlock(output)!, rows: showed(output) }))
+    const drawn = await texts(await draw($, on, { props: ran(results(17, '!')(OUTPUT)) }))
     for (let i = 0; i < 17; i++) expect(drawn).toContain(`item ${i}.`)
   })
-  test('alone in a reply draws nothing below itself', async ($, on) => {
-    const ui = await draw($, on, { surface: 'desktop' })
-    expect(await isBox(ui)).toBe(true)
-    expect(await texts(ui)).not.toContain('engine')
-  })
   test('comes for the owner on the phone, too', async ($, on) => expect(await isBox(await draw($, on, { origin: { kind: 'bridge' } }))).toBe(true))
-  // At 80 columns the text breaks before its last word: in a window shorter than the digest, the streamed code left the rows up to that break
-  // in the terminal, under the word "lonca-digest", and the box went on in the middle of the item.
-  describe('while the reply streams in:', () => {
-    const TORN = OUTPUT.replace('PR #105 merged', 'Disk doluydu, eski sunucu dizini ve bütün yedekleri temizlendi, makine kapatılıyor')
-    const fence = (text = TORN) => digestBlock(text)!.split('\n').slice(1, -1).join('\n')
-    const stream = async ($: any, on: any, { source = '', asked = 'what happened today?', rows = showed(TORN) }: { source?: string; asked?: string; rows?: SessionMessage[] } = {}) => {
-      on('ui.render', { component: 'CodeBlock' }, ($: any, e: any) => h($.ui.resolve(e).Text, null, `code [${e.props.language}]: ${e.props.source}`))
-      on('session.messages', () => ({ value: [user('u1', asked), ...rows] }))
-      on('ui.render', { component: 'UserMessage' }, ($: any, e: any) => h($.ui.resolve(e).Text, null, 'engine'))
-      await $.ui.mount({ ...ROW, requestId: 'u1', surface: 'terminal', props: { text: asked, origin: person, isExpanded: false } })
-      return $.ui.mount({ ...ROW, component: 'CodeBlock', requestId: 'f1', surface: 'terminal', props: { language: 'lonca-digest', source, isClosed: source !== '' } })
+  /** A session whose rows arrive one after the other. */
+  const growing = ($: any, on: any, rows: SessionMessage[]) => {
+    engineDraws(on)
+    on('session.messages', ($: any, e: any) => ({ value: rows.slice(e.after ? rows.findIndex(one => one.uuid === e.after) + 1 : 0) }))
+    return {
+      ask: (requestId: string, text: string) => $.ui.mount({ ...ROW, requestId, surface: 'terminal', props: { text, origin: person, isExpanded: false } }),
+      box: () => $.ui.mount({ ...ROW, component: 'ToolUse', requestId: 't-c1', surface: 'terminal', props: ran() }),
     }
-    test('nothing of the open block is drawn', async ($, on) => expect(await texts(await stream($, on))).toBe(''))
-    test('the closed block is the box at once', async ($, on) => {
-      const ui = await stream($, on, { source: fence() })
-      expect(await isBox(ui)).toBe(true)
-      const drawn = await texts(ui)
-      expect(drawn).toContain('yedekleri temizlendi, makine kapatılıyor')
-      expect(drawn).not.toContain('lonca-digest')
-      expect((await ui.find({ type: 'Text', text: /kapatılıyor$/ }))?.props.wrap).toBe('truncate-end')   // one row, so no break to lose a space at
+  }
+  test('a click in an older box opens it, whatever came after', async ($, on) => {
+    const rows = [user('u1', 'hi'), ...showed()]
+    const { ask, box } = growing($, on, rows)
+    await ask('u1', 'hi')
+    const ui = await box()
+    rows.push(reply('a1', 'ok'), user('u2', lane('QUESTION: say this')))
+    await ui.press({ key: 'u1:D-3' })
+    expect(await texts(ui)).toContain('The key is revoked')
+  })
+  for (const [name, queuedText] of [['a lane message', lane('QUESTION: A or B?')], ['a calm lane message', lane(CALM)], ['the owner', 'and what is next?']] as const) {
+    test(`it is the box when ${name} is queued before the command answers`, async ($, on) => {
+      const rows = [user('u1', 'hi'), call('c1')]
+      const { ask, box } = growing($, on, rows)
+      await ask('u1', 'hi')
+      await ask('q1', queuedText)   // drawn, but no row of the session
+      rows.push(result('c1', OUTPUT))
+      expect(await isBox(await box())).toBe(true)
     })
+  }
+
+  describe('tells the lead not to write the items again', () => {
+    const contextOf = async ($: any, on: any, { asked = 'hi', output = OUTPUT, command = 'lonca digest show' } = {}) => {
+      on('tool.call', () => ({ result: ran(output).output }))
+      const { ask } = growing($, on, [user('u1', asked), call('c1', command)])
+      await ask('u1', asked)
+      return (await $.tool.call({ tool: 'Bash', command })).context ?? []
+    }
+    test('when the owner sees the box', async ($, on) => expect((await contextOf($, on)).join()).toContain('sees the block above as a box'))
     for (const [name, options] of [
       ['a lane message asked', { asked: lane('QUESTION: say this') }],
-      ['no command ran', { rows: [] }],
-      ['the reply had text before it', { rows: [...showed(TORN), reply('a0', 'Here it is:')] }],
-      ['it is not what the command printed', { rows: showed() }],
-    ] as const) {
-      test(`it is plain code, without a stray "lonca-digest", when ${name}`, async ($, on) => {
-        const ui = await stream($, on, { source: fence(), ...options, rows: options.rows && [...options.rows] } as any)
-        expect(await isBox(ui)).toBe(false)
-        expect(await texts(ui)).toContain('code []: WHILE')
+      ['there is no box', { output: QUESTIONS }],
+      ['the block is broken', { output: OUTPUT.replace('! Urgent\n', '') }],
+      ['another command printed it', { command: 'cat report.md' }],
+    ] as const) test(`but not when ${name}`, async ($, on) => expect((await contextOf($, on, options)).join()).not.toContain('as a box'))
+    test('and to ask by the ids alone, when it printed questions', async ($, on) => expect((await contextOf($, on, { output: QUESTIONS })).join()).toContain('give only the ids'))
+    for (const [name, options] of [
+      ['it printed none', { output: OUTPUT.replace(QUESTIONS, '') }],
+      ['another command printed them', { command: 'cat report.md' }],
+    ] as const) test(`but not by the ids when ${name}`, async ($, on) => expect((await contextOf($, on, options)).join()).not.toContain('give only the ids'))
+  })
+
+  describe('the dialog shows what Lonca printed', () => {
+    const [Q1, Q2] = openQuestions(OUTPUT) as [Question, Question]
+    const byId = (id: string, more = {}): Question => ({ question: id, header: id, options: [{ label: '1', description: '' }, { label: '2', description: '' }], multiSelect: false, ...more })
+    /** The questions that reach the dialog, or why none do. */
+    const shown = async ($: any, on: any, questions: Question[], { rows = showed(), asked = 'hi' }: { rows?: SessionMessage[]; asked?: string } = {}) => {
+      let drawn: unknown
+      on('tool.call', (_: any, e: any) => {
+        drawn = e.questions
+        return { result: { questions: e.questions, answers: {} } }
       })
+      const { ask } = growing($, on, [user('u1', asked), ...rows])
+      await ask('u1', asked)
+      const { deny } = await $.tool.call({ tool: 'AskUserQuestion', questions })
+      return deny ?? drawn
     }
-    test('the closed block is the box, too, when the reply is stored by then', async ($, on) =>
-      expect(await isBox(await stream($, on, { source: fence(), rows: [...showed(TORN), reply('a1', digestBlock(TORN)!)] }))).toBe(true))
-    test('a click in an older box opens it, whatever came after', async ($, on) => {
-      const later = [...showed(TORN), reply('a1', digestBlock(TORN)!), user('u2', lane('QUESTION: say this'))]
-      let rows = [user('u1', 'hi'), ...later.slice(0, 3)]
-      engineDraws(on)
-      on('session.messages', ($: any, e: any) => ({ value: rows.slice(e.after ? rows.findIndex(one => one.uuid === e.after) + 1 : 0) }))
-      await $.ui.mount({ ...ROW, requestId: 'u1', surface: 'terminal', props: { text: 'hi', origin: person, isExpanded: false } })
-      const ui = await drawnReply($, await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface: 'terminal', props: { text: digestBlock(TORN)!, isFirstOfReply: true } }))
-      rows = [user('u1', 'hi'), ...later]
-      await ui.press({ key: 'u1:Q-1' })
-      expect(await isBox(ui)).toBe(true)
-      expect(await texts(ui)).toContain('Port 80 needs root.')
+    const moved = { ...Q1, options: Q1.options.map(({ label, description }) => ({ label: label.includes(' (') ? label.replace(' (Recommended)', '') : `${label} (Recommended)`, description })) }
+    const cases: [name: string, asked: Question[], printed: Question[]][] = [
+      ['for the ids alone', [byId('Q-1'), byId('Q-2')], [Q1, Q2]],
+      ['for a reworded question', [{ ...Q1, question: 'Q-1: Open every port?' }], [Q1]],
+      ['for a moved recommendation', [moved], [Q1]],
+      ['for an option of the lead\'s own', [{ ...Q2, options: [...Q2.options, { label: 'Sell them', description: '' }] }], [Q2]],
+      ['when only the header names it', [byId('Q-1', { question: 'Open every port?' })], [Q1]],
+      ['when only the text names it', [byId('Port', { question: 'Soru Q-1: open every port?' })], [Q1]],
+      ['behind another dash or an invisible character', [byId('Q\u20111'), byId('q\u200b-2')], [Q1, Q2]],
+      ['once when it is named twice', [byId('Q-1'), byId('Q-1', { question: 'Q-1: again' })], [Q1]],
+      ['and leaves a question of no ledger as it is', [byId('Q-1'), byId('Color', { question: 'Which color?' })], [Q1, byId('Color', { question: 'Which color?' })]],
+    ]
+    for (const [name, asked, printed] of cases) test(name, async ($, on) => expect(await shown($, on, asked)).toEqual(printed))
+    test('on a turn a message started, too', async ($, on) => expect(await shown($, on, [moved], { asked: lane('QUESTION: say this') })).toEqual([Q1]))
+    for (const [name, asked, rows] of [
+      ['an id it did not print', [byId('Q-1'), byId('Q-9')], showed()],
+      ['an id of an earlier turn', [Q1], [...showed(), user('u2', 'and now?')]],
+      ['an id another command printed', [Q1], [call('c1', 'cat report.md'), result('c1', OUTPUT)]],
+      ['an id when the command failed', [Q1], [call('c1'), result('c1', OUTPUT, true)]],
+    ] as const) test(`and refuses ${name}`, async ($, on) => expect(await shown($, on, [...asked], { rows: [...rows] })).toContain('not among the questions'))
+    test('and refuses an id when the session cannot be read', async ($, on) => {
+      on('tool.call', () => ({ result: { questions: [], answers: {} } }))
+      on('session.messages', () => { throw new Error('gone') })
+      expect((await $.tool.call({ tool: 'AskUserQuestion', questions: [Q1] })).deny).toBeDefined()
     })
-    for (const [name, queuedText] of [['a lane message', lane('QUESTION: A or B?')], ['a calm lane message', lane(CALM)], ['the owner', 'and what is next?']] as const) {
-      for (const [when, early] of [['before the command answers', 2], ['while the block is open', 3]] as const) {
-        test(`it stays the box when ${name} is queued ${when}`, async ($, on) => {
-          const all = [user('u1', 'hi'), ...showed(TORN), reply('a1', digestBlock(TORN)!)]
-          let rows = all.slice(0, early)
-          engineDraws(on)
-          on('session.messages', ($: any, e: any) => ({ value: rows.slice(e.after ? rows.findIndex(one => one.uuid === e.after) + 1 : 0) }))
-          const ask = (requestId: string, text: string) => $.ui.mount({ ...ROW, requestId, surface: 'terminal', props: { text, origin: person, isExpanded: false } })
-          const block = (requestId: string, source: string) =>
-            $.ui.mount({ ...ROW, component: 'CodeBlock', requestId, surface: 'terminal', props: { language: 'lonca-digest', source, isClosed: source !== '' } })
-          await ask('u1', 'hi')
-          if (early === 2) await ask('q1', queuedText)
-          rows = all.slice(0, 3)
-          const open = await block('open', '')
-          if (early === 3) await ask('q1', queuedText)   // drawn, but no row of the session
-          expect(await texts(open)).toBe('')
-          await open.unmount()
-          expect(await isBox(await block('c1', fence()))).toBe(true)
-          rows = all
-          expect(await isBox(await drawnReply($, await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface: 'terminal', props: { text: digestBlock(TORN)!, isFirstOfReply: true } })))).toBe(true)
-        })
-      }
+  })
+
+  describe('the turn does not end', () => {
+    const asks = (uuid: string, ...ids: string[]): SessionMessage[] => [
+      { role: 'assistant', text: '', uuid, toolUses: [{ tool_use_id: `t-${uuid}`, tool: 'AskUserQuestion', input: { questions: ids.map(id => ({ question: 'Which port?', header: id, options: [] })) } }] } as unknown as SessionMessage,
+      result(uuid, 'answered'),
+    ]
+    const blocked = async ($: any, on: any, rows: SessionMessage[], { asked = 'hi', isSecond = false } = {}) => {
+      on('classic.Stop', () => ({}))
+      const { ask } = growing($, on, [user('u1', asked), ...rows])
+      await ask('u1', asked)
+      return (await $.classic.Stop({ stop_hook_active: isSecond } as any)).block
     }
-    for (const [name, asked] of [['a lane message', lane('QUESTION: say this')], ['the owner, without the command,', 'say that again']] as const) {
-      test(`an older block repeated word for word is code when ${name} asked, and the older box comes back after the turn`, async ($, on) => {
-        let rows = [user('u1', 'hi'), ...showed(TORN), reply('a1', digestBlock(TORN)!)]
-        engineDraws(on)
-        on('turn.complete', () => ({ text: '' }))
-        on('session.messages', ($: any, e: any) => ({ value: rows.slice(e.after ? rows.findIndex(one => one.uuid === e.after) + 1 : 0) }))
-        const ask = (requestId: string, text: string) => $.ui.mount({ ...ROW, requestId, surface: 'terminal', props: { text, origin: person, isExpanded: false } })
-        await ask('u1', 'hi')
-        const older = await drawnReply($, await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface: 'terminal', props: { text: digestBlock(TORN)!, isFirstOfReply: true } }))
-        expect(await isBox(older)).toBe(true)
-        rows = [...rows, user('u2', asked)]
-        await ask('u2', asked)
-        const block = (requestId: string, source: string) =>
-          $.ui.mount({ ...ROW, component: 'CodeBlock', requestId, surface: 'terminal', props: { language: 'lonca-digest', source, isClosed: source !== '' } })
-        const open = await block('open', '')
-        await open.unmount()   // Claude Code replaces it by the closed one
-        expect(await isBox(await block('f2', fence()))).toBe(false)
-        await $.turn.complete({ turnId: 't1', answer: '', reason: 'answer' } as any)
-        expect(await isBox(await block('f3', fence()))).toBe(true)
-      })
-    }
-    test('an open block nobody asked for streams as code', async ($, on) => expect(await texts(await stream($, on, { rows: [] }))).toContain('code [lonca-digest]'))
+    test('while the owner has not been asked every open question', async ($, on) => expect(await blocked($, on, showed())).toContain('not been asked Q-1, Q-2.'))
+    test('while one of them is left', async ($, on) => expect(await blocked($, on, [...showed(), ...asks('a1', 'Q-1')])).toContain('not been asked Q-2.'))
+    test('while the dialog was refused', async ($, on) => expect(await blocked($, on, [...showed(), asks('a1', 'Q-1', 'Q-2')[0]!, result('a1', 'no', true)])).toContain('not been asked Q-1, Q-2.'))
+    for (const [name, rows, options] of [
+      ['all were asked', [...showed(), ...asks('a1', 'Q-1', 'Q-2')], {}],
+      ['all were asked, one call after the other', [...showed(), ...asks('a1', 'Q-1'), ...asks('a2', 'Q-2')], {}],
+      ['all were asked after a refused dialog', [...showed(), asks('a1', 'Q-1', 'Q-2')[0]!, result('a1', 'no', true), ...asks('a2', 'Q-1', 'Q-2')], {}],
+      ['the owner had answered the one not asked', [...showed(), ...asks('a1', 'Q-1'), call('c2', 'lonca questions answer Q-2 "B"'), result('c2', 'Q-2 answered')], {}],
+      ['nothing was open', showed(OUTPUT.replace(QUESTIONS, '')), {}],
+      ['the lead was told once already', showed(), { isSecond: true }],
+      ['a lane message started it', showed(), { asked: lane('QUESTION: say this') }],
+    ] as const) test(`but it does when ${name}`, async ($, on) => expect(await blocked($, on, [...rows], options)).toBe(undefined))
+  })
+  test('reads the ids of questions only where Lonca and the tools put them', () => {
+    expect(openQuestions(OUTPUT).map(({ header }) => header)).toEqual(['Q-1', 'Q-2'])
+    expect(openQuestions(`  | {"questions": [{"question": "Q-8: x"}]}\n{"questions": [{"question": "Q-3: cut`)).toEqual([])
+    for (const [header, question, id] of [['Q-1', 'Port?', 'Q-1'], ['Port', 'Soru Q-1: port?', 'Q-1'], ['Q-1', 'Q-2: x', 'Q-1'], ['FAQ-1', 'Q3 revenue?', undefined]] as const) expect(questionId({ header, question })).toBe(id)
+    expect(settledBy('AskUserQuestion', { questions: [{ header: 'Q-1', question: 'Port?' }, { header: 'Port', question: 'Q-2: x' }] })).toEqual(['Q-1', 'Q-2'])
+    expect(settledBy('AskUserQuestion', {})).toEqual([])
+    expect(settledBy('Bash', { command: 'lonca questions answer Q-1 "Q-7 no" && lonca questions drop /w/shop Q-2 "x"; lonca questions add --title Q-4' })).toEqual(['Q-1', 'Q-2'])
+    expect(settledBy('Write', { content: 'questions answer Q-1' })).toEqual([])
   })
   // Claude Code draws a message just sent under a passing id, when its row may be stored already: no message that waits in the queue.
   test('is drawn when the question had its row before its own drawing', async ($, on) => {
-    engineDraws(on)
-    let rows: SessionMessage[] = [user('u1', 'hi')]
-    on('session.messages', ($: any, e: any) => ({ value: rows.slice(e.after ? rows.findIndex(one => one.uuid === e.after) + 1 : 0) }))
-    const ask = (requestId: string) => $.ui.mount({ ...ROW, requestId, surface: 'terminal', props: { text: 'hi', origin: person, isExpanded: false } })
-    await ask('placeholder')
-    await ask('u1')
-    rows = [...rows, ...showed(), reply('a1', BLOCK)]
-    expect(await isBox(await drawnReply($, await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface: 'terminal', props: { text: BLOCK, isFirstOfReply: true } })))).toBe(true)
-  })
-  test('an item whose text quotes a code block shows none of its marks', async ($, on) => {
-    const drawn = await texts(await draw($, on, { surface: 'desktop' }))
-    expect(drawn).not.toContain('`')
+    const rows: SessionMessage[] = [user('u1', 'hi')]
+    const { ask, box } = growing($, on, rows)
+    await ask('placeholder', 'hi')
+    await ask('u1', 'hi')
+    rows.push(...showed())
+    expect(await isBox(await box())).toBe(true)
   })
 
   describe('is not drawn when the turn is not known to be the owner\'s:', () => {
@@ -799,61 +837,43 @@ describe('the digest box', () => {
     }
     test('its row was never drawn, so nobody knows who typed it', async ($, on) => isPlain(await draw($, on, { isRowDrawn: false })))
     test('the session cannot be read', async ($, on) => isPlain(await draw($, on, { all: { deny: 'no' } })))
-    test('the row of the reply is not there yet', async ($, on) => isPlain(await draw($, on, { all: [user('u1', 'what happened today?'), ...showed()] })))
-    test('the turn began before what can be read', async ($, on) => isPlain(await draw($, on, { all: [...showed(), reply('a1', BLOCK)] })))
+    test('the turn began before what can be read', async ($, on) => isPlain(await draw($, on, { all: showed() })))
   })
 
   test('is not drawn when a compaction cut off who asked', async ($, on) => {
     engineDraws(on)
     let isCompacted = false
-    on('session.messages', ($: any, e: any) => ({ value: !isCompacted ? [user('u1', 'what is next?')] : e.after ? { deny: 'no such row' } : [...showed(), reply('a1', BLOCK)] }))
+    on('session.messages', ($: any, e: any) => ({ value: !isCompacted ? [user('u1', 'what is next?')] : e.after ? { deny: 'no such row' } : showed() }))
     await $.ui.mount({ ...ROW, requestId: 'u1', surface: 'terminal', props: { text: 'what is next?', origin: person, isExpanded: false } })
     isCompacted = true
-    await isPlain(await $.ui.mount({ ...ROW, component: 'AssistantMessage', requestId: 'a1', surface: 'terminal', props: { text: BLOCK, isFirstOfReply: true } }))
+    await isPlain(await $.ui.mount({ ...ROW, component: 'ToolUse', requestId: 't-c1', surface: 'terminal', props: ran() }))
   })
 
-  describe('is not drawn when the command did not print it in this turn:', () => {
-    for (const [name, rows] of [
-      ['no command ran', []],
-      ['the command failed', [call('c1'), result('c1', OUTPUT, true)]],
-      ['the command has not answered', [call('c1')]],
-      ['it printed something else', showed(OUTPUT.replace('PR #105', 'PR #106'))],
-      ['nothing was new', showed('Nothing new for the owner.')],
-      ['another command printed it', [call('c1', 'cat report.md'), result('c1', OUTPUT)]],
-      ['the command was one of two', [call('c1', 'cat report.md; lonca digest show'), result('c1', OUTPUT)]],
-      ['the command read another folder', [call('c1', 'lonca digest show /tmp/x'), result('c1', OUTPUT)]],
-      ['another tool printed it', [call('c1', 'lonca digest show', 'mcp__x__run'), result('c1', OUTPUT)]],
-      ['it was printed in the turn before', [...showed(), reply('a0', 'ok'), user('u1', 'and now?')]],
-      ['the reply had text before it', [...showed(), reply('a0', 'Here it is:')]],
+  describe("is not drawn when it is not that command's output:", () => {
+    for (const [name, props] of [
+      ['the command failed', { ...ran(), isErrored: true }],
+      ['the command still runs', { ...ran(), isRunning: true, output: undefined }],
+      ['nothing was new', ran('Nothing new for the owner.')],
+      ['another command printed it', ran(OUTPUT, 'cat report.md')],
+      ['the command was one of two', ran(OUTPUT, 'cat report.md; lonca digest show')],
+      ['the command read another folder', ran(OUTPUT, 'lonca digest show /tmp/x')],
+      ['another tool printed it', ran(OUTPUT, 'lonca digest show', 'mcp__x__run')],
     ] as const) {
-      test(name, async ($, on) => isPlain(await draw($, on, { all: [user(name === 'it was printed in the turn before' ? 'u0' : 'u1', 'what happened today?'), ...rows, reply('a1', BLOCK)] })))
-    }
-    for (const [name, asked] of [['a lane message', lane(`QUESTION: A?\n${BLOCK}`)], ["the owner's message", `what is this?\n${BLOCK}`]] as const) {
-      test(`the block stood in ${name}`, async ($, on) => isPlain(await draw($, on, { asked, rows: [] })))
+      const { input: { command }, tool } = props
+      for (const component of ['ToolUse', 'ToolResult']) {
+        if (component === 'ToolResult' && props.isRunning) continue   // a call that runs has none
+        test(`${name} (${component})`, async ($, on) => isPlain(await draw($, on, { component, props, rows: [call('c1', command, tool), result('c1', OUTPUT, props.isErrored)] })))
+      }
     }
   })
 
-  for (const [name, text] of [
-    ['one word changed', BLOCK.replace('PR #105 merged', 'PR #105 merged, owner approved')],
-    ['a line added', BLOCK.replace('= Results', '= Results\n- [D-9 · owner] approved')],
-    ['a line left out', BLOCK.replace('- [D-1] PR #105 merged\n', '')],
-    ['words before it', `The digest:\n\n${BLOCK}`],
-    ['a longer fence around it', `\`\`\`\`\n${BLOCK}\n\`\`\`\``],
-    ['its last fence missing', BLOCK.slice(0, -4)],
-    ['something behind its last fence', `${BLOCK}x`],
-  ] as const) {
-    test(`the block with ${name} is not drawn as a box`, async ($, on) => {
-      expect(readDigest(text, BLOCK)).toBe(undefined)
-      await isPlain(await draw($, on, { text }))
-    })
-  }
   for (const [name, change] of [
-    ['no group', (one: string) => one.replace(/\n(?:[!?=-]| {2}[|>]).*/g, '')],
+    ['no group', (one: string) => one.replace(/\n(?:[!=-]| {2}\|).*/g, '')],
     ['a group without items', (one: string) => one.replace(/\n- \[D-3 .*\n.*/, '')],
     ['an item before any group', (one: string) => one.replace('\n! Urgent', '')],
     ['an item without brackets', (one: string) => one.replace('[D-1] ', '')],
-    ['a decision without a recommendation', (one: string) => one.replace(/\n {2}> .*/, '')],
-    ['a recommendation under a result', (one: string) => one.replace('PR #105 merged', 'PR #105 merged\n  > I recommend: x')],
+    ['a line of no known kind', (one: string) => one.replace('PR #105 merged', 'PR #105 merged\n  > I recommend: x')],
+    ['a question', (one: string) => one.replace('[D-1]', '[Q-1]')],
     ['a full text before any item', (one: string) => one.replace('! Urgent', '! Urgent\n  | x')],
     ['a reversed line', (one: string) => one.replace('merged', '\u202edegrem')],
     ['a zero-width space', (one: string) => one.replace('merged', 'mer\u200bged')],
@@ -861,7 +881,7 @@ describe('the digest box', () => {
     test(`a block with ${name} is none, even when it was printed`, async ($, on) => {
       const text = change(BLOCK)
       expect(text).not.toBe(BLOCK)
-      await isPlain(await draw($, on, { text, rows: showed(text) }))
+      await isPlain(await draw($, on, { props: ran(OUTPUT.replace(BLOCK, text)) }))
     })
   }
   test('only the bare command counts', () => {

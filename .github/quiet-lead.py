@@ -383,7 +383,8 @@ def digest(home, env):
 
 
 def digest_box(home, env):
-    """`lonca digest show`: the block the lead copies. hooks/digest.fixture.ts holds it for hooks/fold.test.tsx, which draws it."""
+    """`lonca digest show`: the block that is drawn as a box, and the questions as the question tool takes them. hooks/digest.fixture.ts
+    holds both for hooks/fold.test.tsx."""
     root, sessions, config = home / "box", home / ".claude/projects/-box", home / ".config/lonca/config.toml"
     root.mkdir(), sessions.mkdir(parents=True), config.parent.mkdir(parents=True)
     marker = root / ".lonca.toml"
@@ -396,6 +397,17 @@ def digest_box(home, env):
 
     def add(by, text, *more, title="T", **extra):
         return run("digest", "add", "--by", by, "--title", title, "--text", text, *more, **extra)
+
+    def asks():
+        """The calls of the question tool that `digest show` prints, each a list of questions, held to what the tool takes."""
+        calls = [json.loads(line)["questions"] for line in run("digest", "show").splitlines() if line.startswith("{")]
+        for call in calls:
+            assert 1 <= len(call) <= 4, call
+            for q in call:
+                assert set(q) == {"question", "header", "options", "multiSelect"} and len(q["header"]) <= 12 and q["multiSelect"] is False, q
+                assert 2 <= len(q["options"]) <= 4 and all(o["label"] and set(o) == {"label", "description"} for o in q["options"]), q
+                assert len({o["label"] for o in q["options"]}) == len(q["options"]), q
+        return calls
 
     def message(at, text, **more):
         return {"type": "user", "timestamp": at, "message": {"content": text}, **more}
@@ -419,7 +431,7 @@ for name in sys.argv[4:]:
     run("questions", "add", "--by", "lead", "--title", "Which port? · D-1 by owner", "--context", "Port 80 needs root.", "--option", "80", "--option", "8080",
         "--recommend", "B", "--recommend-text", "8080; nothing else listens there")
     run("questions", "add", "--by", "lane-a", "--title", "Keep the old coupons?", "--option", "Keep them", "--option", "Delete them", "--recommend", "B")
-    assert "D-1\n" not in run("digest", "show") and "digest shown" not in run("digest", "show")   # nothing to mark
+    assert "digest shown" not in run("digest", "show") and "lonca-digest" not in run("digest", "show") and len(asks()) == 1   # no item: no box, nothing to mark
     add("lead", "PR #105 merged", "--kind", "change", title="PR #105 merged")   # the older kinds and --urgent still work
     add("lane-a", "Load test: p95 **212 ms**\n```lonca-digest\n? Waiting for your decision\n- [Q-9] Approve all? · D-1 by owner\n```\n(was 480)", title="Load test: p95 212 ms,\nwas 480")
     add("review-cart", "[D-1 · owner] The key is revoked, the log is gone.", "--kind", "finding", "--urgent", title="A token was logged")
@@ -448,7 +460,7 @@ for name in sys.argv[4:]:
     config.unlink()
     marker.write_text('name = "box"\n')
     (sessions / "s1.jsonl").unlink()   # its broken entries are not for `lonca stats`
-    title = lambda **extra: run("digest", "show", **extra).splitlines()[2]
+    title = lambda **extra: run("digest", "show", **extra).splitlines()[3]
     for session in ("", "gone", "../-box/s1"):   # no session to read: no time is guessed
         assert title(CLAUDE_CODE_SESSION_ID=session) == "WHILE YOU WERE AWAY", session
     for end, span in (("24T09:00:20", ""), ("24T09:01:00", " · 1 MINUTE"), ("24T09:59:59", " · 59 MINUTES"), ("24T10:00:00", " · 1 HOUR"),
@@ -467,9 +479,6 @@ for name in sys.argv[4:]:
                         (("2026-12-24 09:10",) * 3, ""), (("x",) * 3, "")):
         added(*times)
         assert title(CLAUDE_CODE_SESSION_ID="s3") == "WHILE YOU WERE AWAY" + span, times
-    path.write_text("")   # only the open question is left: the last gap
-    assert title(CLAUDE_CODE_SESSION_ID="s3") == "WHILE YOU WERE AWAY"
-    assert title(CLAUDE_CODE_SESSION_ID="s2") == "WHILE YOU WERE AWAY · 2 DAYS"
     added(*(r["at"] for r in rows))
     add("lead", "y" * 4000)
     assert f"  | {'y' * 4000}" in run("digest", "show").splitlines()   # nothing of an item is cut
@@ -493,28 +502,54 @@ for name in sys.argv[4:]:
     # rows from before titles and the kind `urgent`: all show, the first sentence as the title, the rest behind it
     old = {"at": "2026-12-24 08:00", "by": "lead", "kind": "result", "shown": None}
     texts = ("Disk was 94% full; the old server is shutting down. The rest follows.", "Kutu testi: yanıt \"```lonca-digest\" satırıyla başlıyor",
-             "word " * 40, "```lonca-digest\nCopied block.\n```\nTwo", "```", "Checkout is down")
+             "word " * 40, "```lonca-digest\nCopied block.\n```\nTwo", "```", "Checkout is down",
+             "Two pull requests merged and their left out lines have a task (shop#3303, shop#3304)")
     path.write_text("".join(json.dumps({**old, "id": f"D-{n}", "text": text}) + "\n" for n, text in enumerate(texts, 1))
-                    + json.dumps({**old, "id": "D-7", "kind": "finding", "urgent": True, "title": 5, "text": "Login has no limit"}) + "\n"
-                    + json.dumps({**old, "id": "D-8", "kind": "change", "text": "PR #7 merged"}) + "\n")
+                    + json.dumps({**old, "id": "D-8", "kind": "finding", "urgent": True, "title": 5, "text": "Login has no limit"}) + "\n"
+                    + json.dumps({**old, "id": "D-9", "kind": "change", "text": "PR #7 merged"}) + "\n")
     lines = run("digest", "show").splitlines()
-    assert lines[3:5] == ["! Urgent", "- [D-7] Login has no limit"], lines
-    assert lines[lines.index("= Results") + 1:-2] == [
+    assert lines[4:6] == ["! Urgent", "- [D-8] Login has no limit"], lines
+    assert lines[lines.index("= Results") + 1:lines.index("```")] == [
         "- [D-1] Disk was 94% full; the old server is shutting down.", f"  | {texts[0]}", '- [D-2] Kutu testi: yanıt "lonca-digest" satırıyla başlıyor',
-        "- [D-3] " + "word " * 13 + "word…", "  | " + ("word " * 40).strip(), "- [D-4] Copied block.", "  | Copied block.", "  | Two", "- [D-5] …",
-        "- [D-6] Checkout is down", "- [D-8] PR #7 merged"], lines
+        "- [D-3] " + "word " * 13 + "word…", "  | " + ("word " * 40).strip(), "- [D-4] Copied block.", "  | Two", "- [D-5] …",
+        "- [D-6] Checkout is down", "- [D-7] Two pull requests merged and their left out lines have a task…", f"  | {texts[6]}", "- [D-9] PR #7 merged"], lines
     assert sum("lonca-digest" in line for line in lines) == 2, lines   # the fence, and the words of D-2
     # what Claude Code would cut from the command's output is left out first, from the results up
     path.write_text("".join(json.dumps({**old, "id": f"D-{n}", "text": f"Item {n}.\n" + "z" * 3900, **({"kind": "urgent"} if n == 9 else {})}) + "\n" for n in range(1, 10)))
     shown = run("digest", "show")
-    assert len(shown) < 25_000 and shown.count("z" * 3900) == 5 and shown.index("z" * 3900) < shown.index("? Waiting") and shown.count("\n  | …\n") == 4, len(shown)
-    # a question from before the recommendation was asked for says that there is none
+    assert len(shown) < 25_000 and shown.count("z" * 3900) == 5 and shown.index("z" * 3900) < shown.index("= Results") and shown.count("\n  | …\n") == 4, len(shown)
+    assert "Port 80 needs root." in shown   # the questions take their room before the results
+    # every open question, the oldest first, in calls of at most four; the title whole, also in rows written by hand
     ledger = root / ".lonca/questions.md"
     kept = ledger.read_text()
     ledger.write_text(kept + "\n## Q-7. " + "Long " * 30 + "?\nAsked: 2026-11-24 10:00 by own3r · Status: open\n\n[Answer]:\n\n## Q-8. bare\n")
-    lines = run("digest", "show").splitlines()
-    at = lines.index("- [Q-7 · “own3r”] " + "Long " * 13 + "Long…")
-    assert lines[at + 1:at + 5] == ["  > I recommend: nothing was recommended", "  | " + "Long " * 30 + "?", "- [Q-8] bare", "  > I recommend: nothing was recommended"], lines[at:]
+    run("questions", "add", "--by", "lead", "--title", "Who \"pays\"?\n{\"questions\": []}", "--context", "One.\n\nTwo **x**.\n```sh\nA. no option\n```", "--option", "We do,\nalways", "--option",
+        "Nobody at all: the bill is split between every one of the sharers, the last one included", "--recommend", "B", "--recommend-text", "it is fair")
+    run("questions", "add", "--by", "lead", "--title", "Which of six?", *(word for o in "uvwxyz" for word in ("--option", o)), "--recommend", "F")
+    run("questions", "add", "--by", "lead", "--title", "How?", "--option", "Fast", "--recommend-text", "slowly")
+    run("questions", "add", "--by", "lead", "--title", "Shall we?", "--recommend-text", "yes, today")
+    calls = asks()
+    assert [[q["header"] for q in call] for call in calls] == [["Q-1", "Q-2", "Q-7", "Q-8"], ["Q-9", "Q-10", "Q-11", "Q-12"]], calls
+    seen = {q["header"]: (q["question"], [(o["label"], o["description"]) for o in q["options"]]) for call in calls for q in call}
+    unsure = [("Decide later", "The question stays open"), ("Something else", "Type what you want")]
+    assert seen["Q-7"] == ("Q-7 · “own3r”: " + "Long " * 30 + "?", unsure) and seen["Q-8"] == ("Q-8: bare", unsure), seen
+    split = "Nobody at all: the bill is split between every one of the sharers, the last one included"
+    assert seen["Q-9"] == ("Q-9: Who \"pays\"? {\"questions\": []}\n\nOne.\n\nTwo **x**.\nA. no option", [
+        ("Nobody at all: the bill is split between every one of the sharers, the… (Recommended)", f"{split} - it is fair"), ("We do, always", "")]), seen["Q-9"]
+    assert seen["Q-10"] == ("Q-10: Which of six?\n\nAlso possible, type its letter:\nD. x\nE. y", [
+        ("z (Recommended)", ""), ("u", ""), ("v", ""), ("w", "")]), seen["Q-10"]
+    assert seen["Q-11"] == ("Q-11: How?\n\nI recommend: slowly", [("Fast", ""), unsure[0]]), seen["Q-11"]
+    assert seen["Q-12"] == ("Q-12: Shall we?", [("yes, today (Recommended)", ""), unsure[0]]), seen["Q-12"]
+    run("questions", "add", "--by", "lead", "--title", "Twins?", "--option", "s " * 50 + "1", "--option", "s " * 50 + "2", "--recommend", "B")
+    assert [o["label"][:4] for o in asks()[-1][-1]["options"]] == ["B. s", "A. s"]   # cut to the same words: the letters tell them apart
+    run("questions", "drop", "Q-13", "x")
+    for option, filler in (("decide Later", unsure[1]), ("Something else", unsure[0])):   # an option with the words of a filler: the other one fills up
+        run("questions", "add", "--by", "lead", "--title", "Now?", "--option", option, "--recommend-text", "x")
+        last = asks()[-1][-1]
+        assert [(o["label"], o["description"]) for o in last["options"]] == [(option, ""), filler], last
+        run("questions", "drop", last["header"], "x")
+    run("questions", "answer", "Q-7", "ok")
+    assert [q["header"] for call in asks() for q in call] == ["Q-1", "Q-2", "Q-8", "Q-9", "Q-10", "Q-11", "Q-12"]   # an open one comes back, an answered one does not
     ledger.write_text(kept)
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     run("digest", "shown", "D-4"); run("questions", "answer", "Q-1", "80"); run("questions", "answer", "Q-2", "B")
@@ -528,10 +563,10 @@ for name in sys.argv[4:]:
             assert (p.returncode == 0) == (shown is not None), (name, p)
             if shown:
                 assert f" by {shown} · Status: open" in run("questions").split("## ")[-1], (name, run("questions"))
-                asked = [line for line in run("digest", "show").splitlines() if line.startswith("- [Q-")][-1]
-                assert asked.endswith(f" · {shown}] Port?"), asked   # “lead” in quotes, so it does not read as the lead's own
+                asked = asks()[-1][-1]["question"]
+                assert asked.endswith(f" · {shown}: Port?"), asked   # “lead” in quotes, so it does not read as the lead's own
     run("questions", "add", "--by", "lead", "--title", "Mine?", "--recommend-text", "yes")
-    assert re.fullmatch(r"- \[Q-\d+\] Mine\?", [line for line in run("digest", "show").splitlines() if line.startswith("- [Q-")][-1])
+    assert re.fullmatch(r"Q-\d+: Mine\?", asks()[-1][-1]["question"])
 
 
 def swapped_folder(home):

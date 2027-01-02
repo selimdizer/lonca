@@ -192,11 +192,13 @@ NAME = r"[A-Za-z0-9._-]{1,40}"   # who wrote an item or a question: ASCII, so no
 # The fixed words of the owner's box; `language` picks one. What only the drawn box says is in hooks/digest.ts.
 DIGEST_WORDS = {
     "en": {"away": "WHILE YOU WERE AWAY", "minute": ("MINUTE", "MINUTES"), "hour": ("HOUR", "HOURS"), "day": ("DAY", "DAYS"),
-           "urgent": "Urgent", "decide": "Waiting for your decision", "results": "Results", "owner": ("owner",),
-           "recommend": "I recommend:", "none": "nothing was recommended", "recommended": "(recommended)", "other": "X. Other (please specify)"},
+           "urgent": "Urgent", "results": "Results", "owner": ("owner",),
+           "recommend": "I recommend:", "recommended": "(Recommended)", "more": "Also possible, type its letter:",
+           "later": ("Decide later", "The question stays open"), "else": ("Something else", "Type what you want")},
     "tr": {"away": "SEN YOKKEN", "minute": ("DAKİKA",) * 2, "hour": ("SAAT",) * 2, "day": ("GÜN",) * 2,
-           "urgent": "Acil", "decide": "Senden karar bekleyen", "results": "Sonuçlar", "owner": ("sahip", "sahib"),
-           "recommend": "Önerim:", "none": "öneri yazılmamış", "recommended": "(önerilen)", "other": "X. Başka (yazın)"},
+           "urgent": "Acil", "results": "Sonuçlar", "owner": ("sahip", "sahib"),
+           "recommend": "Önerim:", "recommended": "(Önerilen)", "more": "Diğer seçenekler, harfini yaz:",
+           "later": ("Sonra karar vereceğim", "Soru açık kalır"), "else": ("Başka bir şey", "Ne istediğini yaz")},
 }
 TITLE_LONGEST = 72   # one row of the box in a terminal of 80 columns, with the shortest names
 
@@ -217,7 +219,10 @@ def short(text, longest=TITLE_LONGEST):
     if len(text) <= longest:
         return text
     kept = text[:longest]   # one more than fits: a word that ends right there stays whole
-    return (kept.rsplit(" ", 1)[0] if " " in kept else kept[:-1]).rstrip(" ,;:") + "…"
+    kept = kept.rsplit(" ", 1)[0] if " " in kept else kept[:-1]
+    if kept.rfind("(") > max(kept.rfind(")"), 0):   # half a list of ids reads as a cut id
+        kept = kept[:kept.rfind("(")]
+    return kept.rstrip(" ,;:") + "…"
 
 
 def item_title(item):
@@ -229,22 +234,25 @@ def item_title(item):
 
 
 def question(block):
-    """(who asked as the ledger has it, recommendation or None, everything else) of a question's block in the ledger."""
+    """(who asked as the ledger has it, context, options as written with their letters, the recommended one or None, the recommendation
+    in words or "") of a question's block in the ledger."""
     at = asked(block)
     by = re.match(r"Asked: .*? by (.*)", block[at].rsplit(STATUS, 1)[0]) if at is not None else None
     end = next((i for i, line in enumerate(block) if line.startswith("[Answer]:")), len(block))
-    recommended, body, option = None, [], None
+    why, context, options = "", [], []
     for line in block[1 if at is None else at + 1:end]:
         if line.startswith(RECOMMENDED):
-            recommended = line[len(RECOMMENDED):]
-            continue
-        option = [] if re.match(r"[A-W]\. ", line) else option if line.startswith("  ") else None
-        if option is not None:
-            option.append(line)
-            if line.endswith(" (recommended)") and recommended is None:
-                recommended = flat(" ".join(option))[3:].removesuffix("(recommended)").strip()
-        body.append(line.removeprefix("  "))
-    return by and by[1], recommended, "\n".join(body)
+            why = line[len(RECOMMENDED):]
+        elif re.match(r"[A-Z]\. ", line):
+            options.append(line)
+        elif options and line.startswith("  "):
+            options[-1] += " " + line.strip()
+        else:
+            context.append(line.removeprefix("  "))
+    options = [flat(option) for option in options if not option.startswith("X. ")]   # the question tool adds its own "Other"
+    mark = " (recommended)"
+    recommended = next((option.removesuffix(mark) for option in options if option.endswith(mark)), None)
+    return by and by[1], "\n".join(context).strip("\n"), [option.removesuffix(mark) for option in options], recommended, why
 
 
 def author(by):
